@@ -73,6 +73,17 @@ pub trait MapGame: Send + Sync {
     fn set_layer(&self, key: &LayerKey, markers: Vec<gm::Marker>) -> Result<(), &'static str>;
     /// A layer dropped.
     fn remove_layer(&self, key: &LayerKey);
+    /// Several layers changed in one go (`game_core::map::set_layers`): `removed` dropped, each of `layers` replaced,
+    /// the limits checked by the result. A stand-in's: one at a time.
+    fn set_layers(&self, removed: &[LayerKey], layers: Vec<(LayerKey, Vec<gm::Marker>)>) -> Result<(), &'static str> {
+        for k in removed {
+            self.remove_layer(k);
+        }
+        for (k, markers) in layers {
+            self.set_layer(&k, markers)?;
+        }
+        Ok(())
+    }
     /// A mod's layers and cursor dropped.
     fn remove_owner(&self, owner: u32);
     /// The game's icons on a page.
@@ -166,6 +177,9 @@ impl MapGame for GameMap {
     }
     fn remove_layer(&self, key: &LayerKey) {
         gm::remove_layer(key);
+    }
+    fn set_layers(&self, removed: &[LayerKey], layers: Vec<(LayerKey, Vec<gm::Marker>)>) -> Result<(), &'static str> {
+        gm::set_layers(removed, layers)
     }
     fn remove_owner(&self, owner: u32) {
         gm::remove_owner(owner);
@@ -299,9 +313,13 @@ pub(crate) struct MapService {
     consumers: Option<bool>,
     /// Some mod has a map root on its UI, as last asked ([`UI_ROOTS_EVERY`]).
     ui_roots: bool,
+    /// Each mod's PNGs as last handed to its UI's image set (`ui_map_images`): an empty set handed too, so the images
+    /// of a layer cleared or disposed are let go.
+    image_sets: BTreeMap<ModId, BTreeSet<String>>,
     /// The pages' frames read from the maps' files ([`PageFrames`]).
     frames: PageFrames,
-    /// The layers whose last hand-over the game side refused, said once in the log until one is taken.
+    /// The layers whose last hand-over the game side refused (and those gone with them), said once in the log until a
+    /// hand-over is taken.
     refused: BTreeSet<LayerKey>,
 }
 
@@ -341,6 +359,7 @@ impl Default for MapService {
             room: None,
             consumers: None,
             ui_roots: false,
+            image_sets: BTreeMap::new(),
             frames: PageFrames::default(),
             refused: BTreeSet::new(),
         }
@@ -823,35 +842,50 @@ impl Services {
     pub(crate) fn map_frame_end(&self, main: &MainThread) {
         let game = self.map_game();
         let gone = std::mem::take(&mut self.map.borrow_mut().gone);
-        for k in &gone {
-            game.remove_layer(k);
-        }
         let dirty: Vec<(Handle, ModId)> =
             self.map.borrow().layers.iter().filter(|(_, _, l)| l.dirty).map(|(h, o, _)| (h, o.clone())).collect();
-        for (h, id) in dirty {
-            // (each PNG of the mod's layers, all of them: the UI's image set keeps what is named)
-            let files: BTreeSet<Arc<str>> = {
-                let m = self.map.borrow();
-                m.layers
-                    .iter()
-                    .filter(|(_, o, _)| *o == &id)
-                    .flat_map(|(_, _, l)| l.marks.iter())
-                    .flat_map(|x| [Some(&x.icon), x.done.as_ref()])
-                    .flatten()
-                    .filter_map(|p| if let Pic::File(f) = p { Some(Arc::from(f.as_str())) } else { None })
-                    .collect()
-            };
-            let keys = if files.is_empty() { HashMap::new() } else { self.ui_map_images(main, &id, files) };
-            let picture = |p: &Pic| match p {
-                Pic::Game(g) => Some(Picture::Game(g.clone())),
-                Pic::File(f) => keys.get(f.as_str()).map(|k| Picture::Texture(*k)),
-            };
-            let (key, old, markers) = {
-                let mut m = self.map.borrow_mut();
-                let owner = m.owner(&id);
-                let Some(l) = m.layers.get_mut(&id, h) else { continue };
-                l.dirty = false;
+        if gone.is_empty() && dirty.is_empty() {
+            self.map_pictures(game.as_ref());
+            return;
+        }
+        // (the image set of each mod whose layers changed or went, whatever is left of them: the UI keeps the PNGs
+        //  its layers name, and lets go of those they no longer do, an empty set's too)
+        let mut owners: BTreeSet<ModId> = dirty.iter().map(|(_, id)| id.clone()).collect();
+        {
+            let m = self.map.borrow();
+            for k in &gone {
+                if let Some((id, _)) = m.owners.iter().find(|(_, o)| **o == k.owner) {
+                    owners.insert(id.clone());
+                }
+            }
+        }
+        let mut keys: HashMap<ModId, HashMap<String, u64>> = HashMap::new();
+        for id in owners {
+            let files = self.map.borrow().files_of(&id, None);
+            let had = self.map.borrow().image_sets.get(&id).is_some_and(|f| !f.is_empty());
+            if files.is_empty() && !had {
+                continue;
+            }
+            let srcs: BTreeSet<Arc<str>> = files.iter().map(|f| Arc::from(f.as_str())).collect();
+            keys.insert(id.clone(), self.ui_map_images(main, &id, srcs));
+            self.map.borrow_mut().image_sets.insert(id, files);
+        }
+        // (every layer that changed, as one batch: checked by the result, so changes that pass through a page over
+        //  its room one at a time are taken; the old keys of layers whose order changed dropped with those gone)
+        let mut removed = gone;
+        let mut set: Vec<(LayerKey, Vec<gm::Marker>)> = Vec::new();
+        let mut sent: Vec<(ModId, Handle, LayerKey)> = Vec::new();
+        {
+            let mut m = self.map.borrow_mut();
+            for (h, id) in &dirty {
+                let owner = m.owner(id);
+                let Some(l) = m.layers.get(id, *h) else { continue };
                 let key = LayerKey { owner, name: l.name.clone(), order: l.order };
+                let k = keys.get(id);
+                let picture = |p: &Pic| match p {
+                    Pic::Game(g) => Some(Picture::Game(g.clone())),
+                    Pic::File(f) => k.and_then(|k| k.get(f.as_str())).map(|k| Picture::Texture(*k)),
+                };
                 let markers: Vec<gm::Marker> = l
                     .marks
                     .iter()
@@ -869,28 +903,38 @@ impl Services {
                         })
                     })
                     .collect();
-                let old = l.sent.replace(key.clone()).filter(|o| *o != key);
-                (key, old, markers)
-            };
-            if let Some(old) = old {
-                game.remove_layer(&old);
-            }
-            // (refused: handed over again at the next frame's end, said once until it is taken)
-            match game.set_layer(&key, markers) {
-                Ok(()) => {
-                    self.map.borrow_mut().refused.remove(&key);
+                if let Some(old) = l.sent.as_ref().filter(|o| **o != key) {
+                    removed.push(old.clone());
                 }
-                Err(why) => {
-                    let mut m = self.map.borrow_mut();
+                set.push((key.clone(), markers));
+                sent.push((id.clone(), *h, key));
+            }
+        }
+        match game.set_layers(&removed, set) {
+            Ok(()) => {
+                let mut m = self.map.borrow_mut();
+                m.refused.clear();
+                for (id, h, key) in sent {
                     if let Some(l) = m.layers.get_mut(&id, h) {
-                        l.dirty = true;
+                        l.dirty = false;
+                        l.sent = Some(key);
                     }
-                    if m.refused.insert(key.clone()) {
-                        host_sys::log::warn(&format!(
-                            "script runtime: {id}'s map layer {:?}: {why} (tried again each frame)",
-                            key.name
-                        ));
-                    }
+                }
+            }
+            Err(why) => {
+                // (refused: handed over again at the next frame's end, said once until it is taken; the layers gone
+                //  stay to drop)
+                let mut m = self.map.borrow_mut();
+                m.gone = removed;
+                let names: Vec<String> = sent.iter().map(|(id, _, k)| format!("{id}'s {:?}", k.name)).collect();
+                let keys: Vec<LayerKey> =
+                    sent.iter().map(|(_, _, k)| k.clone()).chain(m.gone.iter().cloned()).collect();
+                let first = keys.into_iter().fold(false, |said, k| m.refused.insert(k) | said);
+                if first {
+                    host_sys::log::warn(&format!(
+                        "script runtime: the map's layers ({}) were refused: {why} (tried again each frame)",
+                        names.join(", ")
+                    ));
                 }
             }
         }
@@ -924,7 +968,8 @@ impl Services {
         let game = self.map_game();
         self.map_room(game.as_ref());
         self.map_consumers(game.as_ref(), scripts);
-        if !game.available() {
+        // (nothing of a mod's reads the map: no screen polled, no page's frame read; `pageAt` asks its own)
+        if !game.available() || self.map.get_mut().consumers != Some(true) {
             return;
         }
         self.map_frames_step(game.as_ref());
@@ -1103,6 +1148,7 @@ impl Services {
         }
         let cursor = m.cursor.remove(id);
         m.navi_at.remove(id);
+        m.image_sets.remove(id);
         let owner = m.owners.get(id).copied();
         if had {
             game.set_overrides(Vec::new(), false);
@@ -1131,8 +1177,20 @@ impl MapApi for Services {
             return Err(arg("a position's x, y and z are finite"));
         }
         let p = [f32_of(pos.x), f32_of(pos.y), f32_of(pos.z)];
-        if let Some(m) = &options.map {
-            self.map_frame_ask(m);
+        // (the frames it looks in: the page named, else the map Link is on and the screens' pages, which the frame's
+        //  step asks only while something reads the map)
+        match &options.map {
+            Some(m) => self.map_frame_ask(m),
+            None => {
+                let game = self.map_game();
+                let pages = [GKind::Pause, GKind::Minimap]
+                    .into_iter()
+                    .filter_map(|k| game.screen(k).map(|s| s.page))
+                    .chain(game_core::state::read().and_then(|s| s.map));
+                for p in pages.filter(|p| !p.is_empty()) {
+                    self.map_frame_ask(&p);
+                }
+            }
         }
         Ok(self
             .map_game()

@@ -1572,6 +1572,36 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
 }
 
+/// `game.ui.maps()` lists under each map root its own anchors only, a mod's two roots each with theirs; and no map is
+/// read while no root asks for it (the minimap up, no root for it: no view).
+#[test]
+fn each_map_root_lists_its_own_anchors() {
+    let s = a_mod(
+        "map-roots",
+        r#"import { Box, MapAnchor, Text, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const one = (x) => jsx(Box, { children: jsx(MapAnchor, { at: { page: "Field", xz: [x, 0] }, children: jsx(Text, { children: "a" }) }) });
+globalThis.a = mount(one(10), { surface: "map", map: "pause" });
+globalThis.b = mount(one(20), { surface: "map", map: "pause" });"#,
+        r#"export default {
+  "own anchors": async (game, assert) => {
+    game.map.minimap("Field");
+    await game.frames(2);
+    assert.equal(game.ui.maps().minimap, null, "the minimap up, no root for it: not read");
+    game.map.open("Field");
+    await game.frames(2);
+    const m = game.ui.maps();
+    assert.equal(m.roots.length, 2);
+    const xs = m.roots.map((r) => r.anchors.map((a) => Math.round(a.x)));
+    assert.deepEqual(xs.map((x) => x.length), [1, 1], `one each: ${JSON.stringify(m.roots)}`);
+    assert.deepEqual(xs.flat().sort(), [650, 660]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "own anchors").status, Status::Passed, "{r:#?}");
+}
+
 /// A map root (`surface: "map"`) mounts with `ui.hud`, its MapAnchors' props checked as they render, and shows on the
 /// fake game's pause map with its anchors on their spots; `game.ui.maps()` lists it, hidden while no map is up (its anchors placed once the fake game has a map up).
 #[test]
@@ -4110,8 +4140,8 @@ export default {
 }
 
 /// `content.read` in a mod's worker (docs/modding/workers.md): the worker reads under the grant its mod held as it
-/// started it, through the same reader as its mod, and each answer settles at the worker's next turn; a worker of a
-/// mod without `content.read` is refused, as its mod would be.
+/// started it, through the same reader as its mod, and each answer settles at the worker's next turn, within the
+/// fake game's frame (a one-frame assertion holds whatever the scheduling).
 #[test]
 fn a_worker_reads_the_game_s_data() {
     let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
@@ -4151,7 +4181,11 @@ parent.message.on(async ({ mine }) => {
       language: "en-US",
     });
     game.enterMap("test-field");
-    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("got ") || l.text.startsWith("worker: ")), 120);
+    // (posted at the second frame; the worker's three reads, one after another, and its answer all in the third:
+    //  the frame waits for a worker's reads and the turns they give it)
+    await game.frames(2);
+    assert.deepEqual(game.logs.filter((l) => l.text.startsWith("got ")), []);
+    await game.frames(1);
     assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("got ") || t.startsWith("worker: ")),
       ['got {"speed":3,"name":"Octorok","missing":null,"version":true}']);
   },

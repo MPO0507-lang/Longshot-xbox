@@ -26,6 +26,11 @@ struct Seen {
     /// `set_marker_room` and `set_consumers` as told, in order.
     room: Vec<bool>,
     consumers: Vec<bool>,
+    /// The screens asked of it.
+    screens: usize,
+    /// The batches handed over: how many, and the page room enforced on their result (0: none).
+    batches: usize,
+    room_per_page: usize,
 }
 
 #[derive(Default)]
@@ -42,6 +47,7 @@ impl MapGame for Stand {
         true
     }
     fn screen(&self, kind: GKind) -> Option<gm::Screen> {
+        self.seen().screens += 1;
         Some(gm::Screen {
             kind,
             page: "Field".into(),
@@ -105,11 +111,73 @@ impl MapGame for Stand {
     fn navi_say(&self, _line: &str, _if_idle: bool) -> bool {
         true
     }
+    fn set_layers(&self, removed: &[LayerKey], layers: Vec<(LayerKey, Vec<gm::Marker>)>) -> Result<(), &'static str> {
+        let mut seen = self.seen();
+        seen.batches += 1;
+        if seen.refuse {
+            return Err("no room");
+        }
+        let mut next = seen.layers.clone();
+        for k in removed {
+            next.remove(&(k.owner, k.name.clone()));
+        }
+        for (k, markers) in layers {
+            next.insert((k.owner, k.name.clone()), markers);
+        }
+        // (the room checked on the result alone, as the game's store does)
+        if seen.room_per_page > 0 {
+            let mut pages: HashMap<&str, usize> = HashMap::new();
+            for m in next.values().flatten() {
+                *pages.entry(m.spot.page.as_str()).or_default() += 1;
+            }
+            if pages.values().any(|n| *n > seen.room_per_page) {
+                return Err("a page is full");
+            }
+        }
+        seen.layers = next;
+        Ok(())
+    }
     fn set_marker_room(&self, on: bool) {
         self.seen().room.push(on);
     }
     fn set_consumers(&self, on: bool) {
         self.seen().consumers.push(on);
+    }
+}
+
+/// A UI that takes everything and answers nothing: the mods' images are made, never decoded.
+struct NoUi;
+
+impl crate::services::ui::UiSink for NoUi {
+    fn send(&self, _m: game_ui::core::Msg) {}
+    fn take_events(&self) -> (Vec<game_ui::events::Event>, u64) {
+        (Vec::new(), 0)
+    }
+}
+
+/// A script host with no listener of any event.
+#[derive(Default)]
+struct Quiet;
+
+impl ScriptHost for Quiet {
+    fn start(
+        &mut self,
+        _: &MainThread,
+        _: &mut Services,
+        _: &crate::script::ScriptMod,
+    ) -> Result<(), crate::script::StartError> {
+        Ok(())
+    }
+    fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+    fn fire(&mut self, _: &MainThread, _: &mut Services, _: u16, _: &crate::value::Value, _: Option<&ModId>) {}
+    fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+    fn frame_end(&mut self, _: &MainThread) {}
+    fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+    fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
+        Vec::new()
+    }
+    fn listened(&self, _: u16) -> bool {
+        false
     }
 }
 
@@ -448,4 +516,94 @@ fn a_markers_badges_are_handed_over_and_checked() {
         let e = MapLayerApi::set(&s, &mut cx, l, &j(json!([marker("h", json!({ "badges": bad }))]))).unwrap_err();
         assert_eq!(e.class, ErrorClass::Argument);
     }
+}
+
+#[test]
+fn layers_changed_in_one_frame_are_handed_over_as_one_batch() {
+    let main = MainThread::for_tests();
+    let (s, stand) = services(&main);
+    stand.seen().room_per_page = gm::MAX_MARKERS_PER_PAGE;
+    let b = ModId::new("app/b");
+    let mut host = Host::new();
+    let mut cx = CallCx::on_main(&main, &b, &mut host);
+    let full = |page: &str, tag: &str| {
+        serde_json::Value::Array(
+            (0..gm::MAX_MARKERS_PER_PAGE)
+                .map(|i| json!({ "id": format!("{tag}{i}"), "at": { "page": page, "xz": [0, 0] }, "icon": { "game": "MapIconA" } }))
+                .collect(),
+        )
+    };
+    let one = MapApi::layer(&s, &mut cx, "one", &MapLayerOptions::default()).unwrap();
+    let two = MapApi::layer(&s, &mut cx, "two", &MapLayerOptions::default()).unwrap();
+    MapLayerApi::set(&s, &mut cx, one, &j(full("Field", "a"))).unwrap();
+    MapLayerApi::set(&s, &mut cx, two, &j(full("Lake", "b"))).unwrap();
+    s.map_frame_end(&main);
+    assert_eq!(stand.seen().batches, 1);
+    // (in one frame: the first cleared, the second moved to the page it left, the first filled on the other; each
+    //  call fits, and one at a time the game would see a page over its room)
+    MapLayerApi::clear(&s, &mut cx, one).unwrap();
+    MapLayerApi::set(&s, &mut cx, two, &j(full("Field", "c"))).unwrap();
+    MapLayerApi::set(&s, &mut cx, one, &j(full("Lake", "d"))).unwrap();
+    s.map_frame_end(&main);
+    {
+        let seen = stand.seen();
+        assert_eq!(seen.batches, 2, "one batch");
+        let pages: BTreeSet<(&str, &str)> =
+            seen.layers.iter().map(|((_, name), ms)| (name.as_str(), ms[0].spot.page.as_str())).collect();
+        assert_eq!(pages, BTreeSet::from([("one", "Lake"), ("two", "Field")]));
+    }
+    s.map_frame_end(&main);
+    assert_eq!(stand.seen().batches, 2, "nothing left to hand over: nothing retried");
+}
+
+#[test]
+fn a_layers_pngs_are_let_go_when_it_is_cleared_or_disposed() {
+    let main = MainThread::for_tests();
+    let (s, _) = services(&main);
+    let map = s.hosts.borrow().map.clone();
+    s.set_hosts(Hosts {
+        map,
+        ui: Some(Arc::new(NoUi) as Arc<dyn crate::services::ui::UiSink>),
+        drawn: Drawn { map: true, ..Drawn::default() },
+        ..Hosts::default()
+    });
+    let b = ModId::new("app/b");
+    let mut host = Host::new();
+    let mut cx = CallCx::on_main(&main, &b, &mut host);
+    let png = |id: &str, f: &str| json!({ "id": id, "at": { "page": "Field", "xz": [0, 0] }, "icon": { "file": f } });
+    let sets = |s: &Services| s.map.borrow().image_sets.get(&b).cloned().unwrap_or_default();
+    let one = MapApi::layer(&s, &mut cx, "one", &MapLayerOptions::default()).unwrap();
+    let two = MapApi::layer(&s, &mut cx, "two", &MapLayerOptions::default()).unwrap();
+    MapLayerApi::set(&s, &mut cx, one, &j(json!([png("a", "icons/a.png")]))).unwrap();
+    MapLayerApi::set(&s, &mut cx, two, &j(json!([png("b", "icons/b.png")]))).unwrap();
+    s.map_frame_end(&main);
+    assert_eq!(sets(&s), BTreeSet::from(["icons/a.png".to_owned(), "icons/b.png".to_owned()]));
+    MapLayerApi::clear(&s, &mut cx, one).unwrap();
+    s.map_frame_end(&main);
+    assert_eq!(sets(&s), BTreeSet::from(["icons/b.png".to_owned()]), "the cleared layer's");
+    MapLayerApi::dispose(&s, &mut cx, two).unwrap();
+    s.map_frame_end(&main);
+    assert!(sets(&s).is_empty(), "the last one's, disposed: the set handed empty");
+}
+
+#[test]
+fn with_nothing_of_a_mods_reading_the_map_its_step_polls_no_screen() {
+    let main = MainThread::for_tests();
+    let (mut s, stand) = services(&main);
+    let mut quiet = Quiet;
+    s.map_step(&main, &mut quiet);
+    s.map_step(&main, &mut quiet);
+    let polled = stand.seen().screens;
+    s.map_step(&main, &mut quiet);
+    assert_eq!(stand.seen().screens, polled, "no consumer: no screen asked");
+    assert_eq!(stand.seen().consumers, [false]);
+    let b = ModId::new("app/b");
+    {
+        let mut host = Host::new();
+        let mut cx = CallCx::on_main(&main, &b, &mut host);
+        MapCursorApi::enable(&s, &mut cx, &MapCursorOptions::default()).unwrap();
+    }
+    s.map_step(&main, &mut quiet);
+    assert_eq!(stand.seen().consumers, [false, true]);
+    assert!(stand.seen().screens > polled, "the cursor on: the screens polled");
 }

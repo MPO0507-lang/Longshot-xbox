@@ -69,6 +69,26 @@ struct Cache {
     /// `RSDB/` and `Mals/` of the RomFS, listed the first time.
     tables: Option<Vec<String>>,
     archives: Option<Vec<String>>,
+    /// The mods' layers' fingerprint the files were read under (`content::layers::Layers::fingerprint`).
+    layers: Option<u64>,
+}
+
+impl Cache {
+    /// What is kept, read under the layers `now` serve: all of it let go when they changed (a dev mode's reload
+    /// replaced a mod's file), the files and the reads that failed alike, so a read answers what is served now, as
+    /// `content.read.version` says.
+    fn follow(&mut self, now: u64) {
+        if self.layers == Some(now) {
+            return;
+        }
+        if self.layers.is_some() && !self.files.is_empty() {
+            host_sys::log::info("mods: content.read: the mods' files changed: the files read are read again");
+        }
+        self.files.clear();
+        self.tables = None;
+        self.archives = None;
+        self.layers = Some(now);
+    }
 }
 
 /// What a file is read as.
@@ -178,8 +198,12 @@ fn json_text(text: Option<String>) -> Option<String> {
 }
 
 impl RomfsReader {
+    /// The cache, as the layers serve now ([`Cache::follow`]).
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
-        self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        let now = content::layers::LAYERS.fingerprint();
+        let mut c = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        c.follow(now);
+        c
     }
 
     /// The archive of a language (`None`: the game's own), its file.
@@ -628,6 +652,19 @@ mod tests {
         // (a folder deeper than one: the name is the path's last part)
         let deep = vec!["UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs".to_owned()];
         assert_eq!(file_of(&deep, "Common"), Some(deep[0].as_str()));
+    }
+
+    #[test]
+    fn what_was_read_is_let_go_when_the_mods_files_change() {
+        let mut c = Cache::default();
+        c.follow(1);
+        c.files.insert("Pack/Actor/A.pack.zs".into(), Entry { kept: Kept::Pack(vec![1]), bytes: 1, used: 0 });
+        c.files.insert("Pack/Actor/B.pack.zs".into(), Entry { kept: Kept::Failed, bytes: 0, used: 0 });
+        c.archives = Some(vec!["Mals/USen.Product.100.sarc.zs".into()]);
+        c.follow(1);
+        assert_eq!(c.files.len(), 2, "the same layers: kept");
+        c.follow(2);
+        assert!(c.files.is_empty() && c.archives.is_none(), "a file and a failure alike read again");
     }
 
     #[test]

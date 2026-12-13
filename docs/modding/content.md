@@ -1003,7 +1003,8 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 enabled mod's files, its `romfs`, `romfslite` and asset patches, the content the mods made, and their order),
 Longshot's own version, and the game's language. It is 16 hex digits, made once a session (again after a dev mode's
 reload of the mods' files), and asking costs nothing. While it is the same, every read answers the same; a game update,
-another mod switched on or changed, or another language changes it. A mod that builds data from many reads keeps the
+another mod switched on or changed, or another language changes it. When it changes within a session (a dev mode's
+reload), what `read` kept is read again, so its answers follow the token. A mod that builds data from many reads keeps the
 data under it, and builds it again when the token changes:
 
 ```ts

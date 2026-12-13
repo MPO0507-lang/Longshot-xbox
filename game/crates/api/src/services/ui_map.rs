@@ -55,7 +55,8 @@ pub type ToPage<'a> = dyn Fn(&str, [f32; 3]) -> Option<[f32; 2]> + 'a;
 
 /// What a MapAnchor's props name as a spot, its page and place worked out from a world point when it gives one
 /// (`page_at`, `world_to_page`), or the marker of its mod's own layer it follows (`marker`: the layer's owner, its name
-/// and the marker's id, to [`game_core::map::marker_spot`]); none when it names none, or the game knows none of it.
+/// and the marker's id, to [`game_core::map::marker_spot`]); none when it names none, or the game knows none of it. Its
+/// own `floor`, when it gives one, is the spot's, a marker's too.
 pub fn spot_of(
     m: &MapProps,
     marker: &MarkerSpot<'_>,
@@ -63,7 +64,11 @@ pub fn spot_of(
     world_to_page: &ToPage<'_>,
 ) -> Option<Spot> {
     if let (Some(layer), Some(id)) = (&m.layer, &m.marker) {
-        return marker(layer, id);
+        // (its own floor over the marker's: an anchor on one floor of a marker shown on every one)
+        return marker(layer, id).map(|mut spot| {
+            spot.floor = m.floor.or(spot.floor);
+            spot
+        });
     }
     if let Some(xz) = m.xz {
         return Some(Spot { page: m.page.as_deref()?.to_owned(), xz, floor: m.floor });
@@ -85,61 +90,74 @@ impl Services {
         self.map_owner(id)
     }
 
-    /// This frame's maps and the map roots' anchors placed, and the UI thread told when anything moved. Runs whether or
-    /// not a mod has a map root: the pause map's built-in cursor takes the pointer by the views alone. The maps are the
-    /// host's (`map_game`: the game's own, or the fake game's), and what each view is, and why a map is not up, is
-    /// logged as it changes.
+    /// This frame's maps and the map roots' anchors placed, and the UI thread told when anything moved. Only the maps
+    /// asked for are read: one a map root is mounted for, and the pause map while the built-in cursor is on (its
+    /// reticle and pointer need the view alone); with neither, nothing is read from the game, and the UI thread is told
+    /// once that no map is up. The maps are the host's (`map_game`: the game's own, or the fake game's), and what each
+    /// view is, and why a map is not up, is logged as it changes (the line made only then).
     #[allow(clippy::cast_precision_loss)]
     pub(crate) fn ui_map_frame(&self, sink: &Arc<dyn UiSink>) {
-        let mut f = MapFrame::default();
+        // (the maps wanted: cheap checks first, the mods' mounts, then the cursor)
+        let mut wanted = 0u8;
+        {
+            let g = self.ui.borrow();
+            for u in g.mods.values() {
+                for (_, surface) in u.shadow.mounts() {
+                    if let Surface::Map { maps } = surface {
+                        wanted |= maps;
+                    }
+                }
+            }
+        }
         let game = self.map_game();
+        let mut f = MapFrame::default();
         let picture = game_ui::core::picture().map(|[w, h]| [w as f32, h as f32]);
-        let mut screens: [Option<(Screen, Placement)>; 2] = [None, None];
-        // (each map's state as logged, and what changes it: its numbers move with the map's scroll, so they are said
-        //  only with a change of state)
-        let mut said = [String::new(), String::new()];
-        let mut keys = [String::new(), String::new()];
         let available = game.available();
-        for (i, kind) in [(view::PAUSE, MapKind::Pause), (view::MINIMAP, MapKind::Minimap)] {
-            let why = &mut said[usize::from(i)];
+        let cursor_on = wanted & game_ui::map::maps::PAUSE == 0 && available && game.cursor().is_some();
+        if wanted == 0 && !cursor_on {
+            let mut g = self.ui.borrow_mut();
+            if g.map_sent.differs(&f) {
+                g.map_sent = Arc::new(f);
+                let m = Arc::clone(&g.map_sent);
+                drop(g);
+                sink.send(game_ui::core::Msg::Map(m));
+            }
+            return;
+        }
+        let pause_wanted = wanted & game_ui::map::maps::PAUSE != 0 || cursor_on;
+        let mut screens: [Option<(Screen, Placement)>; 2] = [None, None];
+        // (each map's state, and what changes it: its numbers move with the map's scroll, so they are said only with a
+        //  change of state, and made only then)
+        let mut keys = [String::new(), String::new()];
+        for (i, kind, want) in [
+            (view::PAUSE, MapKind::Pause, pause_wanted),
+            (view::MINIMAP, MapKind::Minimap, wanted & game_ui::map::maps::MINIMAP != 0),
+        ] {
             let key = &mut keys[usize::from(i)];
+            if !want {
+                *key = "not asked for".into();
+                continue;
+            }
             let Some(picture) = picture.filter(|_| available) else {
-                *why = if available { "no picture yet" } else { "no map engine" }.into();
-                key.clone_from(why);
+                *key = if available { "no picture yet" } else { "no map engine" }.into();
                 continue;
             };
             let Some(s) = game.screen(kind).filter(|s| s.open) else {
-                *why = "closed".into();
-                key.clone_from(why);
+                *key = "closed".into();
                 continue;
             };
             let Some(p) = game.placement(kind) else {
-                *why = format!("open on {:?}, no placement ({})", s.page, game.placement_note(kind));
-                *key = format!("none {:?}", s.page);
+                *key = format!("open on {:?}, no placement", s.page);
                 continue;
             };
             let cursor = if kind == MapKind::Pause { game.cursor() } else { None };
             let v = map_view(&p, picture, cursor);
-            let c = p.clip;
-            *key = format!("up {:?} {:?} {}", s.page, s.floor, cursor.is_some());
-            *why = format!(
-                "up on {:?} floor {:?}, its area {:.0},{:.0} {:.0}x{:.0} of {:.0}x{:.0}, alpha {:.2}{}",
+            *key = format!(
+                "up on {:?} floor {:?}{}",
                 s.page,
                 s.floor,
-                c.x,
-                c.y,
-                c.w,
-                c.h,
-                picture[0],
-                picture[1],
-                v.alpha,
                 if cursor.is_some() { ", the cursor on" } else { "" }
             );
-            // (what the area was read from, once a change: the log says which pane cut it)
-            let note = game.placement_note(kind);
-            if !note.is_empty() {
-                why.push_str(&format!(" ({note})"));
-            }
             f.views[usize::from(i)] = Some(v);
             screens[usize::from(i)] = Some((s, p));
         }
@@ -167,21 +185,41 @@ impl Services {
                 }
             }
         }
-        let key = format!("{} {} {} {}", keys[0], keys[1], f.roots.len(), f.anchors.len());
-        let line = format!(
-            "mods: UI: the map surface: the pause map {}; the minimap {}; {} map roots shown, {} anchors placed",
-            said[0],
-            said[1],
-            f.roots.len(),
-            f.anchors.len()
-        );
+        let key = format!("{}; {}; {} {}", keys[0], keys[1], f.roots.len(), f.anchors.len());
+        let say = {
+            let g = self.ui.borrow();
+            g.map_said != key && !g.mods.is_empty()
+        };
+        if say {
+            // (said as it changes, while a mod has UI: why a map root shows or not, from a run's log)
+            let mut said = keys.clone();
+            for (i, kind) in [(view::PAUSE, MapKind::Pause), (view::MINIMAP, MapKind::Minimap)] {
+                let at = usize::from(i);
+                if let (Some((_, p)), Some(v), Some(picture)) = (&screens[at], f.views[at], picture) {
+                    let c = p.clip;
+                    said[at].push_str(&format!(
+                        ", its area {:.0},{:.0} {:.0}x{:.0} of {:.0}x{:.0}, alpha {:.2}",
+                        c.x, c.y, c.w, c.h, picture[0], picture[1], v.alpha
+                    ));
+                }
+                if said[at].starts_with("up on") || said[at].starts_with("open on") {
+                    let note = game.placement_note(kind);
+                    if !note.is_empty() {
+                        said[at].push_str(&format!(" ({note})"));
+                    }
+                }
+            }
+            host_sys::log::info(&format!(
+                "mods: UI: the map surface: the pause map {}; the minimap {}; {} map roots shown, {} anchors placed",
+                said[0],
+                said[1],
+                f.roots.len(),
+                f.anchors.len()
+            ));
+            self.ui.borrow_mut().map_said = key;
+        }
         let changed = {
             let mut g = self.ui.borrow_mut();
-            // (said as it changes, while a mod has UI: why a map root shows or not, from a run's log)
-            if g.map_said != key && !g.mods.is_empty() {
-                host_sys::log::info(&line);
-                g.map_said = key;
-            }
             let changed = g.map_sent.differs(&f);
             if changed {
                 g.map_sent = Arc::new(f);
@@ -283,5 +321,14 @@ mod tests {
         let marks = |l: &str, i: &str| (l == "notes" && i == "a").then(|| spot("Field", [7.0, 8.0], None));
         assert_eq!(spot_of(&marker, &marks, &page_at, &to_page), Some(spot("Field", [7.0, 8.0], None)));
         assert_eq!(spot_of(&marker, &none, &page_at, &to_page), None, "a marker gone");
+        let on_floor = MapProps { floor: Some(4), ..marker.clone() };
+        assert_eq!(
+            spot_of(&on_floor, &marks, &page_at, &to_page),
+            Some(spot("Field", [7.0, 8.0], Some(4))),
+            "its floor"
+        );
+        let marks_floor = |_: &str, _: &str| Some(spot("Field", [7.0, 8.0], Some(2)));
+        assert_eq!(spot_of(&marker, &marks_floor, &page_at, &to_page).and_then(|s| s.floor), Some(2), "the marker's");
+        assert_eq!(spot_of(&on_floor, &marks_floor, &page_at, &to_page).and_then(|s| s.floor), Some(4), "its own wins");
     }
 }

@@ -122,6 +122,9 @@ struct Rec {
     ticks_for: Option<(u64, bool)>,
     /// The pictures the markers in the place list are drawn with, bound at each icon update.
     pics: Arc<Vec<pictures::Job>>,
+    /// The markers the place list holds (written: within the screen's room, on its floor), by layer and id, and
+    /// where on the page: the cursor's targets.
+    placed: Arc<Vec<(LayerKey, String, [f32; 2])>>,
 }
 
 #[derive(Debug, Default)]
@@ -134,8 +137,9 @@ struct Engine {
     over_gen: u64,
     /// The game's own icons of each page, as last loaded by either screen (`game_icons`).
     loaded: HashMap<String, Arc<Vec<game::RawIcon>>>,
-    /// The pages' frames in the world, as the services gave them ([`set_page_frame`]).
-    frames: HashMap<String, PageFrame>,
+    /// The pages' frames in the world, as the services gave them ([`set_page_frame`]): `None`, a page the maps' files
+    /// have no frame of; a page not here is one not read yet.
+    frames: HashMap<String, Option<PageFrame>>,
     last: HashMap<u8, Screen>,
     panes: HashMap<u64, HashMap<String, u64>>,
     /// The layouts whose panes were logged once ([`Engine::panes_note`]).
@@ -586,25 +590,20 @@ impl Engine {
         out
     }
 
-    /// The targets on the open pause map: the markers shown and the game's icons shown, each where it is.
-    fn targets(&self) -> Vec<(Target, [f32; 2])> {
+    /// The targets on the open pause map: the markers its place list holds now (those it had room for, as written)
+    /// and the game's icons shown, each where it is, those on the map's visible area.
+    fn targets(&mut self) -> Vec<(Target, [f32; 2])> {
+        let Some(clip) = self.placement(MapKind::Pause).map(|p| p.clip) else { return Vec::new() };
         let Some((m, _, icons)) = self.to_hud(MapKind::Pause) else { return Vec::new() };
         let page = game::page(icons);
         let floor = game::floor(icons);
-        let mut out = Vec::new();
-        if let Some(list) = self.pages.get(&page) {
-            for p in layers::shown(list, MapKind::Pause, floor, usize::MAX) {
-                let t = Target::Marker { layer: (*p.layer).clone(), id: p.marker.id.clone() };
-                out.push((t, m.apply(p.marker.spot.xz)));
-            }
-        }
-        for g in self.game_icons(&page) {
-            if g.shown && (g.spot.floor.is_none() || floor.is_none() || g.spot.floor == floor) {
-                let at = m.apply(g.spot.xz);
-                out.push((Target::Game(g), at));
-            }
-        }
-        out
+        let placed = self.screens.iter().find(|r| r.icons == icons).map(|r| r.placed.clone()).unwrap_or_default();
+        let icons: Vec<GameIcon> = self
+            .game_icons(&page)
+            .into_iter()
+            .filter(|g| g.shown && (g.spot.floor.is_none() || floor.is_none() || g.spot.floor == floor))
+            .collect();
+        visible_targets(&placed, icons, &m, clip)
     }
 
     fn game_icons(&self, page: &str) -> Vec<GameIcon> {
@@ -686,6 +685,9 @@ impl Engine {
                     wrote = list.len();
                     r.used = fills.len();
                     r.pics = Arc::new(pictures::jobs(r.game_places, &list));
+                    r.placed = Arc::new(
+                        list.iter().map(|p| ((*p.layer).clone(), p.marker.id.clone(), p.marker.spot.xz)).collect(),
+                    );
                     if had != wrote {
                         host_sys::log::info(&format!("map: {wrote} marker(s) on {} ({kind:?})", r.page));
                     }
@@ -699,6 +701,7 @@ impl Engine {
             }
             if wrote == 0 {
                 r.pics = Arc::default();
+                r.placed = Arc::default();
             }
             r.filled = Some((generation, kind, floor, wrote));
         }
@@ -741,6 +744,26 @@ impl Engine {
         self.need();
         Some(pics)
     }
+}
+
+/// The cursor's targets: the markers placed and the game's icons shown, each where it is (`m`: page to HUD), those on
+/// the map's visible area `clip`.
+fn visible_targets(
+    placed: &[(LayerKey, String, [f32; 2])],
+    icons: Vec<GameIcon>,
+    m: &geom::Affine,
+    clip: Rect,
+) -> Vec<(Target, [f32; 2])> {
+    let mut out: Vec<(Target, [f32; 2])> = placed
+        .iter()
+        .map(|(layer, id, xz)| (Target::Marker { layer: layer.clone(), id: id.clone() }, m.apply(*xz)))
+        .collect();
+    out.extend(icons.into_iter().map(|g| {
+        let at = m.apply(g.spot.xz);
+        (Target::Game(g), at)
+    }));
+    out.retain(|(_, at)| geom::inside(clip, false, *at));
+    out
 }
 
 /// The map screen of a kind, as it is this frame.
@@ -786,19 +809,16 @@ pub fn take_changes() -> Vec<ScreenChange> {
     })
 }
 
-/// A page's frame, or none (`None`): [`page_at`] finds a point's page by them, and its floor by their heights. The
-/// services give them from the maps' files (`content`'s readers), for the pages a mod asks of.
+/// A page's frame as the maps' files give it, read (`content`'s readers, for the pages a mod asks of): `Some`, the
+/// frame [`page_at`] finds a point's page and floor by; `None`, the files have no frame of the page, so no point is
+/// on it. A page never given is not read yet: a point is taken to be on it while a screen has it loaded.
 pub fn set_page_frame(page: &str, frame: Option<PageFrame>) {
-    with(|e| match frame {
-        Some(f) if f.x.iter().chain(&f.z).all(|v| v.is_finite()) => {
-            if e.frames.len() >= 256 && !e.frames.contains_key(page) {
-                e.frames.clear();
-            }
-            e.frames.insert(page.to_owned(), f);
+    let frame = frame.filter(|f| f.x.iter().chain(&f.z).all(|v| v.is_finite()));
+    with(|e| {
+        if e.frames.len() >= 256 && !e.frames.contains_key(page) {
+            e.frames.clear();
         }
-        _ => {
-            e.frames.remove(page);
-        }
+        e.frames.insert(page.to_owned(), frame);
     });
 }
 
@@ -837,7 +857,9 @@ pub fn page_at(pos: [f32; 3], map: Option<&str>) -> Option<(String, Option<i32>)
                 return None;
             }
             match e.frames.get(page) {
-                Some(f) => f.holds(pos).then(|| (page.to_owned(), f.floor_at(pos[1]))),
+                Some(Some(f)) => f.holds(pos).then(|| (page.to_owned(), f.floor_at(pos[1]))),
+                // (read: the files have no frame of it)
+                Some(None) => None,
                 None => {
                     let floor = e.screens.iter().find(|r| r.page == page).and_then(|r| game::floor(r.icons));
                     Some((page.to_owned(), floor))
@@ -857,6 +879,7 @@ pub fn page_at(pos: [f32; 3], map: Option<&str>) -> Option<(String, Option<i32>)
         let best = e
             .frames
             .iter()
+            .filter_map(|(p, f)| Some((p, f.as_ref()?)))
             .filter(|(_, f)| f.holds(pos))
             .min_by(|a, b| a.1.area().total_cmp(&b.1.area()).then_with(|| a.0.cmp(b.0)))
             .map(|(p, _)| p.clone())?;
@@ -889,6 +912,21 @@ pub fn set_layer(key: &LayerKey, markers: Vec<Marker>) -> Result<(), &'static st
     with(|e| {
         let d = e.store.set(key, markers)?;
         if d.any() {
+            republish(e);
+        }
+        Ok(())
+    })
+}
+
+/// Several layers changed in one go (the services' frame end): `removed` dropped and each of `layers` replaced, the
+/// limits checked by the result, so changes that only pass through a page over its room one at a time are taken;
+/// published once. Errors name the limit hit (nothing changed).
+pub fn set_layers(removed: &[LayerKey], layers: Vec<(LayerKey, Vec<Marker>)>) -> Result<(), &'static str> {
+    if !available() {
+        return Err("map not available");
+    }
+    with(|e| {
+        if e.store.set_many(removed, layers)? {
             republish(e);
         }
         Ok(())
@@ -1096,7 +1134,10 @@ pub fn to_screen(kind: MapKind, spot: &Spot) -> Option<[f32; 2]> {
             return None;
         }
         let (m, _, _) = e.to_hud(kind)?;
-        Some(m.apply(spot.xz))
+        let at = m.apply(spot.xz);
+        // (only on the map's visible area and shape, as the anchors are placed)
+        let p = e.placement(kind)?;
+        geom::inside(p.clip, p.round, at).then_some(at)
     })
 }
 
@@ -1108,6 +1149,11 @@ pub fn from_screen(point: [f32; 2]) -> Option<Spot> {
     }
     with(|e| {
         let s = e.screen(MapKind::Pause).filter(|s| s.open && !s.page.is_empty())?;
+        let p = e.placement(MapKind::Pause)?;
+        if !geom::inside(p.clip, p.round, point) {
+            // (the tab bar, the floor list, the controls: not the map)
+            return None;
+        }
         let (m, _, _) = e.to_hud(MapKind::Pause)?;
         Some(Spot { page: s.page, xz: m.inverse()?.apply(point), floor: s.floor })
     })
@@ -1242,12 +1288,20 @@ fn set_floor_in(e: &mut Engine, floor: i32) -> bool {
     if s.floor.is_none() || count < 2 || floor < lowest || floor >= lowest.saturating_add(count) {
         return false;
     }
-    if lm::SCREEN_FLOOR_SHOWN.read(r.screen) != Some(floor) {
-        FLOOR_SCREEN.store(r.screen, Ordering::Relaxed);
-        FLOOR_ASKED_AT.store(host_sys::time::present_count(), Ordering::Relaxed);
-        FLOOR_ASK.store(i64::from(floor), Ordering::Release);
-    }
+    ask_floor(r.screen, lm::SCREEN_FLOOR_SHOWN.read(r.screen), floor);
     true
+}
+
+/// A floor asked of the pause map `screen` showing `shown`: it replaces any ask not made yet; the floor shown already
+/// cancels it (the last call wins: floor 1 shown, 2 then 1 asked before the icon update stays on 1).
+fn ask_floor(screen: u64, shown: Option<i32>, floor: i32) {
+    if shown == Some(floor) {
+        FLOOR_ASK.store(NO_FLOOR, Ordering::Release);
+        return;
+    }
+    FLOOR_SCREEN.store(screen, Ordering::Relaxed);
+    FLOOR_ASKED_AT.store(host_sys::time::present_count(), Ordering::Relaxed);
+    FLOOR_ASK.store(i64::from(floor), Ordering::Release);
 }
 
 /// The floor asked, on the pause map's own thread (its icon update): the floor shown set, and its picture asked for.
@@ -1758,6 +1812,51 @@ mod tests {
         assert_eq!(id & MARKER_ID_MASK, MARKER_ID, "the badges stay out of the marker bits");
         assert_eq!((id >> BADGE_SHIFT) & 0xff, 2);
         assert_eq!(id & 0xffff, 511);
+    }
+
+    #[test]
+    fn the_targets_are_the_placed_markers_and_icons_on_the_map() {
+        let k = LayerKey { owner: 1, name: "l".into(), order: 0 };
+        let placed = vec![(k.clone(), "in".to_owned(), [10.0, 10.0]), (k.clone(), "out".to_owned(), [500.0, 10.0])];
+        let icon = |x: f32| GameIcon {
+            kind: GameIconKind::Chest,
+            placement: None,
+            spot: Spot { page: "P".into(), xz: [x, 20.0], floor: None },
+            shown: true,
+            done: false,
+        };
+        let m = geom::Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 };
+        let clip = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+        let t = visible_targets(&placed, vec![icon(50.0), icon(-1.0)], &m, clip);
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert_eq!(t[0].0, Target::Marker { layer: k, id: "in".into() });
+        assert_eq!(t[1].0, Target::Game(icon(50.0)));
+        // (a marker the screen had no room for is not in `placed`: never a target)
+        assert!(visible_targets(&[], Vec::new(), &m, clip).is_empty());
+    }
+
+    #[test]
+    fn a_page_the_files_have_no_frame_of_holds_no_point() {
+        assert_eq!(page_at([0.0, 0.0, 0.0], Some("TestPending")), Some(("TestPending".into(), None)), "not read yet");
+        set_page_frame("TestMissing", None);
+        assert_eq!(page_at([0.0, 0.0, 0.0], Some("TestMissing")), None, "read: no frame");
+        set_page_frame("TestMissing", Some(PageFrame { x: [-1.0, 1.0], z: [-1.0, 1.0], floors: Vec::new() }));
+        assert_eq!(page_at([0.0, 0.0, 0.0], Some("TestMissing")), Some(("TestMissing".into(), None)));
+        set_page_frame("TestMissing", Some(PageFrame { x: [f32::NAN, 1.0], z: [-1.0, 1.0], floors: Vec::new() }));
+        assert_eq!(page_at([0.0, 0.0, 0.0], Some("TestMissing")), None, "a frame not finite: none");
+    }
+
+    #[test]
+    fn the_last_floor_asked_wins() {
+        // (floor 1 shown: 2, then 1 again before the icon update: nothing left to make)
+        ask_floor(0x1000, Some(1), 2);
+        assert_eq!(FLOOR_ASK.load(Ordering::Relaxed), 2);
+        ask_floor(0x1000, Some(1), 1);
+        assert_eq!(FLOOR_ASK.load(Ordering::Relaxed), NO_FLOOR);
+        ask_floor(0x1000, Some(1), 3);
+        ask_floor(0x1000, Some(1), 0);
+        assert_eq!(FLOOR_ASK.load(Ordering::Relaxed), 0, "a later ask replaces an earlier one");
+        FLOOR_ASK.store(NO_FLOOR, Ordering::Relaxed);
     }
 
     #[test]

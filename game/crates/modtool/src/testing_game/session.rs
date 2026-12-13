@@ -337,13 +337,14 @@ impl Session {
         let beside = rings.clone();
         // (a worker's content.read: the test's data, the same reader as its mod's)
         let worker_reader: Arc<dyn api::services::host::ContentReader> = Arc::clone(&reader) as _;
+        let worker_share = services.worker_share();
         // (the game's build and Longshot's version as the game's host gives every thread: the fake host's are a
         // thread's, and a worker's turns run on the pool's threads, so a worker's services are given the session's)
         let build = (host_sys::info::version(), host_sys::info::build_id());
         let workers: script::worker::WorkerServices = Arc::new(move |id, root, grants| {
             let mut s = Services::new(config(&worker_disk, Arc::new(api::settings::options::MemOptions::default())));
             s.set_mod_root(id, Some(root.to_path_buf()));
-            s.for_worker(id, Some(Arc::clone(&worker_reader)), grants);
+            s.for_worker(id, Some(Arc::clone(&worker_reader)), worker_share.clone(), grants);
             s.set_read_build(build.0.clone(), build.1.clone());
             let r = beside.beside();
             made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(r.clone());
@@ -980,11 +981,23 @@ impl Session {
             (g.world.frame, dt)
         };
         let _ = self.services.perms.get_mut().frame(&self.main);
-        // (the workers' turns run between the frames: what they answer is there at this frame's together step)
-        self.scripts.workers_settle(std::time::Duration::from_secs(5));
-        // (and the content reads: what the reader's thread answered is there at this frame; the fake reader answers
-        // whole, so no read waits on a settle for its parts)
-        let _ = self.services.content_reads_settle(std::time::Duration::from_secs(5));
+        // (the workers' turns run between the frames: what they answer is there at this frame's together step; and
+        // the content reads, the mod's and its workers' (one count): what the reader's thread answered is there at
+        // this frame, a worker's taken at a turn of its own, which may read again; the fake reader answers whole, so
+        // no read waits on a settle for its parts)
+        let wait = std::time::Duration::from_secs(5);
+        for _ in 0..64 {
+            let workers = self.scripts.workers_settle(wait);
+            let reads = self.services.content_reads_settle(wait);
+            if !workers || !reads {
+                break;
+            }
+            if self.scripts.workers_settle(std::time::Duration::ZERO)
+                && self.services.content_reads_settle(std::time::Duration::ZERO)
+            {
+                break;
+            }
+        }
         self.beside_frame();
         {
             let mut host = super::beside::Beside::new(&mut self.scripts, &self.game);

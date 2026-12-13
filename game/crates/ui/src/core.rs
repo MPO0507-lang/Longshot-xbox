@@ -1881,7 +1881,7 @@ impl Core {
     /// Where a click in the game's picture is the UI's now ([`Output::hits`]): the windows open there, as drawn, and an
     /// open dropdown's options (its list may hang past its window); not the hosted page, nor a window popped out, nor a
     /// dropdown of one.
-    fn hits_now(&self, mut hits: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+    fn hits_now(&self, mut hits: Vec<[f32; 4]>, pointer: [f32; 2]) -> Vec<[f32; 4]> {
         hits.clear();
         for k in &self.z {
             if !self.widgets.closed.get(k).copied().unwrap_or(false)
@@ -1913,8 +1913,11 @@ impl Core {
         // (the map roots' controls the pointer reaches, and the pause map itself while the built-in cursor is on: a click
         //  there is the UI's, which gives what no control took to the cursor (`Output::map_cursor`), never the game's
         //  bound mouse button as well)
+        //  bound mouse button as well). A control's box reaching past a round map's circle is the map's there only while
+        //  the pointer is not in that cut-away part: the host's capture tests boxes, the circle is the UI's
         for k in self.map.roots.keys() {
             if let Some(r) = self.roots.get(k) {
+                let off_shape = |b: [f32; 4]| inside(b, pointer) && !self.on_map_root(*k, pointer);
                 hits.extend(
                     r.painted
                         .hits
@@ -1924,7 +1927,8 @@ impl Core {
                                 && (h.kind == Kind::Pressable
                                     || h.kind == Kind::Canvas && h.props.want & want::POINTER != 0)
                         })
-                        .map(|h| h.visible),
+                        .map(|h| h.visible)
+                        .filter(|b| !off_shape(*b)),
                 );
             }
         }
@@ -1945,12 +1949,22 @@ impl Core {
         let mut top = None;
         for k in self.map.roots.keys() {
             if let Some(r) = self.roots.get(k)
+                && self.on_map_root(*k, p)
                 && let Some(h) = r.painted.hits.iter().rev().find(|h| reaches(h) && inside(h.visible, p))
             {
                 top = Some(h.clone());
             }
         }
         top
+    }
+
+    /// Whether `p` (target px) is on the visible shape of the map map root `k` is shown on (its rect, or the minimap's
+    /// circle): what it paints is cut to it, and so are its controls' presses. True for any other root.
+    fn on_map_root(&self, k: Key, p: [f32; 2]) -> bool {
+        let Some(v) = self.map.roots.get(&k).and_then(|&v| self.map.views[usize::from(v)]) else { return true };
+        #[allow(clippy::cast_precision_loss)]
+        let clip = crate::map::to_px(v.clip, [self.size[0] as f32, self.size[1] as f32]);
+        crate::map::inside(clip, v.round, p)
     }
 
     /// A map root's control pressed: a Pressable held (its `onPress` as it is let go over it), a Canvas told "down".
@@ -1979,11 +1993,10 @@ impl Core {
         let on = free && over(p);
         let wp = inp.wheel_point();
         let wheel = if !took_wheel && free && over(wp) { crate::map::wheel_steps(inp.wheel[1]) } else { 0 };
-        let feed = crate::map::CursorFeed {
-            mouse: on.then_some(p),
-            wheel,
-            click: on && !took_press && inp.pressed & button::LEFT != 0,
-        };
+        let click = on && !took_press && inp.pressed & button::LEFT != 0;
+        // (the pointer only as it moves, or with a click: a mouse resting over the map leaves the cursor to the stick)
+        let moved = p != self.last.pointer;
+        let feed = crate::map::CursorFeed { mouse: (on && (moved || click)).then_some(p), wheel, click };
         self.map_feed = Some(match self.map_feed.take() {
             Some(a) => a.then(feed),
             None => feed,
@@ -2870,7 +2883,7 @@ impl Core {
         let copy = self.copied.take().or_else(|| self.out.copy.take());
         f |= std::mem::take(&mut self.host_asks) | (self.out.flags & (out::BACK | out::CLOSE));
         let reuse = std::mem::take(&mut self.out.hits);
-        let hits = self.hits_now(reuse);
+        let hits = self.hits_now(reuse, input.pointer);
         self.out = Output {
             flags: f,
             ime_rect: ime,
@@ -4600,7 +4613,9 @@ impl Core {
     /// The left button let go: a press over its control, a drag's end.
     fn left_release(&mut self, p: [f32; 2]) {
         if let Some(k) = self.press.take() {
-            let still = self.hit(k).is_some_and(|h| inside(h.visible, p));
+            let root = self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)));
+            let still =
+                self.hit(k).is_some_and(|h| inside(h.visible, p)) && root.is_none_or(|r| self.on_map_root(r, p));
             let kind = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| n.kind);
             if still && kind == Some(Kind::Pressable) {
                 self.post_if(k, want::PRESS, Ev::Press, Payload::None);

@@ -226,7 +226,8 @@ pub fn view_for(maps: u8, views: &[Option<MapView>; 2]) -> Option<u8> {
 /// (`game_core::map::cursor_input`): kept until a present takes it, so two ticks between presents add up.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CursorFeed {
-    /// The pointer over the map, pixels (`None`: off it, or on a mod's control).
+    /// The pointer over the map, pixels, as it moved there or clicked (`None`: still, off it, or on a mod's control: the
+    /// cursor is the stick's).
     pub mouse: Option<[f32; 2]>,
     /// Wheel steps, up positive.
     pub wheel: i32,
@@ -235,10 +236,15 @@ pub struct CursorFeed {
 }
 
 impl CursorFeed {
-    /// A later tick's feed over this one: its pointer, the wheels added, a click from either.
+    /// A later tick's feed over this one: its pointer (else this one's: a move is kept until a present takes it), the
+    /// wheels added, a click from either.
     #[must_use]
     pub fn then(self, later: Self) -> Self {
-        Self { mouse: later.mouse, wheel: self.wheel.saturating_add(later.wheel), click: self.click || later.click }
+        Self {
+            mouse: later.mouse.or(self.mouse),
+            wheel: self.wheel.saturating_add(later.wheel),
+            click: self.click || later.click,
+        }
     }
 }
 
@@ -348,7 +354,9 @@ mod tests {
     fn the_cursors_feed_adds_up_between_presents() {
         let a = CursorFeed { mouse: Some([1.0, 2.0]), wheel: 1, click: true };
         let b = CursorFeed { mouse: None, wheel: -3, click: false };
-        assert_eq!(a.then(b), CursorFeed { mouse: None, wheel: -2, click: true });
+        assert_eq!(a.then(b), CursorFeed { mouse: Some([1.0, 2.0]), wheel: -2, click: true }, "a move kept");
+        let c = CursorFeed { mouse: Some([5.0, 6.0]), ..CursorFeed::default() };
+        assert_eq!(a.then(c).mouse, Some([5.0, 6.0]), "the later move");
         assert_eq!(wheel_steps(0.0), 0);
         assert_eq!(wheel_steps(0.2), 1, "a touchpad's small turn is still a step");
         assert_eq!(wheel_steps(-0.2), -1);

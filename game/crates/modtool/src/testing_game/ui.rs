@@ -541,10 +541,22 @@ impl FakeUi {
                             .roots
                             .get(&key)
                             .map(|v| if *v == game_ui::map::view::PAUSE { "pause" } else { "minimap" });
+                        // (this root's own anchors: the nodes of its tree, not its mod's other roots')
+                        fn ids(n: &J, out: &mut std::collections::BTreeSet<u64>) {
+                            if let Some(id) = n["id"].as_u64() {
+                                out.insert(id);
+                            }
+                            for c in n["children"].as_array().into_iter().flatten() {
+                                ids(c, out);
+                            }
+                        }
+                        let mut mine = std::collections::BTreeSet::new();
+                        ids(&r["node"], &mut mine);
                         let anchors: Vec<J> = g
                             .map
                             .anchors
                             .range((key.0, 0)..=(key.0, u32::MAX))
+                            .filter(|((_, node), _)| mine.contains(&u64::from(*node)))
                             .map(|((_, node), p)| json!({ "node": node, "x": p[0] * size[0], "y": p[1] * size[1] }))
                             .collect();
                         json!({ "mod": key.0, "root": r["node"], "on": on, "anchors": anchors })

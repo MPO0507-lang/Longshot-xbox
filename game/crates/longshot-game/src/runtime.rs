@@ -568,6 +568,8 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     let worker_root = paths::modpack().unwrap_or(user).join("modstore");
     // (the workers' content.read: one reader of the RomFS the game is served, for every worker)
     let worker_reader: Arc<dyn api::services::host::ContentReader> = Arc::new(crate::reader::RomfsReader::default());
+    // (and the mods' own items by id, as their mods' services name them)
+    let worker_share = services.worker_share();
     let worker_services: script::worker::WorkerServices = Arc::new(move |id, root, grants| {
         // (a worker reaches longshot/log, longshot/files and content.read only: services of its own over the same
         // places, its mod's folder read through the game's disk, a store mod's too)
@@ -584,7 +586,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
         });
         s.set_mod_root(id, Some(root.to_path_buf()));
         s.set_log_rings(worker_rings.clone());
-        s.for_worker(id, Some(Arc::clone(&worker_reader)), grants);
+        s.for_worker(id, Some(Arc::clone(&worker_reader)), worker_share.clone(), grants);
         Box::new(s) as Box<dyn api::bindings::ApiServices>
     });
     let scripts = QuickJsHost::new(script::NATIVES, Box::new(script::ServiceHooks), worker_services);

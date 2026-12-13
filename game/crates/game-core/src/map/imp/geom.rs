@@ -116,6 +116,24 @@ pub fn pane_rect(m: &[f32; lm::PANE_TRANSFORM_FLOATS], size: [f32; 2], hud: [f32
     Some(Rect { x: x0.min(x1), y: y0.min(y1), w: (x1 - x0).abs(), h: (y1 - y0).abs() })
 }
 
+/// Whether a point is on a map's visible area: inside `clip`, and inside its ellipse when `round` (the minimap's
+/// circle), as the UI's anchors test (`ui::map::inside`). An empty clip holds nothing.
+#[must_use]
+pub fn inside(clip: Rect, round: bool, p: [f32; 2]) -> bool {
+    if !(clip.w > 0.0 && clip.h > 0.0) || !p[0].is_finite() || !p[1].is_finite() {
+        return false;
+    }
+    if p[0] < clip.x || p[0] > clip.x + clip.w || p[1] < clip.y || p[1] > clip.y + clip.h {
+        return false;
+    }
+    if !round {
+        return true;
+    }
+    let dx = (p[0] - (clip.x + clip.w * 0.5)) / (clip.w * 0.5);
+    let dy = (p[1] - (clip.y + clip.h * 0.5)) / (clip.h * 0.5);
+    dx * dx + dy * dy <= 1.0
+}
+
 /// The overlap of two rects (`None`: none).
 #[must_use]
 pub fn intersect(a: Rect, b: Rect) -> Option<Rect> {
@@ -187,5 +205,17 @@ mod tests {
         let o = intersect(r, Rect { x: 900.0, y: 0.0, w: 1000.0, h: 520.0 }).unwrap();
         assert!(close([o.x, o.y], [900.0, 490.0]) && close([o.w, o.h], [160.0, 30.0]));
         assert_eq!(intersect(r, Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }), None);
+    }
+
+    #[test]
+    fn a_round_map_holds_its_ellipse_not_its_corners() {
+        let clip = Rect { x: 100.0, y: 100.0, w: 200.0, h: 100.0 };
+        assert!(inside(clip, false, [105.0, 105.0]));
+        assert!(!inside(clip, true, [105.0, 105.0]), "a corner is off the ellipse");
+        assert!(inside(clip, true, [200.0, 150.0]));
+        assert!(inside(clip, true, [299.0, 150.0]));
+        assert!(!inside(clip, false, [301.0, 150.0]));
+        assert!(!inside(Rect { x: 0.0, y: 0.0, w: 0.0, h: 10.0 }, false, [0.0, 5.0]), "an empty clip holds nothing");
+        assert!(!inside(clip, false, [f32::NAN, 150.0]));
     }
 }

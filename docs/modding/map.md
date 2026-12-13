@@ -281,8 +281,13 @@ markers as the game would draw them, moves the cursor and chooses, and reads wha
   events, a layer, an override, the cursor, or a mod's map root, the last asked every 15 frames); and the frames of
   the pages now needed (`set_page_frame`), read off the main thread from `content.read.mapFrame`'s reader
   (`lsmap-frames`), each page once a run.
-- A layer the game side refuses (`set_layer`'s error) stays changed, and is handed over again at the next frame's
-  end; the log says so once. The 512 a page is counted on the host over every mod's layers, what is not handed over
+- The layers changed in a frame, and those gone, are handed over at its end as one batch (`set_layers`), checked by
+  the result: changes that only pass through a page over its room one at a time (a page emptied by one layer and
+  filled by another) are taken. A batch the game side refuses stays changed, and is handed over again at the next
+  frame's end; the log says so once. The PNGs of a mod whose layers changed or went are reconciled with its UI's
+  image set each time, an empty set too, so a layer cleared or disposed lets its images go.
+- With nothing of a mod's reading the map (no consumer), the frame's step polls no screen and reads no page's frame;
+  `pageAt` asks the frames it looks in itself. The 512 a page is counted on the host over every mod's layers, what is not handed over
   yet included, so a call is refused at once rather than at the frame's end.
 - While the cursor is shown (`game_core::map::cursor_shown`), the input service publishes the player's controller
   with its right stick at rest and takes A (`Services::input_step`); the cursor reads the player's own reads

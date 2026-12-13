@@ -30,7 +30,7 @@ pub struct Placed {
 }
 
 /// Every layer, by (owner, name).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Store {
     layers: BTreeMap<(u32, String), Layer>,
 }
@@ -67,6 +67,9 @@ pub fn diff(old: &[Marker], new: &[Marker]) -> Diff {
         }
     }
     d.removed = old.iter().filter(|m| !seen.contains(m.id.as_str())).count();
+    // (the markers both have, in another order: drawn in another order, as the screens' room takes them in order)
+    let kept: Vec<&str> = old.iter().map(|m| m.id.as_str()).filter(|i| seen.contains(i)).collect();
+    d.reordered = !kept.iter().copied().eq(new.iter().map(|m| m.id.as_str()).filter(|i| before.contains_key(i)));
     d
 }
 
@@ -123,9 +126,49 @@ impl Store {
         }
         let old = self.layers.get(&k);
         let mut d = diff(old.map_or(&[][..], |l| &l.markers), &markers);
-        d.reordered = old.is_some_and(|l| l.key.order != key.order);
+        d.reordered |= old.is_some_and(|l| l.key.order != key.order);
         self.layers.insert(k, Layer { key: key.clone(), markers });
         Ok(d)
+    }
+
+    /// Several layers changed at once, checked as one: `removed` dropped and each of `set` replaced, the limits held
+    /// by the result alone (a page's room, a mod's layers), so changes that pass through a state over a limit one at
+    /// a time (a page vacated by one layer and filled by another) are taken. Whether anything changed, or the limit
+    /// hit (the store unchanged).
+    pub fn set_many(&mut self, removed: &[LayerKey], set: Vec<(LayerKey, Vec<Marker>)>) -> Result<bool, &'static str> {
+        let mut next = self.layers.clone();
+        let mut any = false;
+        for k in removed {
+            any |= next.remove(&(k.owner, k.name.clone())).is_some();
+        }
+        let mut touched = Vec::new();
+        for (key, markers) in set {
+            let mut ids = HashSet::new();
+            for m in &markers {
+                if !ids.insert(m.id.as_str()) {
+                    return Err(ERR_DUPLICATE);
+                }
+                if !(m.spot.xz[0].is_finite() && m.spot.xz[1].is_finite() && m.scale.is_finite()) {
+                    return Err(ERR_NOT_FINITE);
+                }
+            }
+            let k = (key.owner, key.name.clone());
+            let old = next.get(&k);
+            let d = diff(old.map_or(&[][..], |l| &l.markers), &markers);
+            any |= d.any() || old.is_none_or(|l| l.key.order != key.order);
+            touched.push(key.owner);
+            next.insert(k, Layer { key, markers });
+        }
+        for owner in touched {
+            if next.keys().filter(|(o, _)| *o == owner).count() > MAX_LAYERS_PER_MOD {
+                return Err(ERR_LAYERS);
+            }
+        }
+        if counts(&next, None).values().any(|n| *n > MAX_MARKERS_PER_PAGE) {
+            return Err(ERR_MARKERS);
+        }
+        self.layers = next;
+        Ok(any)
     }
 
     /// Drop a layer: whether it was there.
@@ -309,5 +352,34 @@ mod tests {
         assert_eq!(s.on_page("P", None), 2);
         assert_eq!(s.on_page("P", Some(&a)), 1, "but the layer being replaced");
         assert_eq!(s.on_page("R", None), 0);
+    }
+
+    #[test]
+    fn layers_changed_together_are_checked_by_the_result() {
+        let mut s = Store::default();
+        let full = |page: &str, tag: &str| -> Vec<Marker> {
+            (0..MAX_MARKERS_PER_PAGE).map(|i| m(&format!("{tag}{i}"), page, None)).collect()
+        };
+        let (a, b) = (key(1, "a", 0), key(1, "b", 0));
+        s.set(&a, full("P", "a")).unwrap();
+        s.set(&b, full("Q", "b")).unwrap();
+        // (one at a time, either order passes a page over its room: a is still on P when b moves there)
+        assert_eq!(s.clone().set(&b, full("P", "b")), Err(ERR_MARKERS));
+        assert_eq!(s.set_many(&[], vec![(a.clone(), full("Q", "a")), (b.clone(), full("P", "b"))]), Ok(true));
+        assert_eq!((s.on_page("P", None), s.on_page("Q", None)), (MAX_MARKERS_PER_PAGE, MAX_MARKERS_PER_PAGE));
+        let before = s.clone();
+        assert_eq!(s.set_many(&[], vec![(a.clone(), full("P", "c"))]), Err(ERR_MARKERS), "the result over");
+        assert_eq!(s.on_page("P", None), before.on_page("P", None), "the store unchanged");
+        assert_eq!(s.set_many(&[b], vec![(a, full("P", "d"))]), Ok(true), "a layer removed makes room");
+    }
+
+    #[test]
+    fn markers_given_again_in_another_order_are_a_change() {
+        let mut s = Store::default();
+        let k = key(1, "a", 0);
+        s.set(&k, vec![m("a", "P", None), m("b", "P", None)]).unwrap();
+        assert!(!s.set(&k, vec![m("a", "P", None), m("b", "P", None)]).unwrap().any(), "the same: no change");
+        let d = s.set(&k, vec![m("b", "P", None), m("a", "P", None)]).unwrap();
+        assert!(d.any() && d.reordered && d.changed == 0, "{d:?}");
     }
 }

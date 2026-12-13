@@ -5528,3 +5528,74 @@ fn the_map_cursors_reticle_is_drawn_over_the_map_roots_uncut_while_the_cursor_is
     let f = u.tick(&Input::default()).expect("a frame");
     assert!(f.roots.iter().all(|r| r.key != u64::MAX));
 }
+
+/// A mouse resting over the pause map gives the cursor no pointer: the stick moves it until the mouse moves again (or
+/// clicks); a move between presents is kept until one takes it.
+#[test]
+fn a_still_mouse_over_the_pause_map_leaves_the_cursor_to_the_stick() {
+    let mut u = map_ui("pause");
+    u.core.apply(map_frame(false, 1.0, &[(2, [0.5, 0.5])]));
+    u.tick(&Input::default());
+    let _ = u.core.output();
+    let at = Input { pointer: [600.0, 400.0], flags: flag::POINTER_IN, ..Input::default() };
+    u.tick(&at);
+    assert_eq!(u.core.output().map_cursor.and_then(|f| f.mouse), Some([600.0, 400.0]), "moved there");
+    u.tick(&at);
+    u.tick(&at);
+    assert_eq!(u.core.output().map_cursor.and_then(|f| f.mouse), None, "resting: the stick's");
+    // (a move, then a still tick before the present: the move kept)
+    let moved = Input { pointer: [610.0, 400.0], ..at.clone() };
+    u.tick(&moved);
+    u.tick(&moved);
+    assert_eq!(u.core.output().map_cursor.and_then(|f| f.mouse), Some([610.0, 400.0]));
+    // (a click where it rests: the pointer with it)
+    u.tick(&Input { pressed: button::LEFT, buttons: button::LEFT, ..moved.clone() });
+    let feed = u.core.output().map_cursor.expect("fed");
+    assert_eq!((feed.mouse, feed.click), (Some([610.0, 400.0]), true));
+}
+
+/// A map control reaching into the minimap's cut-away corner takes no press there, and the host is not told to capture
+/// the pointer there; inside the circle it is the control's.
+#[test]
+fn a_minimap_controls_corner_past_the_circle_takes_no_clicks() {
+    let mut u = map_ui("minimap");
+    // (the anchor's 40 x 20 Pressable centred near the map's top-left corner: (499, 281), the map 480..1440 x 270..810)
+    u.core.apply(map_frame(true, 1.0, &[(2, [499.0 / 1920.0, 281.0 / 1080.0])]));
+    u.tick(&Input::default());
+    let b = u.core.hit((1, 3)).map(|h| h.visible).expect("the control");
+    let corner = [b[0] + 2.0, b[1] + 2.0];
+    assert!(inside(b, corner));
+    click(&mut u, &Input::default(), corner);
+    let evs = u.core.take_events();
+    assert!(!evs.iter().any(|e| e.node == 3 && e.kind == Ev::Press), "no press past the circle: {evs:?}");
+    let hits = u.core.output().hits;
+    assert!(!hits.contains(&b), "no capture there: {hits:?}");
+    // (a control's part inside the circle: the mod's, captured, pressed)
+    u.core.apply(map_frame(true, 1.0, &[(2, [0.5, 0.5])]));
+    u.tick(&Input::default());
+    let b = u.core.hit((1, 3)).map(|h| h.visible).expect("the control");
+    let mid = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+    click(&mut u, &Input::default(), mid);
+    assert!(u.core.take_events().iter().any(|e| e.node == 3 && e.kind == Ev::Press));
+    assert!(u.core.output().hits.contains(&b));
+    // (pressed inside, let go past the circle: no onPress)
+    // (on the circle's edge, 45 degrees up-left of its centre: the box half in, half out)
+    u.core.apply(map_frame(true, 1.0, &[(2, [620.0 / 1920.0, 349.0 / 1080.0])]));
+    u.tick(&Input::default());
+    let b = u.core.hit((1, 3)).map(|h| h.visible).expect("the control");
+    let on = (0..40)
+        .map(|i| [b[2] - 1.0 - i as f32 * 0.5, b[3] - 1.0 - i as f32 * 0.25])
+        .find(|p| crate::map::inside([480.0, 270.0, 1440.0, 810.0], true, *p))
+        .expect("a point of it in the circle");
+    let off = [b[0] + 1.0, b[1] + 1.0];
+    assert!(!crate::map::inside([480.0, 270.0, 1440.0, 810.0], true, off));
+    u.tick(&Input {
+        pointer: on,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    u.tick(&Input { pointer: off, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    assert!(!u.core.take_events().iter().any(|e| e.node == 3 && e.kind == Ev::Press), "let go off the circle");
+}

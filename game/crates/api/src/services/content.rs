@@ -50,6 +50,28 @@ pub(crate) struct ContentService {
     /// Longshot's version and the game's build for `read.version`, when the host's are not this thread's to read (the
     /// fake game's workers: its host is a thread's); `None`, the host's.
     build: Option<(String, String)>,
+    /// The game names of the mods' own items and actors by their ids, kept with `added` and shared with the mod's
+    /// workers' services ([`Services::content_names`]), so `":Rupee7"` names the same in a worker.
+    names: ContentNames,
+}
+
+/// The game names of the mods' own items and actors: by mod, by id. Shared between a mod's services and its workers'.
+pub type ContentNames = Arc<std::sync::RwLock<BTreeMap<ModId, BTreeMap<String, String>>>>;
+
+/// What a mod's services share with its workers' for `content.read` ([`Services::worker_share`]): the mods' items'
+/// names by id, and the count of reads waiting (one queue's bound, and what the fake game's frame waits for).
+#[derive(Clone)]
+pub struct WorkerShare {
+    names: ContentNames,
+    waiting: Arc<Mutex<usize>>,
+}
+
+/// A mod's items' and actors' ids and game names, from its declarations.
+fn names_of(c: &content::plan::Content) -> BTreeMap<String, String> {
+    c.entries()
+        .filter(|e| matches!(e.kind, content::plan::Kind::Item | content::plan::Kind::Actor))
+        .map(|e| (e.id.to_owned(), e.name.to_owned()))
+        .collect()
 }
 
 /// What the reader thread waits on while it sends parts: the promises let go, and a settle's wake.
@@ -186,6 +208,7 @@ impl Services {
     pub fn content_end(&self) -> Option<content::plan::Content> {
         let mut s = self.content.borrow_mut();
         let (id, c) = s.running.take()?;
+        s.names.write().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), names_of(&c));
         s.added.insert(id, c.clone());
         Some(c)
     }
@@ -193,7 +216,17 @@ impl Services {
     /// A mod's declarations kept for the session's names (one whose plan came from the cache, its module not run; and
     /// at the first acquire phase, every stage's for the runtime's services).
     pub fn content_added(&self, id: &ModId, c: content::plan::Content) {
-        self.content.borrow_mut().added.insert(id.clone(), c);
+        let mut s = self.content.borrow_mut();
+        s.names.write().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), names_of(&c));
+        s.added.insert(id.clone(), c);
+    }
+
+    /// What a worker's services share with these ([`Services::for_worker`]): the mods' items' and actors' game names
+    /// by id (`":id"` names the same in a worker), and the reads waiting (counted together).
+    #[must_use]
+    pub fn worker_share(&self) -> WorkerShare {
+        let c = self.content.borrow();
+        WorkerShare { names: Arc::clone(&c.names), waiting: Arc::clone(&c.waiting) }
     }
 
     /// The game's hashes of the running mods' content flags bound to `to` (`content.flag`'s `bind`, such as
@@ -215,7 +248,9 @@ impl Services {
 
     /// A mod's declarations let go: its outputs could not be made, so nothing of its content is in the game.
     pub fn content_forget(&self, id: &ModId) {
-        self.content.borrow_mut().added.remove(id);
+        let mut s = self.content.borrow_mut();
+        s.names.write().unwrap_or_else(PoisonError::into_inner).remove(id);
+        s.added.remove(id);
     }
 
     /// The `[type, component]` pairs of a mod's content declarations (content.actor's `scripts`): each new actor's
@@ -243,10 +278,8 @@ impl Services {
         }
         let owner = if owner.is_empty() { caller.clone() } else { ModId::new(owner) };
         let s = self.content.borrow();
-        let c = s.added.get(&owner)?;
-        c.entries()
-            .find(|e| matches!(e.kind, content::plan::Kind::Item | content::plan::Kind::Actor) && e.id == id)
-            .map(|e| e.name.to_owned())
+        let names = s.names.read().unwrap_or_else(PoisonError::into_inner);
+        names.get(&owner)?.get(id).cloned()
     }
 
     /// Whether a mod's content declared an item or actor of this game name (`Obj_M37444242_Rupee7`): its content is in
@@ -327,16 +360,21 @@ impl Drop for ReadHold {
 
 impl Services {
     /// Made a worker's services (`longshot/worker`): `content.read` through `reader` (the game's, shared with its mod's),
-    /// under the permissions its mod held as it started the worker (`grants`, of those a worker's calls need). A
+    /// the mods' own items named by id and its reads counted as `share` says (its mod's services' [`Services::worker_share`]), under the
+    /// permissions its mod held as it started the worker (`grants`, of those a worker's calls need). A
     /// worker's reads count in a queue of its own, and settle into its runtime at its next turn.
     pub fn for_worker(
         &mut self,
         id: &ModId,
         reader: Option<Arc<dyn super::host::ContentReader>>,
+        share: WorkerShare,
         grants: &[crate::bindings::Permission],
     ) {
         self.set_hosts(super::host::Hosts { reader, ..super::host::Hosts::default() });
-        self.content.get_mut().build = None;
+        let c = self.content.get_mut();
+        c.build = None;
+        c.names = share.names;
+        c.waiting = share.waiting;
         self.perms.get_mut().started(id.as_str(), crate::perms::Grants::from_names(grants.iter().map(|p| p.name())));
     }
 
@@ -602,6 +640,32 @@ mod tests {
     use crate::call::Settled;
     use crate::disk::MemDisk;
     use crate::value::Value;
+
+    #[test]
+    fn a_workers_services_name_the_mods_items_as_its_mods_do_and_count_its_reads_with_them() {
+        host_sys::fake::reset();
+        host_sys::fake::put_romfs(
+            "RSDB/ActorInfo.Product.100.rstbl.byml.zs",
+            &game_core::songs::fake::table(&["Obj_Rupee_Blue"]),
+        );
+        let main = Services::for_tests(Arc::new(MemDisk::new()));
+        let me = ModId::new("me/items");
+        // (the worker's services made before the mod's content is known, as a worker started early is)
+        let mut worker = Services::for_tests(Arc::new(MemDisk::new()));
+        worker.for_worker(&me, None, main.worker_share(), &[]);
+        let mut c = content::plan::Content::new("me/items", "en");
+        let rupee = c.declare("item", br#"{"id":"Rupee7","from":"Obj_Rupee_Blue"}"#).expect("an item");
+        main.content_added(&me, c);
+        assert_eq!(main.content_resolve(&me, ":Rupee7").as_deref(), Some(rupee.as_str()));
+        assert_eq!(worker.content_resolve(&me, ":Rupee7").as_deref(), Some(rupee.as_str()), "the same in a worker");
+        assert_eq!(worker.content_resolve(&me, ":Rupee8"), None);
+        main.content_forget(&me);
+        assert_eq!(worker.content_resolve(&me, ":Rupee7"), None, "let go with its mod's");
+        let hold = worker.content_read_hold();
+        assert!(!main.content_reads_settle(Duration::ZERO), "a worker's read waits in its mod's count");
+        drop(hold);
+        assert!(main.content_reads_settle(Duration::ZERO));
+    }
 
     #[test]
     fn the_read_version_changes_with_what_read_answers_from() {

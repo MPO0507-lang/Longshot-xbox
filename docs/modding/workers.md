@@ -45,8 +45,9 @@ parent.message.on((m) => {
 - **`content.read` in a worker** reads under the grant its mod held when it started the worker (a mod without
   `content.read` has a worker that is refused with `PermissionError`; one granted later reaches workers started after).
   Its Promises settle at the worker's next turn: a turn of their own when no message is waiting, so a worker can
-  `await` several reads in one handler and post the result when they are done. A mod's own item named by its id
-  (`":Rupee7"`) is not known to a worker: name it by its game name there. `longshot/mods`,
+  `await` several reads in one handler and post the result when they are done. A mod's own item is named by its id
+  there too (`":Rupee7"`), as in its mod. In the fake game a frame waits for a worker's reads and the turns they
+  give it, so what a worker reads and posts in answer to a message is there at the frame it handles it. `longshot/mods`,
   `longshot/net` and `longshot/ipc` throw `ContextError` in a worker: its mod does that. A worker starts no workers.
 - **Messages are copied** as the API's structured values (JSON's data), at most 1 MB each. A message is a `Value`:
   say its shape in TypeScript (`m as { seed: number }`), or check it. While they wait, they count
