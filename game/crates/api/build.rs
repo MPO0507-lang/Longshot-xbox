@@ -10,10 +10,12 @@
 //! name) and says so in one warning; a game build (`--profile game`, or `LONGSHOT_REQUIRE_SHADERS=1`) needs them and
 //! stops.
 //!
-//! A tree that cannot be written (a read-only checkout: a package manager's store, a packaging container, the Test
-//! Farm's sandbox) keeps its shape: its shaders are compiled from it into this build's `OUT_DIR` and read from there,
-//! said in one warning. A game built from such a tree still needs them in the tree, and its builder says so
-//! (`build-compile`'s `gen_shaders`).
+//! A tree that cannot be written (a read-only checkout: a package manager's store, a packaging container) keeps its
+//! shape: its shaders are compiled from it into this build's `OUT_DIR` and read from there, said in one warning. A game
+//! built from such a tree still needs them in the tree, and its builder says so (`build-compile`'s `gen_shaders`).
+//! Asking is a folder being offered a new file, so a Windows tree whose folders answer yes and whose files alone are marked
+//! read-only is not found this way and fails where it failed before. And the fallback is this crate's: another consumer
+//! of the generated files in a read-only tree needs the same `--out` shape before it can build there.
 
 use std::path::{Path, PathBuf};
 
@@ -29,21 +31,18 @@ fn main() {
     println!("cargo::rerun-if-changed={}", root.join("game/mods").display());
     println!("cargo::rerun-if-env-changed=LONGSHOT_GLSLANG");
     println!("cargo::rerun-if-env-changed=LONGSHOT_REQUIRE_SHADERS");
-    // (Longshot's shaders made current, and where they ended up: the tree, or OUT_DIR when it cannot be written)
-    let (shaders, compiled, beside) = compile_shaders(&root, &out);
+    // (Longshot's shaders made current, and where they ended up: the tree, or OUT_DIR when the tree cannot hold them)
+    let (shaders, compiled) = compile_shaders(&root, &out);
     // (so the crate's own tests read the compiled effects from where this build put them, instead of guessing)
-    println!("cargo::rustc-env=LONGSHOT_SHADERS={}", shaders.display());
+    println!("cargo:rustc-env=LONGSHOT_SHADERS={}", shaders.display());
     // (what the compile reads: it runs again only when one changes)
     for rel in ["tools.lock", "gpu/vk/shaders", "gpu/vk/host_shaders"] {
         println!("cargo::rerun-if-changed={}", root.join(rel).display());
     }
-    // (and what it writes, and the compiled screen effects the mods' hashes cover: under the tree. When the tree could
-    //  not hold them they are under OUT_DIR, this build's own folder: nothing there changes behind the build's back, so
-    //  watching it would only make the next build see them as changed once)
-    if !beside {
-        for rel in ["gen/shaders/STAMP", schema::system_mods::COMPILED_DIR] {
-            println!("cargo::rerun-if-changed={}", shaders.join(rel).display());
-        }
+    // (and what it writes, and the compiled screen effects the mods' hashes cover: under the tree, or under OUT_DIR
+    //  when the tree could not hold them)
+    for rel in ["gen/shaders/STAMP", schema::system_mods::COMPILED_DIR] {
+        println!("cargo::rerun-if-changed={}", shaders.join(rel).display());
     }
     let mut schema = match schema::Schema::load(&root) {
         Ok(s) => s,
@@ -152,27 +151,25 @@ fn precompile_system_mods(schema: &schema::Schema, leave_uncompiled: bool, out: 
     Ok(o)
 }
 
-/// Longshot's compiled shaders made current, as `(where they are, whether they are made, whether the tree could not hold
-/// them)`: the tree at `root` when it can hold them, else this build's `out`, where the tree is read as it is and the
-/// shaders, their STAMP and the lock are kept (a read-only checkout: the folder holds the same paths the tree would).
-/// Made is `false` when there is no pinned glslang.
-/// A shader that does not compile stops the build. Two profiles' build scripts may both be here: one compiles at a time
-/// (`gen_shaders::make`), and a build with its own `out` waits on no other.
-fn compile_shaders(root: &Path, out: &Path) -> (PathBuf, bool, bool) {
-    let Some(glslang) = gen_shaders::pinned(root) else { return (root.to_path_buf(), false, false) };
-    let made = match gen_shaders::make_for_build(root, out, &glslang, &gen_shaders::Set::ALL) {
+/// Longshot's compiled shaders made current, as `(where they are, whether they are made)`: the tree at `root` when it
+/// can hold them, else this build's `out`, where the tree is read as it is and the shaders, their STAMP and the lock are
+/// kept under `out/shaders` (a read-only checkout: the folder holds the same paths the tree would). `false` when there
+/// is no pinned glslang. A shader that does not compile stops the build. Two profiles' build scripts may both be here:
+/// one compiles at a time (`gen_shaders::make`), and a build with its own `out` waits on no other.
+fn compile_shaders(root: &Path, out: &Path) -> (PathBuf, bool) {
+    let Some(glslang) = gen_shaders::pinned(root) else { return (root.to_path_buf(), false) };
+    let made = match gen_shaders::make_for_build(root, &out.join("shaders"), &glslang, &gen_shaders::Set::ALL) {
         Ok(m) => m,
         Err(e) => panic!("Longshot's shaders do not compile: {e}"),
     };
     if let Some(why) = &made.why {
-        // (said once: a game's build needs the renderer's headers in the tree, and stops at them later)
+        // (said here, once: a game's build needs the renderer's headers in the tree, and stops at them later)
         println!(
-            "cargo::warning=the source tree cannot hold its shaders ({why}): this build reads the ones made under {}; \
-             a game built from this tree needs them made in it, so build from a writable copy or make them before the \
-             tree is sealed",
+            "cargo::warning=the source tree cannot hold its shaders ({why}); this build reads the ones made under {}, \
+             and a game built from this tree needs them made in it, so build from a writable copy or make them \
+             before the tree is sealed",
             made.at.display()
         );
     }
-    let beside = made.why.is_some();
-    (made.at, true, beside)
+    (made.at, true)
 }

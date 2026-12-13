@@ -4,8 +4,16 @@ Longshot's own shaders compiled with the pinned glslang (a program this runs): t
 
 ## Main parts
 
-- [`src/lib.rs`](src/lib.rs): `make` (the sets compiled and written, `gen/shaders/STAMP` after all of them; nothing when `STAMP` is current), `make_into` (the same from the tree's sources into a folder the build owns, for a tree that cannot be written), `make_for_build` (the tree when it can be written, else that folder), `check` (compiled twice, nothing written), `Set`, and the glslang: `pinned`, `pinned_version` (`tools.lock`'s), `on_path`.
+- [`src/lib.rs`](src/lib.rs): `make` (the sets compiled and written, `gen/shaders/STAMP` after all of them; nothing when `STAMP` is current), `check` (compiled twice, nothing written), `Set`, and the glslang: `pinned`, `pinned_version` (`tools.lock`'s), `on_path`.
 - [`src/main.rs`](src/main.rs): the command, `cargo run -q --locked -p gen-shaders -- all --pinned` (`mise run shaders`).
+
+A tree that cannot be written (a read-only checkout: a package manager's store, a packaging container, a sealed test-farm
+tree) has its shaders made *beside* it: `--out <folder>`, or `make_into` / `make_for_build` for a build script. The tree
+is read as it is, and the outputs, its `STAMP` and the lock go under `<folder>`, which is claimed for that tree by
+`gen/shaders/OWNER`. That is enough for a build of the Rust; a game built from such a tree still needs the shaders in the
+tree, and its builder says so (`build-compile`'s `gen_shaders`). A tree that already holds current shaders is left alone,
+writable or not. Being asked is a folder being offered a new file: a Windows tree whose folders answer yes while its
+files are marked read-only is not found this way, and its run fails where it fails without `--out`.
 
 ## Used by / uses
 

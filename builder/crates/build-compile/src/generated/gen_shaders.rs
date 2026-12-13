@@ -3,7 +3,9 @@
 //! checked in, so a tree is built only with them made from its sources as they are now: `gen/shaders/STAMP` names each
 //! input with its SHA-256 and each output (`out  <path>`), after a first line naming glslang, and a tree whose `STAMP`
 //! is missing, names an input that changed or an output that is gone is refused, with the command that makes them. A
-//! release's pack carries them; a player's PC compiles none.
+//! release's pack carries them; a player's PC compiles none. A build of a tree that cannot be written makes its shaders
+//! beside it (`gen-shaders --out`, the `api` crate's build script), which is enough for its Rust; this gate still asks
+//! for them in the tree, because the renderer's own files are included from it by path.
 
 use build_core::{Error, Result};
 use sha2::Digest;
@@ -12,8 +14,9 @@ use std::path::Path;
 /// The generated shaders' folder in a tree.
 pub const DIR: &str = "gen/shaders";
 
-/// What makes them, said in the refusal.
-const MAKE: &str = "make them with `mise run shaders` (cargo run -q --locked -p gen-shaders -- all --pinned)";
+/// What makes them, said in the refusal, from every crate that refuses a tree without them.
+pub const MAKE: &str = "make them with `mise run shaders` (cargo run -q --locked -p gen-shaders -- all --pinned); a tree \
+                    that cannot be written has them made before it is sealed, or is copied to one that can";
 
 /// `Ok` when `root`'s generated shaders are made from its sources as they are now (`STAMP`), else why not.
 pub fn check(root: &Path) -> Result<()> {

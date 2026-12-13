@@ -888,8 +888,9 @@ pub fn generated_shaders(root: &Path, tracked: &[String]) -> std::result::Result
             return Ok(Vec::new());
         }
         return Err(format!(
-            "{} has no STAMP: the tree's shaders are not compiled (mise run shaders: cargo run -q --locked -p gen-shaders -- all --pinned)",
-            dir.display()
+            "{} has no STAMP: the tree's shaders are not compiled: {}",
+            dir.display(),
+            build_compile::generated::gen_shaders::MAKE
         ));
     };
     let mut out: Vec<(String, PathBuf)> =
@@ -900,9 +901,7 @@ pub fn generated_shaders(root: &Path, tracked: &[String]) -> std::result::Result
         }
         let full = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
         if !full.is_file() {
-            return Err(format!(
-                "{rel} is missing (mise run shaders: cargo run -q --locked -p gen-shaders -- all --pinned)"
-            ));
+            return Err(format!("{rel} is missing: {}", build_compile::generated::gen_shaders::MAKE));
         }
         out.push((rel.to_string(), full));
     }

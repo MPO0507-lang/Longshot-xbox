@@ -9,17 +9,16 @@
 //! compiled is [`RECIPES`]; it and this file are among the inputs. glslang is the one `tools.lock` pins ([`pinned`]):
 //! another version may emit different but equivalent SPIR-V.
 //!
-//! A tree that cannot be written (a read-only checkout: a package manager's store, a packaging container, the Test Farm's
-//! sandbox) keeps its shaders somewhere else: [`make_into`] compiles from the tree's sources into a folder the build owns,
-//! holding the same paths from its top (`gen/shaders/STAMP`, `gpu/vk/shaders/*_spv.h`, `gen/shaders/mods/...`), and
-//! [`make_for_build`] picks the tree or that folder. A tree that already holds current shaders is left alone, writable or
-//! not.
+//! A tree that cannot be written ([`unwritable`]) has its shaders made beside it ([`make_into`], [`make_for_build`]): the
+//! same paths under a folder the build owns, claimed for that tree by [`OWNER`]. Its Rust builds from there; its renderer
+//! still wants the headers in the tree, and `build-compile`'s `gen_shaders` gate says so.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -80,93 +79,440 @@ impl Set {
 /// [`Set::ALL`], `STAMP` too, and an output no set makes any more is removed; nothing is done (0) when `STAMP` says the
 /// outputs are current. Safe beside another run on the same tree: one compiles at a time (`gen/shaders.lock`), the next
 /// finds its work done, and each file is put in place whole.
+///
+/// A tree that cannot be written stops at its first write ([`unwritable`], [`make_into`]): a read-only checkout has no
+/// `gen/` to make.
 pub fn make(root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> {
-    let root = absolute(root)?;
-    let version = version_line(glslang)?;
-    if sets == Set::ALL && current(&root, &root, &version) {
-        return Ok(0);
-    }
-    let _lock = try_lock(&root).map_err(|(path, e)| said(&path, e))?;
-    make_locked(&root, &root, glslang, sets, &version)
+    let root = tree(root)?;
+    make_at(&root, &root, glslang, sets)
 }
 
-/// [`make`], with everything it writes under `out` instead of the tree: the sources are read from `root`, and `out` holds
-/// the same paths the tree would (`gen/shaders/STAMP`, `gpu/vk/shaders/*_spv.h`, `gen/shaders/mods/<mod>/<file>.spv`)
-/// beside its own `gen/shaders.lock`. Nothing in `root` is made, changed or removed, so a read-only checkout keeps its
-/// shape and the caller reads the outputs from `out`. A second run into the same `out` does nothing while its `STAMP`
-/// still matches `root`'s sources.
+/// [`make`], with everything it writes going under `out` instead of the tree: the sources are read from `root`, and `out`
+/// holds the same paths the tree would (`gen/shaders/STAMP`, `gpu/vk/shaders/*_spv.h`,
+/// `gen/shaders/mods/<mod>/<file>.spv`) beside its own `gen/shaders.lock`. Nothing in `root` is made, changed or
+/// removed, so a read-only checkout keeps its shape and the caller reads the outputs from `out`. A second run into the
+/// same `out` does nothing while its `STAMP` still matches `root`'s sources. A full run also removes outputs there that
+/// no set makes any more, exactly as a tree's own run does, so `out` is `root`'s and no one else's: it is claimed by
+/// [`OWNER`] on the first run, a folder another tree claimed is refused by name, and a folder that holds generated
+/// shaders it did not make is refused rather than pruned. Unlike a tree's `gen/`, an `out` is not cleaned up with
+/// anything: cargo leaves a crate's `OUT_DIR` as it is between builds, so a folder reused across them keeps what is
+/// current, and the stale outputs of a source that has gone are removed by the run that finds them.
 ///
-/// `out` is a folder the build owns (cargo's `OUT_DIR`), not the tree, so a caller passing one inside the tree is
-/// passing a build folder of it, not its sources.
+/// `out` is never inside `root`: a read-only checkout's whole point is that nothing is written into it, and generated
+/// headers under a checkout that does not make them there would sit unignored beside it.
 pub fn make_into(out: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> {
-    let (out, root) = (absolute(out)?, absolute(root)?);
-    if out == root {
-        return make(&root, glslang, sets);
+    let (out, root) = (absolute(out)?, tree(root)?);
+    if settled(&out).starts_with(&root) {
+        return Err(format!(
+            "the output folder {} is inside the tree {}: pass a folder outside it, or no output folder at all",
+            out.display(),
+            root.display()
+        ));
     }
-    let version = version_line(glslang)?;
-    if sets == Set::ALL && current(&out, &root, &version) {
-        return Ok(0);
+    if let Some(why) = nested_in_claimed(&out) {
+        return Err(why);
     }
-    let _lock = try_lock(&out).map_err(|(path, e)| said(&path, e))?;
-    make_locked(&out, &root, glslang, sets, &version)
+    writes_outside(&out, &root)?;
+    claim(&out, &root)?;
+    make_at(&out, &root, glslang, sets)
+}
+
+/// The tree as the filesystem knows it, and only if it is there: probing and claiming are done for a checkout, and a
+/// path that is not a folder would have a run asked about folders that can never exist.
+fn tree(root: &Path) -> Result<PathBuf, String> {
+    let at = absolute(root)?;
+    if !at.is_dir() {
+        return Err(format!("there is no tree at {}", root.display()));
+    }
+    Ok(at)
+}
+
+/// Whether `out` sits inside an output folder already claimed for some tree: such a folder is inside another run's
+/// stale-output clean-up, and one run's shaders would be another's to remove.
+fn nested_in_claimed(out: &Path) -> Option<String> {
+    let mut up = out.parent();
+    while let Some(parent) = up {
+        if let Ok(who) = read_text(&at(parent, OWNER)) {
+            return Some(format!(
+                "{} is inside {}, which is an output folder already claimed by {}",
+                out.display(),
+                parent.display(),
+                who.trim()
+            ));
+        }
+        up = parent.parent();
+    }
+    None
+}
+
+/// Nothing a run writes under `out` may be the tree under another name: a `gen` linked back into the checkout, an
+/// output folder spelled with a climb that lands in it once its missing folders are made, or a link in one of the
+/// deeper folders would let a run that was promised to write nothing write the whole of it. Every folder a full run
+/// writes into is asked, each built-in mod's effect folder included, named from the tree's own sources.
+fn writes_outside(out: &Path, root: &Path) -> Result<(), String> {
+    for dir in std::iter::once(out.to_path_buf()).chain(written(out, root)) {
+        // (the spelling and where the folders that are there already really are: a `..` over a folder that is not
+        //  there yet means something different once that folder is made)
+        let (spelled, real) = (settled(&dir), absolute(&dir)?);
+        if spelled.starts_with(root) || real.starts_with(root) {
+            return Err(format!(
+                "{} would write into the tree after all: {} leads to {}, which is inside it",
+                out.display(),
+                dir.display(),
+                real.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `path` with each `..` spent on the folder before it, which is what the filesystem does to it once the folders
+/// missing from it are made: an output folder spelled through a folder that is not there yet reads as lying outside a
+/// tree until that folder exists, and its climb then lands inside the tree.
+fn settled(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The file that says which tree's shaders an output folder holds, and that its generated files are ours to replace.
+const OWNER: &str = "gen/shaders/OWNER";
+
+/// Take `out` for `root`, or say why it cannot be taken: it already belongs to another tree, or it already holds
+/// generated shaders that no run of this command made there. Claiming it is what makes the stale-output clean-up of a
+/// full run safe, so it happens before anything is written.
+fn claim(out: &Path, root: &Path) -> Result<(), String> {
+    let file = at(out, OWNER);
+    let mine = absolute(root)?;
+    if file.is_file() {
+        return owned_by(&file, &mine, root);
+    }
+    // Nothing claimed yet. A folder carrying a stamp and no claim was made before the claim file existed, and is taken
+    // over: a build that worked keeps working. A folder holding generated files with no stamp was made by a run that
+    // does not stamp what it makes, and is refused rather than pruned.
+    let stamp = at(out, OUT).join("STAMP");
+    if !stamp.is_file() {
+        for (folder, _) in OWNED {
+            let dir = at(out, folder);
+            if dir.is_dir() && !files_under(&dir, |_| true)?.is_empty() {
+                return Err(format!(
+                    "{} holds generated files this command did not make there: pass an empty output folder",
+                    dir.display()
+                ));
+            }
+        }
+    } else if let Ok(text) = read_text(&stamp) {
+        // (an unclaimed stamp is taken over because an earlier run of this same tree left it, before the claim existed:
+        //  one naming sources this tree does not have is another tree's, and taking it over would sweep that folder)
+        let foreign = text
+            .lines()
+            .filter_map(|l| l.split_once("  "))
+            .filter(|(kind, _)| *kind != "out")
+            .find(|(_, rel)| !at(root, rel).is_file());
+        if let Some((_, rel)) = foreign {
+            return Err(format!(
+                "{} names {rel}, which {} does not have: pass an empty output folder",
+                stamp.display(),
+                root.display()
+            ));
+        }
+    }
+    // (and no folder under it may be claimed for a tree of its own: this run would clean the folder above, and that
+    //  tree's shaders are in it)
+    let leaf = OWNER.rsplit('/').next().unwrap_or(OWNER);
+    if let Some(deeper) =
+        files_under(out, |_| true)?.into_iter().find(|f| f != &file && f.file_name().is_some_and(|n| n == leaf))
+    {
+        return Err(format!(
+            "{} is claimed below it, at {}: pass an output folder of its own",
+            out.display(),
+            deeper.display()
+        ));
+    }
+    // (claimed by linking a finished file into place: whoever links first holds the folder, and a second run never reads
+    // a claim that is only half written)
+    static CLAIMS: AtomicUsize = AtomicUsize::new(0);
+    let bytes = claim_bytes(&mine);
+    fs::create_dir_all(file.parent().unwrap()).map_err(|e| said(&file, e))?;
+    sweep_stale_stages(file.parent().unwrap());
+    // (the staging file is taken exclusively, so two runs that name the same one, in different process-id namespaces
+    // sharing a folder, cannot both write into it and both call the result their claim)
+    let mut stage = None;
+    for _ in 0..50 {
+        let named = file.parent().unwrap().join(format!(
+            ".longshot-claim-{}-{}-{}",
+            std::process::id(),
+            CLAIMS.fetch_add(1, Ordering::Relaxed),
+            clock_nanos(),
+        ));
+        match fs::File::create_new(&named) {
+            Ok(mut made_up) => {
+                if let Err(e) = made_up.write_all(&bytes) {
+                    let _ = fs::remove_file(&named);
+                    return Err(said(&named, e));
+                }
+                stage = Some(named);
+                break;
+            }
+            // (already taken, by a run of this moment or the leavings of one that stopped: take the next name)
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(said(&named, e)),
+        }
+    }
+    let Some(stage) = stage else {
+        return Err(format!("{} holds too many claim files left by runs that stopped: remove them", file.display()));
+    };
+    let took = fs::hard_link(&stage, &file);
+    let _ = fs::remove_file(&stage);
+    match took {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => owned_by(&file, &mine, root),
+        // (a filesystem that makes no hard links: create the file, and let whoever loses read the winner's claim)
+        Err(_) => match fs::File::create_new(&file) {
+            Ok(mut made) => {
+                if let Err(e) = made.write_all(&bytes) {
+                    let _ = fs::remove_file(&file);
+                    return Err(said(&file, e));
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => owned_by(&file, &mine, root),
+            Err(e) => Err(said(&file, e)),
+        },
+    }
+}
+
+/// Who owns the claim in `file`: this tree when it names her, another tree otherwise. The note is for the real case of
+/// a folder whose tree has moved: the claim is only a guard, and removing it releases the folder.
+fn owned_by(file: &Path, mine: &Path, root: &Path) -> Result<(), String> {
+    // (a claim read in the moment it was made can still be empty: ask again briefly before deciding what it says)
+    let want = path_bytes(mine);
+    let mut who = fs::read(file).unwrap_or_default();
+    for _ in 0..40 {
+        if !named_bytes(&who).is_empty() || !file.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        who = fs::read(file).unwrap_or_default();
+    }
+    let who = named_bytes(&who);
+    if who.is_empty() {
+        return Err(format!("{} holds no name: remove it to let a tree claim this folder", file.display()));
+    }
+    if who == want.as_slice() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} belongs to the tree {}, not {}: pass an output folder of its own (removing that file releases a folder \
+         whose tree has gone)",
+        file.display(),
+        String::from_utf8_lossy(who),
+        root.display()
+    ))
+}
+
+/// The claim's bytes for a tree: its path as the filesystem spells it, and one line end. A lossy spelling is not safe
+/// here, since two folders can spell the same: a name that differs only in bytes the text cannot hold, or one that ends
+/// A run killed mid-claim leaves its staging file behind. The names carry a clock, so one run's leavings are never
+/// another run's name, but they do fill the folder until a later run is refused for too many of them: an hour of age
+/// says the run that made one is gone, and it is removed.
+fn sweep_stale_stages(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(3600)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(".longshot-claim-") {
+            continue;
+        }
+        let Ok(when) = entry.path().metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        if when < cutoff {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// in a space, would otherwise stand for the other and its outputs would be swept.
+fn claim_bytes(root: &Path) -> Vec<u8> {
+    let mut bytes = path_bytes(root);
+    bytes.push(b'\n');
+    bytes
+}
+
+fn path_bytes(root: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    let raw = {
+        use std::os::unix::ffi::OsStrExt as _;
+        root.as_os_str().as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let raw = root.display().to_string().into_bytes();
+    raw
+}
+
+/// A claim's name, its line end taken off: the only trimming done, so a path that ends in a space stays itself.
+fn named_bytes(claim: &[u8]) -> &[u8] {
+    let mut end = claim.len();
+    while end > 0 && (claim[end - 1] == b'\n' || claim[end - 1] == b'\r') {
+        end -= 1;
+    }
+    &claim[..end]
+}
+
+/// Nanoseconds, to keep two runs that share a process id from naming the same staging file.
+fn clock_nanos() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
+}
+
+/// The shaders of `sets` made where a build can read them: in the tree at `root` when it can be written ([`make`]), else
+/// under `out` ([`make_into`]). A build of its own needs no lock against another: each has its own `out`.
+///
+/// A tree that already holds current shaders is answered before its folders are probed at all: it wrote nothing and
+/// needs nothing, which is the test farm's and a release pack's path, and probing first would recompile every shader
+/// into `out` for nothing.
+pub fn make_for_build(root: &Path, out: &Path, glslang: &Path, sets: &[Set]) -> Result<Made, String> {
+    let (root, out) = (tree(root)?, absolute(out)?);
+    if sets == Set::ALL && current(&root, &root, &version_line(glslang)?) {
+        return Ok(Made { at: root, made: 0, why: None });
+    }
+    if let Some(why) = unwritable(&root) {
+        let made = make_into(&out, &root, glslang, sets)?;
+        return Ok(Made { at: out, made, why: Some(why) });
+    }
+    let made = make(&root, glslang, sets)?;
+    Ok(Made { at: root, made, why: None })
 }
 
 /// What [`make_for_build`] did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Made {
-    /// The folder the outputs (and `STAMP`) are under, tree-shaped: the tree itself, or the folder the build owns.
+    /// The folder the outputs are under, tree-shaped: their paths from it are their paths in a tree.
     pub at: PathBuf,
-    /// How many shaders were compiled now (0: a `STAMP` said they were already current).
+    /// How many were compiled now (0 when a `STAMP` said they were already current).
     pub made: usize,
     /// Why the tree could not hold them, when it could not: for the caller to say in its own words.
     pub why: Option<String>,
 }
 
-/// The shaders of `sets` made where a build can read them: in the tree at `root` when it can be written ([`make`]), else
-/// under `out` ([`make_into`], whose lock is `out`'s own: a build with its own `out` waits on no other).
-///
-/// A tree that already holds current shaders is answered before its folders are probed at all: it wrote nothing and needs
-/// nothing, writable or not.
-pub fn make_for_build(root: &Path, out: &Path, glslang: &Path, sets: &[Set]) -> Result<Made, String> {
-    let (root, out) = (absolute(root)?, absolute(out)?);
-    let version = version_line(glslang)?;
-    if sets == Set::ALL && current(&root, &root, &version) {
-        return Ok(Made { at: root, made: 0, why: None });
+/// Whether `root` cannot hold its own generated shaders: why, when a folder that a full run writes into cannot be
+/// written there (a read-only checkout: a package manager's store, a packaging container, a test farm's sandbox).
+/// [`make`] fails at the same write; this lets a caller pick [`make_into`] before trying it. Every folder a full run
+/// writes into is asked, not only `gen`, so a tree that can hold its lock but not its renderer's headers is not promised
+/// a run that fails halfway. A partial run writes into fewer of them, and asking after the rest only spends a probe
+/// file. A tree that turns unwritable in between fails as it does without this, and one that turns writable merely gets
+/// its shaders in the other folder, which its builder then refuses until they are made in the tree.
+pub fn unwritable(root: &Path) -> Option<String> {
+    if !root.is_dir() {
+        return Some(said(root, std::io::Error::other("there is no tree here")));
     }
-    match try_lock(&root) {
-        Ok(_lock) => {
-            let made = make_locked(&root, &root, glslang, sets, &version)?;
-            Ok(Made { at: root, made, why: None })
+    for dir in written(root, root) {
+        if let Err(e) = probe(&dir) {
+            return Some(said(&dir, e));
         }
-        Err((path, e)) if unwritable(&e) => {
-            let made = make_into(&out, &root, glslang, sets)?;
-            Ok(Made { at: out, made, why: Some(said(&path, e)) })
-        }
-        Err((path, e)) => Err(said(&path, e)),
     }
+    None
 }
 
-/// Whether `e` says the folder cannot be written: a read-only tree's permission bits, or a read-only mount.
-fn unwritable(e: &std::io::Error) -> bool {
-    // (a read-only mount: EROFS on Unix, ERROR_WRITE_PROTECT on Windows)
-    matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)
+/// Whether one file can be made and given back in the folder `dir` would live in: itself where it is a folder, else the
+/// nearest folder above it that is, which is the one that would have to allow it. Asking this way leaves nothing behind
+/// when the answer is no, and a folder blocked by a file of the same name is refused as the folder that cannot be made.
+/// The probe file is removed when it can be; a folder that will not give it back is answered as writable, because a
+/// program with the file open, or an antivirus on Windows, is not a tree that cannot hold its shaders.
+fn probe(dir: &Path) -> std::io::Result<()> {
+    let held = holder(dir);
+    // (a file where a folder is wanted, at any depth of the path, is not a folder that can be made: the run would
+    //  fail at it with "Not a directory" after writing some of its outputs)
+    if !held.is_dir() {
+        return Err(std::io::Error::other(format!("{} is in the way: a folder is needed there", held.display())));
+    }
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let file = held.join(format!(".longshot-writable-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    // (made readable rather than private: a folder that will not give the file back keeps it, and a later run from
+    //  another account must be able to see past it rather than fail at it)
+    let mut made_up = fs::File::create_new(&file)?;
+    made_up.write_all(b"")?;
+    drop(made_up);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&file, fs::Permissions::from_mode(0o644));
+    }
+    let _ = fs::remove_file(&file);
+    Ok(())
 }
 
-/// `dir/gen/shaders.lock`, locked: one compile at a time. `gen` is made first. The path says which write failed.
-fn try_lock(dir: &Path) -> Result<fs::File, (PathBuf, std::io::Error)> {
-    let folder = at(dir, "gen");
-    fs::create_dir_all(&folder).map_err(|e| (folder, e))?;
-    let lock = at(dir, "gen/shaders.lock");
-    let file = fs::File::create(&lock).map_err(|e| (lock, e))?;
-    file.lock().map_err(|e| (at(dir, "gen/shaders.lock"), e))?;
-    Ok(file)
+/// The folder a new `dir` would be created in: the nearest thing above it that is there at all, which is a file when a
+/// folder was wanted, and [`probe`] says so.
+fn holder(dir: &Path) -> PathBuf {
+    let mut at = dir;
+    while !at.exists() {
+        match at.parent() {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    at.to_path_buf()
 }
 
-/// The shaders of `sets` compiled from the tree at `root` and written under `made` (the tree itself, or a folder the
-/// build owns): how many. The lock is held by the caller.
-fn make_locked(made: &Path, root: &Path, glslang: &Path, sets: &[Set], version: &str) -> Result<usize, String> {
+/// The folders a full run writes into under `dest`: `gen` (its `shaders.lock`), `gen/shaders` (its `STAMP` and the
+/// effects beside it), the renderer's two header folders, and the folder each built-in mod's effect lands in. Asking
+/// every folder an output needs, rather than only the top ones, is what keeps a tree that can hold its headers but not
+/// one mod's deeper folder from being promised a run that fails halfway through. The effect folders mirror the sources
+/// of `src`, which is how the `mods` set finds them, and `dest` is the tree itself except when a run is being asked
+/// where its outputs would land beside a tree.
+fn written(dest: &Path, src: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![
+        at(dest, "gen"),
+        at(dest, OUT),
+        at(dest, "gpu/vk/shaders"),
+        at(dest, "gpu/vk/host_shaders"),
+        at(dest, "gen/shaders/mods"),
+    ];
+    let mods = at(src, "game/mods");
+    let looked = |name: &str| !name.starts_with('.') && name != "node_modules" && name != "dist";
+    let mut seen = dirs.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+    for file in files_under(&mods, looked).unwrap_or_default() {
+        let Ok(rel) = rel_of(&mods, &file) else { continue };
+        if !rel.ends_with(".glsl") || !rel.contains('/') {
+            continue;
+        }
+        let Some(cut) = rel.rfind('/') else { continue };
+        // (one folder for all of a mod's effects: asking it twice would spend a probe file per source)
+        if seen.insert(at(dest, &format!("gen/shaders/mods/{}", &rel[..cut]))) {
+            dirs.push(at(dest, &format!("gen/shaders/mods/{}", &rel[..cut])));
+        }
+    }
+    dirs
+}
+
+/// [`make`] with the writes under `made` and the reads from `root`: the same folder for a tree that holds its own
+/// shaders, and `made` elsewhere for a build that owns its output folder ([`make_into`]).
+fn make_at(made: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> {
     let all = sets == Set::ALL;
-    if all && current(made, root, version) {
+    let version = version_line(glslang)?;
+    if all && current(made, root, &version) {
+        return Ok(0);
+    }
+    let lock = at(made, "gen/shaders.lock");
+    fs::create_dir_all(at(made, "gen")).map_err(|e| said(&lock, e))?;
+    // (a lock left as a link elsewhere is replaced, not followed: `File::create` would write through it, and a tree
+    //  that was promised nothing inside it would have a file truncated in it)
+    if lock.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        fs::remove_file(&lock).map_err(|e| said(&lock, e))?;
+    }
+    let lock_file = fs::File::create(&lock).map_err(|e| said(&lock, e))?;
+    lock_file.lock().map_err(|e| said(&lock, e))?;
+    if all && current(made, root, &version) {
         return Ok(0);
     }
     let c = compile(root, glslang, sets, None)?;
@@ -206,13 +552,15 @@ pub fn check(root: &Path, glslang: &Path, sets: &[Set], spirv_val: Option<&Path>
     Ok(a.outputs.len())
 }
 
-/// Whether the `STAMP` under `made` names this glslang, inputs that all still have their SHA-256 in `root`, outputs that
-/// are there under `made`, and every file the compile globs in `root` (a file added since) among the inputs.
+/// Whether the `STAMP` under `made` names this glslang, inputs that all still have their SHA-256 in `root`, and outputs
+/// that are there under `made`.
 fn current(made: &Path, root: &Path, version: &str) -> bool {
     let Ok(text) = fs::read_to_string(at(made, OUT).join("STAMP")) else { return false };
     let Ok(globbed) = globbed(root) else { return false };
     let listed: BTreeSet<&str> = text.lines().filter_map(|l| l.split_once("  ")).map(|(_, rel)| rel).collect();
     text.lines().next().is_some_and(|l| l.strip_prefix("glslang ") == Some(version))
+        // (a source the stamp never named is not covered by checking the lines it does name: a file added since the
+        //  last run would never have its output made, and the clean-up would sweep whatever stands in its place)
         && globbed.iter().all(|rel| listed.contains(rel.as_str()))
         && text.lines().skip(1).all(|line| match line.split_once("  ") {
             Some(("out", rel)) => at(made, rel).is_file(),
@@ -245,7 +593,13 @@ fn host_includes(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// GPU tree.
 fn globbed(root: &Path) -> Result<BTreeSet<String>, String> {
     let mut found = BTreeSet::new();
-    let files = [mod_effects(root)?, host_includes(root)?, files_under(&at(root, FFX_GPU), |_| true)?];
+    // (a folder that is not there globs nothing rather than answering "not current": the vendor SDKs are never
+    //  committed, so a checkout without them would otherwise recompile every shader on every build)
+    let files = [
+        mod_effects(root).unwrap_or_default(),
+        host_includes(root).unwrap_or_default(),
+        files_under(&at(root, FFX_GPU), |_| true).unwrap_or_default(),
+    ];
     for file in files.iter().flatten() {
         found.insert(rel_of(root, file)?);
     }
@@ -482,7 +836,10 @@ fn jobs(root: &Path, sets: &[Set], scratch: &Path) -> Result<(Vec<Job>, BTreeSet
                     });
                     inputs.extend([comp, notice]);
                 }
-                for file in host_includes(root)? {
+                for file in files_under(&at(root, "gpu/vk/host_shaders"), |_| false)?
+                    .into_iter()
+                    .filter(|f| f.extension().is_some_and(|e| e == "glsl"))
+                {
                     inputs.insert(rel_of(root, &file)?);
                 }
             }
@@ -520,8 +877,13 @@ fn jobs(root: &Path, sets: &[Set], scratch: &Path) -> Result<(Vec<Job>, BTreeSet
             }
             Set::Mods => {
                 let mods = at(root, "game/mods");
-                for file in mod_effects(root)? {
+                // (outside dot folders, node_modules and dist, as `mod shaders` looks)
+                let looked = |name: &str| !name.starts_with('.') && name != "node_modules" && name != "dist";
+                for file in files_under(&mods, looked)? {
                     let in_mods = rel_of(&mods, &file)?;
+                    if !in_mods.ends_with(".glsl") || !in_mods.contains('/') {
+                        continue;
+                    }
                     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { continue };
                     jobs.push(Job {
                         set: *set,
@@ -669,7 +1031,41 @@ fn at(root: &Path, rel: &str) -> PathBuf {
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, String> {
-    std::path::absolute(path).map_err(|e| said(path, e))
+    // Resolved as far as the filesystem goes, then joined back. Two spellings of one folder, through a symlink or with
+    // a `..`, have to be known as one folder: otherwise a tree's own claim on its output folder reads as another tree's,
+    // and a folder inside the tree reads as one beside it. A path whose last folders are not there yet (`gen` and what
+    // is in it before a first run) is resolved to the nearest folder that is, and the rest is added as it was said.
+    if let Ok(real) = fs::canonicalize(path) {
+        return Ok(real);
+    }
+    let full = std::path::absolute(path).map_err(|e| said(path, e))?;
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = full.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            let mut found = real;
+            for name in missing.iter().rev() {
+                found.push(name);
+            }
+            return Ok(found);
+        }
+        match at.parent() {
+            Some(parent) => {
+                // (`..` and `.` have no file name: carry them as they were said, so a path that climbs out of a folder
+                // that is not there yet still means the folder it means, rather than one inside the folder that is not)
+                let name = match at.components().next_back() {
+                    Some(std::path::Component::ParentDir) => Some(std::ffi::OsString::from("..")),
+                    Some(std::path::Component::CurDir) => Some(std::ffi::OsString::from(".")),
+                    _ => at.file_name().map(|n| n.to_os_string()),
+                };
+                if let Some(name) = name {
+                    missing.push(name);
+                }
+                at = parent;
+            }
+            None => return Err(said(path, std::io::Error::other("no folder of it is there"))),
+        }
+    }
 }
 
 /// `file`'s path from `root`, with `/`.
@@ -716,6 +1112,11 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let dir = path.parent().unwrap_or(path);
+    // (a `<path>.part` left as a link is replaced, not written through: `fs::write` follows a link, and a tree that
+    //  was promised nothing inside it would gain bytes in one of its own files)
+    if Path::new(&part).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        fs::remove_file(&part).map_err(|e| said(path, e))?;
+    }
     fs::create_dir_all(dir)
         .and_then(|()| fs::write(&part, bytes))
         .and_then(|()| fs::rename(&part, path))

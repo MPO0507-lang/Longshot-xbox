@@ -74,7 +74,9 @@ pub fn game_profile(out_dir: &str) -> bool {
 /// The generated shaders' folder of the built-in mods, in the repository (the `gen-shaders` crate's).
 pub const COMPILED_DIR: &str = "gen/shaders/mods";
 
-/// Where the `gen-shaders` crate compiles the screen effects of the system mod `name` of the repository at `root`.
+/// Where the screen effects of the system mod `name` are, under the folder holding a tree's generated shaders: the
+/// repository ([`folders`]), or the folder a build made them into when the tree could not hold them (the `gen-shaders`
+/// crate's `make_into`).
 pub fn compiled_dir(root: &Path, name: &str) -> PathBuf {
     COMPILED_DIR.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).join(name)
 }
@@ -94,14 +96,13 @@ pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
 }
 
 /// [`folders`], with each folder's compiled screen effects read from `shaders` instead of from the repository at `root`:
-/// the folder the `gen-shaders` crate wrote them into when the tree could not hold its own (its `make_into`), which holds
-/// the same paths from its own top. Nothing is written by this: it is where they are read from.
+/// the folder the `gen-shaders` crate wrote them into when the tree could not hold its own (its `make_into`), which
+/// holds the same paths from its own top. Nothing is written by this: it is where they are read from.
 pub fn folders_compiled_in(root: &Path, shaders: &Path) -> Result<Vec<Folder>, SchemaError> {
     Ok(every_folder(root, shaders)?.into_iter().filter_map(|(f, native)| (!native).then_some(f)).collect())
 }
 
-/// Every system mod's folder, sorted by name, and whether it is native ([`native_folders`]); the compiled screen effects
-/// are read from `shaders` ([`folders_compiled_in`]).
+/// Every system mod's folder, sorted by name, and whether it is native ([`native_folders`]).
 fn every_folder(root: &Path, shaders: &Path) -> Result<Vec<(Folder, bool)>, SchemaError> {
     let base = paths::SYSTEM_MOD_DIR;
     let dir = root.join(base);
