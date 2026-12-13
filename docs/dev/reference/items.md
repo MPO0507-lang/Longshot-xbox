@@ -300,8 +300,16 @@ map's chest set the Deku Tree's map and its slingshot's chest added a key to the
 nothing; since, they gave the Forest Temple's map and small key (0 to 1 each), the Deku Tree's staying at 0. The
 compass and the Boss Key inside another dungeon were not run.
 
-A gift of a dungeon's item by Longshot's name a mod adds itself must replace the game's item of its kind; a drop keeps
-its own item. A dungeon's item by Longshot's name of a dungeon the player's game has no `DungeonInfo` flag of (a typo,
+A gift of a dungeon's item by Longshot's name a mod adds itself (`where.gives`) may replace any item an event gives
+(#3924): in place of the game's item of its kind, as above; in place of another item, `rewards.gift`'s rule writes the
+game's item of the kind into the action's name buffer (as any gift's name, within the buffer's capacity) and keeps the
+event's own name, and `rewards.giftCount`'s rule gives the named dungeon's flags, the gift's `count` of small keys or
+one (never the action's count: ten bombs are not ten keys), and hands the action a count of one, whose add of the
+game's item is held inside another dungeon as above. When the action takes (a count below 1), or the named dungeon
+is not given (no flag of it), the event's own name is put back before the action reads it, and nothing is given or
+held: both the give and the take read the name from the buffer after the count's site (`ldur x8, [x29, #-0x98]`, the
+add's in the site's signature; the take's the same, seen in the action's instructions on build e0f3ccfa).
+A drop keeps its own item. A dungeon's item by Longshot's name of a dungeon the player's game has no `DungeonInfo` flag of (a typo,
 as `Item_Dungeon_SmallKey_ForestTempl`) is refused when it is added (`items::dungeon_known`), once the game's data is
 there to ask; one added before that is checked again when the chest asks for its item (`rewards::content`), and the
 chest keeps its own item. A reward by place of a dungeon's item is a game chest's alone (`Obj_TBox_...`, as the

@@ -670,16 +670,8 @@ impl RulesRewardsApi for Services {
             if !item_ok(gives) {
                 return Err(arg("a reward's where.gives is an item by its actor's name (as Item_Melody_SariaSong)"));
             }
-            // (an event's action gives by name, and no actor has a dungeon item's Longshot name: given in place of
-            // the game's own item of its kind alone, which the action still gives under its own name)
-            if let Some(kind) = game_core::items::dungeon_kind(item)
-                && gives != kind.actor()
-            {
-                return Err(arg(format!(
-                    "a reward giving {item:?}, a dungeon's item, replaces the game's own {} (where.gives), not {gives:?}",
-                    kind.actor()
-                )));
-            }
+            // (a dungeon's item by Longshot's name, in place of any item: no actor has that name, so the action
+            // gives the game's own item of its kind, and the named dungeon's flags are given, game_core::rewards::gift)
             let mut g = Gift {
                 giver: 0,
                 map: MapName::EMPTY,

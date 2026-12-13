@@ -652,12 +652,26 @@ impl GiftTable {
 
 static GIFTS_GIVEN: AtomicU32 = AtomicU32::new(0);
 
+/// A dungeon's item by Longshot's name [`gift`] found for an action, for [`gift_count_with`] to give.
+#[derive(Debug, Clone, Copy)]
+struct DungeonGift {
+    /// The action's frame.
+    frame: u64,
+    /// The dungeon's item by Longshot's name.
+    item: ItemName,
+    /// How many: the gift's count of small keys (0: the action's), 1 for a reward by place.
+    count: i32,
+    /// For a gift in place of an item not of its kind, the frame's name buffer and the event's own item it held,
+    /// before [`gift`] wrote the game's item of the kind there: put back when nothing is given.
+    swapped: Option<(u64, ItemName)>,
+}
+
 thread_local! {
     // (the count of the gift rewards.gift just wrote on this thread, for the action's add that follows: its frame)
     static GIFT_COUNT: Cell<Option<(u64, i32)>> = const { Cell::new(None) };
-    // (the dungeon's item by Longshot's name rewards.gift found for the game's item of its kind on this thread, given
-    // by rewards.giftCount once the action's count says it gives: its frame, the item, its count (0: the action's))
-    static DUNGEON_GIFT: Cell<Option<(u64, ItemName, i32)>> = const { Cell::new(None) };
+    // (the dungeon's item by Longshot's name rewards.gift found on this thread, given by rewards.giftCount once the
+    // action's count says it gives)
+    static DUNGEON_GIFT: Cell<Option<DungeonGift>> = const { Cell::new(None) };
     // (gifts held off on this thread, [`without_gifts`])
     static NO_GIFTS: Cell<bool> = const { Cell::new(false) };
 }
@@ -718,6 +732,11 @@ fn current_map() -> Vec<u8> {
 /// action gives (the gift's count of small keys, else the action's; a reward by place one). The game's item counts for
 /// no dungeon outside one; inside one, `rewards.dungeon*` holds that add, the one after that give alone
 /// ([`DUNGEON_HOLD`]).
+///
+/// A gift of a dungeon's item by Longshot's name for any other item (an NPC's prize, a scrub's sale) writes the game's
+/// own item of its kind in its place, as any gift is written, and is given the same way: the gift's count of small
+/// keys, else one (never the action's: ten bombs are not ten keys), and the action gives one of the game's item. The
+/// event's own name is kept, and put back when the action takes (a count below 1) or the named dungeon is not given.
 pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     GIFT_COUNT.set(None);
     DUNGEON_GIFT.set(None);
@@ -753,13 +772,29 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
                 .map(|g| (g.item, g.count.max(0))),
         };
         if let Some((item, count)) = target {
-            DUNGEON_GIFT.set(Some((frame, item, count)));
+            DUNGEON_GIFT.set(Some(DungeonGift { frame, item, count, swapped: None }));
             return;
         }
     }
     let Some(best) = table.best(&name, || *giver, current_map) else { return };
-    // (a dungeon's item by Longshot's name for any other item: never written, as no action knows the name)
-    if crate::items::dungeon_kind(best.item.as_str()).is_some() {
+    // (a dungeon's item by Longshot's name for any other item: no action knows the name, so the action gives the
+    // game's own item of its kind, written as any gift's name, and gift_count_with gives the named dungeon's)
+    if let Some(kind) = crate::items::dungeon_kind(best.item.as_str()) {
+        let actor = kind.actor().as_bytes();
+        // (the event's own name is put back when nothing is given: one cut by the read, not ended where it was read
+        // to, could not be, so the event keeps it)
+        let ended = name.len() < cap as usize && mem::read::<u8>(text + name.len() as u64, 0) == Some(0);
+        if !ended || actor.len() + 1 > cap as usize || !write_name(text, actor) {
+            return;
+        }
+        let mut own = ItemName::EMPTY;
+        own.0[..name.len()].copy_from_slice(&name);
+        DUNGEON_GIFT.set(Some(DungeonGift {
+            frame,
+            item: best.item,
+            count: best.count.max(0),
+            swapped: Some((text, own)),
+        }));
         return;
     }
     let item = best.item.bytes();
@@ -779,10 +814,15 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
 /// (rewards.giftCount's inline C, while "rewards.gift" is published: `hos_rewards_gift_count`; the table is not
 /// read) The count of the gift [`gift`] just wrote for this frame on this thread when it has one, else the game's
 /// `count`; read once. A remove (a count below 1) is the game's. With no context to call the game's flag setters from,
-/// a dungeon's item by Longshot's name [`gift`] found is not given ([`gift_count_with`]).
+/// a dungeon's item by Longshot's name [`gift`] found is not given ([`gift_count_with`]), and the event's own item it
+/// replaced is put back.
 #[must_use]
 pub fn gift_count(frame: u64, count: u32) -> u32 {
-    DUNGEON_GIFT.set(None);
+    if let Some(DungeonGift { frame: f, swapped: Some((text, own)), .. }) = DUNGEON_GIFT.take()
+        && f == frame
+    {
+        write_name(text, own.bytes());
+    }
     match GIFT_COUNT.take() {
         Some((f, c)) if f == frame && count.cast_signed() >= 1 => c as u32,
         _ => count,
@@ -793,26 +833,45 @@ pub fn gift_count(frame: u64, count: u32) -> u32 {
 /// found for this frame is given here, when the action gives (`count` 1 or more: a remove is the game's), by the
 /// named dungeon's flags, its own count or the action's; the game's item is still given, `count` of it, and inside a
 /// dungeon its add, the next of its kind in this event, is held ([`DUNGEON_HOLD`]).
+///
+/// One [`gift`] wrote in place of another item gives its own count of small keys, else one, and the action one of the
+/// game's item (its add held as above); when nothing is given (a remove, a dungeon the game has no flags of), the
+/// event's own item is put back and the action's count is the game's.
 #[must_use]
 pub fn gift_count_with(caller: &mut impl Caller, frame: u64, count: u32) -> u32 {
-    if let Some((f, item, n)) = DUNGEON_GIFT.take()
-        && f == frame
+    if let Some(d) = DUNGEON_GIFT.take()
+        && d.frame == frame
     {
         GIFT_COUNT.set(None);
+        let max = crate::layout::items::COUNT_MAX;
         let asked = count.cast_signed();
-        if asked >= 1 {
-            let n = if n > 0 { n } else { asked.min(crate::layout::items::COUNT_MAX) };
-            match crate::items::give_dungeon(caller, item.as_str(), n) {
+        let n = match (d.count, d.swapped) {
+            (n, _) if n > 0 => n.min(max),
+            (_, Some(_)) => 1,
+            (_, None) => asked.min(max),
+        };
+        let given = asked >= 1
+            && match crate::items::give_dungeon(caller, d.item.as_str(), n) {
                 Ok(_) => {
                     GIFTS_GIVEN.fetch_add(1, Ordering::Relaxed);
-                    if let Some(kind) = crate::items::dungeon_kind(item.as_str()) {
+                    if let Some(kind) = crate::items::dungeon_kind(d.item.as_str()) {
                         dungeon_hold_set(Some((kind, starter_key())));
                     }
+                    true
                 }
-                Err(e) => host_sys::log::info(&format!("rewards: {} not given: {e}", item.as_str())),
+                Err(e) => {
+                    host_sys::log::info(&format!("rewards: {} not given: {e}", d.item.as_str()));
+                    false
+                }
+            };
+        return match d.swapped {
+            None => count,
+            Some(_) if given => 1,
+            Some((text, own)) => {
+                write_name(text, own.bytes());
+                count
             }
-        }
-        return count;
+        };
     }
     gift_count(frame, count)
 }
@@ -1754,6 +1813,13 @@ mod tests {
         assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
         assert_eq!(g.given(), []);
         assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
+        // (an event's name longer than the read, which could not be put back whole: the event's own, nothing given)
+        fake::write_u32(g.gframe - layout::GIFT_CAP_BELOW, 0x7f);
+        let long = format!("Item_{}", "A".repeat(70));
+        let cut = [gift_of(0, &long, "Item_Dungeon_SmallKey_ForestTemple", 0)];
+        assert_eq!(g.act(&long, &cut, &[], 1), 1);
+        assert_eq!(fake::read(g.gtext, long.len() + 1), format!("{long}\0").as_bytes());
+        assert_eq!(g.given(), []);
         fake::write_u32(g.gframe - layout::GIFT_CAP_BELOW, 32);
         // (a map, in place of the game's own small key: the game's map, and the Forest Temple's map's flag set)
         let set = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
