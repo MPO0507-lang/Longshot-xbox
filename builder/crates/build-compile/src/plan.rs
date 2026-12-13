@@ -577,7 +577,7 @@ fn plan_host(
     p.dav1d = dav1d.clone();
     let mut srcs = host_sources(host, posix, linux, tc.macos, dav1d.is_some());
     // (Apple silicon has no x86 FMA for the cloth kernels' proofs: none of game/cloth_*.cpp is compiled, and
-    // game/oot_cloth.c answers every cloth site with "run lifted" instead. An x86_64 Mac keeps them.)
+    // the game's cloth hooks answer every cloth site with "run lifted" instead. An x86_64 Mac keeps them.)
     let no_host_cloth = tc.macos && tc.arch == "arm64";
     if no_host_cloth {
         srcs.retain(|p| {
@@ -1180,6 +1180,8 @@ mod tests {
         let tc = Toolchain {
             windows,
             mingw: None,
+            macos: false,
+            arch: String::new(),
             cc: "clang".into(),
             cxx: "clang++".into(),
             cxx_mode: vec![],

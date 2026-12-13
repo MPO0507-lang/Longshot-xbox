@@ -286,6 +286,8 @@ mod prepare_tests {
         let tc = toolchain::Toolchain {
             windows: false,
             mingw: None,
+            macos: false,
+            arch: String::new(),
             cc: "clang".into(),
             cxx: "clang++".into(),
             cxx_mode: vec![],
@@ -344,6 +346,8 @@ mod prepare_tests {
         let tc = toolchain::Toolchain {
             windows: false,
             mingw: None,
+            macos: false,
+            arch: String::new(),
             cc: clang.clone(),
             cxx: "clang++".into(),
             cxx_mode: vec![],

@@ -354,7 +354,7 @@ mod os {
             m.msg_iovlen = 1;
             m.msg_control = ctl.as_mut_ptr().cast();
             m.msg_controllen = std::mem::size_of_val(&ctl) as _;
-            let n = libc::recvmsg(raw, &raw mut m, crate::builder_link::CMSG_CLOEXEC | libc::MSG_DONTWAIT);
+            let n = libc::recvmsg(raw, &raw mut m, super::super::CMSG_CLOEXEC | libc::MSG_DONTWAIT);
             let mut fds = 0;
             let mut c = libc::CMSG_FIRSTHDR(&raw const m);
             while !c.is_null() {

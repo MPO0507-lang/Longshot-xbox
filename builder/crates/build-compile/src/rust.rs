@@ -483,6 +483,8 @@ mod tests {
         crate::toolchain::Toolchain {
             windows: false,
             mingw: None,
+            macos: false,
+            arch: String::new(),
             cc: PathBuf::from("/pinned/llvm/bin/clang"),
             cxx: PathBuf::from("/pinned/llvm/bin/clang"),
             cxx_mode: vec!["--driver-mode=g++".into()],

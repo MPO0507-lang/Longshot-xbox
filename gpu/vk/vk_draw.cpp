@@ -6780,18 +6780,18 @@ StorageBinding storage_binding(const NvnState& s, const Stage& st, const Shader:
     StorageBinding b;
     const Shader::Info& info = st.info;
     const uint32_t off = d.cbuf_offset + k * 16;
-    // (AyyBeeDee20738, PR 138; EvilOOT the same before it, for OoT's culling tables in c4) through the stage's banks as
+    // (AyyBeeDee20738, PR 138; EvilOOT the same before it, for the game's culling tables in c4) through the stage's banks as
     // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
     // a storage buffer named there read 0 from the driver banks and was bound to nothing
     b.addr = stage_cbuf_word(s, st, d.cbuf_index, off) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
     b.size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
-    // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
+    // (EvilOOT) a table entry that is a bare pointer (its size word 0, as the game's culling setup keeps them): bound up to
     // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
     // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
     // the CPU's own data beside it (a pool header's pointer, the game crashed). What the GPU writes there (the
     // culling passes' group counts) is read by later GPU work, which binds the same mirror.
     // (Fritchii 8193f926f, jpkto, Lichii #351) A read-only one is the base of an object pool the shader reads
-    // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). OoT's froxel fog
+    // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). The game's froxel fog
     // finds its light probes this way, up to ~130 MB past the pointer: the probes past the binding read 0 and the
     // fog took an overbright constant from them (the white haze, zones overexposed or too dark). Written ones keep
     // 1 MB. RX_VK_BARE_READ_MB=<MB> caps it (1: as before)
@@ -7613,7 +7613,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 Texture* tex = nullptr;
                 uint32_t level = 0;
                 // (longshot, MoltenVK: no storage writes without a format, so a typeless image takes its texture's format, and a
-                // shader's integer stores into it (OoT's tiled lighting packs RGB9E5 into its R11G11B10 scene) were converted, not
+                // shader's integer stores into it (the game's tiled lighting packs RGB9E5 into its R11G11B10 scene) were converted, not
                 // kept as bits: the 3D a field of noise. An integer view keeps the bits, as the formatless store does elsewhere)
                 static const bool int_typeless = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
                 const VkFormat want_fmt = int_typeless && d.format == Shader::ImageFormat::Typeless && d.is_integer

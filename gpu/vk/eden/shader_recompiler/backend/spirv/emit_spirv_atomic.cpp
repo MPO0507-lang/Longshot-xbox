@@ -492,7 +492,7 @@ Id EmitStorageAtomicExchange32x2(EmitContext& ctx, const IR::Value& binding,
 
 Id EmitStorageAtomicAddF32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value) {
-    if (frag_nan_guard) {   // (longshot, RX_VK_NAN_GUARD=0: off) a NaN added is 0 added: OoT's ambient light is summed so, and on the
+    if (frag_nan_guard) {   // (longshot, RX_VK_NAN_GUARD=0: off) a NaN added is 0 added: the game's ambient light is summed so, and on the
         // first frame of its reduction (its constants not yet written by the game) every sum went NaN, then the fog and the light
         // grid fed from them kept it for good: the scene dark or black
         value = ctx.OpSelect(ctx.F32[1], ctx.OpIsNan(ctx.U1, value), ctx.Const(0.0f), value);

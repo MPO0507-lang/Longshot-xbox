@@ -15,7 +15,7 @@
 
 namespace Shader::Backend::SPIRV {
 
-// (longshot) Not a NaN into a float storage image either (RX_VK_NAN_GUARD=0: off). OoT's volumetric fog keeps its light in a pair
+// (longshot) Not a NaN into a float storage image either (RX_VK_NAN_GUARD=0: off). The game's volumetric fog keeps its light in a pair
 // of 3D images, each frame's injection reading the last one's: a NaN written once, on the frame a reduction first ran, stayed there
 // for good and the fog's apply pass turned the whole scene black, in some runs and not others.
 static Id GuardStoredColor(EmitContext& ctx, Id color) {
