@@ -1691,8 +1691,14 @@ int main(void) {
     };
     assert_eq!(run(&text, "most"), Some(0), "(exit code: which lane, 9 the mark or the poll)");
     // (the negative control: a poll that says it keeps every register and does not)
-    let broken = text.replace("call preserve_mostcc void @lifter.poll", "call preserve_allcc void @lifter.poll");
-    assert_ne!(run(&broken, "broken"), Some(0), "a poll whose caller trusts it with its vectors");
+    // (defined and called alike, so the call is kept and run: LLVM may drop a call whose convention is not its callee's)
+    let broken = text.replace("preserve_mostcc void @lifter.poll", "preserve_allcc void @lifter.poll");
+    assert_ne!(broken, text);
+    let lane = run(&broken, "broken");
+    assert!(
+        matches!(lane, Some(c) if c != 0 && c != 9),
+        "a poll that keeps every register but the vectors' upper lanes: {lane:?}"
+    );
 }
 
 #[test]

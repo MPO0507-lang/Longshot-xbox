@@ -127,6 +127,7 @@ impl Slim {
                 _ => return Err(format!("no part {part:?}: marks, mark_calls, slow, sync")),
             } = true;
         }
+        s.marks |= s.mark_calls; // (the same code either way, so one key)
         Ok(s)
     }
 }
@@ -372,8 +373,8 @@ impl Module {
             out.push_str("  %f = lshr i64 %a, 12\n");
             let _ = writeln!(out, "  %first = and i64 %f, {pages}");
             if slim.mark_calls {
-                out.push_str("  %w = lshr i64 %first, 5\n  %wp = getelementptr inbounds i32, ptr @a64_gpu_pages, i64 %w\n  %bits = load i32, ptr %wp, align 1\n");
-                out.push_str("  %s = trunc i64 %first to i32\n  %s5 = and i32 %s, 31\n  %b = lshr i32 %bits, %s5\n  %on = trunc i32 %b to i1\n");
+                out.push_str("  %w = lshr i64 %first, 3\n  %wp = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 %w\n  %bits = load i8, ptr %wp, align 1\n");
+                out.push_str("  %s = trunc i64 %first to i8\n  %s3 = and i8 %s, 7\n  %b = lshr i8 %bits, %s3\n  %on = trunc i8 %b to i1\n");
                 out.push_str("  br i1 %on, label %yes, label %no, !prof !{!\"branch_weights\", i32 1, i32 2000}\nno:\n  ret void\nyes:\n");
             }
             let _ = writeln!(
@@ -1733,13 +1734,13 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             let t: Vec<String> = (0..9).map(|_| self.temp()).collect();
             self.line(format!("{} = lshr i64 {a}, 12", t[0]));
             self.line(format!("{} = and i64 {}, {pages}", t[1], t[0]));
-            self.line(format!("{} = lshr i64 {}, 5", t[2], t[1]));
-            self.line(format!("{} = getelementptr inbounds i32, ptr @a64_gpu_pages, i64 {}", t[3], t[2]));
-            self.line(format!("{} = load i32, ptr {}, align 1", t[4], t[3]));
-            self.line(format!("{} = trunc i64 {} to i32", t[5], t[1]));
-            self.line(format!("{} = and i32 {}, 31", t[6], t[5]));
-            self.line(format!("{} = lshr i32 {}, {}", t[7], t[4], t[6]));
-            self.line(format!("{} = trunc i32 {} to i1", t[8], t[7]));
+            self.line(format!("{} = lshr i64 {}, 3", t[2], t[1]));
+            self.line(format!("{} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {}", t[3], t[2]));
+            self.line(format!("{} = load i8, ptr {}, align 1", t[4], t[3]));
+            self.line(format!("{} = trunc i64 {} to i8", t[5], t[1]));
+            self.line(format!("{} = and i8 {}, 7", t[6], t[5]));
+            self.line(format!("{} = lshr i8 {}, {}", t[7], t[4], t[6]));
+            self.line(format!("{} = trunc i8 {} to i1", t[8], t[7]));
             let (yes, done) = (self.fresh_label(), self.fresh_label());
             let weights = self.m.unlikely();
             self.line(format!("br i1 {}, label %{yes}, label %{done}, !prof {weights}", t[8]));

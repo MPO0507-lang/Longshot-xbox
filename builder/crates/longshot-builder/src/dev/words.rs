@@ -13,7 +13,7 @@
 //! unless `LONGSHOT_FP_NATIVE` is an off word ([`lift::native`], before the passes, as the lift runs it; the count is
 //! printed); without it, the exact model the check holds the lifter to. `--hot-split`: the module made as the build makes a
 //! hot unit (`LONGSHOT_HOT_SPLIT` on, the default; [`llvm::Module::split_cold`]), for a compile with LLVM's hot-cold
-//! splitting (tests/py/test_lifter_semantics.py `--hot-split`). `--slim <parts>`: the parts of the lifted code written
+//! splitting (tests/py/test_lifter_semantics.py `--hot-split`). `--slim <0, 1 or parts>`: the parts of the lifted code written
 //! smaller ([`llvm::Slim`], as `LONGSHOT_SLIM` has them in a build); with the marks', the module asks the GPU's page
 //! bitmap, as a build's does.
 //!
@@ -111,7 +111,7 @@ fn words(args: &[String]) -> Result<usize, String> {
             "--fp-nan-mid-broken" => mid = Some(lift::nan_mid_broken),
             "--fp-native" => native = Some(lift::NativeStats::default()),
             "--hot-split" => hot_split = true,
-            "--slim" => slim = llvm::Slim::parse(&value()?)?,
+            "--slim" => slim = build_driver::stages::slim(Some(&value()?)).map_err(|e| e.to_string())?,
             "--pc" => pc = Some(u64::from_str_radix(value()?.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?),
             other => return Err(format!("unknown argument {other:?}")),
         }
