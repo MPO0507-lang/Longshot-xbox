@@ -310,10 +310,10 @@ def wiring():
     problems += in_order(body, ["xell_present_begins();",
                                 "if (const UINT n = waitable && !xell_paces() ? frame_latency() : 0) {", "WaitForSingleObjectEx(waitable",
                                 "std::unique_lock<std::mutex> lk(replay_mu);", "const uint64_t gpu = cmd_flush();",
-                                "pipes_remade(number);", "xell_submitted();", "xefg_present(xell_frame(),",
+                                "pipes_remade(number);", "xell_submitted();",
+                                "retire_add(value, gpu, std::move(after));", "lk.unlock();", "xefg_present(xell_frame(),",
                                 "xell_present_starts();",
                                 "swap->Present(sync, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);", "xell_present_ends();", "xefg_presented();",
-                                "retire_add(value, gpu, std::move(after));",
                                 "\n    }\n    {\n        mkwvk::FpsWait fw(mkwvk::fps_stats::kPace);", "xell_sleep();"], "present()")
     start = block(present, "bool present_start(void* hwnd) {", where=PRESENT)
     problems += in_order(start, ["xefg_start();", "xell_start(", "swap_make("], "present_start")

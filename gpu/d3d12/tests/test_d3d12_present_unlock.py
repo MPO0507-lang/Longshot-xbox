@@ -2,7 +2,8 @@
 
 1. gpu/d3d12/d3d_present.cpp `present()` acquires `replay_mu` (`lk`) to record the copy and overlay, flush, and settle the
    recorder, then unlocks `lk` around `swap->Present(...)` so a VSync/DWM/driver present stall does not block replay submits
-   and the watcher on `replay_mu`, then re-locks `lk` for post-present bookkeeping.
+   and the watcher on `replay_mu`, then re-locks `lk` for post-present bookkeeping. Its fence value is queued to retire before
+   the unlock: a submit that comes meanwhile takes the next one, and the values complete in the order they were queued.
 2. gpu/d3d12/d3d_memory.cpp `memory_collect_written()` records the latest collection's page numbers in `collected_pages` so
    `memory_written_runs(..., gen, runs)` for `gen + 1 == gen_now` binary-searches the dirty pages instead of walking every
    region of every held mirror.
@@ -80,6 +81,8 @@ struct FpsWait { FpsWait(fps_stats::Kind) {} };
 namespace d3d {
 
 std::mutex replay_mu;
+uint64_t push_value();
+void retire_add(uint64_t value, uint64_t gpu, std::function<void()> after);
 std::mutex gate_mu;
 std::condition_variable gate_cv;
 bool in_present = false;
@@ -95,6 +98,7 @@ void check_try_lock() {
         if (!replay_mu.try_lock()) {
             lock_while_presenting_failed = true;
         } else {
+            retire_add(push_value(), 0, {});   // (a submit that comes while the present blocks: the next value)
             replay_mu.unlock();
         }
         std::lock_guard<std::mutex> lk(gate_mu);
@@ -169,7 +173,8 @@ void xell_present_begins() {}
 bool xell_paces() { return true; }
 UINT frame_latency() { return 2; }
 void present_hold(std::unique_lock<std::mutex>&) {}
-uint64_t push_value() { return 1; }
+uint64_t pushed_n = 0;
+uint64_t push_value() { return ++pushed_n; }
 void present_anchor() {}
 Target* target_for(const nvn_tex*) { return &target_dummy; }
 bool draw_log_on() { return false; }
@@ -220,7 +225,8 @@ std::string textures_line() { return ""; }
 std::string targets_line() { return ""; }
 std::string pipelines_line() { return ""; }
 std::string vram_more_line() { return ""; }
-void retire_add(uint64_t, uint64_t, std::function<void()>) {}
+std::vector<uint64_t> retired;   // (replay_mu: the values in the order they were queued, the order they complete in)
+void retire_add(uint64_t value, uint64_t, std::function<void()>) { retired.push_back(value); }
 void logf(const char*, ...) {}
 void xell_sleep() {}
 bool env_on(const char*) { return false; }
@@ -260,6 +266,10 @@ int main() {
     waiter.join();
     if (lock_while_presenting_failed) {
         std::printf("FAIL: replay_mu still held during swap->Present()\n");
+        return 1;
+    }
+    if (retired != std::vector<uint64_t>{1, 2}) {
+        std::printf("FAIL: the present's value is queued after a submit's that came while it blocked\n");
         return 1;
     }
 

@@ -591,6 +591,10 @@ void present(const nvn_tex* t, const int crop[4]) {
         pipes_let_go(number);   // (as the remade: the unused pipelines' pso released once the GPU passes what drew with them)
         ui_sent(gpu);   // (what the overlays let go before: released once the GPU passed it)
         xell_submitted();   // (XeLL: the frame's last list sent)
+        // (here, before replay_mu is let go for the present itself: the values retire in the order they are queued, and a
+        // submit that comes meanwhile takes the next value and queues it. Queued after the present, this one came behind it:
+        // the completed value went past it, then back, and a wait for the submit's was never answered)
+        retire_add(value, gpu, std::move(after));
         if (swap && !dev.lost) {
             // (XeSS-FG: on for a frame whose gameplay upscale gave its depth and motion, its present id XeLL's frame. It
             // takes no half-float picture)
@@ -655,7 +659,6 @@ void present(const nvn_tex* t, const int crop[4]) {
                      (unsigned long long)(local.CurrentUsage >> 20), (unsigned long long)(local.Budget >> 20));
         }
         shown_w = (int)(picture ? r.w : sw_w), shown_h = (int)(picture ? r.h : sw_h);
-        retire_add(value, gpu, std::move(after));
         static bool said;
         if (!said && picture) {
             said = true;
