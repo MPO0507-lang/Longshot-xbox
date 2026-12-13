@@ -4,9 +4,9 @@
 //
 // A row is met when all of its conditions hold (`all`), or any of them (`any`: a bag's tiers, where the bigger one
 // counts too). A condition is an item Link holds (`held`, by the game's own pouch names, `Longshot.exe mod data`'s
-// items), a flag of the game (`longshot/game`'s flags, by the game's own names), or one of three counts this mod adds
-// up itself: `bottles` (every bottle Link holds, whatever is in it), `milk` (the bottles of milk among them) and `songs`
-// (the twelve songs learned). `atLeast` is 1 when left out. `got` is an item seen arriving this run, for that
+// items), a flag of the game (`longshot/game`'s flags, by the game's own names), or one of four counts this mod makes
+// itself: `bottles` (every bottle Link holds, whatever is in it), `milk` (the bottles of milk among them), `songs`
+// (the twelve songs learned) and `hearts` (Link's whole heart containers, from `longshot/player`'s `maxLife`). `atLeast` is 1 when left out. `got` is an item seen arriving this run, for that
 // `reason` (`longshot/items`' `granted`: `pickedUp` for a chest's or the ground's, not a shop's `bought`), for a
 // milestone the inventory alone cannot tell.
 //
@@ -15,7 +15,7 @@
 export type Condition =
   | { item: string; atLeast?: number }
   | { flag: string; atLeast?: number }
-  | { count: "bottles" | "milk" | "songs"; atLeast?: number }
+  | { count: "bottles" | "milk" | "songs" | "hearts"; atLeast?: number }
   | { got: string[]; reason: string };
 
 export type Achievement = { id: string; title: string; description: string } &
@@ -70,7 +70,7 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
   { id: "ice_arrow", title: "Frozen Arrows", description: "Clear the Gerudo Training Ground and claim its prize.", all: [{ item: "Item_Arrow_Ice" }] },
   { id: "nayrus_love", title: "Crystal Barrier", description: "Receive Nayru's Love.", all: [{ item: "Item_NayruLove" }] },
   { id: "all_songs", title: "Maestro", description: "Learn all twelve songs.", all: [{ count: "songs", atLeast: 12 }] },
-  { id: "hearts_20", title: "Heart of a Hero", description: "Grow to all twenty hearts.", all: [{ flag: "PlayerStatus.MaxLife", atLeast: 80 }] },
+  { id: "hearts_20", title: "Heart of a Hero", description: "Grow to all twenty hearts.", all: [{ count: "hearts", atLeast: 20 }] },
   { id: "double_defense", title: "Tough as Stone", description: "Halve the damage you take.", all: [{ item: "Item_FairyBless_DefenseDouble" }] },
   { id: "skulltula_10", title: "Spider Hunter", description: "Collect 10 Gold Skulltula Tokens.", all: [{ item: "Item_Token_Gold", atLeast: 10 }] },
   { id: "skulltula_20", title: "Spider Tracker", description: "Collect 20 Gold Skulltula Tokens.", all: [{ item: "Item_Token_Gold", atLeast: 20 }] },

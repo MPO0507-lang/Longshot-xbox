@@ -14,7 +14,8 @@ description and icon here is Longshot's own.
   list on this PC. An achievement earned in any slot stays earned, as on consoles. An id this build does not know is
   kept, so going back a version loses nothing.
 - **Debug tools:** once the Cheats mod's Enable cheats (`system/cheats:debug_tools`) has been on in a run, nothing
-  unlocks for the rest of it, and the page says why.
+  unlocks for the rest of it, and the page says why. Only that switch is watched: what another mod gives Link or sets
+  (a randomizer, a mod with `items.grant`) unlocks as if earned, and an unlock is never taken back.
 - **The pop-up:** a HUD root at the top right for 5 seconds, each achievement just earned with its icon; more than three
   at once show as one line, "N achievements unlocked". The player may move or hide it in the Mods tab's HUD layout.
 - **The page:** the mod's page in the Mods tab, under the game's own Achievement alerts row: "N of 57 unlocked", and every achievement
@@ -22,15 +23,16 @@ description and icon here is Longshot's own.
 
 ## Settings and keys
 
-- `achievement_alerts` (toggle, on): the pop-up. Kept in the profile's `settings.toml`, under the mod's id (its key frozen in `tests/test_menu_ini_keys.py`).
+- `achievement_alerts` (toggle, on): the pop-up. Kept in the profile's `settings.toml`, under the mod's id (its key frozen in `game/crates/api/tests/settings_keys.rs`).
 
 No keys.
 
 ## API and permissions
 
 - `longshot/items`'s `held` and `granted`, under **`items.read`**: what Link holds, and when an item arrives.
-- `longshot/game`'s `state()` and `flags`, under **`state.read`**: whether the game is in play, and three of the game's
-  flags (Ganon defeated, Big Poes defeated, Link's heart containers).
+- `longshot/game`'s `state()` and `flags`, under **`state.read`**: whether the game is in play, and four of the game's
+  flags (Ganon defeated, Big Poes defeated, and two for riding Epona).
+- `longshot/player`'s `state()`, under **`state.read`**: Link's heart containers (`maxLife`, in quarter hearts).
 - `longshot/settings`, under **`settings.read`**: its own setting, and the Cheats mod's `debug_tools` (mod.toml's
   `reads`).
 - `longshot/storage`'s `global`, under **`storage`**: the unlocks.
@@ -43,8 +45,8 @@ None.
 ## The list
 
 `src/list.ts`. A row is met when all of its conditions hold, or any of them for a bag's tiers (a bigger one counts for
-the smaller). Item names are the game's own pouch names (`Longshot.exe mod data`'s items); three counts are the mod's
-own: the bottles Link holds whatever is in them, the milk among them (full or half), and the twelve songs learned.
+the smaller). Item names are the game's own pouch names (`Longshot.exe mod data`'s items); four counts are the mod's
+own: the bottles Link holds whatever is in them, the milk among them (full or half), the twelve songs learned, and Link's whole hearts.
 One row (Finders Keepers) needs to know how an item came: a Hylian Shield seen arriving in this run as a chest's
 or the ground's (`granted`'s reason `pickedUp`), not a shop's (`bought`); the inventory alone cannot tell.
 
@@ -98,7 +100,7 @@ or the ground's (`granted`'s reason `pickedUp`), not a shop's (`bought`); the in
 | 46 | **Frozen Arrows** | Clear the Gerudo Training Ground and claim its prize. | `Item_Arrow_Ice` |
 | 47 | **Crystal Barrier** | Receive Nayru's Love. | `Item_NayruLove` |
 | 48 | **Maestro** | Learn all twelve songs. | songs (counted) ≥ 12 |
-| 49 | **Heart of a Hero** | Grow to all twenty hearts. | flag `PlayerStatus.MaxLife` ≥ 80 |
+| 49 | **Heart of a Hero** | Grow to all twenty hearts. | hearts ≥ 20 |
 | 50 | **Tough as Stone** | Halve the damage you take. | `Item_FairyBless_DefenseDouble` |
 | 51 | **Spider Hunter** | Collect 10 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 10 |
 | 52 | **Spider Tracker** | Collect 20 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 20 |

@@ -1,5 +1,5 @@
 // Which achievements are met, from what the game says now: the items Link holds (`held`), the game's flags and the
-// three counts this mod adds up (list.ts). No state of its own: main.ts asks it and keeps the unlocks.
+// four counts of list.ts. No state of its own: main.ts asks it and keeps the unlocks.
 
 import { ACHIEVEMENTS, BOTTLES, MILK, SONGS } from "./list.ts";
 import type { Achievement, Condition } from "./list.ts";
@@ -12,6 +12,8 @@ export type Reader = {
   flag(name: string): number | null;
   /** Whether one of `items` arrived in this run for `reason` (`granted`'s). */
   got(items: readonly string[], reason: string): boolean;
+  /** Link's heart containers in quarter hearts (`player.state().maxLife`); null when it cannot be read. */
+  maxLife(): number | null;
 };
 
 /** The sum of the counts of `names`; null as soon as one is not known. */
@@ -38,6 +40,10 @@ export function value(read: Reader, c: Condition): number | null {
     return sum(read, BOTTLES);
   if (c.count === "milk")
     return sum(read, MILK);
+  if (c.count === "hearts") {
+    const quarters = read.maxLife();
+    return quarters === null ? null : Math.floor(quarters / 4);
+  }
   // (a song learned reads 1: the songs learned, not the times played)
   let learned = 0;
   for (const song of SONGS) {

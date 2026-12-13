@@ -85,13 +85,14 @@ const tests: Record<string, Test> = {
     assert.deepEqual(unlockLines(game), ["song_lullaby", "milk", "all_bottles", "all_songs"]);
   },
 
-  "the game's flags: Ganon, ten Big Poes, twenty hearts": async (game, assert) => {
-    game.setFlag("DefeatedEnemyNum.Enemy_DungeonBoss_Ganon", 0).setFlag("DefeatedEnemyNum.Enemy_Poe_Big", 9)
-      .setFlag("PlayerStatus.MaxLife", 76);
+  "the game's flags and hearts: Ganon, ten Big Poes, twenty hearts": async (game, assert) => {
+    game.setFlag("DefeatedEnemyNum.Enemy_DungeonBoss_Ganon", 0).setFlag("DefeatedEnemyNum.Enemy_Poe_Big", 9);
     await play(game);
+    game.setPlayer({ life: 76, maxLife: 76 });   // (19 hearts)
+    await game.frames(65);
     assert.deepEqual(unlockLines(game), []);
-    game.setFlag("DefeatedEnemyNum.Enemy_Poe_Big", 10).setFlag("PlayerStatus.MaxLife", 80)
-      .setFlag("DefeatedEnemyNum.Enemy_DungeonBoss_Ganon", 1);
+    game.setFlag("DefeatedEnemyNum.Enemy_Poe_Big", 10).setFlag("DefeatedEnemyNum.Enemy_DungeonBoss_Ganon", 1)
+      .setPlayer({ life: 80, maxLife: 80 });
     await game.frames(65);
     assert.deepEqual(unlockLines(game), ["ganon", "big_poes", "hearts_20"]);
   },
@@ -102,6 +103,15 @@ const tests: Record<string, Test> = {
     const warns = game.logs.filter((l) => l.level === "warn" && l.text.includes("DefeatedEnemyNum.Enemy_Poe_Big"));
     assert.equal(warns.length, 1);
     assert.equal(game.faults.length, 0);
+  },
+
+  "a flag not known at first is asked for again: its row is not locked for the run": async (game, assert) => {
+    await play(game);
+    await game.frames(65);
+    assert.deepEqual(unlockLines(game), []);
+    game.setFlag("DefeatedEnemyNum.Enemy_Poe_Big", 10);
+    await game.frames(65);
+    assert.deepEqual(unlockLines(game), ["big_poes"]);
   },
 
   "nothing unlocks for the rest of a run once Enable cheats was on": async (game, assert) => {

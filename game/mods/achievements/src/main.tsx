@@ -16,6 +16,7 @@ import { has } from "longshot";
 import game, { update } from "longshot/game";
 import { granted, held } from "longshot/items";
 import log from "longshot/log";
+import player from "longshot/player";
 import settings, { readChanged } from "longshot/settings";
 import storage from "longshot/storage";
 import { every } from "longshot/time";
@@ -54,21 +55,27 @@ let due = true;              // (a check at the next frame in play)
 const arrived = new Set<string>();   // ("<item> <reason>" of each item granted in this run, for the `got` rows)
 let toast: Mounted | null = null;
 
-/** The game's reads, with the flags this build does not know read as null (and said once). */
-const flagKnown = new Map<string, boolean>();
+/** The game's reads, with the flags this build does not know read as null (and said once). Only a flag found is
+ *  remembered: one not found is asked for again, so an answer that came too early locks no row for the run. */
+const flagKnown = new Set<string>();
+const flagMissed = new Set<string>();
 const reader: Reader = {
   held: (item) => held(item),
   got: (items, reason) => items.some((item) => arrived.has(`${item} ${reason}`)),
   flag(name) {
-    let known = flagKnown.get(name);
-    if (known === undefined) {
-      known = has("game.flags.has") && game.flags.has(name);
-      flagKnown.set(name, known);
-      if (!known)
-        log.warn(`achievements: no flag ${name} in this game build; the rows that read it stay locked`);
+    if (!flagKnown.has(name)) {
+      if (!has("game.flags.has") || !game.flags.has(name)) {
+        if (!flagMissed.has(name)) {
+          flagMissed.add(name);
+          log.warn(`achievements: no flag ${name} in this game build; the rows that read it stay locked`);
+        }
+        return null;
+      }
+      flagKnown.add(name);
     }
-    return known ? game.flags.get(name) : null;
+    return game.flags.get(name);
   },
+  maxLife: () => player.state()?.maxLife ?? null,
 };
 
 /** Whether the debug tools are on now (and so for the rest of the run). */
