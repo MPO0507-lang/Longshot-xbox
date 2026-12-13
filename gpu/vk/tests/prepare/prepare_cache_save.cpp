@@ -31,6 +31,8 @@ struct Program { size_t variant; uint64_t key = 11; };
 size_t added_variants = 0, warmed_variants = 0, saved_variants = 0;
 bool fail_warm = false;
 bool fail_save = false, pcache_file_rejected = false;
+size_t pcache_saved_size = 64, publications = 0;
+bool skip_write = false;
 precompile_save::Outcome pcache_save_outcome;
 void pipeline_cache_save(bool force);
 bool precompile_covers_notes() {
@@ -97,7 +99,15 @@ void pipeline_cache_save(bool force) {
     if (!force) std::exit(2);
     if (actor && precompile_covers_notes()) std::exit(31);
     stopped = stop_on_save;
-    pcache_save_outcome.what = fail_save ? precompile_save::Outcome::kWriteFailed : precompile_save::Outcome::kWritten;
+    using Outcome = precompile_save::Outcome;
+    // The driver replaced bytes without growing the cache.
+    if (skip_write || pcache_saved_size == 64) pcache_save_outcome.what = Outcome::kSame;
+    else if (fail_save) pcache_save_outcome.what = Outcome::kWriteFailed;
+    else {
+        pcache_saved_size = 64;
+        ++publications;
+        pcache_save_outcome.what = Outcome::kWritten;
+    }
     calls.push_back(3);
 }
 void program_cache_publish() { calls.push_back(8); }
@@ -164,10 +174,11 @@ static int run_case(const std::string& c) {   // ("mode level predicts complete"
     fail_warm = false;
     warmed_variants = 0;
     if (reuse_seed([](size_t, size_t) {}, false, true)) return 9;
-    if (!precompile_covers_notes() || warmed_variants != 4 || saved_variants != 4) return 10;
+    if (!precompile_covers_notes() || warmed_variants != 4 || saved_variants != 4 || publications != 1) return 10;
     if (calls != std::vector<int>{9, 3, 6, 10}) return 11;   // one forced save for all four
     // None of these refreshes can leave a completion record, even when the file write succeeded.
-    for (bool* fault : {&fail_save, &stop_on_save, &pcache_file_rejected}) {
+    for (bool* fault : {&fail_save, &stop_on_save, &pcache_file_rejected, &skip_write}) {
+        pcache_saved_size = 64;
         write_file(precompile_built_path(), built, sizeof built);
         warmed_variants = saved_variants = 0;
         *fault = true;

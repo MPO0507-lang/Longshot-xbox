@@ -14799,8 +14799,10 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                     for (size_t k = 0; k < count && !prepare_stopped(); k++)
                         if (seed_is_compute(k)) seed_compute(k, 64, {}, want_turf, refresh);
                     if (moved) {
+                        // New pipelines can replace bytes without growing the driver's cache.
+                        pcache_saved_size = 0;   // invalidate the size shortcut for this save
                         pipeline_cache_save(true);   // one save for the whole refresh
-                        if (prepare_stopped() || pcache_file_rejected || !precompile_save::in_file(pcache_save_outcome) ||
+                        if (prepare_stopped() || pcache_file_rejected || pcache_save_outcome.what != precompile_save::Outcome::kWritten ||
                             rename(pending.c_str(), built.c_str()))
                             remove(pending.c_str());   // the ordinary precompile will rebuild the record
                     }

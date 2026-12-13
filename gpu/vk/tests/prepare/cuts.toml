@@ -62,8 +62,16 @@ name = "leave the All record visible until after shader save"
 replace = [["if (!moved) {", "if (false) {"]]
 
 [[prepare_already.mutant]]
+name = "skip publication when the refreshed cache has the old size"
+replace = [["pcache_saved_size = 0;", ""]]
+
+[[prepare_already.mutant]]
+name = "restore the All record on a size match without a write"
+replace = [["pcache_save_outcome.what != precompile_save::Outcome::kWritten", "!precompile_save::in_file(pcache_save_outcome)"]]
+
+[[prepare_already.mutant]]
 name = "restore the All record after a failed pipeline cache write"
-replace = [["!precompile_save::in_file(pcache_save_outcome)", "false"]]
+replace = [["pcache_save_outcome.what != precompile_save::Outcome::kWritten", "pcache_save_outcome.what == precompile_save::Outcome::kSame"]]
 
 [[prepare_already.mutant]]
 name = "restore the All record on a stop during save"
