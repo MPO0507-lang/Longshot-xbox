@@ -3244,6 +3244,59 @@ fn a_listening_keybind_takes_the_mouse_side_buttons() {
 /// started it) is no part of it; the controller's moves do nothing meanwhile (B is a button to take). The keyboard's
 /// Esc stops it, Delete clears it. A key Keybind still takes a key.
 #[test]
+fn a_pad_keybind_keeps_a_let_go_between_two_ticks() {
+    // (presents the UI did not take yet are merged into one tick: Left, nothing, Right was dpadLeft+dpadRight)
+    const A: u32 = 1;
+    const B: u32 = 1 << 1;
+    const L: u32 = 1 << 4;
+    const R: u32 = 1 << 5;
+    const LEFT: u32 = 1 << 12;
+    const RIGHT: u32 = 1 << 14;
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 91, {"size": {"width": 540, "height": 60}}],
+        ["create", 2, "Keybind", {"style": 91, "onChange": true, "pad": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let changes = |u: &mut Ui| -> Vec<Payload> {
+        u.core.take_events().into_iter().filter(|e| e.node == 2 && e.kind == Ev::Change).map(|e| e.payload).collect()
+    };
+    let pad = |pad: u32| Input { pad, flags: flag::PAD, ..Input::default() };
+    let merged = |presents: &[u32]| {
+        presents.iter().skip(1).fold(pad(presents[0]), |earlier, &p| {
+            let mut now = pad(p);
+            now.absorb(earlier);
+            now
+        })
+    };
+    let listen = |u: &mut Ui| {
+        u.tick(&Input { nav: navb::CONFIRM, ..pad(A) });
+        u.tick(&pad(0));
+        assert!(u.core.output().flags & out::LISTENS_PAD != 0, "listening");
+    };
+    listen(&mut u);
+    let m = merged(&[LEFT, 0, RIGHT]);
+    assert_eq!((m.pad, m.pad_let_go), (RIGHT, Some((LEFT, 0))));
+    u.tick(&m);
+    assert_eq!(changes(&mut u), [Payload::Text("dpadLeft".into())], "Left let go ended it: Right came after");
+    u.tick(&pad(0));
+    // (a tap between two ticks is still taken)
+    listen(&mut u);
+    u.tick(&merged(&[B, 0]));
+    assert_eq!(changes(&mut u), [Payload::Text("b".into())]);
+    // (L, L+R, R, nothing: one chord, let go one button at a time)
+    listen(&mut u);
+    u.tick(&merged(&[L, L | R, R, 0]));
+    assert_eq!(changes(&mut u), [Payload::Text("l+r".into())]);
+    // (nothing let go: one chord held, as before)
+    listen(&mut u);
+    let m = merged(&[L, L | R]);
+    assert_eq!((m.pad, m.pad_let_go), (L | R, None));
+    u.tick(&m);
+    u.tick(&pad(0));
+    assert_eq!(changes(&mut u), [Payload::Text("l+r".into())]);
+}
+
+#[test]
 fn a_pad_keybind_takes_a_chord_of_the_controllers_buttons_not_a_key() {
     const A: u32 = 1;
     const B: u32 = 1 << 1;

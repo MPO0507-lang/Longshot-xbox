@@ -4490,16 +4490,21 @@ impl Core {
             self.dirty_root_of(k);
             return;
         }
-        let pad = inp.pad & PAD_BUTTONS;
-        let [got, held_before] = self.chord;
-        let held_before = held_before & pad;
-        let held = pad & !held_before;
-        let got = got | held;
-        self.chord = [got, held_before];
-        if got != 0 && held == 0 {
-            self.set_listening(None);
-            self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(pad_name(got)));
-            self.dirty_root_of(k);
+        // (the presents merged since the last tick in their order: up to a let-go, just after it, then now)
+        let (before, after) = inp.pad_let_go.map_or((None, None), |(b, a)| (Some(b), Some(a)));
+        for pad in [before, after, Some(inp.pad)].into_iter().flatten() {
+            let pad = pad & PAD_BUTTONS;
+            let [got, held_before] = self.chord;
+            let held_before = held_before & pad;
+            let held = pad & !held_before;
+            let got = got | held;
+            self.chord = [got, held_before];
+            if got != 0 && held == 0 {
+                self.set_listening(None);
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(pad_name(got)));
+                self.dirty_root_of(k);
+                return;
+            }
         }
     }
 

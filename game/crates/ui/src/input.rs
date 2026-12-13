@@ -450,6 +450,10 @@ pub struct Input {
     /// `dpadDown` bit 15): what a pad Keybind takes. Not the renderer's: the game fills it (`longshot-game`
     /// `menu_input.rs`).
     pub pad: u32,
+    /// Presents the UI did not take yet ([`Input::absorb`]) that let a control go: the controls held from the first of
+    /// them up to that let-go, and those held just after it, so a press, a let-go and another press between two ticks
+    /// stay two presses ([`Input::pad`] is the last present's).
+    pub pad_let_go: Option<(u32, u32)>,
     /// Keys pressed, virtual-key codes.
     pub keys: Vec<u16>,
     /// Pop-out navigation repeats, kept apart from keys that a Keybind or text editor can take.
@@ -548,9 +552,15 @@ impl Input {
         }
         // (a release is kept wherever it was: a press held must still end)
         self.released |= earlier.released;
-        // (a control held in the earlier present counts as held in this one: a tap between two ticks is still taken; the
-        //  next tick lets it go)
-        self.pad |= earlier.pad;
+        // (the controls' first let-go kept with what was held up to it: a tap between two ticks is still taken, and a
+        //  press after a let-go is not one chord with the press before it)
+        if earlier.pad_let_go.is_some() {
+            self.pad_let_go = earlier.pad_let_go;
+        } else if let Some((before, _)) = self.pad_let_go.as_mut() {
+            *before |= earlier.pad;
+        } else if earlier.pad & !self.pad != 0 {
+            self.pad_let_go = Some((earlier.pad, self.pad));
+        }
         if earlier.pointer_in == self.pointer_in {
             self.pressed |= earlier.pressed;
             self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
@@ -639,6 +649,7 @@ impl Input {
             && self.pointer == last.pointer
             && self.buttons == last.buttons
             && self.pad == last.pad
+            && self.pad_let_go.is_none()
             && self.flags == last.flags
             && self.host == last.host
             && self.popouts == last.popouts
