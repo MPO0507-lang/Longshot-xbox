@@ -294,12 +294,15 @@ pub use game_core::hud::{Element as HudElement, dpad::Direction as DpadHudDirect
 pub fn dpad_icon_anchor(direction: DpadHudDirection) -> Option<[f32; 2]> {
     let ([w, h], scale) = super::ui::screen_now()?;
     let point = game_core::hud::dpad::anchor(direction)?;
-    Some(dpad_screen_point(point, w as f32, h as f32, game_core::camera::lens::picture(), scale))
+    let aspect = (!super::menu_input::offscreen()).then(game_core::camera::lens::picture);
+    Some(dpad_screen_point(point, w as f32, h as f32, aspect, scale))
 }
 
 // Match the renderer's picture_rect in vk_ui.cpp, including which side gets the odd pixel.
 // The native HUD occupies the picture, but mod HUD coordinates span the entire target.
-fn dpad_screen_point([x, y]: [f32; 2], w: f32, h: f32, aspect: f32, scale: f32) -> [f32; 2] {
+fn dpad_screen_point([x, y]: [f32; 2], w: f32, h: f32, aspect: Option<f32>, scale: f32) -> [f32; 2] {
+    // vk_replay.cpp blits the source across the full offscreen shot before recording overlays.
+    let Some(aspect) = aspect else { return [x * w / scale, y * h / scale] };
     let (pw, ph) = if w / h > aspect { ((h * aspect).round(), h) } else { (w, (w / aspect).round()) };
     let left = ((w - pw) * 0.5).floor();
     let top = ((h - ph) * 0.5).floor();
@@ -1194,14 +1197,6 @@ impl GamePauseApi for Services {
 mod tests {
     use super::*;
 
-    #[test]
-    fn dpad_centres_follow_the_picture_inside_the_target() {
-        let aspect = 16.0 / 9.0;
-        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, aspect, 2.0), [540.0, 360.0]);
-        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, 3440.0 / 1440.0, 2.0), [430.0, 360.0]);
-        assert_eq!(dpad_screen_point([0.0, 0.25], 1920.0, 1201.0, aspect, 1.0), [0.0, 330.0]);
-        assert_eq!(dpad_screen_point([1.0, 1.0], 3441.0, 1440.0, aspect, 1.0), [3000.0, 1440.0]);
-    }
     use crate::bindings::CameraOffset;
     use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
     use crate::disk::MemDisk;
@@ -1209,6 +1204,20 @@ mod tests {
     use crate::perms::Grants;
     use crate::value::{CallbackId, Value};
     use std::sync::Arc;
+
+    #[test]
+    fn dpad_centres_follow_the_picture_inside_the_target() {
+        let aspect = Some(16.0 / 9.0);
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, aspect, 2.0), [540.0, 360.0]);
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, Some(3440.0 / 1440.0), 2.0), [430.0, 360.0]);
+        assert_eq!(dpad_screen_point([0.0, 0.25], 1920.0, 1201.0, aspect, 1.0), [0.0, 330.0]);
+        assert_eq!(dpad_screen_point([1.0, 1.0], 3441.0, 1440.0, aspect, 1.0), [3000.0, 1440.0]);
+    }
+
+    #[test]
+    fn dpad_centres_follow_the_full_offscreen_blit() {
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, None, 2.0), [430.0, 360.0]);
+    }
 
     #[test]
     fn hud_element_handles_are_owned_and_released_once() {
