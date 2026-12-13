@@ -15036,7 +15036,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
                        computes.end());
     // A compute mesh program is listed as graphics. Its note builds only its graphics pipeline.
     [[maybe_unused]] const size_t ordinary = computes.size();
-    if (env_on("LONGSHOT_PREPARE_ONLY") && dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && dev.mesh_fallback &&
+    if (env_on("LONGSHOT_PREPARE_ONLY") && dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && dev.uses_mesh_fallback(true) &&
         !plan.none && !plan.learned_only)
         program_cache_add_fallback_keys(computes);
     const size_t all_n = total + computes.size();
