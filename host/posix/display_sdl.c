@@ -120,10 +120,12 @@ void hos_display_first_frame(void) {
 }
 
 /* (longshot, tests) the control bridge's pointer (hos_display_pointer): while on, its point and buttons stand for the real
-   mouse's in every sample, so a click lands where the test put it whatever the real cursor does; off again with its leave */
-static volatile int bridge_ptr_on;
-static volatile int32_t bridge_ptr_x, bridge_ptr_y;
-static volatile uint32_t bridge_ptr_held;
+   mouse's in every sample, so a click lands where the test put it whatever the real cursor does; off again with its leave.
+   The lock is held over a sample's publish too: the window thread never publishes the button up before its release is told */
+static SRWLOCK bridge_ptr_lock = SRWLOCK_INIT;
+static int bridge_ptr_on;
+static int32_t bridge_ptr_x, bridge_ptr_y;
+static uint32_t bridge_ptr_held;
 
 /* (a variable with a value: a wrapper that exports a name and sets it to nothing is a placeholder, not evidence) */
 static int hos_env_set(const char *name) {
@@ -202,14 +204,15 @@ static void pointer_publish_with(float x, float y, uint32_t pressed, uint32_t re
                       px >= INT32_MIN && px <= INT32_MAX && py >= INT32_MIN && py <= INT32_MAX;
     if (valid) sample.x = (int32_t)px, sample.y = (int32_t)py;
     sample.held = ptr_held, sample.pressed = pressed, sample.released = released, sample.wheel = wheel;
-    if (__atomic_load_n(&bridge_ptr_on, __ATOMIC_ACQUIRE)) {   /* (the bridge's point and buttons; the window's size still) */
-        sample.x = __atomic_load_n(&bridge_ptr_x, __ATOMIC_RELAXED), sample.y = __atomic_load_n(&bridge_ptr_y, __ATOMIC_RELAXED);
-        sample.held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED), sample.pressed = sample.released = 0;
-        hos_pointer_publish(&pointer, sample, pw > 0 && ph > 0 && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));
-        return;
+    AcquireSRWLockExclusive(&bridge_ptr_lock);
+    int active = valid && ptr_in && hos_posix_window[0];
+    if (bridge_ptr_on) {   /* (the bridge's point and buttons; the window's size still) */
+        sample.x = bridge_ptr_x, sample.y = bridge_ptr_y;
+        sample.held = bridge_ptr_held, sample.pressed = sample.released = 0;
+        active = pw > 0 && ph > 0;
     }
-    hos_pointer_publish(&pointer, sample, valid && ptr_in && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) &&
-                       hos_posix_window[0]);
+    hos_pointer_publish(&pointer, sample, active && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));
+    ReleaseSRWLockExclusive(&bridge_ptr_lock);
 }
 static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) { pointer_publish_with(x, y, pressed, 0, wheel); }
 static void pointer_update(uint32_t pressed, int wheel) {
@@ -473,24 +476,24 @@ int hos_display_push_key(int scancode) {
 int hos_display_pointer(int action, int x, int y, uint32_t button) {
     if (!__atomic_load_n(&window, __ATOMIC_ACQUIRE) || action < 0 || action > 3) return 0;
     if (action == 3) {
-        __atomic_store_n(&bridge_ptr_on, 0, __ATOMIC_RELEASE);
-        __atomic_store_n(&bridge_ptr_held, 0, __ATOMIC_RELAXED);
+        AcquireSRWLockExclusive(&bridge_ptr_lock);
+        bridge_ptr_on = 0, bridge_ptr_held = 0;
         hos_pointer_reset(&pointer);   /* (the real mouse's next sample sets it again) */
+        ReleaseSRWLockExclusive(&bridge_ptr_lock);
         return 1;
     }
     MkwVkPointer sample = {0};
     hos_pointer_size(&pointer, &sample.width, &sample.height);
     if (sample.width <= 0 || sample.height <= 0) return 0;
-    uint32_t held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED);
+    AcquireSRWLockExclusive(&bridge_ptr_lock);
+    uint32_t held = bridge_ptr_held;
     button &= HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT | HOS_MOUSE_MIDDLE | HOS_MOUSE_X1 | HOS_MOUSE_X2;
     if (action == 1) held |= button, sample.pressed = button;
     if (action == 2) held &= ~button, sample.released = button;   /* (let go here, wherever it moves before the read) */
-    __atomic_store_n(&bridge_ptr_held, held, __ATOMIC_RELAXED);
-    __atomic_store_n(&bridge_ptr_x, x, __ATOMIC_RELAXED);
-    __atomic_store_n(&bridge_ptr_y, y, __ATOMIC_RELAXED);
-    __atomic_store_n(&bridge_ptr_on, 1, __ATOMIC_RELEASE);
+    bridge_ptr_held = held, bridge_ptr_x = x, bridge_ptr_y = y, bridge_ptr_on = 1;
     sample.x = x, sample.y = y, sample.held = held;
     hos_pointer_publish(&pointer, sample, !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));
+    ReleaseSRWLockExclusive(&bridge_ptr_lock);
     return 1;
 }
 static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];

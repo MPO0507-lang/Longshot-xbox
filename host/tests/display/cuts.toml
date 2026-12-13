@@ -65,6 +65,10 @@ parts = [{between = ["/* (longshot, MkwVkHost.ui_hits", "/* SDL's window/mouse q
 name = "the control bridge's release with no point of its own"
 replace = [["held &= ~button, sample.released = button;", "held &= ~button;"]]
 
+[[dp_sdl.mutant]]
+name = "the control bridge's button up before its release is published"
+replace = [["    hos_pointer_publish(&pointer, sample, !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));\n    ReleaseSRWLockExclusive(&bridge_ptr_lock);\n", "    ReleaseSRWLockExclusive(&bridge_ptr_lock);\n    hos_pointer_publish(&pointer, sample, !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));\n"]]
+
 [dp_move]
 source = "host/display.c"
 between = ["    case WM_MOUSEMOVE: {", "    case WM_MOUSEWHEEL: {   /* (the UI's"]

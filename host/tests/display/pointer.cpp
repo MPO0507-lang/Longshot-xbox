@@ -235,9 +235,10 @@ namespace sdl {
 [[maybe_unused]] static int mouse_captured, ptr_in = 1, hos_posix_window[4] = {1, 0, 0, 0};
 [[maybe_unused]] static uint32_t ptr_held;
 // (the control bridge's pointer, display_sdl.c's bridge_ptr_*: off, so the window's pointer is read)
-[[maybe_unused]] static volatile int bridge_ptr_on;
-[[maybe_unused]] static volatile int32_t bridge_ptr_x, bridge_ptr_y;
-[[maybe_unused]] static volatile uint32_t bridge_ptr_held;
+static SRWLOCK bridge_ptr_lock = SRWLOCK_INIT;
+[[maybe_unused]] static int bridge_ptr_on;
+[[maybe_unused]] static int32_t bridge_ptr_x, bridge_ptr_y;
+[[maybe_unused]] static uint32_t bridge_ptr_held;
 static int menu_open=1, renderer;
 [[maybe_unused]] static int focus_reported = 1;   // (display_sdl.c's: SDL has said the window has the focus; Fast-forward toggle)
 [[maybe_unused]] static float ptr_ev_x, ptr_ev_y;   // (the point the window's events last gave: display_sdl.c's, for the wheel)
@@ -927,6 +928,18 @@ int main() {
     CHECK(sdl::hos_mouse_pointer(&out) && out.pressed == HOS_MOUSE_LEFT && out.released == HOS_MOUSE_LEFT && !out.held);
     CHECK(out.x == 40 && out.y == 50 && out.release_x == 60 && out.release_y == 70);
     CHECK(sdl::hos_mouse_pointer(&out) && out.x == 90 && !out.released);
+    // (the same click with the window's sample and a read in each gap of it: the button is never up with no release told)
+    static bool bridge_down, bridge_silent;
+    static const auto bridge_read = [] {
+        sdl::pointer_update(0, 0);
+        MkwVkPointer o{};
+        const bool told = sdl::hos_mouse_pointer(&o) && o.released == HOS_MOUSE_LEFT && o.release_x == 60;
+        if (bridge_down && !o.held && !told) bridge_silent = true;
+        bridge_down = o.held != 0;
+    };
+    CHECK(fx_each_gap([] { bridge_silent = false, sdl::hos_display_pointer(1, 40, 50, HOS_MOUSE_LEFT), bridge_read(); },
+                      [] { sdl::hos_display_pointer(2, 60, 70, HOS_MOUSE_LEFT); }, bridge_read,
+                      [](int) { bridge_read(); CHECK(!bridge_down && !bridge_silent); }) >= 2);
     CHECK(sdl::hos_display_pointer(3, 0, 0, 0) && !sdl::bridge_ptr_on);
     hos_pointer_publish(&state, p, 1); hos_pointer_reset(&state);
     int w, h; hos_pointer_size(&state, &w, &h); CHECK(w == 3440 && h == 1440);
