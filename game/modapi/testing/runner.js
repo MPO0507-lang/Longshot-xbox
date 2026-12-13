@@ -367,7 +367,7 @@
   }
 
   // The FakeGame members the real game refuses (the fake game's, testing_game/fake.js): what only a fake can set up or see
-  const FAKE_ONLY = new Set(["setActor", "removeActor", "damage", "spawnMaxLife", "dropFor", "giftCountFor", "priceFor", "scaleFor", "bottleFor", "allowRay", "contentData",
+  const FAKE_ONLY = new Set(["setActor", "removeActor", "setTarget", "setAttention", "damage", "spawnMaxLife", "dropFor", "giftCountFor", "priceFor", "scaleFor", "bottleFor", "allowRay", "contentData",
     "allowTextShown", "showText", "claimHeldBy", "modStats", "grant", "revoke", "removeFeature", "setState", "enterMap",
     "toTitle", "setSetting", "setting", "answer", "hotReload", "turnOff", "turnOn", "checkPlace", "takeItem", "setHeld",
     "setVersion", "saveGame", "loadSlot", "reload", "copySlot", "deleteSlot", "storedData", "storedFlags", "seedStorage",
@@ -796,6 +796,8 @@
       for (const [file, ns] of files) {
         const tests = ns && ns.default;
         if (!tests || typeof tests !== "object") {
+          if (pick !== null)
+            (result.names ??= []).push("(the file)");
           if (pick === null || n++ === pick)
             result.tests.push({ file, name: "(the file)", status: "error", frames: 0, ms: 0, stack: "",
               message: "its default export must be an object of { \"test name\": async (game, assert) => {...} }" });
@@ -804,6 +806,8 @@
         for (const [name, entry] of Object.entries(tests)) {
           if (only !== null && !name.includes(only))
             continue;
+          if (pick !== null)
+            (result.names ??= []).push(name);   // (a fake game's run lists the names it keeps: modtool picks among them)
           if (pick !== null && n++ !== pick)
             continue;
           if (!ready) {

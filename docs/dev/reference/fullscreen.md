@@ -1,6 +1,6 @@
 # Fullscreen monitor
 
-The Graphics tab's **Fullscreen monitor** row picks the screen that borderless fullscreen uses. **Auto (current
+The Display tab's **Fullscreen monitor** row picks the screen that borderless fullscreen uses. **Auto (current
 monitor)** uses the window's current screen. Fullscreen is borderless, not an exclusive display mode, and the choice
 is a screen, not a GPU.
 
@@ -9,7 +9,7 @@ is a screen, not a GPU.
 The fullscreen window is borderless, but the graphics driver may still take the screen for itself while the window is
 in front: AMD's Windows driver presents it as **Hardware: Legacy Flip** (PresentMon), the exclusive path, and composes
 it again (**Composed: Copy with GPU GDI**) once another window has the focus. Desktop capture (Sunshine's, OBS's) then
-stutters only while the game is focused. The Graphics tab's **Fullscreen mode** row (`fullscreen_mode`, read by
+stutters only while the game is focused. The Display tab's **Fullscreen mode** row (`fullscreen_mode`, read by
 `gpu/vk/vk_main.cpp` create_swapchain) tells the driver through `VK_EXT_full_screen_exclusive`:
 
 | Choice | Swapchain | Result |
@@ -66,5 +66,5 @@ thread does every platform window call. No callback calls SDL.
 | Snapshot, saved preference, lookup that refuses duplicates (`hos_monitor_find`) | [`host/fullscreen_monitor.h`](../../../host/fullscreen_monitor.h), [`host/fullscreen_monitor.c`](../../../host/fullscreen_monitor.c) |
 | The row's monitors listed and the choice told to the host (`hos_monitor_get`, `hos_monitor_select`) | [`api/src/services/devices.rs`](../../../game/crates/api/src/services/devices.rs) |
 
-`devices.rs`'s tests run the choice, and `tests/test_fullscreen_monitor_platform.py` compiles the policy and transition
+`devices.rs`'s tests run the choice, and `host/tests/display/fullscreen_` compiles the policy and transition
 code against stand-in window and SDL functions; neither opens a window.

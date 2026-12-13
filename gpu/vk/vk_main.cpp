@@ -518,7 +518,8 @@ bool create_device() {
     optional(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME, dev.dynamic_state3);
     optional(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, dev.depth_clip_control);
     optional(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, dev.null_descriptor);
-    optional(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, dev.index_uint8);
+    // (RX_VK_INDEX_UINT8=0, a test: 8-bit index buffers not asked for, as on RADV on GFX6 and GFX7; their indices are widened instead)
+    if (const char* u8 = getenv("RX_VK_INDEX_UINT8"); !u8 || !env_value_off(u8)) optional(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, dev.index_uint8);
     optional(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, dev.push_descriptor);
     optional(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME, dev.conditional_rendering);
     optional(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, dev.provoking_vertex);
@@ -905,13 +906,8 @@ bool create_device() {
         }
 #ifdef _WIN32
         pf.windows = true;
-        MEMORYSTATUSEX ram{};
-        ram.dwLength = sizeof ram;
-        if (GlobalMemoryStatusEx(&ram)) pf.ram = ram.ullTotalPhys;
-#else
-        const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
-        if (pages > 0 && page > 0) pf.ram = (uint64_t)pages * (uint64_t)page;
 #endif
+        pf.ram = (uint64_t)ram_total_mb() << 20;   // (a cgroup's limit, or RX_VK_TEST_RAM_MB's, where lower)
         pf.cpus_all = std::thread::hardware_concurrency();
         pf.cpus_usable = usable_cpus();
         pf.cores_usable = usable_cores();   // (longshot: Threaded rendering's Auto counts by it)
@@ -971,7 +967,7 @@ bool create_device() {
     // row at Low, low with NVIDIA's driver on Windows and a fixed frame generation multiplier at the start; its switch over
     // it), the presents' own queue's (RX_VK_PRESENT_QUEUE=1)
     // RX_VK_PRESENT_QUEUE_PRIORITY's, for a diagnosis: low, medium, high or realtime, unset none. A level the queue's family
-    // does not list is not asked (device_policy.h's queue_priority_listed, tests/test_queue_priority.py), and a device not
+    // does not list is not asked (device_policy.h's queue_priority_listed, gpu/vk/tests/device/queue_priority.cpp), and a device not
     // made with them is made again without them (said refused only for the spec's refusals, its queue_priority_refused); the
     // log says what was asked and what the device was made with, and the policy's level is 0 where none was (the policy's
     // log block, after the device, shows the level the replay's queue has).
@@ -1598,7 +1594,7 @@ namespace {
 HWND main_window = nullptr;
 #ifdef _WIN32
 // (longshot) Windows 11 24H2's advanced colour info (DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 and the names of its numbers in
-// the Windows SDK), written out for headers that lack it or keep it behind NTDDI_VERSION. tests/test_hdr_sdr_why.py holds
+// the Windows SDK), written out for headers that lack it or keep it behind NTDDI_VERSION. gpu/vk/tests/present/hdr_sdr_why.cpp holds
 // the layout and the numbers against the SDK's own
 struct AdvancedColorInfo2 {
     DISPLAYCONFIG_DEVICE_INFO_HEADER header;
@@ -1615,7 +1611,7 @@ enum : UINT32 {
 // (activeColorMode). An older one only tells "advanced colour", which is HDR or the wide colour an SDR display is given:
 // off is off, on without "wide colour enforced" is HDR, and on with it is not told apart here (not known, so the old
 // question and no wrong word). Elsewhere not known (a Linux compositor lists HDR10 when it has HDR on).
-// Asked at each swapchain while HDR is on and the surface SDR: a few hundredths of a millisecond (tests/test_hdr_sdr_why.py
+// Asked at each swapchain while HDR is on and the surface SDR: a few hundredths of a millisecond (gpu/vk/tests/present/hdr_sdr_why.cpp
 // prints it), beside a swapchain's tens, and an answer kept could outlive Windows' setting
 int system_hdr_on(std::string* display) {
 #ifdef _WIN32
@@ -2236,6 +2232,14 @@ bool open_window_surface(bool log_failure) {
     return true;
 }
 
+/// (the machine's own model name, read once: the Steam Deck LCD's Jupiter or the OLED's Galileo, host/deck_identity.h. Read
+/// once because it cannot change during a run; DECK_ID_UNKNOWN where the folder is not there or cannot be read, which is
+/// where gpu_clock.h falls back to the name the graphics chip reports)
+static DeckIdentity deck_identity() {
+    static const DeckIdentity id = deck_identity_read();
+    return id;
+}
+
 /// (longshot) What this PC reports about itself, for the Quality preset Auto (this PC) (auto_settings.h, vk_auto.cpp
 /// auto_for_gpu): once, when the window is known (its screen's size and refresh), the card already chosen
 void auto_profile() {
@@ -2255,18 +2259,18 @@ void auto_profile() {
     hw.rtx = hw.vendor == ::auto_settings::NVIDIA && strstr(p.deviceName, "RTX");
     hw.rdna4 = is_rdna4(p.vendorID, p.deviceID, p.deviceName);
     // (the Steam Deck's APU, LCD and OLED, or Steam's flag on an integrated GPU: Steam sets SteamDeck=1 wherever it runs as on a
-    // Deck, Gaming Mode sessions on desktops with a discrete card too, which are no handheld)
+    // Deck, Gaming Mode sessions on desktops with a discrete card too, which are no handheld). Which Deck it is comes from
+    // what the machine names itself (the LCD's Jupiter, the OLED's Galileo, host/deck_identity.h) and, where that is not to be
+    // read, from the name its graphics chip reports: gpu_clock.h deck_variant, the one place both are weighed. The picture
+    // rule (auto_settings.h choose) is keyed on the answer
     const char* deck = getenv("SteamDeck");
-    hw.handheld = (deck && atoi(deck) == 1 && hw.integrated) || strstr(p.deviceName, "Custom GPU 0405") ||
-                  strstr(p.deviceName, "Custom GPU 0932");
+    hw.deck = gpu_clock::deck_variant(deck_identity(), p.deviceName);
+    hw.handheld = (deck && atoi(deck) == 1 && hw.integrated) || hw.deck != gpu_clock::kNotDeck;
     hw.dlss_built = dlss_built();
     hw.fsr4_built = fsr4_built();
     hw.xess_ready = xess_library_loaded();
     hw.threads = (int)std::thread::hardware_concurrency();
 #ifdef _WIN32
-    MEMORYSTATUSEX m{};
-    m.dwLength = sizeof m;
-    if (GlobalMemoryStatusEx(&m)) hw.ram_mb = (uint32_t)(m.ullTotalPhys >> 20);
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof mi;
     DEVMODEW dm{};
@@ -2280,12 +2284,11 @@ void auto_profile() {
         if (!main_window && dm.dmDisplayFrequency > 1) hw.refresh_hz = (int)dm.dmDisplayFrequency;   // (as display_refresh_mhz)
     }
 #else
-    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
-    if (pages > 0 && page > 0) hw.ram_mb = (uint32_t)(((uint64_t)pages * (uint64_t)page) >> 20);
     const MkwVkWindow* w = (const MkwVkWindow*)main_window;
     if (w && w->version >= 3 && w->desktop_size) w->desktop_size(w->window, &hw.screen_w, &hw.screen_h);
 #endif
     if (main_window || !hw.refresh_hz) hw.refresh_hz = (display_refresh_mhz() + 500) / 1000;
+    hw.ram_mb = ram_total_mb();
     auto_for_gpu(p, hw);
 }
 
@@ -2429,6 +2432,7 @@ void mkwvk_close_asked(void) {
     // player who quits again then ends the process (Force Quit, End task), and so does the system at a log-out: that end comes
     // after a quit, and must not count as a crash either)
     crash_markers::close();
+    programs_start_closed();   // (before the title: closed, not out of memory)
     const auto close_t0 = std::chrono::steady_clock::now();
     struct CloseTimer {
         std::chrono::steady_clock::time_point t0;

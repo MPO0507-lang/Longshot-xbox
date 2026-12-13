@@ -128,7 +128,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         _ if member("rules.heals") => &["rules.heal"],
         _ if member("rules.falls") => &["rules.fall"],
         _ if member("rules.rupees") => &["rules.rupees"],
-        _ if member("rules.rewards") => &["rewards.drop", "rewards.dropOther", "rewards.gift"],
+        _ if member("rules.rewards") => &["rewards.drop", "rewards.dropOther", "rewards.content", "rewards.gift"],
         _ if member("rules.prices") => &["rules.price", "rules.priceOther"],
         _ if member("rules.bottles") => &["rules.bottle"],
         "actors.setLife"
@@ -146,6 +146,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
             &["actors.pose", "actors.poseInline", "actors.poseLoop", "actors.poseCall", "actors.poseCallOther"]
         }
         "actors.freeze" => &["actors.hold"],
+        "actors.setMaterialVisible" => &["actors.material"],
         // (Link's speed rate scales the speeds the game sets on his controller at these sites, as Movement speed does:
         //  all four are needed, `named_with` checks that; any one here only lets that check run)
         "player.setSpeedRate" | "player.clearSpeedRate" => &SPEED_SITES,
@@ -197,15 +198,19 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     match name {
         // (all of its sites, not any of them)
         "game.pauseMenu" | "game.pauseMenu.addButton" => game_core::pause_buttons::available(),
+        "game.titleMenu" | "game.titleMenu.replaceButton" => game_core::title_menu::available(),
         "game.flags"
         | "game.flags.get"
         | "game.flags.has"
         | "game.flags.placement"
+        | "game.flags.getMany"
+        | "game.flags.placements"
         | "game.flags.evaluate"
         | "game.flags.enumValue"
         | "game.flags.enumValues"
         | "game.flags.text"
         | "game.flagChanged"
+        | "game.flagsChanged"
         | "game.paused"
         | "game.songPlayed" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
@@ -214,6 +219,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
         "player" | "player.state" => player_has(game_core::player::field::PRESENT),
+        "player.magic" => game_core::magic::read_available(),
+        "player.refillMagic" => game_core::magic::refill_available(),
+        "player.setFullMagicHighlight" => game_core::magic::highlight_available(),
         "player.state.position" => player_has(game_core::player::field::POS),
         "player.state.velocity" => player_has(game_core::player::field::VEL),
         "player.state.life" => player_has(game_core::player::field::LIFE),
@@ -225,6 +233,10 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.state.skulltulas" => player_has(game_core::player::field::TOKENS),
         "player.state.heartPieces" => player_has(game_core::player::field::PIECES),
         "player.state.airPeakY" => player_has(game_core::player::field::AIR_PEAK),
+        // (the attention system's variable named in this build; the actor named through the list)
+        "player.target" => player_has(game_core::player::field::TARGET) && actors_have(Actors::LIST),
+        // (Navi's owner and class named in this build; the actor named through the list)
+        "player.attention" => player_has(game_core::player::field::ATTENTION) && actors_have(Actors::LIST),
         "player.resetAirPeak" => player_has(game_core::player::field::PRESENT | game_core::player::field::AIR_PEAK),
         "player.set" => {
             use game_core::player::field as p;
@@ -252,11 +264,20 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "world.overlapSphere"
         | "world.overlapCapsule"
         | "world.overlapBox" => game_core::rays::features() & game_core::rays::SHAPES != 0,
+        // (the catalogue ships with Longshot; its states read flags every build has)
+        "progress" | "progress.catalogue" | "progress.lists" | "progress.details" | "progress.text"
+        | "progress.states" | "progress.changed" => true,
         "items" => items.checked || items.granted || items.give || items.held,
-        "items.checked" => items.checked,
+        "items.checked" | "items.checksReset" => items.checked,
         "items.granted" => items.granted,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,
+        "items.equipmentEligible" | "items.setEquipment" | "items.clearEquipment" => game_core::gear::available(),
+        "items.setAccessoryWorn" => game_core::gear::wear_available(),
+        "items.nativeItemEligible" | "items.nativeItemSelected" | "items.selectNativeItem" => {
+            game_core::quick_select::selection_available()
+        }
+        "items.setQuickSelectHidden" => game_core::quick_select::filter_available(),
         "items.registerUsable" | "items.isSelected" | "items.setUsableCount" => game_core::equipment::available(),
         "content.item.independentSlot" => game_core::equipment::independent_slots_available(),
         "rules" | "rules.remove" => rules.damage || rules.spawn,
@@ -293,6 +314,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
             game_core::attach::features() && actors_have(Actors::LIST)
         }
         "actors.answer" => game_core::queries::features() != 0 && actors_have(Actors::LIST),
+        "actors.materials" | "actors.setMaterialVisible" => {
+            game_core::materials::features() && actors_have(Actors::LIST)
+        }
         "actors.pose" | "actors.poseBone" | "actors.setPose" | "actors.clearPose" => {
             game_core::pose::features().pose && actors_have(Actors::LIST)
         }
@@ -337,7 +361,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
 
 /// The host's own services, in every build: `Some(true)`; `None` for one the game decides.
 fn host_own(name: &str) -> Option<bool> {
-    const OWN: [&str; 25] = [
+    const OWN: [&str; 26] = [
         "log",
         "game",
         "game.frame",
@@ -363,8 +387,9 @@ fn host_own(name: &str) -> Option<bool> {
         "modsHost",
         "i18n",
         "stats",
+        "benchmark",
     ];
-    const OWN_PREFIXES: [&str; 19] = [
+    const OWN_PREFIXES: [&str; 20] = [
         "log.",
         "settings.",
         "permissions.",
@@ -384,6 +409,7 @@ fn host_own(name: &str) -> Option<bool> {
         "modsHost.",
         "i18n.",
         "stats.",
+        "benchmark.",
     ];
     if name == "has" || OWN.contains(&name) {
         return Some(true);
