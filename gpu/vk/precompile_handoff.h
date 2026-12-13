@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <type_traits>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1043,10 +1044,15 @@ private:
 /// The precompile's wait on the calling thread, while its workers build: tick() then sleep() (100 ms) each round; it ends when
 /// every item is done, when stopped(), when the workers ran out of items, or when due() says the rest go on behind the game:
 /// hand_off() is called then, once, and true returned. now_s(): a clock in seconds. youngest_s(): Slots::youngest_s, or a
-/// negative number (the classic rule never asks it)
-template <class Tick, class Stopped, class Sleep, class Now, class Youngest, class HandOff>
-bool wait(const std::atomic<size_t>& done, const std::atomic<size_t>& next, size_t total, size_t threads, int stall_s, double slow_s,
+/// negative number (the classic rule never asks it). stall_s: the seconds, or a callable asked each round for them (vk_draw.cpp:
+/// 0 while a --prepare-shaders run's compile is under way with the CPU at work)
+template <class StallS, class Tick, class Stopped, class Sleep, class Now, class Youngest, class HandOff>
+bool wait(const std::atomic<size_t>& done, const std::atomic<size_t>& next, size_t total, size_t threads, StallS&& stall_of, double slow_s,
           Rule rule, Tick&& tick, Stopped&& stopped, Sleep&& sleep, Now&& now_s, Youngest&& youngest_s, HandOff&& hand_off) {
+    const auto stall_now = [&]() -> int {
+        if constexpr (std::is_invocable_v<StallS&>) return stall_of();
+        else return stall_of;
+    };
     size_t last_done = 0;
     double last_change = now_s();
     while (done.load() < total && !stopped()) {
@@ -1055,7 +1061,7 @@ bool wait(const std::atomic<size_t>& done, const std::atomic<size_t>& next, size
         if (next.load() >= total + threads) break;
         const double now = now_s();
         if (done.load() != last_done) last_done = done.load(), last_change = now;
-        else if (due(rule, stall_s, slow_s, next.load(), total, now - last_change, rule == Rule::Classic ? -1.0 : youngest_s())) {
+        else if (due(rule, stall_now(), slow_s, next.load(), total, now - last_change, rule == Rule::Classic ? -1.0 : youngest_s())) {
             hand_off(now - last_change);
             return true;
         }

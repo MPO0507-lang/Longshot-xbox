@@ -19778,7 +19778,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     // (in a --prepare-shaders run with a compile under way while the CPU is at work, its watchdog waits for it and stops it if it
     // stalls (vk_main.cpp), and one left behind here died with the run's end: the wait does not abandon then, stall 0)
     static const bool prepare_only_run = env_on("LONGSHOT_PREPARE_ONLY");
-    const int wait_stall_s = prepare_only_run && prepare_compiling() && prepare_compiler_busy() ? 0 : stall_s;
+    const auto wait_stall_s = [&] {   // (asked each round, once every item is handed out, as the compile goes on)
+        return prepare_only_run && next.load() >= total && prepare_compiling() && prepare_compiler_busy() ? 0 : stall_s;
+    };
     const precompile_handoff::Rule rule = pre->hand ? precompile_handoff::Rule::Behind : precompile_handoff::Rule::Classic;
     const bool gone_on = precompile_handoff::wait(
         done, next, total, threads.size(), wait_stall_s, slow_compile_s(), rule,
