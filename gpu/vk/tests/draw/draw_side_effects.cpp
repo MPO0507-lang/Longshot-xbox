@@ -38,7 +38,7 @@ struct Program {
     std::atomic<bool> ready{false};
     bool failed = false, fallback = false, fallback_task = false, compute = false;
     int layout = 1, fallback_topology = 0;
-    bool psycho_fit = false, fit_coverage = false;
+    bool curve_applied = false, fit_coverage = false;
     uint64_t key = 0;
     Stages stages{&ready, {}};
 };

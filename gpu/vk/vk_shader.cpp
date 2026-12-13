@@ -1391,7 +1391,9 @@ uint64_t graphics_key(const Code& vs, const Code* fs, const uint32_t vattr[16], 
     uint8_t written[8];
     written_types(fs, color_types, written);
     const uint64_t base = hash_bytes(written, 8, key);
-    return color_types[1] == kFitCoverageType ? hash_bytes("fit-bt2020", 10, base) : base;
+    if (color_types[1] != kFitCoverageType) return base;
+    const uint64_t variant = hash_bytes("fit-bt2020", 10, base);
+    return curve ? hash_bytes(&curve->signed_hash, sizeof curve->signed_hash, variant) : variant;
 }
 uint64_t mesh_key(const Code* task, const Code& mesh, const Code* fs, const Code* prim, const uint8_t color_types[8]) {
     uint64_t key = hash_bytes("mesh", 4, mesh.key);
@@ -1946,12 +1948,13 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                     spec.fit_a = c.find[0], spec.fit_b = c.find[1];
                     std::memcpy(spec.weights, c.weights, sizeof spec.weights);
                     spec.ops = c.ops.data(), spec.count = (uint32_t)(c.ops.size() / 4);
-                    const auto* fit = psychov35_fit::match(c.find, c.weights, c.ops);
-                    if (coverage && !fs->program.info.stores_frag_color[1] && !frt.dual_source_blend)
-                        spec.wide_fit = fit;
+                    if (coverage && !c.signed_ops.empty() && !fs->program.info.stores_frag_color[1] && !frt.dual_source_blend) {
+                        spec.ops = c.signed_ops.data();
+                        spec.signed_count = (uint32_t)(c.signed_ops.size() / 4);
+                    }
                     const char* why = Shader::Optimization::CurvePass(fs->program, spec);
-                    p.psycho_fit = !why && fit;
-                    if (p.psycho_fit && spec.wide_fit) {
+                    p.curve_applied = !why;
+                    if (p.curve_applied && spec.signed_count) {
                         fs->program.info.stores_frag_color[1] = true;
                         fs->program.info.frag_color_components[1] = 0xf;
                         p.fit_coverage = true;
@@ -2531,6 +2534,7 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     }
     // the variants of these stages, for these vertex input types and colour output types
     auto curve = compute ? nullptr : curve_for(stage_code[1].get());
+    if (!compute && color_types[1] == kFitCoverageType && (!curve || curve->signed_ops.empty())) return nullptr;
     actor_turf = actor_turf && compute && Shader::Optimization::IsSimTurfPoolProducer(stage_code[5]->key);
     const uint64_t key = compute ? turf_program_key(stage_code[5]->key, actor_turf) :
                                   graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, curve.get());

@@ -20,7 +20,6 @@
 
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/program.h"
-#include "psychov35_fit_recipe.h"
 
 namespace Shader::Optimization {
 
@@ -31,7 +30,7 @@ struct CurveSpec {
     float weights[3]{};
     const uint32_t* ops = nullptr;
     uint32_t count = 0;
-    const psychov35_fit::Values* wide_fit = nullptr;
+    uint32_t signed_count = 0;  // (when present, ops holds count stock ops followed by ops for target 1)
 };
 /// GAME_CURVE_* (vk_shader.cpp asserts they are game.h's)
 enum CurveOp : uint32_t {
@@ -87,10 +86,11 @@ inline bool MadeOf(const IR::Value& value, const IR::Inst* to) {
 /// The curve's operations emitted at ir over inputs (the scene's three channels, the exposure, the peak): the colour
 inline std::array<IR::F32, 3> EmitCurve(IR::IREmitter& ir, const CurveSpec& c, const std::array<IR::F32, 5>& in) {
     std::vector<IR::Value> v(in.begin(), in.end());
-    v.reserve(kCurveInputs + c.count);
+    const uint32_t total = c.signed_count ? c.signed_count : c.count;
+    v.reserve(kCurveInputs + total);
     const auto f = [&](uint32_t i) { return IR::F32{v[i]}; };
     const auto b = [&](uint32_t i) { return IR::U1{v[i]}; };
-    for (uint32_t i = 0; i < c.count; i++) {
+    for (uint32_t i = 0; i < total; i++) {
         const uint32_t* o = c.ops + 4 * i;
         IR::Value r;
         switch (o[0]) {
@@ -116,13 +116,13 @@ inline std::array<IR::F32, 3> EmitCurve(IR::IREmitter& ir, const CurveSpec& c, c
         }
         v.push_back(r);
     }
-    if (c.wide_fit) {
-        const auto wide = psychov35_fit::fitted(ir, *c.wide_fit, f, in[4]);
-        for (int i = 0; i < 3; ++i) ir.SetFragColor(1, i, wide[i]);
+    if (c.signed_count) {
+        const uint32_t end = kCurveInputs + total;
+        for (int i = 0; i < 3; ++i) ir.SetFragColor(1, i, f(end - 3 + i));
         ir.SetFragColor(1, 3, ir.Imm32(1.0f));
     }
-    const size_t n = v.size();
-    return {f(uint32_t(n - 3)), f(uint32_t(n - 2)), f(uint32_t(n - 1))};
+    const uint32_t end = kCurveInputs + c.count;
+    return {f(end - 3), f(end - 2), f(end - 1)};
 }
 
 } // namespace curve_detail

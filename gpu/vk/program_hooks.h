@@ -102,6 +102,8 @@ struct Curve {
     float weights[3]{};
     std::vector<uint32_t> ops;   // (GAME_CURVE_*, 4 words each)
     uint64_t hash = 0;           // (of find, weights and ops: in the key of every program it takes)
+    std::vector<uint32_t> signed_ops;  // (the stock operations as a prefix, then the optional target 1)
+    uint64_t signed_hash = 0;    // (used only by the private graphics variant)
     static constexpr uint32_t kUnmatchedLimit = 100000;
 
     /// Whether code holding words may be one this curve takes
@@ -307,6 +309,8 @@ inline const char* refuse(const GameProgramHook& h) {
             h.curve_weights[0] == h.curve_weights[2])
             return "its curve's channel weights do not tell the channels apart";
         return curve_ops_refuse(h.curve_ops, h.curve_op_count);
+    case GAME_HOOK_SIGNED_SCENE_CURVE:
+        return curve_ops_refuse(h.curve_ops, h.curve_op_count);
     case GAME_HOOK_CONSTANT:
         if (!h.program) return "it names no program";
         if (h.buffer < 3 || h.buffer >= 3 + 16) return "its buffer is not one of the program's uniform buffers (3 to 18)";
@@ -368,9 +372,25 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             k = hash_on(c->ops.data(), c->ops.size() * 4, k);
             c->hash = k ? k : 1;
             t->curves_hash = hash_on(&c->hash, 8, t->curves_hash ? t->curves_hash : hash_start);
+            if (i + 1 < l->count && l->hooks[i + 1].kind == GAME_HOOK_SIGNED_SCENE_CURVE) {
+                const GameProgramHook& signed_curve = l->hooks[++i];
+                if (const char* why = refuse(signed_curve)) {
+                    t->refused.push_back(why);
+                } else if (signed_curve.id != h.id || signed_curve.curve_op_count < h.curve_op_count + 3 ||
+                           !std::equal(c->ops.begin(), c->ops.end(), signed_curve.curve_ops)) {
+                    t->refused.push_back("its signed curve does not extend the preceding curve");
+                } else {
+                    c->signed_ops.assign(signed_curve.curve_ops, signed_curve.curve_ops + 4 * size_t(signed_curve.curve_op_count));
+                    c->signed_hash = hash_on(c->signed_ops.data(), c->signed_ops.size() * 4, c->hash);
+                    t->curves_hash = hash_on(&c->signed_hash, 8, t->curves_hash);
+                }
+            }
             t->curves.push_back(std::move(c));
             break;
         }
+        case GAME_HOOK_SIGNED_SCENE_CURVE:
+            t->refused.push_back("its signed curve has no preceding curve");
+            break;
         case GAME_HOOK_CONSTANT: t->constants.push_back({h.program, h.buffer, h.word, h.factor, h.power}); break;
         case GAME_HOOK_HISTORY:
             if (t->history(h.program)) {   // (one history a program: the first in the list's order)

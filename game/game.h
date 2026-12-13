@@ -226,6 +226,9 @@ struct MkwUiOutput;
 #define GAME_HOOK_SIGNED_SCENE_AA 9
 #define GAME_HOOK_SIGNED_SCENE_UPSCALE 10
 
+// Immediately after its CURVE, with the same id: stock operations followed by the operations for a second colour.
+#define GAME_HOOK_SIGNED_SCENE_CURVE 11
+
 // A `GameTargetShape` field that matches anything.
 #define GAME_HOOK_ANY 4294967295
 

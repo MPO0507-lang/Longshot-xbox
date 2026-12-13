@@ -254,6 +254,31 @@ TEST_CASE("a curve takes the programs that hold its constants") {
     T(table({})->curves_hash == 0);
 }
 
+TEST_CASE("a signed curve extends the stock operations without changing the stock key") {
+    const float find[2] = {2.5f, 0.5f};
+    const auto stock = curve(find, 2, &kIdentity[0][0], 4);
+    std::vector<uint32_t> ops(&kIdentity[0][0], &kIdentity[0][0] + 16);
+    const uint32_t tail[] = {GAME_CURVE_ADD, 6, 3, 0, GAME_CURVE_ADD, 7, 3, 0, GAME_CURVE_ADD, 8, 3, 0};
+    ops.insert(ops.end(), std::begin(tail), std::end(tail));
+    auto wide = stock;
+    wide.kind = GAME_HOOK_SIGNED_SCENE_CURVE;
+    wide.curve_ops = ops.data(), wide.curve_op_count = 7;
+    const auto vanilla = table({stock});
+    const auto good = table({stock, wide});
+    T(good->refused.empty() && good->curves[0]->signed_ops == ops);
+    T(good->curves[0]->hash == vanilla->curves[0]->hash);
+    T(good->curves[0]->signed_hash && good->curves_hash != vanilla->curves_hash);
+    ++wide.id;
+    const auto wrong_id = table({stock, wide});
+    T(wrong_id->refused.size() == 1 && wrong_id->curves[0]->signed_ops.empty());
+    --wide.id;
+    ops[1] = 2;
+    const auto wrong_prefix = table({stock, wide});
+    T(wrong_prefix->refused.size() == 1 && wrong_prefix->curves[0]->signed_ops.empty());
+    const auto alone = table({wide});
+    T(alone->refused.size() == 1 && alone->curves.empty());
+}
+
 TEST_CASE("a small shader does not shadow a later matching curve") {
     const float missing[] = {2.5f, 0.5f}, present[] = {0.625f, 0.375f};
     auto first = curve(missing, 2, &kIdentity[0][0], 4);

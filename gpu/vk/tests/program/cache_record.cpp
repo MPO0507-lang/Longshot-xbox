@@ -60,7 +60,7 @@ TEST_CASE("a record's head comes back whole, then the stage count") {
     fb.fallback = fb.fallback_task = true, fb.workgroup = {32, 1, 1}, fb.fallback_topology = (VkPrimitiveTopology)1;
     fb.fallback_vertices_per_workgroup = 384, fb.fallback_record_words = 9, fb.fallback_payload_words = 4, fb.fallback_task_threads = 8;
     Program psycho;
-    psycho.psycho_fit = true;
+    psycho.curve_applied = true;
     for (const Program* p : {&plain, &fb, &psycho}) {
         std::vector<uint8_t> o;
         put_head(o, *p);
@@ -69,7 +69,7 @@ TEST_CASE("a record's head comes back whole, then the stage count") {
         Program q;
         get_head(r, q);
         CHECK(r.get<uint64_t>() == 4);
-        CHECK(q.psycho_fit == p->psycho_fit);
+        CHECK(q.curve_applied == p->curve_applied);
         CHECK((!r.bad && r.p == r.end));
         CHECK((q.compute == p->compute && q.mesh == p->mesh && q.fallback == p->fallback && q.fallback_task == p->fallback_task));
         CHECK((q.workgroup == p->workgroup && q.shared_memory == p->shared_memory && q.fallback_topology == p->fallback_topology));

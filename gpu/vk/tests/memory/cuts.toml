@@ -308,7 +308,7 @@ block = "struct Reader {"
 
 [pc_io]
 source = "gpu/vk/vk_progcache.cpp"
-parts = [{between = ["constexpr uint32_t kPsychoFitKind =", "\n"]},
+parts = [{between = ["constexpr uint32_t kCurveAppliedKind =", "\n"]},
          {between = ["void put_bytes(", "void program_cache_save("]}, {block = "void program_cache_save("},
          {block = "bool program_cache_payload("}, {block = "void program_cache_read("}]
 

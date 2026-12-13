@@ -176,7 +176,7 @@ replace = [["probe = probe_recorded_with_deadline(rec, default_store);", "probe 
 # program_cache_record reads the same code and checks the records' format, not their repeats)
 [pc_io_kept]
 source = "gpu/vk/vk_progcache.cpp"
-parts = [{between = ["constexpr uint32_t kPsychoFitKind =", "\n"]},
+parts = [{between = ["constexpr uint32_t kCurveAppliedKind =", "\n"]},
          {between = ["void put_bytes(", "void program_cache_save("]}, {block = "void program_cache_save("},
          {block = "bool program_cache_payload("}, {block = "void program_cache_read("}]
 

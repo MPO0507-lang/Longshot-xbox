@@ -45,12 +45,6 @@ TEST_CASE("kProgramCacheFormat and the static_asserts it was set for change toge
   CHECK(h == 0x0d99cba9eb5233afull);
 }
 
-TEST_CASE("the PsychoV35 recipe stays in the stamped shader recompiler") {
-  const auto curve = read_repo_file("gpu/vk/eden/shader_recompiler/ir_opt/curve_pass.h");
-  CHECK(src_has(curve, "#include \"psychov35_fit_recipe.h\""));
-  CHECK(std::filesystem::is_regular_file(repo_path("gpu/vk/eden/shader_recompiler/ir_opt/psychov35_fit_recipe.h")));
-}
-
 TEST_CASE("every gpu/vk header a stamped file includes is stamped or changes no record") {
   // (why each changes no record: flat_map a container; sim_turf, vk_draw, vk_internal, options, vk_program_hooks
   // declarations; mesh_mode, switches, vk_api read by value into the stamp; vk_jobs, vk_new, vk_paths, vk_progcache,

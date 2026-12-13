@@ -548,7 +548,7 @@ parts = [{block = "uint64_t answers_hash("}, {block = "bool answers_fit("}]
 
 [give_back_cache]
 source = "gpu/vk/vk_progcache.cpp"
-parts = [{between = ["constexpr uint32_t kPsychoFitKind =", "\n"]},
+parts = [{between = ["constexpr uint32_t kCurveAppliedKind =", "\n"]},
          {block = "void idx_put("}, {between = ["void put_bytes(", "void program_cache_save("]}, {block = "void program_cache_save("},
          {block = "bool program_cache_payload("}, {block = "void program_cache_read("}, {block = "bool program_cache_variant("},
          {block = "size_t program_cache_load_some("}, {block = "namespace module_remake {"}, {block = "bool program_modules_dropped("},

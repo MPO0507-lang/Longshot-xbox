@@ -63,7 +63,7 @@ struct Program {
     uint64_t key = 0;
     bool compute = false, failed = false;
     std::atomic<bool> ready{false};   // translated (graphics programs are translated on a worker: vk_jobs.h)
-    bool psycho_fit = false;      // the translated stock output uses the recognized PsychoV35 fit
+    bool curve_applied = false;      // the stock output took its curve hook
     bool fit_coverage = false;   // the separate, process-local shader also writes the wide attachment
     std::vector<Stage> stages;
     std::array<uint32_t, 3> workgroup{1, 1, 1};

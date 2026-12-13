@@ -151,7 +151,7 @@ constexpr uint32_t kIdxMagic = 0x58495048;   // ("HPIX", then a version and the 
 constexpr uint32_t kIdxVersion = 1;
 constexpr size_t kIdxEntry = 20;
 // (the index's kind word is the record's first flags word: bits 0-3 are compute/mesh/fallback/fallback_task)
-constexpr uint32_t kPsychoFitKind = 32;
+constexpr uint32_t kCurveAppliedKind = 32;
 constexpr uint32_t kCompressedKind = 16;   // (a zstd record: 8-byte unpacked size, then the frame)
 constexpr size_t kZstdHead = 20;           // (the zstd cache's record head: key, stored size, kind; the old cache's is 16)
 
@@ -764,7 +764,7 @@ template <class V> void put_list(std::vector<uint8_t>& o, const V& v) {
 /// for the stage count: no kept program reached the prediction (vk_predict.cpp, "predicted 0 pipelines")
 void put_head(std::vector<uint8_t>& o, const Program& p) {
     put(o, (uint32_t)((p.compute ? 1 : 0) | (p.mesh ? 2 : 0) | (p.fallback ? 4 : 0) | (p.fallback_task ? 8 : 0) |
-                      (p.psycho_fit ? kPsychoFitKind : 0)));
+                      (p.curve_applied ? kCurveAppliedKind : 0)));
     put_list(o, p.answers);
     put_list(o, p.questions);
     put(o, p.workgroup);
@@ -778,7 +778,7 @@ void put_head(std::vector<uint8_t>& o, const Program& p) {
 void get_head(Reader& r, Program& p) {
     const uint32_t kind = r.get<uint32_t>();
     p.compute = (kind & 1) != 0, p.mesh = (kind & 2) != 0, p.fallback = (kind & 4) != 0, p.fallback_task = (kind & 8) != 0;
-    p.psycho_fit = (kind & kPsychoFitKind) != 0;
+    p.curve_applied = (kind & kCurveAppliedKind) != 0;
     r.list(p.answers);
     r.list(p.questions);
     p.workgroup = r.get<std::array<uint32_t, 3>>();

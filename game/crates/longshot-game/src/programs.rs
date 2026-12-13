@@ -30,6 +30,7 @@ const GAME_HOOK_SIGNED_SCENE_VERTEX: u32 = 7;
 const GAME_HOOK_SIGNED_SCENE_FRAGMENT: u32 = 8;
 const GAME_HOOK_SIGNED_SCENE_AA: u32 = 9;
 const GAME_HOOK_SIGNED_SCENE_UPSCALE: u32 = 10;
+const GAME_HOOK_SIGNED_SCENE_CURVE: u32 = 11;
 /// A `GameTargetShape` field that matches anything.
 pub const GAME_HOOK_ANY: u32 = 0xFFFF_FFFF;
 
@@ -130,6 +131,7 @@ struct Published {
     _hooks: Vec<GameProgramHook>,
     _held: Vec<ProgramHook>,
     _texts: Vec<CString>,
+    _signed_scene_ops: Vec<u32>,
 }
 
 // SAFETY: a published list is never written again; its pointers point into its own Vecs (and the Arcs its hooks
@@ -215,14 +217,21 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64) -> Arc<Published> {
     let mut texts = Vec::with_capacity(held.len());
     let mut out = Vec::with_capacity(held.len() + 1);
     let mut hdr_curve = None;
+    let mut signed_scene_ops = Vec::new();
     for h in &held {
         // (a CString's buffer does not move when the CString is moved into the Vec: the pointer stays valid)
         let owner = CString::new(h.owner.replace('\0', "")).unwrap_or_default();
         let e = entry(h, owner.as_ptr());
-        if h.owner == sysmod_hdr::ID && e.kind == GAME_HOOK_CURVE {
+        out.push(e);
+        if h.owner == sysmod_hdr::ID && e.kind == GAME_HOOK_CURVE && hdr_curve.is_none() {
+            signed_scene_ops = api::services::curve::encode(&sysmod_hdr::psychov35::signed_scene_curve());
+            let mut extra = e;
+            extra.kind = GAME_HOOK_SIGNED_SCENE_CURVE;
+            extra.curve_ops = signed_scene_ops.as_ptr();
+            extra.curve_op_count = u32::try_from(signed_scene_ops.len() / 4).unwrap_or(0);
+            out.push(extra);
             hdr_curve = Some(e.owner);
         }
-        out.push(e);
         texts.push(owner);
     }
     if let Some(owner) = hdr_curve {
@@ -247,7 +256,7 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64) -> Arc<Published> {
         out.push(e);
     }
     let list = GameProgramHookList { generation, count: u32::try_from(out.len()).unwrap_or(0), hooks: out.as_ptr() };
-    Arc::new(Published { list, _hooks: out, _held: held, _texts: texts })
+    Arc::new(Published { list, _hooks: out, _held: held, _texts: texts, _signed_scene_ops: signed_scene_ops })
 }
 
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
@@ -412,8 +421,13 @@ mod tests {
 
         curve.owner = sysmod_hdr::ID.into();
         let published = make(3, &[curve], 0);
-        assert_eq!(published._hooks.len(), 5);
-        let roles = &published._hooks[1..];
+        assert_eq!(published._hooks.len(), 6);
+        let stock = published._hooks[0];
+        let companion = published._hooks[1];
+        assert_eq!((companion.kind, companion.id), (GAME_HOOK_SIGNED_SCENE_CURVE, stock.id));
+        assert_eq!(companion.curve_ops, published._signed_scene_ops.as_ptr());
+        assert!(companion.curve_op_count > stock.curve_op_count);
+        let roles = &published._hooks[2..];
         assert_eq!(
             roles.iter().map(|h| h.kind).collect::<Vec<_>>(),
             [

@@ -12834,7 +12834,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 cp = variant;
         }
     }
-    const bool fit_eligible = cp->psycho_fit && wide_fit_requested() && cur && !cur->fit_coverage_used &&
+    const bool fit_eligible = cp->curve_applied && wide_fit_requested() && cur && !cur->fit_coverage_used &&
         scene_rgba16f() && at.n == 1 && at.color[0] && at.color_format[0] == VK_FORMAT_R16G16B16A16_SFLOAT &&
         at.samples == VK_SAMPLE_COUNT_1_BIT && !at.has_block_images && !d.mesh && !d.indirect &&
         (s.chmask.mask & 0xf) == 0xf && !(s.color.blend_en & 1) && !s.ds.dt && !s.ds.dw && !s.ds.st &&
