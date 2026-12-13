@@ -270,6 +270,7 @@ SW(HOS_WATCH, diag, string, "off", "Sets CPU data breakpoints on up to 4 guest a
 SW(HOS_WEB_SPIN_SLEEP, kill, bool, "web build: sleeps use a timed wait, then a short spin", "=1 spins the whole sleep, as before.")
 SW(HOS_WIDE_KEEP, diag, string, "the renderer's keep mask (the Ultrawide menus row)", "A hex mask (bits 0 to 4) forced over the renderer's choice of which menus stay 16:9 on a wide screen; bit 4, the system overlay's screen, then also stands at Extended.")
 SW(HOS_WIDE_MAX_PX, tune, float, "5120 x 2160 pixels (11059200); with it unset, a valid output size already of the picture's shape keeps its own pixels past that (7680 x 2160, 5120 x 2800)", "Sets the most pixels a widescreen picture may take, a native output of the picture's shape too.")
+SW(HOS_WIDE_SCENE_DLSS, attempt, bool, "off", "Keeps the game hook's fitted BT.2020 scene through Native HDR DLSS Quality with retained game AA. Unsupported paths keep the stock scene.")
 SW(HOS_WINDOW_NOACTIVATE, diag, bool, "off: the window opens in front", "=1 opens the window behind the one in front, so test runs do not take the keyboard.")
 SW(HOS_WINDOW_SIZE, tune, string, "1280x720", "Sets the window's client size as WxH (each at least 64).")
 SW(HOS_WINDOW_TITLE, tune, string, "'Longshot'", "The window's title on Linux (SDL).")

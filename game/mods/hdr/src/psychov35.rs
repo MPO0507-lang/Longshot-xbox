@@ -347,7 +347,7 @@ fn scene_tone_map_with_fit<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak
 
 /// The private opt-in, defaulting to stock. It requires Native HDR, a retained game AA path and DLSS Quality.
 /// The renderer also checks the active recording, provider and effects before attempting the route.
-pub const WIDE_DLSS_SWITCH: &str = "RX_VK_PSYCHOV35_WIDE_DLSS";
+pub const WIDE_DLSS_SWITCH: &str = "HOS_WIDE_SCENE_DLSS";
 
 /// The producer's vertex uniform binding in the translated program.
 pub const SIGNED_SCENE_VERTEX_UNIFORM: u32 = 0;

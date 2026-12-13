@@ -37,8 +37,10 @@ TEST_CASE("the product opt-in reserves the ordinary path when Quality or a prote
             "rec::parts_wanted()", "private_fit_recording_part()"})
         CHECK_MESSAGE(has(route, gate), gate);
     const auto hdr = read_repo_file("game/mods/hdr/src/psychov35.rs");
-    CHECK(has(hdr, "WIDE_DLSS_SWITCH: &str = \"RX_VK_PSYCHOV35_WIDE_DLSS\""));
-    CHECK_FALSE(has(switches, "RX_VK_PSYCHOV35_WIDE_DLSS"));
+    CHECK(has(hdr, "WIDE_DLSS_SWITCH: &str = \"HOS_WIDE_SCENE_DLSS\""));
+    CHECK(has(switches, "SW(HOS_WIDE_SCENE_DLSS, attempt, bool, \"off\""));
+    CHECK_FALSE(has(draw, "HOS_WIDE_SCENE_DLSS"));
+    CHECK_FALSE(has(temporal, "HOS_WIDE_SCENE_DLSS"));
     CHECK_FALSE(has(switches, "RX_VK_PSYCHOV35_CERT_DIAG"));
     for (const std::string_view probe : {"psycho_fit_diagnostic.h", "diagnostic_mode()", "ForceRefusal",
             "ordered_refusal", "fit_observation", "observe_fit_certificate"}) {
