@@ -76,7 +76,8 @@ again with `accept_key`. The repo format is in the modding spec's chapter 15.
 clash, risk, unsafe, replaces_game_files, fits, licence}`. `icon` is a local file (below) or null; `from_repo` false for
 a single-mod source ("not from a repo"); `clash` lists the other sources offering the same id (the player's source order
 decides which one is used). The tier (`risk`: `low`, `medium`, `high` or `unsafe`, the riskiest permission's, one the
-schema lacks counting as `unsafe`; `unsafe`; `replaces_game_files`, a `romfs/`), `fits` (this game's API takes it, by
+schema lacks counting as `unsafe`; `unsafe`; `replaces_game_files`, a whole file in `romfs/` or `romfslite/`, an asset
+patch not counting: `modtool::tier::replaces_game_file`), `fits` (this game's API takes it, by
 the loader's rule; null when a 0.x release gives no minor) and `licence` are the newest release's.
 
 `Details`: `{id, name, summary, description, source_code, manifest, readme, icon, screenshots, source, from_repo, licences, vendored, versions,
