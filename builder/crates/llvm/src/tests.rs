@@ -777,9 +777,16 @@ fn the_smaller_marks_read_the_bitmap_a_byte_at_a_time() {
         let at: Vec<&str> = reads.iter().filter_map(|l| l.trim().split(" = ").next()).collect();
         let loads: Vec<&str> = text
             .lines()
-            .filter(|l| l.contains(" load ") && at.iter().any(|a| l.contains(&format!("ptr {a},"))))
+            .filter(|l| {
+                l.contains(" load ")
+                    && at.iter().any(|a| l.contains(&format!("ptr {a},")) || l.contains(&format!("ptr {a} ")))
+            })
             .collect();
-        assert!(loads.len() == at.len() && loads.iter().all(|l| l.contains("load i8, ptr")), "{slim:?}: {loads:?}");
+        assert!(
+            loads.len() == at.len()
+                && loads.iter().all(|l| l.contains("load atomic i8, ptr") && l.contains(" unordered")),
+            "{slim:?}: {loads:?}"
+        );
     }
 }
 
@@ -1026,7 +1033,7 @@ fn bitmap_loads(lines: &[&str], v: &str) -> Vec<String> {
             seen.push(v);
             continue;
         };
-        if let Some(p) = shaped(def, "load i8, ptr %_, align 1").or_else(|| shaped(def, "load i8, ptr %_")) {
+        if let Some(p) = shaped(def, "load atomic i8, ptr %_ unordered, align 1") {
             if table_index(lines, p[0], "@a64_gpu_pages").is_some() {
                 found.push(v.clone());
             }
@@ -1229,8 +1236,12 @@ fn each_ordered_op_is_written_with_its_ordering() {
     let named: Vec<usize> = (0..lines.len())
         .filter(|&i| {
             let l = lines[i];
+            // (the marks' unordered loads of the GPU page bitmap are not the guest's accesses; any access through a
+            // guest pointer is)
             !l.starts_with("declare ")
-                && (["atomic", "cmpxchg", "fence", "@recomp_"].iter().any(|w| l.contains(w)) || touches(l))
+                && (touches(l)
+                    || (!l.contains(" unordered")
+                        && ["atomic", "cmpxchg", "fence", "@recomp_"].iter().any(|w| l.contains(w))))
         })
         .collect();
     let wanted = wants.len() + marks;
@@ -1351,13 +1362,13 @@ fn each_ordered_op_is_written_with_its_ordering() {
     compiles(&text);
     // and a mark before a barrier after it: written before the fence (one set after it could be seen after bytes
     // another thread reads past the barrier); marks of each width an access has (a byte's, STLRB's, to STP Q's 32 and DC
-    // ZVA's 64) and some a shared mark has (to more than a page), each its own branch and release stores; in a function
+    // ZVA's 64) and some a shared mark has (to a page and a byte, the widest mir::verify lets through), each its own branch and release stores; in a function
     // that ran and in a cold one, with the same attributes' check
     for cold in [false, true] {
         let mut f = Function::new(0x8000_2000);
         let b = f.start;
         let at = f.push(b, Op::Get(Loc::X(1)));
-        let widths = [1, 2, 4, 8, 16, 32, 40, 64, 4096, 8192];
+        let widths = [1, 2, 4, 8, 16, 32, 40, 64, 4096, 4097];
         for bytes in widths {
             f.push(b, Op::Mark { addr: at, bytes });
         }
@@ -1421,10 +1432,10 @@ fn each_ordered_op_is_written_with_its_ordering() {
                 (pages.len() == 2).then(|| first_page(&lines, pages[0], pages[1], width as u64, &addr)).flatten();
             assert!(first.is_some(), "a {width}-byte mark without its first page and its last:\n{text}");
             let sum_last = indices.last().is_some_and(|i| sums.contains(i));
-            // (one group's byte answers for a mark of two pages at most: the marks pass's shared marks span 4 KB at most
-            // (passes/src/marks.rs SPAN); a wider one, which no pass makes, is only checked for its stores above)
+            // (one group's byte answers for a mark of two pages at most: mir::verify refuses a mark of more than 4 KB
+            // and a byte, so every width here, 4097 bytes included, is checked)
             assert!(
-                width > 4096 || (sums.len() == 1 && summary_page(&lines, sums[0]) == first && sum_last),
+                sums.len() == 1 && summary_page(&lines, sums[0]) == first && sum_last,
                 "a {width}-byte mark without its first page's summary byte after its pages:\n{text}"
             );
             pages.sort_unstable();
@@ -1645,8 +1656,7 @@ fn the_smaller_marks_ask_for_the_first_page_alone_and_only_when_asked() {
 #[test]
 fn what_lives_across_a_poll_and_a_mark_keeps_its_value() {
     // (the helpers' conventions, as compiled for a CPU with 256-bit registers: general registers and whole vectors live
-    // across a mark and a poll whose host function writes every register it may. With both helpers keeping every
-    // register (`preserve_allcc`), the vectors' upper halves come back zero: LLVM's vzeroupper)
+    // across a mark and a poll whose host function writes every register it may)
     let Some(clang) = clang() else { return };
     if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         return;
@@ -1662,11 +1672,37 @@ fn what_lives_across_a_poll_and_a_mark_keeps_its_value() {
 define <4 x i64> @across(ptr %p, i64 %a, i64 %b, i64 %c, i64 %d, <4 x i64> %x, <4 x i64> %y) #0 {
   %x1 = add <4 x i64> %x, %y
   %y1 = xor <4 x i64> %x, %y
-  %a1 = add i64 %a, %b
-  %c1 = xor i64 %c, %d
+  %e1 = add i64 %a, %b
+  %e2 = xor i64 %c, %d
+  %e3 = mul i64 %a, 3
+  %e4 = mul i64 %b, 5
+  %e5 = mul i64 %c, 7
+  %e6 = mul i64 %d, 11
+  %e7 = xor i64 %a, %d
+  %e8 = xor i64 %b, %c
+  %e9 = add i64 %a, %c
+  %e10 = add i64 %b, %d
+  %k1 = call i64 asm sideeffect "", "=r,0"(i64 %e1)
+  %k2 = call i64 asm sideeffect "", "=r,0"(i64 %e2)
+  %k3 = call i64 asm sideeffect "", "=r,0"(i64 %e3)
+  %k4 = call i64 asm sideeffect "", "=r,0"(i64 %e4)
+  %k5 = call i64 asm sideeffect "", "=r,0"(i64 %e5)
+  %k6 = call i64 asm sideeffect "", "=r,0"(i64 %e6)
+  %k7 = call i64 asm sideeffect "", "=r,0"(i64 %e7)
+  %k8 = call i64 asm sideeffect "", "=r,0"(i64 %e8)
+  %k9 = call i64 asm sideeffect "", "=r,0"(i64 %e9)
+  %k10 = call i64 asm sideeffect "", "=r,0"(i64 %e10)
   call preserve_allcc void @lifter.mark(i64 %a, i64 7)
   call preserve_mostcc void @lifter.poll(ptr %p)
-  %s = add i64 %a1, %c1
+  %s1 = add i64 %k1, %k2
+  %s2 = add i64 %s1, %k3
+  %s3 = add i64 %s2, %k4
+  %s4 = add i64 %s3, %k5
+  %s5 = add i64 %s4, %k6
+  %s6 = add i64 %s5, %k7
+  %s7 = add i64 %s6, %k8
+  %s8 = add i64 %s7, %k9
+  %s = add i64 %s8, %k10
   %i = insertelement <4 x i64> zeroinitializer, i64 %s, i64 3
   %x2 = add <4 x i64> %x1, %y1
   %r = add <4 x i64> %x2, %i
@@ -1696,7 +1732,9 @@ int main(void) {
     int flag = 1;
     const v4 x = {1, 2, 3, 4}, y = {50, 60, 70, 80};
     const v4 r = across(&flag, 0x5008, 7, 9, 32, x, y);
-    const v4 want = (x + y) + (x ^ y) + (v4){0, 0, 0, (0x5008 + 7) + (9 ^ 32)};
+    const uint64_t a = 0x5008, b = 7, c = 9, d = 32;
+    const uint64_t s = (a + b) + (c ^ d) + a * 3 + b * 5 + c * 7 + d * 11 + (a ^ d) + (b ^ c) + (a + c) + (b + d);
+    const v4 want = (x + y) + (x ^ y) + (v4){0, 0, 0, (long long)s};
     for (int i = 0; i < 4; i++)
         if (r[i] != want[i]) return 1 + i;
     return flag != 0 || polls != 1 || !a64_dirty[5] || !a64_dirty[4096] ? 9 : 0;
@@ -1721,15 +1759,19 @@ int main(void) {
         ran.and_then(|s| s.code())
     };
     assert_eq!(run(&text, "most"), Some(0), "(exit code: which lane, 9 the mark or the poll)");
-    // (the negative control: a poll that says it keeps every register and does not)
-    // (defined and called alike, so the call is kept and run: LLVM may drop a call whose convention is not its callee's)
-    let broken = text.replace("preserve_mostcc void @lifter.poll", "preserve_allcc void @lifter.poll");
-    assert_ne!(broken, text);
-    let lane = run(&broken, "broken");
-    assert!(
-        matches!(lane, Some(c) if c != 0 && c != 9),
-        "a poll that keeps every register but the vectors' upper lanes: {lane:?}"
+    // (the negative control: a poll that writes the general registers its convention keeps, without saying so. It
+    // saves the registers its host call may write and gives them back after, so ten values live across it: at least
+    // two are in ones it leaves to the host function (rbx, rbp, r12 to r15), and the sum in the last lane comes back
+    // wrong)
+    let clobber = "movq $$-1, %rax\\0Amovq $$-1, %rbx\\0Amovq $$-1, %rbp\\0Amovq $$-1, %rcx\\0Amovq $$-1, %rdx\\0Amovq $$-1, %rsi\\0A\
+                   movq $$-1, %rdi\\0Amovq $$-1, %r8\\0Amovq $$-1, %r9\\0Amovq $$-1, %r10\\0Amovq $$-1, %r12\\0A\
+                   movq $$-1, %r13\\0Amovq $$-1, %r14\\0Amovq $$-1, %r15";
+    let broken = text.replace(
+        "  call void @a64_poll_cur()\n  ret void",
+        &format!("  call void @a64_poll_cur()\n  call void asm sideeffect \"{clobber}\", \"\"()\n  ret void"),
     );
+    assert_ne!(broken, text);
+    assert_eq!(run(&broken, "broken"), Some(4), "a poll that writes the registers it keeps: lane 3 wrong");
 }
 
 #[test]

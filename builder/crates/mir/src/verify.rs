@@ -196,6 +196,10 @@ impl Checker<'_> {
                 if *bytes == 0 {
                     return Err(format!("{v}: a mark of no bytes"));
                 }
+                // (its pages are its first and the next at most: the IR writer marks those two and their groups)
+                if *bytes > 4097 {
+                    return Err(format!("{v}: a mark of {bytes} bytes, more than 4 KB and a byte"));
+                }
             }
             Ldxr { addr, bytes } | Ldxp { addr, bytes } => {
                 self.of(b, pos, *addr, i64, "the address")?;
@@ -605,6 +609,13 @@ mod tests {
                 f.push(b, Op::Mark { addr: a, bytes: 0 });
             })
             .contains("a mark of no bytes")
+        );
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                f.push(b, Op::Mark { addr: a, bytes: 4098 });
+            })
+            .contains("more than 4 KB and a byte")
         );
         // a byte swap of a byte
         assert!(

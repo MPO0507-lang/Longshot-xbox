@@ -366,10 +366,9 @@ writer: every unit lifted, only the units whose text changed written.
 smaller. What the game sees is the same; the host's diagnostics may see a register stored earlier (below, `sync`):
 
 - `marks`: a page mark tests the bit of its first page alone. A mark spans 4 KB at most, so it ends on that page or the
-  next, and the host sets the page before each GPU mapping too (`host/mark_bitmap.c`): a mark that ends on a GPU page
-  starts on a page whose bit is set. (Not quite: a page the GPU has only at an address not its own sets no bit, with
-  either test, but when it is the page before a mapping its bit is set, and a mark that starts before it and ends on it
-  is made by the plain test only.) The marks are made in `@lifter.mark`, one internal function of each unit that keeps
+  next, and the host sets the bits of each GPU mapping's guest pages, at whatever GPU address, and of the page before
+  (`host/nvdrv.c` `map_add`, `host/mark_bitmap.c`): a mark that ends on a GPU page starts on a page whose bit is set
+  (`host/tests/marks/map_pages.c`). The marks are made in `@lifter.mark`, one internal function of each unit that keeps
   every register; with `mark_calls` the test is there too.
 - `slow`: an interrupt poll's call goes through `@lifter.poll`, its branch unlikely, and the float slow paths' helpers are
   called the same way (`preserve_mostcc`): the general registers live there stay in registers. The vectors are the

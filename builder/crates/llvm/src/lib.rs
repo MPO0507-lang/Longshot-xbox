@@ -19,7 +19,7 @@ use mir::{
     BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Loc, Op,
     Order, Pred, Reduce, Rmw, Space, Table, Term, Type, UnOp, Value,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 #[cfg(test)]
@@ -98,9 +98,10 @@ pub struct Options {
 /// [`Options::slim`]: the parts of the lifted code written smaller, each the same to the game.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slim {
-    /// A mark ([`Op::Mark`]) asks the GPU's page bitmap for its first page alone: the host sets the page before each
-    /// mapping too (host/mark_bitmap.c), and a mark spans 4 KB at most, so one that ends on a mapping starts on a page
-    /// that is set. (A page the GPU has at an address not its own sets no bit, with either test.) The marks themselves are made in one helper of the module, which keeps every register.
+    /// A mark ([`Op::Mark`]) asks the GPU's page bitmap for its first page alone: the host sets each mapping's guest
+    /// pages, at whatever GPU address, and the page before (host/nvdrv.c map_add, host/mark_bitmap.c), and a mark spans
+    /// 4 KB at most, so one that ends on a mapping starts on a page that is set. The marks themselves are made in one
+    /// helper of the module, which keeps every register.
     pub marks: bool,
     /// The marks' test is made in that helper too: each mark is a call, the smallest code and more instructions run.
     pub mark_calls: bool,
@@ -373,7 +374,7 @@ impl Module {
             out.push_str("  %f = lshr i64 %a, 12\n");
             let _ = writeln!(out, "  %first = and i64 %f, {pages}");
             if slim.mark_calls {
-                out.push_str("  %w = lshr i64 %first, 3\n  %wp = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 %w\n  %bits = load i8, ptr %wp, align 1\n");
+                out.push_str("  %w = lshr i64 %first, 3\n  %wp = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 %w\n  %bits = load atomic i8, ptr %wp unordered, align 1\n");
                 out.push_str("  %s = trunc i64 %first to i8\n  %s3 = and i8 %s, 7\n  %b = lshr i8 %bits, %s3\n  %on = trunc i8 %b to i1\n");
                 out.push_str("  br i1 %on, label %yes, label %no, !prof !{!\"branch_weights\", i32 1, i32 2000}\nno:\n  ret void\nyes:\n");
             }
@@ -690,6 +691,8 @@ struct FnWriter<'m, 'f> {
     sites: u32,
     /// The blocks the edges that need code of their own go through: their label and their edge.
     trampolines: Vec<(String, Edge)>,
+    /// The same by edge (a switch's cases to one block share theirs).
+    trampoline_of: HashMap<Edge, String>,
     /// The label of the LLVM block being written (a phi names its predecessors by it).
     at: String,
     /// What a profile says of its runs.
@@ -724,6 +727,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             cur: 0,
             sites: 0,
             trampolines: Vec::new(),
+            trampoline_of: HashMap::new(),
             at: "entry".into(),
             runs,
             counters: Vec::new(),
@@ -866,6 +870,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
             let term = block.term.clone().expect("a verified function");
             self.term(&term);
+            self.trampoline_of.clear();
             for (label, edge) in std::mem::take(&mut self.trampolines) {
                 self.label(&label);
                 self.edge_code(edge);
@@ -1725,7 +1730,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         let a = self.val(addr);
         let pages = self.m.opts.dirty_pages - 1;
         if self.m.slim_marks() {
-            assert!(bytes <= 4097, "a mark of {bytes} bytes: its last page is not its first or the next");
+            assert!(bytes <= 4097, "a mark of {bytes} bytes: its last page is not its first or the next (mir::verify)");
             let call = format!("call preserve_allcc void @lifter.mark(i64 {a}, i64 {})", bytes - 1);
             if self.m.opts.slim.mark_calls {
                 self.line(call);
@@ -1736,7 +1741,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             self.line(format!("{} = and i64 {}, {pages}", t[1], t[0]));
             self.line(format!("{} = lshr i64 {}, 3", t[2], t[1]));
             self.line(format!("{} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {}", t[3], t[2]));
-            self.line(format!("{} = load i8, ptr {}, align 1", t[4], t[3]));
+            self.line(format!("{} = load atomic i8, ptr {} unordered, align 1", t[4], t[3]));
             self.line(format!("{} = trunc i64 {} to i8", t[5], t[1]));
             self.line(format!("{} = and i8 {}, 7", t[6], t[5]));
             self.line(format!("{} = lshr i8 {}, {}", t[7], t[4], t[6]));
@@ -1766,7 +1771,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                     (self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
                 self.line(format!("{byte_at} = lshr i64 {page}, 3"));
                 self.line(format!("{byte_p} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {byte_at}"));
-                self.line(format!("{byte} = load i8, ptr {byte_p}, align 1"));
+                // (unordered: the host sets bits while this reads them; on x86 the same byte load)
+                self.line(format!("{byte} = load atomic i8, ptr {byte_p} unordered, align 1"));
                 self.line(format!("{shift} = and i64 {page}, 7"));
                 self.line(format!("{shift8} = trunc i64 {shift} to i8"));
                 self.line(format!("{bits} = lshr i8 {byte}, {shift8}"));
@@ -1815,10 +1821,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let t = self.temp();
                 let label = format!("e{}", &t[2..]);
                 // (a switch's cases to one block: one way there, its stores once)
-                if self.m.opts.slim.sync
-                    && let Some((l, _)) = self.trampolines.iter().find(|(_, x)| *x == e)
-                {
-                    return format!("%{l}");
+                if self.m.opts.slim.sync {
+                    if let Some(l) = self.trampoline_of.get(&e) {
+                        return format!("%{l}");
+                    }
+                    self.trampoline_of.insert(e, label.clone());
                 }
                 self.trampolines.push((label.clone(), e));
                 format!("%{label}")

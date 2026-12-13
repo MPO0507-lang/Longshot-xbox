@@ -13,6 +13,7 @@ static uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8], mapped[A64_DIRTY_PAGES];
 #define A64_GPU_PAGES a64_gpu_pages
 void hos_gpu_pages_set(uint64_t guest, uint64_t size);
 #include "cut/gpu_pages_set.inc"
+#include "pages_exact.h"
 
 static int bit(uint64_t a) { const uint64_t p = (a >> 12) & (A64_DIRTY_PAGES - 1); return a64_gpu_pages[p >> 3] >> (p & 7) & 1; }
 
@@ -43,5 +44,6 @@ int main(void) {
         }
     }
     printf("%llu marks, %llu of them from the page before a mapping\n", (unsigned long long)checked, (unsigned long long)crossing);
-    return checked < 100000 || crossing < 1000;
+    if (checked < 100000 || crossing < 1000) return 1;
+    return pages_exact();
 }
