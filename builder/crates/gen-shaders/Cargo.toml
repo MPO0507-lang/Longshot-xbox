@@ -11,6 +11,14 @@ serde.workspace = true
 sha2.workspace = true
 toml.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# (O_NOFOLLOW: the lock is never opened through a link)
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# (FILE_FLAG_OPEN_REPARSE_POINT: the lock is never opened through a link)
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 # (the CRT ports read against their pinned upstream: tests/crt_shaders.rs)
 regex.workspace = true

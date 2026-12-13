@@ -591,20 +591,12 @@ fn make_at(made: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usi
     }
     let lock = at(made, "gen/shaders.lock");
     fs::create_dir_all(at(made, "gen")).map_err(|e| said(&lock, e))?;
-    // (a lock left as a link elsewhere is replaced, not followed: `File::create` would write through it. A hard link
-    //  shares the inode of another file, so opening it would empty that file: it is refused instead, and not removed
-    //  either, because a run holding the lock on that inode must keep holding it)
-    match fs::symlink_metadata(&lock) {
-        Ok(md) if md.file_type().is_symlink() => {
-            fs::remove_file(&lock).map_err(|e| said(&lock, e))?;
-        }
-        #[cfg(unix)]
-        Ok(md) if std::os::unix::fs::MetadataExt::nlink(&md) > 1 => {
-            return Err(format!("{} is linked to another file: remove it, then build again", lock.display()));
-        }
-        _ => {}
+    // (a lock left as a link elsewhere is replaced, so the run can take one of its own: the open below never follows
+    //  a link, and would stop at it)
+    if fs::symlink_metadata(&lock).is_ok_and(|md| md.file_type().is_symlink()) {
+        fs::remove_file(&lock).map_err(|e| said(&lock, e))?;
     }
-    let lock_file = fs::File::create(&lock).map_err(|e| said(&lock, e))?;
+    let lock_file = open_lock(&lock).map_err(|e| said(&lock, e))?;
     lock_file.lock().map_err(|e| said(&lock, e))?;
     if all && current(made, root, &version) {
         return Ok(0);
@@ -627,6 +619,22 @@ fn make_at(made: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usi
         put(&at(made, OUT).join("STAMP"), stamp.as_bytes())?;
     }
     Ok(c.outputs.len())
+}
+
+/// The lock file at `path`, made when it is not there and never written: opened without truncating, so a lock hard-linked
+/// to another file (a tree copied with `cp -al`) leaves that file's bytes as they are, and without following a link, so
+/// a link put there in the meantime can neither change nor make a file anywhere else.
+fn open_lock(path: &Path) -> std::io::Result<fs::File> {
+    let mut opening = fs::OpenOptions::new();
+    opening.create(true).write(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opening, libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut opening,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    opening.open(path)
 }
 
 /// The shaders of `sets` compiled twice, to the same bytes, nothing written: how many. Each FSR 3.1 module passes
@@ -1200,7 +1208,9 @@ fn sha256(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(fs::read(path).map_err(|e| said(path, e))?)))
 }
 
-/// `bytes` at `path`, through `<path>.part` (never a half-written file); a file that has them is left alone.
+/// `bytes` at `path`, through `<path>.part` (never a half-written file); a file that has them is left alone. The part
+/// file is always a new one: one that is there is removed first, and the new one is made exclusively, which never
+/// opens a file that is there or follows a link put there in between.
 fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if fs::read(path).is_ok_and(|now| now == bytes) {
         return Ok(());
@@ -1208,7 +1218,7 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let dir = path.parent().unwrap_or(path);
-    // (a `<path>.part` that is already there is removed, not written through: `fs::write` follows a symlink, and a
+    // (a `<path>.part` that is already there is removed, not written through: a symlink there leads elsewhere, and a
     //  hard link shares the inode of a file in the tree, so writing through either changes the tree's own file)
     let part_path = Path::new(&part);
     match fs::symlink_metadata(part_path) {
@@ -1217,7 +1227,8 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
         Err(e) => return Err(said(part_path, e)),
     }
     fs::create_dir_all(dir)
-        .and_then(|()| fs::write(&part, bytes))
+        .and_then(|()| fs::File::create_new(part_path))
+        .and_then(|mut made| made.write_all(bytes))
         .and_then(|()| fs::rename(&part, path))
         .map_err(|e| said(path, e))
 }
