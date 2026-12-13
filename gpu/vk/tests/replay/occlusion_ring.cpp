@@ -637,5 +637,5 @@ TEST_CASE("the wiring: every draw takes its query before it is recorded; each dr
         CHECK(next != calls.end());
         if (next != calls.end()) CHECK(no_way_out(at, *next));
     }
-    src_in_order(src_block(fn, "if (p.fallback_task && !d.indirect) {"), {"batch.occ_pool = VK_NULL_HANDLE", "draw(cmd, s, batch);"});
+    src_in_order(src_block(fn, "if (plain.fallback_task && !d.indirect) {"), {"batch.occ_pool = VK_NULL_HANDLE", "draw(cmd, s, batch);"});
 }

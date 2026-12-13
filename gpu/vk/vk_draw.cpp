@@ -7097,7 +7097,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
                 const bool plausible = sb.plausible;
-                BufferRef b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
+                BufferRef b = addr && plausible
+                                  ? (ubo_ssbo_fast_mode != 0 && !d.is_written && !bare && !wide_n
+                                         ? fast_read_bind(base, n)
+                                         : gpu_buffer_bind(base, n, d.is_written && !bare))
+                                  : BufferRef{};
                 // (SegBind) an entry of a segmented variant whose bytes lie across a segment's cut: bound as its pieces (gpu_span_bind,
                 // all or none), never by the shrink loop below. Should they not bind, the longest run of whole pieces from piece 0 that
                 // does (the prefix rule, null design 3.3: a real piece after a hole would shift every later one); past it the search

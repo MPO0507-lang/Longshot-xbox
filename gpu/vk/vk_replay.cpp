@@ -3652,6 +3652,7 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
     for (int i = 0; i < times; i++) {
         perf_bench(true, ab && i >= block && i < 2 * block);
         ub_updates.resize(ub_before);   // (the last time's uniform updates are written: as if pruned)
+        ub_active_recompute();
         const int64_t g0 = st_gpu_ns;
         const auto t0 = std::chrono::steady_clock::now();
         for (size_t k = 0; k < frame_submits.size(); k++) bench_replay(frame_submits[k], k + 1 == frame_submits.size() ? tex : nullptr);

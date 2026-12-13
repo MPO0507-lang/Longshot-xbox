@@ -213,14 +213,14 @@ TEST_CASE("a dispatch's module on Intel: not waited for, counted, and its quick 
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
     std::string d = draw.substr(src_at(draw, "bool on_worker = false;"));
     d = d.substr(0, src_at(d, "if (serial) jobs_push_serial(std::move(build)"));
-    for (const char* h : {"(program_cache_complete_ask(p, &on_worker) || on_worker ||", "if (!program_cache_complete(q))",
+    for (const char* h : {"(program_cache_complete_ask(plain, &on_worker) || on_worker ||", "if (!program_cache_complete(q))",
                           "if (on_worker) intel_gate_busy();", "if (use.on && !on_worker) use.pipeline_made(cached ? 2 : 3);",
                           "made_how->store(use_counters.made_how ? use_counters.made_how : 2"})
         CHECK_MESSAGE(src_has(d, h), "lacks ", h);
     CHECK(!src_has(d, "code_words"));
     CHECK(src_has(draw, "use.pipeline_made(made_how->load("));
     const std::string dispatch = src_block(draw, "void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,");
-    std::string build = dispatch.substr(src_at(dispatch, "auto build = [job, on_worker, made_how] {"));
+    std::string build = dispatch.substr(src_at(dispatch, "auto build = [job, on_worker, made_how, board_on] {"));
     build = build.substr(0, src_at(build, "if (serial) jobs_push_serial(std::move(build)"));
     CHECK(src_has(build, "const bool quick = serial && intel_quick_compute() && !(ci.flags & VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT);"));
     CHECK(src_has(build, "if (quick) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;"));
