@@ -893,6 +893,19 @@ mod tests {
     }
 
     #[test]
+    fn a_relabel_keeps_the_press_of_a_button_already_showing() {
+        let _one = two_on_a_page();
+        a_button_to_press();
+        assert!(!state().page.fresh[0], "slot 0's button is already showing");
+        assert!(host_sys::fake::press_menu_button());
+        relabel(5, "Cinq");
+        assert!(relabel_page(&mut crate::call::OwnThread).is_ok());
+        assert!(!state().page.relabel, "the relabel ran");
+        assert_eq!(effects_step(&mut state()).len(), 1, "the press survived the relabel, once");
+        assert!(effects_step(&mut state()).is_empty(), "and is not given again");
+    }
+
+    #[test]
     fn a_removed_button_is_not_pressed() {
         let _one = two_on_a_page();
         note(0x10, true);
