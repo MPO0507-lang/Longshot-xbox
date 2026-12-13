@@ -415,7 +415,28 @@ block = "struct DeadImport {"
 
 [tbo_memory_fns]
 source = "gpu/vk/vk_memory.cpp"
-parts = [{block = "void destroy_import_buffer("}, {block = "BufferRef gpu_buffer("}]
+parts = [{block = "void destroy_import_buffer("}, {block = "template<class T> void destroy_import("}, {block = "BufferRef gpu_buffer("}]
+
+# (TexelDesc: SegMem's consumer types, and the texel views' helpers, zero views and piece views; kApple is the fixture's, the cases set it)
+[tbo_span_piece]
+source = "gpu/vk/vk_internal.h"
+block = "struct SpanPiece {"
+
+[tbo_span_ref]
+source = "gpu/vk/vk_internal.h"
+block = "struct SpanRef {"
+
+[tbo_span_layout]
+source = "gpu/vk/vk_internal.h"
+block = "struct SpanLayout {"
+
+[tbo_texel]
+source = "gpu/vk/vk_texture.cpp"
+parts = [{block = "bool texel_buffer_extent("},
+         {between = ["namespace {\n#if defined(__APPLE__)\nconstexpr bool kApple", "bool null_dummies_on() {"]},
+         {block = "bool null_dummies_on() {"}, {block = "VkBufferView texel_zero_view("},
+         {block = "uint32_t texel_view_pieces("}, {block = "bool texel_piece_views("}]
+replace = [["namespace {\n#if defined(__APPLE__)\nconstexpr bool kApple = true;   // (TexelDesc's stand-ins and piece views: Apple / MoltenVK only, by the parent's gate)\n#else\nconstexpr bool kApple = false;\n#endif\n", "namespace {\n"]]
 
 [tbo_reapers]
 source = "gpu/vk/vk_memory.cpp"

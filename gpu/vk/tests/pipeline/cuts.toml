@@ -319,7 +319,7 @@ between = ["std::shared_timed_mutex pcache_fetch_mu;", "// ---- (longshot) What 
 
 [play_init]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{block = "bool pcache_load_off() {"}, {block = "bool pcache_drop_stale() {"}, {block = "void pcache_init() {"}]
+parts = [{block = "bool pcache_load_off() {"}, {block = "bool pcache_files_unused() {"}, {block = "bool pcache_drop_stale() {"}, {block = "void pcache_init() {"}]
 
 [play_saved_now]
 source = "gpu/vk/vk_draw.cpp"

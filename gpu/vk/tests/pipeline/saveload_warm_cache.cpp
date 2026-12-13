@@ -2,6 +2,7 @@
 // play_cache_begin and indexes at create with no compile; the load marker is not written with RX_VK_PRECOMPILE=0; a state
 // new to play is not probed; a pipeline let go undrawn is made again from its cache; a key's first draw is recorded once.
 #define _CRT_SECURE_NO_WARNINGS
+#include "gpu/vk/thread_stack.h"   // (a cut of the renderer uses it)
 #include "check.h"
 #include "std_all.h"
 #include <utility>
@@ -289,6 +290,7 @@ inline void jobs_push_late(std::function<void()>, std::atomic<bool>* = nullptr, 
 // (the RAM a play-cache start reads, vk_programs.cpp: a 16 GB PC; pipeline_cache_play.inc reads it since #3370)
 static uint32_t ram_total_mb() { return 16384; }
 thread_local bool service_skipped = false;   // (vk_draw.cpp, MtlCrash: no compiler service here)
+template <class... A> static void graphics_rebuild(A&&...) {}
 #include "cut/warm_graphics_pipeline.inc"
 #include "cut/warm_pipeline_cache_play.inc"
 

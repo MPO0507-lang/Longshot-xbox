@@ -4,6 +4,8 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "gpu/vk/texel_codec.h"   // (a cut of the renderer uses it)
+#include "gpu/vk/null_dummies.h"
+#include "gpu/vk/span_segments.h"
 #include "self_run.h"
 #include "source_text.h"
 #include "std_all.h"
@@ -105,6 +107,8 @@ void texture_gpu_wrote(uint64_t gpu, uint64_t size) { writes++; written_gpu = gp
 using VmaAllocation = void*;
 struct DeadMirror { uint64_t value; VkBuffer buffer; VmaAllocation alloc; };
 std::deque<DeadMirror> dead_mirrors;
+#pragma push_macro("__APPLE__")
+#undef __APPLE__   // (the cut's other-OS owner: Apple's import sharing has its own lifetime test)
 #include "cut/tbo_dead_import.inc"
 ;
 std::deque<DeadImport> dead_imports;
@@ -157,11 +161,67 @@ void vkDestroyBufferView(VkDevice, VkBufferView view, const VkAllocationCallback
     assert(live.erase(view) == 1);   // (undefined error output and duplicate destruction both fail)
     destroyed_views++; destruction_order.push_back('V');
 }
+// ---- (TexelDesc) SegMem's consumer interface as the cut code calls it, over a model domain ----
+#include "cut/tbo_span_piece.inc"
+;
+#include "cut/tbo_span_ref.inc"
+;
+#include "cut/tbo_span_layout.inc"
+;
+bool span_any = false, span_fail = false;
+SpanLayout span_model;
+bool gpu_span_any() { return span_any; }
+bool gpu_span_layout(uint64_t gpu, uint64_t size, SpanLayout* out) {
+    if (!span_any || gpu < span_model.lo || gpu + size > span_model.hi) return false;
+    *out = span_model;
+    return true;
+}
+unsigned span_calls = 0;
+SpanRef gpu_span(uint64_t gpu, uint64_t size) {
+    span_calls++;
+    SpanRef r;
+    r.guest = gpu, r.size = size;
+    if (span_fail) return r;
+    bool all = true;
+    span_segments::pieces(span_model.lo, span_model.hi, span_model.cuts, gpu, gpu + size, [&](const span_segments::Piece& p) {
+        Pool* pool = pool_of(p.lo, p.hi - p.lo);
+        if (!pool) all = false;
+        else r.push({pool->buffer, p.lo - pool->lo, p.hi - p.lo, 0, p.lo});
+    });
+    if (!all) r.clear();
+    return r;
+}
+bool kApple = true;   // (vk_texture.cpp's constexpr: the cases set it)
+// ---- the renderer's MoltenVK 1.4.2 features (tests/moltenvk_142_formats.txt, arm64: each format's bufferFeatures) for the plan ----
+VkFormatFeatureFlags features(VkFormat f) {
+    static const std::map<int, uint64_t> rows = [] {
+        std::map<int, uint64_t> out;
+        std::istringstream in(read_repo_file("tests/moltenvk_142_formats.txt"));
+        std::string line, section;
+        while (std::getline(in, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            if (line[0] == '[') { section = line; continue; }
+            if (section != "[arm64]" || line.rfind("format.", 0) != 0) continue;
+            const size_t v = line.find(" value="), b = line.find(" buffer=");
+            if (v != std::string::npos && b != std::string::npos)
+                out[std::atoi(line.c_str() + v + 7)] = std::strtoull(line.c_str() + b + 8, nullptr, 10);
+        }
+        assert(!out.empty());
+        return out;
+    }();
+    const auto it = rows.find((int)f);
+    return it == rows.end() ? 0 : (VkFormatFeatureFlags)it->second;
+}
 #include "cut/tbo_state.inc"
 #include "cut/tbo_texture_fns.inc"
 #include "cut/tbo_memory_fns.inc"
+#include "cut/tbo_texel.inc"
 #include "cut/tbo_view.inc"
 #include "cut/tbo_reapers.inc"
+#pragma pop_macro("__APPLE__")
+}
+texel_codec::Plan plan_of(int nf, bool storage, bool gate, Shader::ImageFormat declared = Shader::ImageFormat::Typeless) {
+    return texel_codec::plan(vk_format(nf).format, declared, storage, gate, true, features);
 }
 
 

@@ -643,7 +643,7 @@ static int run(const std::string& name) {
         // (pcache_files_unused, MoltenVK's: play still makes its pipelines into a generation, but a save writes no play file and
         // leaves the generation in place, in memory: no start reads one, and unread they would pile up)
         dev.policy.pcache_no_load = true;
-        write_file(pcache_path, "FAKE", {1});
+        write_file(pcache_path, "FAKE", 4);
         pcache_init();   // (as a start does: the file left unread, nothing to be saved)
         EXPECT(pcache && pcache_files_unused() && pcache_no_save && cache_reads == 0 && keys_of(pcache).empty());
         play_cache_begin();

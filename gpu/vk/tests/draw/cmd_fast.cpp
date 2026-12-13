@@ -1,5 +1,6 @@
 // RX_VK_CMD_FAST (vk_draw.cpp, cut): descriptor update templates, push-constant dedup, the pass's rt_serial shortcut and
 // draw_hazards' empty-sample exit, each with the switch off as before; and where the recorder and loader carry them.
+#include "gpu/vk/perf_lines.h"   // (a cut of the renderer uses it)
 #include "check.h"
 #include "std_all.h"
 #include <iterator>
@@ -30,8 +31,10 @@ struct Program {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     bool uses_push = true, uses_render_area = false, fallback = false, fallback_task = false, compute = false;
+    uint32_t presence_words = 0;   // (TexelDesc: no presence range here)
     std::vector<Stage> stages;
 };
+static void push_presence(VkCommandBuffer, const Program&) {}   // (TexelDesc)
 struct NvnState { uint64_t rt_serial = 1; };
 struct Targets {
     Texture* color[8]{};
@@ -132,6 +135,14 @@ static void texture_transition_layout(VkCommandBuffer, Texture*, VkImageLayout, 
 static void texture_written(Texture*, const char*) {}
 static void texture_rendered(Texture*) {}
 static void gprof_begin(VkCommandBuffer) {}
+static uint64_t w8_serial = 0;
+static void widen8_before_pass(VkCommandBuffer, uint64_t) {}
+// (vk_draw.cpp begin_pass: Widen8 and MeshBatch are MoltenVK's, the perf timeline off)
+struct MeshBp { std::vector<VkCommandBuffer> segs; };
+static MeshBp& mesh_bp() { static MeshBp b; return b; }
+template <class T, class R> static bool mesh_batch_open(VkCommandBuffer, const T&, const R&) { return false; }
+static bool perf_timeline_on() { return false; }
+template <class T> static void perf_pass_begins(VkCommandBuffer, const T&) {}
 static bool depth_aspect(VkFormat f) { return f == VK_FORMAT_D32_SFLOAT; }
 static bool has_stencil(VkFormat) { return false; }
 static int64_t st_passes = 0;

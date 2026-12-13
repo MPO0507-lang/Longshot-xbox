@@ -1,6 +1,9 @@
 // The programs a start reads in to note the state lists' pipelines are let go once noted, their records back in the program
 // cache's list (vk_draw.cpp state_list_prepare, vk_progcache.cpp program_cache_give_back, cut, on a real cache file): a first
 // start on a Steam Machine held 4.7 GB of their modules and made their pipelines in play. RX_VK_STATE_GIVE_BACK=0 keeps them.
+#include "gpu/vk/thread_stack.h"   // (a cut of the renderer uses it)
+#include "gpu/vk/spirv_lengths.h"   // (a cut of the renderer uses it)
+#include "gpu/vk/private_memory.h"   // (a cut of the renderer uses it)
 #include "self_run.h"
 #include <array>
 #include "std_all.h"

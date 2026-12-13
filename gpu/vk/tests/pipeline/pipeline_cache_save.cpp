@@ -1,6 +1,7 @@
 // vk_draw.cpp pipeline_cache_save (cut) with the driver's data and the file's calls faulted: allocation failures in the
 // caller, the worker and the thread's start, bad API results, short writes; unchanged data not written again, in-play growth,
 // a save between two serial builds, the file not read (issue 388). Each case a fresh child (detached workers).
+#include "gpu/vk/thread_stack.h"   // (a cut of the renderer uses it)
 #include "self_run.h"
 #include "std_all.h"
 #include <exception>
