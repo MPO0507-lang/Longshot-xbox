@@ -9,7 +9,9 @@ one. The record format is in [`assets/pipeline_states/README.md`](../../../asset
 The sources are in `assets/pipeline_states/`:
 
 - `tour.bin.xz`, written only by the pipeline tour and replaced whole each time;
-- `contrib/<name>.bin.xz`, one per contributed list.
+- `contrib/<name>.bin.xz`, one per contributed list;
+- `pairs/<build>.pairs.xz`, the shader hashes of another build of the game (1.0.0's beside 1.1.1's), so a list recorded
+  on either build serves both ([the pairs](../../../assets/pipeline_states/README.md)).
 
 Each has a `<name>.md` note (who, GPU, driver, build, settings, route). The build's finish merges them into the game
 folder's `longshot_pipeline_states_shipped.bin` at every build (`builder/crates/build-assets/src/pipelines.rs`). A record holds shader hashes, formats and draw state,

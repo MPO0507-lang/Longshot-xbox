@@ -24,7 +24,7 @@
 //! ```
 
 use build_core::{Error, IoContext, Result, fsx};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,11 @@ const XZ_MAGIC: &[u8] = b"\xfd7zXZ\x00";
 const TOUR: &str = "tour.bin.xz";
 const CONTRIB: &str = "contrib";
 const EXT: &str = ".bin.xz";
+/// The stage pairs between the game's builds (`pairs/<name>.pairs.xz`, [`read_pairs`]).
+pub const PAIRS: &str = "pairs";
+/// A pairs file's magic: then u32 pairs, each u64 key in one build, u64 the same stage's key in another.
+pub const PAIRS_MAGIC: &[u8; 8] = b"HKPAIRS1";
+const PAIRS_EXT: &str = ".pairs.xz";
 
 /// A version 1 record's Vulkan format and the NVN format `vk_format` (`gpu/vk/vk_formats.cpp`) makes it on every GPU:
 /// the formats a target can be.
@@ -488,13 +493,106 @@ pub fn merged(dir: &Path, log: &mut dyn FnMut(String)) -> Result<Vec<Vec<u8>>> {
     Ok(unique(lists))
 }
 
-/// The game folder's shipped list from the sources in `dir`, written only when it changed. The number of pipelines
-/// (0 and nothing written when there are no sources or none reads).
+/// A pairs file's bytes (unpacked): `pairs`, each (key in one build, the same stage's key in another).
+pub fn pairs_bytes(pairs: &[(u64, u64)]) -> Vec<u8> {
+    let mut out = PAIRS_MAGIC.to_vec();
+    out.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+    for (a, b) in pairs {
+        out.extend_from_slice(&a.to_le_bytes());
+        out.extend_from_slice(&b.to_le_bytes());
+    }
+    out
+}
+
+/// A pairs file's pairs (xz or not).
+pub fn read_pairs(data: &[u8], what: &str) -> Result<Vec<(u64, u64)>> {
+    let data = unpack(data, what, Some(SENT_MOST))?;
+    let bad = || Error::format(what, "not a stage pairs file (HKPAIRS1)");
+    if !data.starts_with(PAIRS_MAGIC) || data.len() < 12 {
+        return Err(bad());
+    }
+    let n = u32_at(&data, 8) as usize;
+    if data.len() != 12 + 16 * n {
+        return Err(bad());
+    }
+    Ok((0..n).map(|i| (u64_at(&data, 12 + 16 * i), u64_at(&data, 20 + 16 * i))).collect())
+}
+
+/// Every pairs file's pairs in `dir`'s `pairs/`, both ways: each key with the keys of the same stage in other builds.
+/// A file that does not read is left out, with a line in `log`.
+pub fn all_pairs(dir: &Path, log: &mut dyn FnMut(String)) -> Result<HashMap<u64, Vec<u64>>> {
+    let mut out: HashMap<u64, Vec<u64>> = HashMap::new();
+    let p = dir.join(PAIRS);
+    if !p.is_dir() {
+        return Ok(out);
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    for e in std::fs::read_dir(&p).at(&p)? {
+        let path = e.at(&p)?.path();
+        if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(PAIRS_EXT)) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    for path in files {
+        let what = path.display().to_string();
+        match std::fs::read(&path).at(&path).and_then(|d| read_pairs(&d, &what)) {
+            Ok(pairs) => {
+                for (a, b) in pairs {
+                    out.entry(a).or_default().push(b);
+                    out.entry(b).or_default().push(a);
+                }
+            }
+            Err(e) => log(format!("stage pairs left out: {e}")),
+        }
+    }
+    Ok(out)
+}
+
+/// `recs` for a game whose shaders are `have` (their stage keys): a key the game has not is put in place of the key
+/// of the same stage in its build, from `pairs`, when it has that one. Records are not dropped (a pipeline whose stages
+/// the game has not is passed over when the game starts). How many records changed.
+pub fn translate(recs: &mut [Vec<u8>], have: &HashSet<u64>, pairs: &HashMap<u64, Vec<u64>>) -> usize {
+    let mut changed = 0;
+    for r in recs.iter_mut() {
+        let mut any = false;
+        for at in (0..32).step_by(8) {
+            let key = u64_at(r, at);
+            if key == 0 || have.contains(&key) {
+                continue;
+            }
+            if let Some(&other) = pairs.get(&key).and_then(|o| o.iter().find(|k| have.contains(k))) {
+                r[at..at + 8].copy_from_slice(&other.to_le_bytes());
+                any = true;
+            }
+        }
+        changed += usize::from(any);
+    }
+    changed
+}
+
+/// The game folder's shipped list from the sources in `dir`, written only when it changed. Records recorded on
+/// another build of the game are put in its terms where `pairs/` pairs their stages ([`translate`]), when the game
+/// folder has its shader list (`longshot_shaders.bin`). The number of pipelines (0 and nothing written when there are
+/// no sources or none reads).
 pub fn ship(dir: &Path, game: &Path, log: &mut dyn FnMut(String)) -> Result<usize> {
     if !dir.is_dir() {
         return Ok(0);
     }
-    let recs = merged(dir, log)?;
+    let mut recs = merged(dir, log)?;
+    let have = std::fs::read(game.join(crate::census::FILE)).ok().and_then(|d| crate::census::code_keys(&d));
+    if let Some(have) = have {
+        let pairs = all_pairs(dir, log)?;
+        if !pairs.is_empty() {
+            let changed = translate(&mut recs, &have, &pairs);
+            if changed > 0 {
+                log(format!(
+                    "{changed} shipped pipelines recorded on another build of the game put in this one's terms"
+                ));
+                recs = unique(vec![recs]);
+            }
+        }
+    }
     if recs.is_empty() {
         return Ok(0);
     }
@@ -653,5 +751,63 @@ mod tests {
         assert!(!good_name("A"));
         assert!(!good_name("a--b"));
         assert!(!good_name("-a"));
+    }
+
+    fn graphics(keys: [u64; 4]) -> Vec<u8> {
+        let mut r = vec![0u8; SIZE2];
+        for (i, k) in keys.iter().enumerate() {
+            r[8 * i..8 * i + 8].copy_from_slice(&k.to_le_bytes());
+        }
+        r
+    }
+
+    #[test]
+    fn a_key_the_game_has_not_is_put_in_its_builds_terms() {
+        let pairs: HashMap<u64, Vec<u64>> = HashMap::from([(1, vec![11]), (2, vec![12]), (3, vec![13])]);
+        let have = HashSet::from([11, 12, 5]);
+        let mut recs = vec![graphics([1, 2, 0, 0]), graphics([5, 3, 0, 0]), compute_record(1), graphics([5, 0, 0, 0])];
+        assert_eq!(translate(&mut recs, &have, &pairs), 2);
+        assert_eq!(recs[0], graphics([11, 12, 0, 0]));
+        assert_eq!(recs[1], graphics([5, 3, 0, 0]), "13 the game has not either: kept as it was");
+        assert_eq!(compute_keys(&recs[2..3]), [11]);
+        assert_eq!(recs[3], graphics([5, 0, 0, 0]));
+    }
+
+    #[test]
+    fn pairs_read_back_and_both_ways() {
+        let bytes = pairs_bytes(&[(1, 11), (2, 12)]);
+        assert_eq!(read_pairs(&bytes, "p").unwrap(), [(1, 11), (2, 12)]);
+        assert!(read_pairs(&bytes[..bytes.len() - 1], "p").is_err());
+        assert!(read_pairs(b"HKSTATE2", "p").is_err());
+        let d = std::env::temp_dir().join(format!("build-assets-pairs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(PAIRS)).unwrap();
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut &bytes[..], &mut xz).unwrap();
+        std::fs::write(d.join(PAIRS).join("b.pairs.xz"), &xz).unwrap();
+        std::fs::write(d.join(PAIRS).join("bad.pairs.xz"), b"junk").unwrap();
+        let mut lines = Vec::new();
+        let all = all_pairs(&d, &mut |l| lines.push(l)).unwrap();
+        assert_eq!((all[&1].clone(), all[&11].clone(), all[&12].clone()), (vec![11], vec![1], vec![2]));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        // (the game folder's shader list says what it has: the tour's records put in its terms when shipped)
+        let game = d.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let (list, _) = pack(vec![graphics([1, 2, 0, 0])]);
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut &list[..], &mut xz).unwrap();
+        std::fs::write(d.join(TOUR), &xz).unwrap();
+        let census = crate::census::Census {
+            stages: vec![(0, 0, b"a".to_vec(), Vec::new())],
+            programs: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let ka = crate::census::code_key(b"a", &[]);
+        std::fs::write(d.join(PAIRS).join("b.pairs.xz"), pairs_bytes(&[(1, ka)])).unwrap();
+        std::fs::write(game.join(crate::census::FILE), census.bytes()).unwrap();
+        assert_eq!(ship(&d, &game, &mut |_| {}).unwrap(), 1);
+        let shipped = std::fs::read(game.join(SHIPPED)).unwrap();
+        assert_eq!(parse(&shipped, "shipped", true).unwrap(), [&graphics([ka, 2, 0, 0])[..]]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

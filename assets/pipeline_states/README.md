@@ -31,6 +31,22 @@ Longshot's shader hashes; their notes say how. They hold the same records as any
 |---|---|---|
 | `tour.bin.xz`, `tour.md` | the pipeline tour (`scripts/pipeline_tour.py`) | replaced whole by each tour |
 | `contrib/<name>.bin.xz`, `contrib/<name>.md` | one contributor each | added; only its owner adds to it |
+| `pairs/<build>.pairs.xz` | build-assets' `assets` example, `pairs` (below) | made again when a build's shaders are paired anew |
+
+**The pairs** let a list recorded on one build of the game serve another. The game's 1.0.0 (build `33fa6c2c`) and
+1.1.1 (build `e0f3ccfa`) compile most shaders a little differently, so the same pipeline has other shader hashes in
+each, and a list recorded on 1.1.1 names few of 1.0.0's. A pairs file holds hashes only: for each shader whose hash
+differs, its hash in one build and in the other (`HKPAIRS1`, then u32 pairs, then the pairs, two u64 each; the hashes
+are the renderer's code keys, `gpu/vk/vk_shader.cpp code_key`). The build puts each hash the player's game has not
+in its terms where a pair names one it has (`pipelines.rs translate`), whichever build a list was recorded on and
+whichever the player has. A pair is made by finding the same shader in both builds: the same file (its digits ignored:
+`Model.Product.110` and `Model.Product.100`), the same program, the same stage. Programs line up by their place, or
+on the programs unchanged between the builds, or (in a file where none is) on programs whose stage sizes are once in
+each. Made from two builds' game folders (their `data/longshot_romfs.idx`, or two romfs folders):
+
+```sh
+cargo run --release -p build-assets --example assets -- pairs <1.1.1 index> <1.0.0 index> assets/pipeline_states/pairs/33fa6c2c.pairs.xz
+```
 
 Each list has a note beside it (`<name>.md`) that says where it comes from: who, GPU and driver, build, settings and
 route, and how many pipelines it holds. `scripts/pipeline_states.py check` stops on a list without one.

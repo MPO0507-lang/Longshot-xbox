@@ -476,6 +476,36 @@ impl Census {
     }
 }
 
+/// A stage's code key, the renderer's (`gpu/vk/vk_shader.cpp code_key`, the key pipeline state records name it by):
+/// FNV-1a 64 over its 0xd8 control bytes, then its code area, as [`keyed`] cuts them.
+pub fn code_key(control: &[u8], code: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in control.iter().chain(code) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// The code keys ([`code_key`]) of a shader list's stages, from its bytes ([`Census::bytes`]); None when they are not
+/// one.
+pub fn code_keys(data: &[u8]) -> Option<HashSet<u64>> {
+    if !data.starts_with(b"HKSEED01") {
+        return None;
+    }
+    let stages = u32_at(data, 12).ok()?;
+    let mut out = HashSet::with_capacity(stages as usize);
+    let mut at = 16usize;
+    for _ in 0..stages {
+        let control = u32_at(data, at + 12).ok()? as usize;
+        let code = u32_at(data, at + 16).ok()? as usize;
+        let c = at.checked_add(20)?;
+        let x = c.checked_add(control)?;
+        out.insert(code_key(data.get(c..x)?, data.get(x..x.checked_add(code)?)?));
+        at = x + code;
+    }
+    Some(out)
+}
+
 /// One file's programs and what of it was skipped.
 type FileFound = (Found, Vec<String>);
 
@@ -506,6 +536,249 @@ fn file_programs(romfs: &dyn Romfs, rel: &str, decoder: &mut Decoder) -> FileFou
         skipped.push(format!("{name} skipped: {e}"));
     }
     (found, skipped)
+}
+
+/// A stage's key, the back end's: what it reads of a stage (the 0xd8 control bytes and the code area they size, each
+/// cut to that), SHA-1's first 8 bytes.
+fn keyed(control: &mut Vec<u8>, code: &mut Vec<u8>) -> u64 {
+    let end = u32::from_le_bytes(control[0x44..0x48].try_into().expect("a control section")) as usize;
+    control.truncate(0xd8);
+    if end <= code.len() {
+        code.truncate(end);
+    }
+    let mut h = sha1_smol::Sha1::new();
+    h.update(control);
+    h.update(code);
+    u64::from_le_bytes(h.digest().bytes()[..8].try_into().expect("8 bytes"))
+}
+
+/// Each file's programs as stage code keys ([`code_key`]), in the walk's order, by its path, in runs by the container
+/// they are in (a file nothing could be read of: none).
+fn keyed_files(romfs: &dyn Romfs, jobs: usize) -> Result<HashMap<String, Vec<Vec<Program>>>> {
+    let dicts = Dictionaries::load(romfs)?;
+    let paths = archives(romfs)?;
+    let out = Mutex::new(HashMap::new());
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..jobs.clamp(1, paths.len().max(1)) {
+            s.spawn(|| {
+                let mut decoder = dicts.decoder();
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(path) = paths.get(i) else { break };
+                    let (found, _) = file_programs(romfs, path, &mut decoder);
+                    let mut keys: Vec<Option<(u16, u64, u32)>> = vec![None; found.stages.len()];
+                    let mut container = vec![0usize; found.stages.len()];
+                    for (place, &id) in &found.at {
+                        container[id as usize] = place.0;
+                    }
+                    let mut runs: Vec<Vec<Program>> = Vec::new();
+                    let mut last = None;
+                    for local in &found.programs {
+                        let program: Program = local
+                            .iter()
+                            .map(|&l| {
+                                *keys[l as usize].get_or_insert_with(|| {
+                                    let (stage, mut control, mut code) = found.stages[l as usize].clone();
+                                    keyed(&mut control, &mut code);
+                                    (stage, code_key(&control, &code), code.len() as u32)
+                                })
+                            })
+                            .collect();
+                        let here = local.first().map(|&l| container[l as usize]);
+                        if runs.is_empty() || here != last {
+                            runs.push(Vec::new());
+                            last = here;
+                        }
+                        runs.last_mut().expect("a run").push(program);
+                    }
+                    out.lock().unwrap_or_else(|p| p.into_inner()).insert(path.clone(), runs);
+                }
+            });
+        }
+    });
+    Ok(out.into_inner().unwrap_or_else(|p| p.into_inner()))
+}
+
+/// The stages of one build's romfs paired with another's: the same file (by its path, or by its path with its digits
+/// ignored when only that pairs it: `Model.Product.110` and `Model.Product.100`), the same program of it and the same
+/// place in that program, of the same kind. A file's programs pair by their place when they line up; otherwise the
+/// programs the same in both builds, each once in its file, anchor them, and a run between two anchors pairs by place
+/// when both builds have as many programs of the same kinds there. A stage paired with two others is left out.
+#[derive(Debug, Default)]
+pub struct Pairing {
+    /// (code key in the first build, code key in the second), sorted; a stage the same in both is paired with itself.
+    pub pairs: Vec<(u64, u64)>,
+    /// Files both builds have whose programs lined up.
+    pub files_paired: usize,
+    /// Files both builds have whose programs were aligned on anchors.
+    pub files_aligned: usize,
+    /// Files only one build has.
+    pub files_alone: usize,
+    /// Stages left out for pairing with two others.
+    pub ambiguous: usize,
+}
+
+/// A program's stages: (kind, code key, code bytes).
+type Program = Vec<(u16, u64, u32)>;
+
+/// Whether two programs have the same stages, kind for kind.
+fn same_shape(x: &Program, y: &Program) -> bool {
+    x.len() == y.len() && x.iter().zip(y).all(|(s, t)| s.0 == t.0)
+}
+
+/// A path with its runs of digits as one `#`.
+fn digits_ignored(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('#') {
+            out.push('#');
+        }
+    }
+    out
+}
+
+/// The programs of one file in two builds paired: (index in `a`, index in `b`), and whether they lined up whole
+/// ([`Pairing`]).
+fn align(a: &[&Program], b: &[&Program]) -> (Vec<(usize, usize)>, bool) {
+    if lined_up(a, b) {
+        return ((0..a.len()).map(|i| (i, i)).collect(), true);
+    }
+    let mut out = Vec::new();
+    align_run(a, b, (0, 0), ALIGN_DEPTH, &mut out);
+    (out, false)
+}
+
+/// How many times a run between anchors is anchored again inside (where a program is more often once).
+const ALIGN_DEPTH: u32 = 4;
+
+fn lined_up(a: &[&Program], b: &[&Program]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_shape(x, y))
+}
+
+/// [`align`] of a run of the file's programs, `at` its start in both, into `out`.
+fn align_run(a: &[&Program], b: &[&Program], at: (usize, usize), depth: u32, out: &mut Vec<(usize, usize)>) {
+    if lined_up(a, b) {
+        out.extend((0..a.len()).map(|i| (at.0 + i, at.1 + i)));
+        return;
+    }
+    if depth == 0 || a.is_empty() || b.is_empty() {
+        return;
+    }
+    // (the anchors: a program once in each, the same in both, else (no program kept its code) of the same shape and
+    //  code sizes; then the longest run of them in order in both)
+    let mut anchors = anchored(a, b, |p| p.iter().map(|s| (s.0, s.1, 0)).collect());
+    if anchors.is_empty() && depth == ALIGN_DEPTH {
+        anchors = anchored(a, b, |p| p.iter().map(|s| (s.0, 0, s.2)).collect());
+    }
+    if anchors.is_empty() {
+        return;
+    }
+    let (mut i0, mut j0) = (0, 0);
+    for &(i, j) in increasing(&anchors).iter().chain(std::iter::once(&(a.len(), b.len()))) {
+        align_run(&a[i0..i], &b[j0..j], (at.0 + i0, at.1 + j0), depth - 1, out);
+        if i < a.len() {
+            out.push((at.0 + i, at.1 + j));
+        }
+        (i0, j0) = (i + 1, j + 1);
+    }
+}
+
+/// The programs once in each of `a` and `b` by `sign`, the same there: (index in `a`, index in `b`), sorted.
+fn anchored(a: &[&Program], b: &[&Program], sign: impl Fn(&Program) -> Program) -> Vec<(usize, usize)> {
+    let mut seen: HashMap<Program, (usize, usize, usize, usize)> = HashMap::new();
+    for (i, &p) in a.iter().enumerate() {
+        let e = seen.entry(sign(p)).or_insert((0, 0, i, 0));
+        e.0 += 1;
+    }
+    for (j, &p) in b.iter().enumerate() {
+        if let Some(e) = seen.get_mut(&sign(p)) {
+            e.1 += 1;
+            e.3 = j;
+        }
+    }
+    let mut anchors: Vec<(usize, usize)> =
+        seen.into_values().filter(|e| e.0 == 1 && e.1 == 1).map(|e| (e.2, e.3)).collect();
+    anchors.sort_unstable();
+    anchors
+}
+
+/// The longest subsequence of `pairs` (sorted by their first) whose seconds increase too.
+fn increasing(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let (mut tails, mut prev): (Vec<usize>, Vec<Option<usize>>) = (Vec::new(), vec![None; pairs.len()]);
+    for (k, &(_, j)) in pairs.iter().enumerate() {
+        let at = tails.partition_point(|&t| pairs[t].1 < j);
+        prev[k] = at.checked_sub(1).map(|p| tails[p]);
+        if at == tails.len() {
+            tails.push(k);
+        } else {
+            tails[at] = k;
+        }
+    }
+    let mut out = Vec::with_capacity(tails.len());
+    let mut k = tails.last().copied();
+    while let Some(i) = k {
+        out.push(pairs[i]);
+        k = prev[i];
+    }
+    out.reverse();
+    out
+}
+
+/// [`Pairing`] of `from`'s stages with `to`'s, each romfs read by `jobs` workers.
+pub fn pairs(from: &dyn Romfs, to: &dyn Romfs, jobs: usize) -> Result<Pairing> {
+    let (a, b) = (keyed_files(from, jobs)?, keyed_files(to, jobs)?);
+    let mut out = Pairing::default();
+    // (the files to pair: by path, then the rest by their paths with the digits ignored, where that pairs one with one)
+    let mut files: Vec<(&String, &String)> = a.keys().filter(|p| b.contains_key(*p)).map(|p| (p, p)).collect();
+    let mut rest: HashMap<String, (Vec<&String>, Vec<&String>)> = HashMap::new();
+    for p in a.keys().filter(|p| !b.contains_key(*p)) {
+        rest.entry(digits_ignored(p)).or_default().0.push(p);
+    }
+    for p in b.keys().filter(|p| !a.contains_key(*p)) {
+        rest.entry(digits_ignored(p)).or_default().1.push(p);
+    }
+    for (pa, pb) in rest.into_values() {
+        match (&pa[..], &pb[..]) {
+            ([x], [y]) => files.push((x, y)),
+            _ => out.files_alone += pa.len() + pb.len(),
+        }
+    }
+    files.sort();
+    let mut found: HashMap<u64, Option<u64>> = HashMap::new();
+    for (path_a, path_b) in files {
+        // (container by container when both have as many, else the file's programs as one run)
+        let (ra, rb) = (&a[path_a], &b[path_b]);
+        let runs: Vec<(Vec<&Program>, Vec<&Program>)> = if ra.len() == rb.len() {
+            ra.iter().zip(rb).map(|(x, y)| (x.iter().collect(), y.iter().collect())).collect()
+        } else {
+            vec![(ra.iter().flatten().collect(), rb.iter().flatten().collect())]
+        };
+        let mut lined_up = true;
+        for (pa, pb) in runs {
+            let (programs, all) = align(&pa, &pb);
+            lined_up &= all;
+            for (i, j) in programs {
+                for (&(_, ka, _), &(_, kb, _)) in pa[i].iter().zip(pb[j]) {
+                    let slot = found.entry(ka).or_insert(Some(kb));
+                    if *slot != Some(kb) {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        if lined_up {
+            out.files_paired += 1;
+        } else {
+            out.files_aligned += 1;
+        }
+    }
+    out.ambiguous = found.values().filter(|v| v.is_none()).count();
+    out.pairs = found.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+    out.pairs.sort_unstable();
+    Ok(out)
 }
 
 /// The census of `romfs`, its files read by `jobs` workers (the list is the same for any number).
@@ -547,16 +820,7 @@ pub fn census(romfs: &dyn Romfs, jobs: usize, progress: &(dyn Fn(f64) + Sync)) -
                     continue;
                 }
                 let (stage, mut control, mut code) = stages[l].take().expect("a stage named once");
-                // (what the back end reads of a stage: the 0xd8 control bytes and the code area they size)
-                let end = u32::from_le_bytes(control[0x44..0x48].try_into().expect("a control section")) as usize;
-                control.truncate(0xd8);
-                if end <= code.len() {
-                    code.truncate(end);
-                }
-                let mut h = sha1_smol::Sha1::new();
-                h.update(&control);
-                h.update(&code);
-                let key = u64::from_le_bytes(h.digest().bytes()[..8].try_into().expect("8 bytes"));
+                let key = keyed(&mut control, &mut code);
                 let id = *index.entry(key).or_insert_with(|| {
                     out.stages.push((key, stage, control, code));
                     (out.stages.len() - 1) as u32
@@ -744,5 +1008,77 @@ mod tests {
     fn matches_do_not_overlap() {
         assert_eq!(find_all(&[0; 9], &[0; 4]), [0, 4]);
         assert_eq!(find_all(b"abcabc", b"bc"), [1, 4]);
+    }
+
+    /// Programs of one stage each, by their code keys and sizes.
+    fn run(keys: &[(u64, u32)]) -> Vec<Program> {
+        keys.iter().map(|&(k, n)| vec![(0, k, n)]).collect()
+    }
+
+    fn aligned(a: &[Program], b: &[Program]) -> (Vec<(usize, usize)>, bool) {
+        let (a, b): (Vec<&Program>, Vec<&Program>) = (a.iter().collect(), b.iter().collect());
+        align(&a, &b)
+    }
+
+    #[test]
+    fn programs_that_line_up_pair_by_place() {
+        let (a, b) = (run(&[(1, 4), (2, 4)]), run(&[(7, 4), (8, 4)]));
+        assert_eq!(aligned(&a, &b), (vec![(0, 0), (1, 1)], true));
+    }
+
+    #[test]
+    fn a_program_added_is_passed_over_by_the_programs_kept() {
+        // (1 and 4 kept their code: they anchor; between them one program each side, paired; 9 is the other's alone)
+        let a = run(&[(1, 4), (2, 4), (4, 4)]);
+        let b = run(&[(1, 4), (12, 4), (4, 4), (9, 4)]);
+        assert_eq!(aligned(&a, &b), (vec![(0, 0), (1, 1), (2, 2)], false));
+    }
+
+    #[test]
+    fn with_no_program_kept_the_code_sizes_anchor() {
+        // (every program changed; the sizes once in each anchor; the run of two of the same size between pairs by place)
+        let a = run(&[(1, 10), (2, 20), (3, 20), (4, 30)]);
+        let b = run(&[(11, 10), (5, 50), (12, 20), (13, 20), (14, 30)]);
+        let (got, whole) = aligned(&a, &b);
+        assert!(!whole);
+        assert_eq!(got, [(0, 0), (3, 4)], "the runs between differ in length: left unpaired");
+        let b = run(&[(11, 10), (12, 20), (13, 20), (14, 30), (5, 50)]);
+        assert_eq!(aligned(&a, &b).0, [(0, 0), (1, 1), (2, 2), (3, 3)]);
+    }
+
+    #[test]
+    fn the_longest_run_in_order_is_kept() {
+        assert_eq!(increasing(&[(0, 5), (1, 1), (2, 2), (3, 0), (4, 3)]), [(1, 1), (2, 2), (4, 3)]);
+        assert!(increasing(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_path_with_its_digits_ignored() {
+        assert_eq!(
+            digits_ignored("Shader/Model.Product.110.product.bfsha.zs"),
+            "Shader/Model.Product.#.product.bfsha.zs"
+        );
+        assert_eq!(digits_ignored("Model.Product.100"), digits_ignored("Model.Product.110"));
+    }
+
+    #[test]
+    fn the_code_key_is_the_renderers() {
+        // (FNV-1a 64: vk_shader.cpp hash_bytes over the control bytes, then the code)
+        assert_eq!(code_key(&[], &[]), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(code_key(b"a", &[]), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(code_key(b"fo", b"obar"), code_key(b"foobar", &[]));
+    }
+
+    #[test]
+    fn a_shader_lists_code_keys() {
+        let c = Census {
+            stages: vec![(1, 0, b"ctl1".to_vec(), b"code".to_vec()), (2, 1, b"ctl2".to_vec(), Vec::new())],
+            programs: vec![vec![0, 1]],
+            skipped: Vec::new(),
+        };
+        let keys = code_keys(&c.bytes()).unwrap();
+        assert_eq!(keys, HashSet::from([code_key(b"ctl1", b"code"), code_key(b"ctl2", &[])]));
+        assert!(code_keys(b"HKSEED01\0\0\0\0\x05\0\0\0").is_none(), "cut short");
+        assert!(code_keys(b"nope").is_none());
     }
 }
