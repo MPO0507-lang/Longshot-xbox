@@ -48,7 +48,7 @@ Out run(const Env& env, int frames = 150) {
         "MENUSCREEN", "TWOREADS", "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE",
         "EXTRAHOOKS", "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNFOLLOW", "RUNSYNC",
         "NOCLOCK", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE", "HOS_INPUT_SAVE", "ACTIONENT", "UNRESOLVE",
-        "REFUSE"};
+        "REFUSE", "ENDBETWEEN", "SMALLBUF"};
     std::vector<std::unique_ptr<ScopedEnv>> set;
     for (const char* n : names) set.emplace_back(new ScopedEnv(n, env.count(n) ? env.at(n).c_str() : nullptr));
     for (const auto& [n, v] : env) REQUIRE(std::find_if(std::begin(names), std::end(names), [&](const char* x) { return n == x; }) != std::end(names));
@@ -337,6 +337,16 @@ TEST_CASE("the glue, a process a scenario") {
         p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"REFUSE", "1"}}, 170);
         CHECK(p.k["ENTRANCE"] == std::map<int, Row>{{50, {"1", "HyruleField_Child", "FindCuccoStartPos", "0"}}});
         CHECK((p.log("the replay diverged at frame") && p.log("its action 1001, with its own arrival, was refused here")));
+        // (the controller's read ends the playback between the action given and Link's update's answer: its end held for
+        // that answer, so a refused last arrival still diverges it, never clean; one taken ends clean)
+        p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"REFUSE", "1"}, {"ENDBETWEEN", "1"}}, 170);
+        CHECK((p.k["LAST"] == std::map<int, Row>{{1, {"0", "1"}}} && p.log("was refused here")));
+        p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"ENDBETWEEN", "1"}}, 170);
+        CHECK(p.k["LAST"] == std::map<int, Row>{{1, {"1", "0"}}});
+        // (a caller with less room than a name may need: the action not given, the replay diverged)
+        p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"SMALLBUF", "1"}}, 170);
+        for (const auto &[fr, row] : p.k["ACTION"]) CHECK(row[0] == "0");
+        CHECK(p.log("its action 1001 could not be taken (its own arrival, which this caller cannot take)"));
         // (a route entrance this build's table lacks, on the recording's last action: not given, and the replay
         // diverged in the call that would have given it, so it can never end clean)
         p = run({{"HOS_INPUT_PLAY", route}, {"ACTIONAT", "50"}, {"UNRESOLVE", "1"}}, 170);

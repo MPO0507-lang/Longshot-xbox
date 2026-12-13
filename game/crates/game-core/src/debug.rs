@@ -1430,6 +1430,8 @@ mod tests {
         let named = RecordedEntrance::Named { map: e.map.into(), start: e.start.into() };
         let (taken, ids) = replay_update((code, Some(named)));
         assert_eq!(taken, vec![(0, None)]);
+        // (refused, not left ungiven: the playback's teleport was tried)
+        assert!(fake::log_lines().iter().any(|(_, l)| l.starts_with("cheats: teleport unavailable (event manager")));
         assert_eq!(ids, travel::ROUTE_ENTRANCE_IDS.to_vec(), "the build's whole table");
         // (a route entrance of another destination's teleport: not even tried)
         let (taken, _) = replay_update((code + 1, Some(RecordedEntrance::RouteId(e.id))));

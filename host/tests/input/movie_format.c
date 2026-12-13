@@ -319,6 +319,11 @@ int movie_format_main(void) {
         /* (a name spelled as a key still leaves a real key named twice, or without its ':', refused) */
         CHECK(movie_parse_line(&t2, "{\"f\":20,\"cmd\":\"action\",\"a\":1001,\"map\":\"e\",\"at\":\"S\",\"at\":\"T\"}") == -1);
         CHECK(movie_parse_line(&t2, "{\"f\":20,\"cmd\":\"action\",\"a\":1001,\"map\":\"at\",\"at\" \"S\"}") == -1);
+        /* (an array's strings are values, never keys: an "e" in one is not a field named twice, an escape in one is no
+           escaped key) */
+        CHECK(movie_parse_line(&t2, "{\"f\":21,\"cmd\":\"action\",\"a\":1001,\"x\":[\"q\",\"e\"],\"e\":1}") == 1 &&
+              t2.action[t2.naction - 1].e == 1);
+        CHECK(movie_parse_line(&t2, "{\"f\":21,\"cmd\":\"press\",\"keys\":[\"A\",\"\\n\"]}") >= 0);
         movie_tape_free(&t2);
     }
     {   /* a view's block round trip; an older line (yaw and pitch only) still reads */

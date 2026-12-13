@@ -146,6 +146,8 @@ typedef struct {
     int format3;                   /* (recording: the header's version made 3, at the first action with its own arrival) */
     int arrival_given;             /* (playback: the action just given with its own arrival, until Link's update says
                                       whether it was taken; 0 none) */
+    int summary_held;              /* (playback: over at its end while arrival_given waited, its summary said at the finish,
+                                      after that answer) */
     /* (a playback started at run time, before its start: Link taken to the recording's age and map first, through the
        Debug tab's age switch and teleport (movie_prep_step); prep 1 while that goes on) */
     int prep, want_child, want_dest, prep_tries, prep_step, prep_ticket;   /* (prep_step: 1 the age switch, 2 the teleport) */
@@ -274,8 +276,8 @@ static void movie_finish(const char *how) {
         if (mode == MOVIE_RECORD) snprintf(movie_last_path, sizeof movie_last_path, "%s", S.rec_path);
         movie_list_changed();   /* (a new file in the folder, maybe: listed at once) */
     }
-    if (mode == MOVIE_PLAY && S.started && !S.over) {
-        S.over = 1;
+    if (mode == MOVIE_PLAY && S.started && (!S.over || S.summary_held)) {
+        S.over = 1, S.summary_held = 0;
         movie_summary(how);
     }
     if (mode == MOVIE_PLAY) {   /* (kept for a poll after the end: hos_input_movie_status's last_*) */
@@ -625,7 +627,8 @@ int hos_input_movie_begin(MoviePad *given) {
     if (movie_on()) {
         if (movie_mode == MOVIE_PLAY && S.frame >= S.tape.end) {
             S.over = 1;   /* (this read is the player's again: the recording ended with the frame before) */
-            movie_summary("over");
+            if (S.arrival_given) S.summary_held = 1;   /* (said at the finish, once Link's update has answered) */
+            else movie_summary("over");
             hos_log("input: the player's input from here");
         } else if (movie_mode == MOVIE_PLAY) {
             if (S.pad_frame != S.frame) {
@@ -868,7 +871,8 @@ void hos_input_movie_menu_done(int met) {
    between two calls would lose the arrival and leave the teleport to the default arrival). Recording or nothing
    played: live, no arrival. Playing: the recording's for this frame, and the live one not taken (*dropped 1: the
    caller answers the bridge). *kind: 1 with map and at its map and start position (a full recording's), 2 with *e its
-   route entrance id (a route's); 0 none. A caller without map, at, e or kind (NULL, or no room) cannot take an
+   route entrance id (a route's); 0 none. A caller without map, at, e or kind (NULL, or less room than
+   MOVIE_ENTRANCE_MAP and MOVIE_ENTRANCE_AT, where a name would be cut) cannot take an
    arrival: an action recorded with one is not given to it, and the replay diverges, as for an entrance this build
    lacks */
 int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_cap, char *at, int at_cap, int *e, int *kind,
@@ -890,7 +894,7 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
         }
         const MovieAction *a = S.held ? NULL : movie_tape_action(&S.tape, movie_hook_frame());
         if (a) {
-            const int can = kind && e && map && at && map_cap > 0 && at_cap > 0;
+            const int can = kind && e && map && at && map_cap >= MOVIE_ENTRANCE_MAP && at_cap >= MOVIE_ENTRANCE_AT;
             int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = !has || (can && has == 1);
             for (int i = 0; !known && can && ids && i < nids; i++) known = ids[i] == a->e;
             if (known) r = a->a, S.actions_given++, __atomic_store_n(&S.arrival_given, has ? a->a : 0, __ATOMIC_RELAXED);

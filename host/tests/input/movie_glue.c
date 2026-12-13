@@ -300,11 +300,21 @@ int movie_glue_main(int argc, char **argv) {
             const int code = ent_map[0] ? 1001 : 1005;
             const int live = fr == action_at + (scramble ? 3 : 0) ? code : 0;
             char gm[64], ga[128];
+            /* (SMALLBUF: a caller with less room than a name may need: an arrival it cannot take) */
+            const int gm_cap = getenv("SMALLBUF") ? 8 : (int)sizeof gm;
             int ge = 0, kind = 0;
             /* (the route entrance ids the game side holds, game-core's table's; UNRESOLVE: a table without them) */
             static const uint16_t ids[] = {1};
             const int nids = getenv("UNRESOLVE") ? 0 : 1;
-            const int act = hos_input_movie_action_arrival(live, &dropped, gm, sizeof gm, ga, sizeof ga, &ge, &kind, ids, nids);
+            const int act = hos_input_movie_action_arrival(live, &dropped, gm, gm_cap, ga, sizeof ga, &ge, &kind, ids, nids);
+            if (getenv("ENDBETWEEN") && (kind == 1 || kind == 2)) {
+                /* (ENDBETWEEN: the controller's read, on its own thread in the game, ends the playback between the
+                   action given and Link's update's answer: the game clock far past the recording's end for it) */
+                MoviePad late;
+                game_clock(1e6);
+                hos_input_movie_begin(&late);
+                game_clock((double)fr * clock_step);
+            }
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
             if (kind) printf("ENTRANCE %d %d %s %s %d\n", fr, kind, gm[0] ? gm : "-", ga[0] ? ga : "-", ge);
             /* (REFUSE: the game refuses a given action with its own arrival, as at another age's map) */
@@ -320,7 +330,7 @@ int movie_glue_main(int argc, char **argv) {
                 }
         }
     }
-    if (getenv("RUNPLAY")) {   /* (how the last playback ended: over, clean, diverged) */
+    if (getenv("RUNPLAY") || getenv("ENDBETWEEN")) {   /* (how the last playback ended: over, clean, diverged) */
         HosInputMovieStatus st;
         hos_input_movie_status(&st);
         printf("LAST %d %d %d\n", (int)st.last_over, (int)st.last_clean, (int)st.last_diverged);

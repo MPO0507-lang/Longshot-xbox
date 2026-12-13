@@ -612,10 +612,13 @@ typedef struct {
    NULL: how many keys hold an escape, which the writer never makes and a JSON reader would read as another key) */
 static inline int movie_key_scan(const char *line, const char *key, const char **after) {
     const size_t k = key ? strlen(key) : 0;
-    int n = 0, keypos = 0;
+    int n = 0, keypos = 0, depth = 0;   /* (depth: inside how many arrays; a ',' there parts values, not keys) */
     if (after) *after = NULL;
     for (const char *p = line; *p; p++) {
-        if (*p == '{' || *p == ',') {
+        if (*p == '[' || *p == ']') {
+            depth += *p == '[' ? 1 : depth > 0 ? -1 : 0;
+            keypos = 0;
+        } else if (*p == '{' || (*p == ',' && !depth)) {
             keypos = 1;
         } else if (*p == '"') {
             const char *q = p + 1;
