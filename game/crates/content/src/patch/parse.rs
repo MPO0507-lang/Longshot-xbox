@@ -586,7 +586,7 @@ fn params_numbers(body: &[u8]) -> Vec<Option<Why>> {
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         if let Some(Some(exact)) = whole_of(digits)
-            && t.parse::<f64>().map_or(u128::MAX, |v| v.abs() as u128) != exact
+            && t.parse::<f64>().ok().map(f64::abs).filter(|&v| v < 2f64.powi(128)).map(|v| v as u128) != Some(exact)
         {
             return Err("a whole number a double does not hold exactly (past 2^53 it skips some)");
         }
