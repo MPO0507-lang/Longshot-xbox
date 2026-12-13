@@ -30,8 +30,9 @@ No keys.
 ## API and permissions
 
 - `longshot/items`'s `held` and `granted`, under **`items.read`**: what Link holds, and when an item arrives.
-- `longshot/game`'s `state()` and `flags`, under **`state.read`**: whether the game is in play, and four of the game's
-  flags (Ganon defeated, Big Poes defeated, and two for riding Epona).
+- `longshot/game`'s `state()` and `flags`, under **`state.read`**: whether the game is in play, and three of the game's
+  flags (Ganon defeated, Big Poes defeated, and the step of Epona's quest, which is `Complete` once Link has escaped the ranch
+  on her, not while he rides her inside it for a fee).
 - `longshot/player`'s `state()`, under **`state.read`**: Link's heart containers (`maxLife`, in quarter hearts).
 - `longshot/settings`, under **`settings.read`**: its own setting, and the Cheats mod's `debug_tools` (mod.toml's
   `reads`).
@@ -59,7 +60,7 @@ or the ground's (`granted`'s reason `pickedUp`), not a shop's (`bought`); the in
 | 5 | **Zora's Sapphire** | Rescue Princess Ruto from Lord Jabu-Jabu. | `Item_Stone_Water` |
 | 6 | **The Royal Ocarina** | Catch the royal family's treasure as the princess flees the castle. | `Item_Ocarina_Time` |
 | 7 | **Blade of Evil's Bane** | Draw the Master Sword and wake seven years later. | `Weapon_Sword_Master` |
-| 8 | **Saddle Up** | Ride Epona across Hyrule Field. | flag `GetEpona_IsRideEpona` or flag `Get_Epona_RidingEpona` |
+| 8 | **Saddle Up** | Ride Epona across Hyrule Field. | quest step `Step_Get_Epona` is `Complete` |
 | 9 | **Forest Temple** | Complete the Forest Temple and receive the Forest Medallion. | `Item_Medal_Forest` |
 | 10 | **Fire Temple** | Complete the Fire Temple and receive the Fire Medallion. | `Item_Medal_Fire` |
 | 11 | **Heavy Footsteps** | Get the Iron Boots. | `Armor_Adult_HeavyBoot` |

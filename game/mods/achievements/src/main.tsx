@@ -59,22 +59,26 @@ let toast: Mounted | null = null;
  *  remembered: one not found is asked for again, so an answer that came too early locks no row for the run. */
 const flagKnown = new Set<string>();
 const flagMissed = new Set<string>();
+
+function knows(name: string): boolean {
+  if (flagKnown.has(name))
+    return true;
+  if (has("game.flags.has") && game.flags.has(name)) {
+    flagKnown.add(name);
+    return true;
+  }
+  if (!flagMissed.has(name)) {
+    flagMissed.add(name);
+    log.warn(`achievements: no flag ${name} in this game build; the rows that read it stay locked`);
+  }
+  return false;
+}
+
 const reader: Reader = {
   held: (item) => held(item),
   got: (items, reason) => items.some((item) => arrived.has(`${item} ${reason}`)),
-  flag(name) {
-    if (!flagKnown.has(name)) {
-      if (!has("game.flags.has") || !game.flags.has(name)) {
-        if (!flagMissed.has(name)) {
-          flagMissed.add(name);
-          log.warn(`achievements: no flag ${name} in this game build; the rows that read it stay locked`);
-        }
-        return null;
-      }
-      flagKnown.add(name);
-    }
-    return game.flags.get(name);
-  },
+  flag: (name) => knows(name) ? game.flags.get(name) : null,
+  step: (name) => knows(name) ? game.flags.enumValue(name) : null,
   maxLife: () => player.state()?.maxLife ?? null,
 };
 

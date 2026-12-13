@@ -10,6 +10,8 @@ export type Reader = {
   held(item: string): number | null;
   /** A flag's value; null when this build does not know the name or the game's flags are not made yet. */
   flag(name: string): number | null;
+  /** A quest step flag's value by its name (`Complete` at the end); null as `flag`'s. */
+  step(name: string): string | null;
   /** Whether one of `items` arrived in this run for `reason` (`granted`'s). */
   got(items: readonly string[], reason: string): boolean;
   /** Link's heart containers in quarter hearts (`player.state().maxLife`); null when it cannot be read. */
@@ -34,6 +36,10 @@ export function value(read: Reader, c: Condition): number | null {
     return read.held(c.item);
   if ("flag" in c)
     return read.flag(c.flag);
+  if ("quest" in c) {
+    const step = read.step(c.quest);
+    return step === null ? null : step === "Complete" ? 1 : 0;
+  }
   if ("got" in c)
     return read.got(c.got, c.reason) ? 1 : 0;
   if (c.count === "bottles")
@@ -58,7 +64,7 @@ export function value(read: Reader, c: Condition): number | null {
 /** Whether a condition holds now: its value at least its `atLeast` (1 when left out). Unreadable is not met. */
 export function holds(read: Reader, c: Condition): boolean {
   const v = value(read, c);
-  return v !== null && v >= (c.atLeast ?? 1);
+  return v !== null && v >= ("atLeast" in c ? c.atLeast ?? 1 : 1);
 }
 
 /** Whether an achievement is met now. */
@@ -71,12 +77,14 @@ export function newlyMet(read: Reader, unlocked: ReadonlySet<string>): Achieveme
   return ACHIEVEMENTS.filter((a) => !unlocked.has(a.id) && met(read, a));
 }
 
-/** Every flag name the list reads. */
+/** Every flag name the list reads, its quests' step flags too. */
 export function flagNames(): string[] {
   const names = new Set<string>();
   for (const a of ACHIEVEMENTS)
     for (const c of "all" in a ? a.all : a.any)
       if ("flag" in c)
         names.add(c.flag);
+      else if ("quest" in c)
+        names.add(c.quest);
   return [...names];
 }

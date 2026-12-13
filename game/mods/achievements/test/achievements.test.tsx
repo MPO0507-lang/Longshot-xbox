@@ -97,6 +97,22 @@ const tests: Record<string, Test> = {
     assert.deepEqual(unlockLines(game), ["ganon", "big_poes", "hearts_20"]);
   },
 
+  "Epona: not by the paid ride in the ranch, only once her quest is complete": async (game, assert) => {
+    const steps = ["NotReady", "ReadyForGambleRace", "GambleRacePlaying", "AfterWonGambleRace", "Complete"];
+    const step = (name: string) => game.setFlag("Step_Get_Epona", name as never, { kind: "enum" });
+    game.setGameDataList({ enums: { Step_Get_Epona: steps } });
+    // (the ranch owner's talk during the paid ride sets this one, before she is won)
+    game.setFlag("GetEpona_IsRideEpona", 1);
+    step("ReadyForGambleRace");
+    await play(game);
+    step("AfterWonGambleRace");
+    await game.frames(65);
+    assert.deepEqual(unlockLines(game), []);
+    step("Complete");
+    await game.frames(65);
+    assert.deepEqual(unlockLines(game), ["ride_epona"]);
+  },
+
   "a flag this build does not know: its row stays locked, said once": async (game, assert) => {
     await play(game);
     await game.frames(130);

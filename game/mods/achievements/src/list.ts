@@ -4,7 +4,8 @@
 //
 // A row is met when all of its conditions hold (`all`), or any of them (`any`: a bag's tiers, where the bigger one
 // counts too). A condition is an item Link holds (`held`, by the game's own pouch names, `Longshot.exe mod data`'s
-// items), a flag of the game (`longshot/game`'s flags, by the game's own names), or one of four counts this mod makes
+// items), a flag of the game (`longshot/game`'s flags, by the game's own names), a quest's step
+// having reached its `Complete` (`quest`, by the step flag's name), or one of four counts this mod makes
 // itself: `bottles` (every bottle Link holds, whatever is in it), `milk` (the bottles of milk among them), `songs`
 // (the twelve songs learned) and `hearts` (Link's whole heart containers, from `longshot/player`'s `maxLife`). `atLeast` is 1 when left out. `got` is an item seen arriving this run, for that
 // `reason` (`longshot/items`' `granted`: `pickedUp` for a chest's or the ground's, not a shop's `bought`), for a
@@ -15,6 +16,7 @@
 export type Condition =
   | { item: string; atLeast?: number }
   | { flag: string; atLeast?: number }
+  | { quest: string }
   | { count: "bottles" | "milk" | "songs" | "hearts"; atLeast?: number }
   | { got: string[]; reason: string };
 
@@ -29,7 +31,7 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
   { id: "stone_water", title: "Zora's Sapphire", description: "Rescue Princess Ruto from Lord Jabu-Jabu.", all: [{ item: "Item_Stone_Water" }] },
   { id: "royal_ocarina", title: "The Royal Ocarina", description: "Catch the royal family's treasure as the princess flees the castle.", all: [{ item: "Item_Ocarina_Time" }] },
   { id: "master_sword", title: "Blade of Evil's Bane", description: "Draw the Master Sword and wake seven years later.", all: [{ item: "Weapon_Sword_Master" }] },
-  { id: "ride_epona", title: "Saddle Up", description: "Ride Epona across Hyrule Field.", any: [{ flag: "GetEpona_IsRideEpona" }, { flag: "Get_Epona_RidingEpona" }] },
+  { id: "ride_epona", title: "Saddle Up", description: "Ride Epona across Hyrule Field.", all: [{ quest: "Step_Get_Epona" }] },
   { id: "temple_forest", title: "Forest Temple", description: "Complete the Forest Temple and receive the Forest Medallion.", all: [{ item: "Item_Medal_Forest" }] },
   { id: "temple_fire", title: "Fire Temple", description: "Complete the Fire Temple and receive the Fire Medallion.", all: [{ item: "Item_Medal_Fire" }] },
   { id: "iron_boots", title: "Heavy Footsteps", description: "Get the Iron Boots.", all: [{ item: "Armor_Adult_HeavyBoot" }] },
