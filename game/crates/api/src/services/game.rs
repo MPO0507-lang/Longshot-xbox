@@ -641,10 +641,15 @@ impl Services {
     /// manager ([`game_core::call::fade::find`]), from the acquire phase on the game's main thread, between two of its
     /// frames. Outside play and events the UI's screens may be being made or torn down (the pause menu's screen is
     /// made with the menu and destroyed after it, on a thread the site table does not promise is the main one: the
-    /// `pauseButtons` sites are workers'), so the look-up is made only where the fade's screen stands.
+    /// `pauseButtons` sites are workers'), so the look-up is made only where the fade's screen stands: not while a menu
+    /// screen updated within the last few frames (the pause screen is torn down after its pause ends,
+    /// [`game_core::menus::up_now`]) nor while the title's screen is up (the mode reads an event for a while after the
+    /// player leaves for the title, [`game_core::menus::title_up`]).
     fn fade_lookup_allowed(&self) -> bool {
         matches!(self.game_mode(), GameMode::Play | GameMode::Movie)
             && game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES == 0)
+            && !game_core::menus::up_now()
+            && !game_core::menus::title_up()
     }
 
     /// Whether a mod's fade may be played now: in play, where the fade may be looked for
@@ -765,7 +770,7 @@ impl Services {
         // (a load or the title: the game's own fade takes the screen there, so the mod's fade has ended. Its hold and a
         // stopped mod's waiting return end without a look-up: a fade the game shows before play resumes is never taken
         // for the mod's)
-        if matches!(self.game_mode(), GameMode::Loading | GameMode::Title) {
+        if matches!(self.game_mode(), GameMode::Loading | GameMode::Title) || game_core::menus::title_up() {
             let p = self.provided.get_mut();
             p.fade_return = None;
             let ended = p.fade.take();

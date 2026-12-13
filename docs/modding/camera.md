@@ -275,9 +275,9 @@ update.on(() => {
   They need `camera.write`; `fadeState()` needs `state.read`.
 - **One fade for everyone**: the game's own events use the same fade, so an event that fades in brings the screen back
   from a mod's fade too, and two mods' fades replace each other. `game.fadeState()` says where it is now: `"clear"`,
-  `"fadingOut"`, `"out"` or `"fadingIn"`; in play and in events only, null elsewhere (the title, a load, the pause menu,
-  or a build whose pauses Longshot cannot read: the UI's screens may be being made or torn down there, so the fade is
-  not looked for).
+  `"fadingOut"`, `"out"` or `"fadingIn"`; in play and in events only, null elsewhere (the title, a load, the pause menu
+  and a few frames after it, a mod's `game.pause()`, or a build whose pauses Longshot cannot read: the UI's screens may
+  be being made or torn down there, so the fade is not looked for).
 - **The fake game** has a fade of its own that takes each fade at once (`fadeOut` → `"out"`, `fadeIn` → `"clear"`).
 
 A game build without the fade says so: `has("game.fadeOut")` is false and the calls throw `NotAvailableError`.
