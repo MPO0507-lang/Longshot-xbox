@@ -679,9 +679,7 @@ std::wstring own_folder() {
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&own_folder), &self);
-    wchar_t path[MAX_PATH];
-    const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
-    std::wstring p(path, n);
+    const std::wstring p = module_path(self);
     const size_t slash = p.find_last_of(L"\\/");
     return slash == std::wstring::npos ? L"." : p.substr(0, slash);
 }
@@ -723,9 +721,8 @@ const Mesa& mesa() {
             }
             r.where = narrow(t.c_str());
             r.version = version ? version() : 0;
-            wchar_t loaded[MAX_PATH];
-            if (const DWORD n = GetModuleFileNameW(h, loaded, MAX_PATH); n && n < MAX_PATH)
-                r.file = contents_hash(_wfopen(loaded, L"rb"));
+            if (const std::wstring loaded = module_path(h); !loaded.empty())
+                r.file = contents_hash(_wfopen(loaded.c_str(), L"rb"));
             logf("d3d12: shaders: Mesa's spirv_to_dxil from %s%s", r.where.c_str(),
                  version ? (" (version " + std::to_string(r.version) + ")").c_str() : "");
             break;

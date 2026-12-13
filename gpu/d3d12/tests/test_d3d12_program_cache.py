@@ -787,7 +787,7 @@ def wiring(fails):
         fails.append("translator_stamp: 0 (no cache) while a switch that patches or dumps the translation is set")
     if "if (!m.convert || !m.file) return 0;" not in stamp:
         fails.append("translator_stamp: 0 with no Mesa, or one whose DLL was not read")
-    if 'r.file = contents_hash(_wfopen(loaded, L"rb"));' not in src or "ftLastWriteTime" in src:
+    if 'r.file = contents_hash(_wfopen(loaded.c_str(), L"rb"));' not in src or "ftLastWriteTime" in src:
         fails.append("mesa: its DLL told by its contents (contents_hash), not by its time written")
     for word in ("LONGSHOT_D3D12_SHADER_STAMP", "m.version", "m.file", "dev.vendor", "host->depth_minus_w()",
                  "sizeof(Shader::Info)", "sizeof(Program)", "sizeof(Stage)", "_LIBCPP_VERSION",

@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "../vk/gpu_choice.h"   // (the GPU device row: Card)
 #include "../vk/vk_api.h"
 
 namespace d3d {
@@ -68,6 +69,7 @@ void thread_named(const wchar_t* what);
 void replay_thread_priority(const char* what);
 std::string narrow(const wchar_t* text);  // UTF-16 to UTF-8
 std::wstring widen(const char* text);     // UTF-8 to UTF-16
+std::wstring module_path(HMODULE module);  // a loaded module's file, however long its path is; "" when it can't be told
 
 // (d3d_device.cpp DllMain: set in the DLL's DLL_PROCESS_DETACH when the process ends, before the static destructors run.
 // Longshot leaves through ExitProcess, and a global's release in DXGI then raised exception 0x87a: a crash at each quit.
@@ -111,6 +113,8 @@ struct Device {
     std::string name;            // the adapter's name, UTF-8
     std::string driver;          // the user-mode driver's version, a.b.c.d
     uint32_t vendor = 0, device_id = 0;
+    std::vector<std::string> gpu_names;                  // (device_create) the cards that can play, for the GPU device row
+    std::vector<mkwvk::gpu_choice::Card> gpu_cards;      // and their PCI ids, as the row's choice is saved (gpu_choice.h)
     bool tearing = false;               // DXGI_FEATURE_PRESENT_ALLOW_TEARING
     std::atomic<bool> lost{false};      // (any thread) the device was removed: nothing more goes to the GPU
     // What the shaders' translation and the draws may use (device_create, from CheckFeatureSupport)

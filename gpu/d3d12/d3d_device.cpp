@@ -1,6 +1,7 @@
 // (longshot) The Direct3D 12 back end's device: the adapter, the device, one direct queue and its timeline, the command lists.
 // docs/d3d12.md, sections 6 and 10. The debug layer, DRED, markers and the capture tools are d3d_diag.cpp's.
 #include "d3d_internal.h"
+#include "d3d_options.h"   // (the GPU device row)
 #include "d3d_recorder.h"
 
 #include "../vk/perf_report.h"   // (a lost device's event: the performance summary's last)
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 
 // (the DLL's entry, called before its static destructors run at a detach: when the process ends (lpvReserved not null),
 // the Refs those destructors would release are left to the process's end, d3d_internal.h process_ending)
@@ -74,6 +76,12 @@ std::wstring widen(const char* text) {
     std::wstring s((size_t)n - 1, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text, -1, s.data(), n);
     return s;
+}
+std::wstring module_path(HMODULE module) {
+    std::wstring p(32768, L'\0');   // (Windows' longest: a path over MAX_PATH came back cut short, and read as a whole one)
+    const DWORD n = GetModuleFileNameW(module, p.data(), (DWORD)p.size());
+    p.resize(n < p.size() ? n : 0);
+    return p;
 }
 
 template <class T>
@@ -340,6 +348,26 @@ const char* device_lacks(int binding_tier, uint32_t shader_model_minor, bool gpu
     return nullptr;
 }
 
+/// The adapters to try, best first, as places in names (the high-performance one first): those whose name has `want`
+/// (RX_D3D12_ADAPTER) alone when it is set; else the GPU device row's (id, the saved card's; menu, its place, for one saved
+/// with no id), then the others, so a card taken out or one that does not start leaves the game Auto's
+std::vector<int> adapter_order(const std::vector<std::string>& names, const std::vector<mkwvk::gpu_choice::Card>& cards,
+                               const char* want, int menu, const char* id) {
+    namespace gc = mkwvk::gpu_choice;
+    std::vector<int> order;
+    if (want && *want) {
+        for (size_t i = 0; i < names.size(); i++)
+            if (names[i].find(want) != std::string::npos) order.push_back((int)i);
+        return order;
+    }
+    const std::string saved(id, strcspn(id, " \t\r\n"));
+    const int chosen = gc::menu_device(saved.empty() ? menu : gc::menu_of_card(cards, saved), (int)cards.size());
+    if (chosen >= 0) order.push_back(chosen);
+    for (int i = 0; i < (int)names.size(); i++)
+        if (i != chosen) order.push_back(i);
+    return order;
+}
+
 bool device_create() {
     diag_before_device();
     if (FAILED(CreateDXGIFactory2(debug_level() > 0 ? DXGI_CREATE_FACTORY_DEBUG : 0, IID_PPV_ARGS(dev.factory.put()))) &&
@@ -349,6 +377,8 @@ bool device_create() {
     }
     // (the adapter: the high-performance one first, the discrete card; RX_D3D12_ADAPTER=<text>: the first whose name has it)
     const char* want = getenv("RX_D3D12_ADAPTER");
+    // else the GPU device row's, told by its PCI ids as Vulkan's is (gpu/vk/gpu_choice.h), and the rest after it
+    std::deque<Ref<IDXGIAdapter1>> adapters;   // (a Ref stays where it is made)
     for (UINT i = 0;; i++) {
         Ref<IDXGIAdapter1> a;
         if (dev.factory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(a.put())) ==
@@ -356,8 +386,22 @@ bool device_create() {
             break;
         DXGI_ADAPTER_DESC1 desc{};
         if (!a || FAILED(a->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
-        const std::string name = narrow(desc.Description);
-        if (want && *want && name.find(want) == std::string::npos) continue;
+        // (asked with no device made: the row lists the cards that can play)
+        if (FAILED(D3D12CreateDevice(a.get(), D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), nullptr))) {
+            logf("d3d12: %s makes no Direct3D 12 device of feature level 12_0", narrow(desc.Description).c_str());
+            continue;
+        }
+        dev.gpu_names.push_back(narrow(desc.Description));
+        dev.gpu_cards.push_back({desc.VendorId, desc.DeviceId});
+        move_ref(adapters.emplace_back(), a);
+    }
+    const LsSettings& rows = settings_at_start();
+    const std::vector<int> order = adapter_order(dev.gpu_names, dev.gpu_cards, want, rows.gpu_device, rows.gpu_device_id);
+    for (const int i : order) {
+        Ref<IDXGIAdapter1>& a = adapters[(size_t)i];
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(a->GetDesc1(&desc))) continue;
+        const std::string& name = dev.gpu_names[(size_t)i];
         Ref<ID3D12Device> d;
         if (FAILED(D3D12CreateDevice(a.get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(d.put())))) {
             logf("d3d12: %s makes no Direct3D 12 device of feature level 12_0", name.c_str());

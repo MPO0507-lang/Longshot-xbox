@@ -92,8 +92,12 @@ int caps_fill(LsCapabilities* out) {
             f = (f ^ p) * 1099511628211ull;
         out->auto_fingerprint = f;
     }
-    put(out->gpus[0], LS_CAPS_NAME_BYTES, dev.name);
-    out->n_gpus = 1;
+    // (the GPU device row's cards, each with the id the game saves its choice by: the Vulkan back end's, for the same card)
+    out->n_gpus = 0;
+    for (size_t i = 0; i < dev.gpu_names.size() && out->n_gpus < LS_CAPS_NAMES; i++) {
+        put(out->gpu_ids[out->n_gpus], LS_CAPS_ID_BYTES, mkwvk::gpu_choice::card_id(dev.gpu_cards, (int)i));
+        put(out->gpus[out->n_gpus++], LS_CAPS_NAME_BYTES, dev.gpu_names[i]);
+    }
     // (why the upscalers that are not offered are not: DLSS, FSR and XeSS, the renderer's reason codes
     // (game/crates/api/src/services/renderer_reasons.rs): DLSS and FSR 4 are the Vulkan back end's alone)
     put(out->upscaler_why[0], LS_CAPS_WHY_BYTES, "dlss:1");

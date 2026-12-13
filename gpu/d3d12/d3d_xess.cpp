@@ -130,12 +130,8 @@ bool load() {
     Library& l = lib();
     if (l.tried) return l.ok;
     l.tried = true;
-    std::string exe_dir, game_dir;
-    char exe[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    if (n && n < MAX_PATH) exe_dir = std::string(exe, n).substr(0, std::string(exe, n).find_last_of("\\/"));
-    n = mkwvk::game_module_path(exe, MAX_PATH);
-    if (n && n < MAX_PATH) game_dir = std::string(exe, n).substr(0, std::string(exe, n).find_last_of("\\/"));
+    const auto dir_of = [](const std::string& file) { return file.substr(0, file.find_last_of("\\/")); };
+    const std::string exe_dir = dir_of(mkwvk::exe_module_string()), game_dir = dir_of(mkwvk::game_module_string());
     std::string where;
     for (const std::string& dir : xr::library_dirs(getenv("RX_VK_XESS_DIR"), exe_dir, game_dir)) {
         where += (where.empty() ? "" : ", ") + dir;

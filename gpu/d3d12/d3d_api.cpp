@@ -31,9 +31,7 @@ std::wstring own_folder() {
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&own_folder), &self);
-    wchar_t path[MAX_PATH];
-    const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
-    std::wstring p(path, n);
+    const std::wstring p = module_path(self);
     const size_t slash = p.find_last_of(L"\\/");
     return slash == std::wstring::npos ? L"." : p.substr(0, slash);
 }
@@ -65,9 +63,7 @@ bool loaded_as_vulkan() {
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&loaded_as_vulkan), &self);
-    wchar_t path[MAX_PATH];
-    const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
-    const std::wstring p(path, n);
+    const std::wstring p = module_path(self);
     const size_t slash = p.find_last_of(L"\\/");
     return !_wcsicmp(p.c_str() + (slash == std::wstring::npos ? 0 : slash + 1), L"longshot_vk.dll");
 }

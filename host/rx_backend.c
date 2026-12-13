@@ -876,16 +876,39 @@ static void flush_early(void) {
     ReleaseSRWLockExclusive(&early_lock);
 }
 
+#ifdef _WIN32
+/* The module dll beside the executable, loaded by its wide path: one over MAX_PATH bytes in UTF-8 is still a path Windows
+   loads from. said: the path in UTF-8, for the log (cut to cap). NULL: not loaded (GetLastError) */
+static HMODULE load_beside(const char *dll, char *said, size_t cap) {
+    static wchar_t path[32768];   /* (the one thread that starts the renderer) */
+    const size_t room = sizeof path / sizeof path[0];
+    const DWORD n = GetModuleFileNameW(NULL, path, (DWORD)room);
+    size_t at = n < room ? n : 0;
+    while (at && path[at - 1] != L'\\' && path[at - 1] != L'/') at--;
+    snprintf(said, cap, "%s", dll);
+    if (!at || at + strlen(dll) >= room) return SetLastError(ERROR_FILENAME_EXCED_RANGE), NULL;
+    for (size_t i = 0; i <= strlen(dll); i++) path[at + i] = (unsigned char)dll[i];   /* (our own names: ASCII) */
+    const int told = WideCharToMultiByte(CP_UTF8, 0, path, -1, said, (int)cap, NULL, NULL);
+    if (!told) snprintf(said, cap, "%s", dll);   /* (too long for the log's line) */
+    return LoadLibraryW(path);
+}
+#endif
+
 /* dll: longshot_vk.dll (longshot_vk.so on Linux), the Vulkan back end: one export. (longshot) Or longshot_d3d12.dll, the
    Direct3D 12 back end, after whose failure Vulkan starts (rx_start): its lines say what failed, not that nothing is drawn */
 static const MkwVkRenderer *load_vulkan(const char *dll) {
     const char *then = strcmp(dll, "longshot_d3d12.dll") ? ": nothing is drawn" : "";   /* (what a failure leaves) */
+#ifdef _WIN32
+    char path[1024];
+    HMODULE m = load_beside(dll, path, sizeof path);
+#else
     char path[MAX_PATH];
     const DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
-    char *slash = n ? (strrchr(path, '\\') ? strrchr(path, '\\') : strrchr(path, '/')) : NULL;   /* (linux: '/') */
+    char *slash = n ? strrchr(path, '/') : NULL;
     if (!slash || (size_t)(slash + 1 - path) + strlen(dll) >= sizeof path) return NULL;   /* (a path near MAX_PATH) */
     memcpy(slash + 1, dll, strlen(dll) + 1);
     HMODULE m = LoadLibraryA(path);
+#endif
     if (!m) {
 #ifdef _WIN32
         const DWORD error = GetLastError();

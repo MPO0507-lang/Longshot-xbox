@@ -108,6 +108,16 @@ CASES = [
 ]
 
 
+def no_short_paths(fails):
+    """The renderer's own path, Mesa's and Intel's beside it: none asked for in MAX_PATH's room and taken as whole"""
+    for f in (API, SHADER, D3D12 / "d3d_xell.cpp", D3D12 / "d3d_xess.cpp"):
+        if re.search(r"GetModuleFileName[AW]\([^;]*MAX_PATH", f.read_text(encoding="utf-8")):
+            fails.append("%s: a module's path in MAX_PATH's room: a longer one is cut short" % f.name)
+    start = block((ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8"), "static HMODULE load_beside(const char *dll, char *said, size_t cap) {")
+    if "GetModuleFileNameW" not in start or "LoadLibraryW" not in start:
+        fails.append("rx_backend.c load_beside: the renderer not loaded by its wide path")
+
+
 def run(command, **kw):
     r = subprocess.run(command, capture_output=True, text=True, timeout=600, **kw)
     return r.returncode, r.stdout + r.stderr
@@ -139,8 +149,10 @@ def main():
     args = p.parse_args()
     fails = []
     same_places(fails)
+    no_short_paths(fails)
     api = API.read_text(encoding="utf-8")
-    code = HARNESS.replace("@@WIDEN@@", block(DEVICE.read_text(encoding="utf-8"), "std::wstring widen(const char* text) {"))
+    code = HARNESS.replace("@@WIDEN@@", block(DEVICE.read_text(encoding="utf-8"), "std::wstring widen(const char* text) {") + "\n" +
+                           block(DEVICE.read_text(encoding="utf-8"), "std::wstring module_path(HMODULE module) {"))
     code = code.replace("@@FOUND@@", block(api, OWN) + "\n" + block(api, FOUND) if FOUND in api else "")
     code = code.replace("@@MKWVK_INIT@@", block(api, "const MkwVkRenderer* mkwvk_init(const MkwVkHost* host) {"))
     static = ["-static"] if os.name == "nt" else []   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)
