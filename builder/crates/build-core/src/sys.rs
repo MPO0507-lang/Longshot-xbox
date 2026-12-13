@@ -713,13 +713,14 @@ mod imp {
     /// A process's private working set (its resident pages no other process shares: the image pages of clang's
     /// executable and DLLs, resident once for every compiler running, are left out, as the free memory counts them
     /// once) and when it was made (FILETIME's 100 ns ticks), for [`tree`]. Where the extended counters (EX2) are not
-    /// known (Windows 10 before them), its whole working set.
+    /// known (Windows 10 before them), nothing: its whole working set holds the shared image pages, which each compiler
+    /// would claim again, so the gate credits no resident memory there and keeps the full reservation (the careful side).
     fn held(pid: u32) -> Option<(u64, u64)> {
         counted(pid, |h| {
             use windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2;
             memory_counters::<PROCESS_MEMORY_COUNTERS_EX2>(h, |c| c.cb = std::mem::size_of_val(c) as u32)
                 .map(|c| c.PrivateWorkingSetSize)
-                .or_else(|| base_counters(h).map(|c| c.WorkingSetSize))
+                .or_else(|| base_counters(h).map(|_| 0))
         })
     }
 

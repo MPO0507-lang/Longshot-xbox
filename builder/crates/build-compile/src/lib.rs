@@ -819,11 +819,11 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
             state.set_seconds(&n, secs);
             if peak > 0 {
                 // (a peak is read by polling, so a compiler that grew and ended between two polls leaves a reading
-                // below its true peak: a budget learnt before is kept when it is higher, never lowered by one reading)
-                // (a first reading is as likely partial: a compiler that ended between two polls shows less than it took,
-                // so with nothing learnt before the unit's estimate is the floor, as it was its budget until now)
-                let floor = state.peak_mb(&n).unwrap_or_else(|| compile::mem_need(u, size(u), None));
-                state.set_peak_mb(&n, peak.max(floor));
+                // below its true peak: a budget learnt before is kept when it is higher, never lowered by one reading.
+                // A first reading replaces the estimate: `mem_need` pads what is learnt by 12.5% and 64 MB, and a
+                // reading too short to be a peak never gets here)
+                let learnt = state.peak_mb(&n).map_or(peak, |before| before.max(peak));
+                state.set_peak_mb(&n, learnt);
             }
         }
         let mb = size(u) >> 20;
