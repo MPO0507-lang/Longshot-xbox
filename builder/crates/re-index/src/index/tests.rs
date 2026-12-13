@@ -81,6 +81,9 @@ fn an_index_is_made_whole_and_named_current() {
     let third = fourth;
     assert_eq!(Index::current(&root).unwrap().dir(), third.dir);
     assert!(Index::current(&d).unwrap_err().contains("no index yet"));
+    // (an index marked gone, as make marks one while it holds it, is not opened)
+    std::fs::write(third.dir.join(GONE), b"").unwrap();
+    assert!(Index::open(&third.dir).unwrap_err().contains("no index there"));
     let _ = std::fs::remove_dir_all(&d);
 }
 

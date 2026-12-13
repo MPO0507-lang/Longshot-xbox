@@ -38,6 +38,8 @@ pub const FORMAT: u64 = 1;
 pub const META: &str = "index.json";
 /// The file under the root that names the index made last.
 pub const CURRENT: &str = "current";
+/// The mark of an index being removed ([`make`]): a query that finds it once it holds the index leaves it.
+const GONE: &str = "gone";
 /// What an index says of itself (its `index.json`'s `notice`).
 pub const NOTICE: &str = "made on this PC from the player's own game (its code's addresses, names and strings): keep \
                           it and everything printed from it on this PC; never put it in a mod, a package, a \
@@ -169,8 +171,12 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
         if !same_build || !index_name(&old) || old == name {
             continue;
         }
-        let free = std::fs::File::open(entry.path().join(META)).is_ok_and(|f| f.try_lock().is_ok());
-        if free {
+        // (marked gone while held exclusively, then removed: a query that takes its hold after the mark sees it and
+        // leaves the folder alone; one holding it before kept the exclusive try from succeeding. The hold is let go
+        // before the removal, which Windows needs to delete the file)
+        let gone = std::fs::File::open(entry.path().join(META))
+            .is_ok_and(|f| f.try_lock().is_ok() && std::fs::write(entry.path().join(GONE), b"").is_ok());
+        if gone {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -446,8 +452,8 @@ impl Index {
         if !meta.is_null() && meta["re_index"].as_u64() != Some(FORMAT) {
             return Err(format!("{}: an index of another format: index again", dir.display()));
         }
-        if !dir.join("functions.tsv").is_file() {
-            // (removed by a newer index between the look above and the hold)
+        if !dir.join("functions.tsv").is_file() || dir.join(GONE).exists() {
+            // (removed, or marked to be, by a newer index between the look above and the hold)
             return Err(format!("{}: no index there", dir.display()));
         }
         Ok(Index {

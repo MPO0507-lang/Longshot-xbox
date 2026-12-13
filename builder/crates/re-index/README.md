@@ -28,7 +28,8 @@ Used by `longshot-builder` (`dev facts`, `dev disasm`) and `modtool` (`mod re`).
   or a developer's `~/.cache/longshot-dev/re`, never in a mod, a commit or a chat; `index.json` carries the notice.
 - An index is written whole (into a folder of its own, then moved in place) and never changed after; `current` is
   replaced by a rename, and an index a query holds open (`Index::open` holds its `index.json` shared) is never
-  removed, so a query never reads half of one or a mix of two. Making one (its folder put in place, `current`, the
+  removed (one is marked `gone` while held exclusively, then removed; a query that holds it after the mark leaves
+  it), so a query never reads half of one or a mix of two. Making one (its folder put in place, `current`, the
   older ones removed) is done under the root's `.lock`.
 - An index's folder name is made of hex digits alone (an image's build id is not trusted to name a path), and
   `current` is read only when it names such a folder.
