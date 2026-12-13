@@ -742,22 +742,26 @@ fn a_part_file_hard_linked_into_the_tree_is_replaced_not_written_through() {
     assert_eq!(fs::read(&sentinel).unwrap(), b"do not touch me", "the tree's own file keeps its bytes");
 }
 
-/// A lock hard-linked to a file in the tree is refused, not opened: `File::create` truncates the inode they share. It
-/// is not removed either, because a run holding the lock on that inode must keep holding it.
-#[cfg(unix)]
+/// A lock hard-linked to another file is taken, not refused: a copy of a writable tree made with `cp -al` or `rsync
+/// --link-dest` links every file, the lock too. It is opened without truncating and never written, so the file it
+/// shares its bytes with keeps them, in the tree's own run and in a run beside it.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
 #[test]
-fn a_lock_hard_linked_into_the_tree_is_refused() {
+fn a_hard_linked_lock_is_taken_and_the_file_it_shares_keeps_its_bytes() {
     let s = Scratch::new().unwrap();
-    let a = s.0.join("tree");
-    let glslang = made_up_tree(&a, "9.9.9");
-    let out = s.0.join("out");
-    let sentinel = a.join("sentinel.txt");
+    let tree = s.0.join("tree");
+    let glslang = made_up_tree(&tree, "9.9.9");
+    let sentinel = s.0.join("elsewhere.txt");
     fs::write(&sentinel, b"do not touch me").unwrap();
+    fs::create_dir_all(at(&tree, "gen")).unwrap();
+    fs::hard_link(&sentinel, at(&tree, "gen/shaders.lock")).unwrap();
+    assert_eq!(make(&tree, &glslang, &Set::ALL), Ok(2), "the tree's own run takes its linked lock");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"do not touch me", "and the linked file keeps its bytes");
+    let out = s.0.join("out");
     fs::create_dir_all(at(&out, "gen")).unwrap();
-    fs::hard_link(&sentinel, at(&out, "gen/shaders.lock")).unwrap();
-    let e = make_into(&out, &a, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("linked to another file"), "{e}");
-    assert_eq!(fs::read(&sentinel).unwrap(), b"do not touch me", "and the tree's file is not emptied");
+    fs::hard_link(tree.join("gpu/vk/shaders/a.comp"), at(&out, "gen/shaders.lock")).unwrap();
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "so does a run beside it");
+    assert_eq!(read_text(&tree.join("gpu/vk/shaders/a.comp")).unwrap(), "void main() {}\n", "the tree's file too");
 }
 
 /// A folder of the output folder that is a link elsewhere sends the writes, and the clean-up of stale files, into
