@@ -140,10 +140,8 @@ fn row_texts() -> BTreeMap<String, Vec<String>> {
             if s.get("hidden") == Some(&Value::Bool(true)) || tab.is_some_and(|t| DEVELOPER_TABS.contains(&t)) {
                 continue;
             }
-            let mut texts: Vec<String> = TEXT_FIELDS
-                .iter()
-                .filter_map(|f| common::str_of(&s, f).map(str::to_owned))
-                .collect();
+            let mut texts: Vec<String> =
+                TEXT_FIELDS.iter().filter_map(|f| common::str_of(&s, f).map(str::to_owned)).collect();
             for h in s.get("headings").and_then(Value::as_array).into_iter().flatten() {
                 texts.extend(common::str_of(h, "label").map(str::to_owned));
             }
