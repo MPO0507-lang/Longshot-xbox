@@ -992,8 +992,24 @@ mod tests {
                 parse(text.as_bytes())
             );
         }
-        let zeros = r#"{"target": "a", "flow": [{"op": "params", "event": "E", "set": {"N": 0.0, "M": -0e5, "K": 18446744073709551615}}]}"#;
-        assert!(parse(zeros.as_bytes()).is_ok());
+        // (a whole number a double rounds, written any way: past i64's least, or past 2^53 with a fraction or an
+        // exponent, where the double it reads as is one a float holds; and a params op whose "op" is written with an
+        // escape is a params op all the same)
+        for (op, v, why) in [
+            ("params", "-9223372036854775809", "past 64 bits"),
+            ("params", "9007199254740993.0", "a double does not hold exactly"),
+            ("params", "9.007199254740993e15", "a double does not hold exactly"),
+            ("p\\u0061rams", "18446744073709551617", "past 64 bits"),
+        ] {
+            let text = format!(r#"{{"target": "a", "flow": [{{"op": "{op}", "event": "E", "set": {{"N": {v}}}}}]}}"#);
+            assert!(
+                parse(text.as_bytes()).is_err_and(|e| e.to_string().contains(why)),
+                "{op} {v}: {:?}",
+                parse(text.as_bytes())
+            );
+        }
+        let zeros = r#"{"target": "a", "flow": [{"op": "params", "event": "E", "set": {"N": 0.0, "M": -0e5, "K": 18446744073709551615, "L": -9223372036854775808, "J": 9007199254740992.0, "I": 1e40, "H": 0.1}}]}"#;
+        assert!(parse(zeros.as_bytes()).is_ok(), "{:?}", parse(zeros.as_bytes()));
         let many: Vec<String> = (0..33).map(|i| format!(r#""P{i}": {i}"#)).collect();
         let op = format!(r#"{{"op": "params", "event": "E", "set": {{{}}}}}"#, many.join(", "));
         assert!(flow(&op).contains("1 to 32 values"), "{}", flow(&op));

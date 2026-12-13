@@ -2437,6 +2437,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn many_mods_flow_patches_without_params_ops_are_passed_over_in_linear_work() {
+        // (40000 mods' flow patches, each its own layer, none setting a param: nothing to compare, so no pair of them
+        // is visited; each pair visited would be 800 million steps the bound never counts)
+        let a = patch(PATCH_A);
+        let uses: Vec<PatchUse<'_>> = (0..40_000).map(|l| PatchUse { patch: &a, layer: l }).collect();
+        let start = std::time::Instant::now();
+        assert!(conflicts(&uses).is_empty());
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
+
+    #[test]
     fn a_params_op_cannot_change_the_flag_of_a_check_an_earlier_patch_added() {
         // (modA's two checks of one flag are no loop: C2's set case goes to C1, which reads the same flag. The guard
         // counted on that flag: another one on C1 would let C1's clear case go back to C2, and C2's set case to C1,
@@ -2502,6 +2514,32 @@ pub(crate) mod tests {
         let (ev, _) = events(&out.flow.unwrap());
         let end0 = event(&ev, "End0").params.clone().unwrap();
         assert_eq!((&end0["Rate"], &end0["Frames"]), (&P::F(4_294_967_296.0), &P::I(i32::MIN)), "2^32 a float holds");
+    }
+
+    #[test]
+    fn a_params_op_whole_number_written_with_a_fraction_or_an_exponent_is_refused_where_a_float_rounds_it() {
+        // (16777217 a float does not hold, however it is written; 16777216.0 it holds, and 0.1 is a fraction: the
+        // nearest float)
+        let p = Patch::parse(
+            format!(
+                r#"{{"target": "{TARGET}", "flow": [
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 16777217.0}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 1.6777217e7}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 167772170e-1}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 16777216.0}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 0.1}}}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .expect("read");
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        let w = "the event \"End0\"'s param \"Rate\" is a float (32 bits): this whole number is past 16777216, and a \
+                 float does not hold it exactly";
+        assert_eq!(why, [(0, w), (1, w), (2, w)]);
+        assert_eq!(out.applied, 2);
+        let (ev, _) = events(&out.flow.unwrap());
+        assert_eq!(event(&ev, "End0").params.clone().unwrap()["Rate"], P::F(0.1));
     }
 
     #[test]
