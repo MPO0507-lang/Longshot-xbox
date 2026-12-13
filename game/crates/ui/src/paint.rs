@@ -306,6 +306,21 @@ impl P<'_, '_> {
 
     #[allow(clippy::too_many_arguments)] // (a label's text, box, font, colour and clip: the widgets' one way to draw a line)
     fn label(&mut self, s: &str, r: [f32; 4], size: f32, weight: f32, color: [f32; 4], align: TextAlign, clip: u32) {
+        self.label_in(s, r, size, weight, color, align, clip, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn label_in(
+        &mut self,
+        s: &str,
+        r: [f32; 4],
+        size: f32,
+        weight: f32,
+        color: [f32; 4],
+        align: TextAlign,
+        clip: u32,
+        strip: Option<[f32; 2]>,
+    ) {
         if s.is_empty() || color[3] <= 0.0 || self.cut_away(clip) {
             return;
         }
@@ -324,7 +339,15 @@ impl P<'_, '_> {
         l.break_lines(Some(w.max(0.0)));
         let (_, h) = l.size();
         let y = r[1] + ((r[3] - r[1]) - h * scale) * 0.5;
-        text::paint(&l, [r[0], y.round()], r[2] - r[0], color, clip, self.cx.atlas, &mut self.out.list);
+        let mut paint =
+            |out: &mut DrawList| text::paint(&l, [r[0], y.round()], r[2] - r[0], color, clip, self.cx.atlas, out);
+        if let Some([left, right]) = strip.filter(|[left, right]| r[0] < *left || r[2] > *right) {
+            let mut glyphs = DrawList::default();
+            paint(&mut glyphs);
+            paint_edge_caption(&glyphs, left, right, &mut self.out.list);
+        } else {
+            paint(&mut self.out.list);
+        }
     }
 
     /// A built-in icon by its name in `r` (target px; its shorter side, centred).
@@ -1125,6 +1148,9 @@ impl P<'_, '_> {
                     });
                 for (k, t) in props.options.iter().enumerate() {
                     let Some(c) = cells.get(k) else { continue };
+                    if bar.is_some() && (c[1] <= inside[0] || c[0] >= inside[2]) {
+                        continue;
+                    }
                     let cell = tab_button(theme, *c, [inside[1], inside[1] + strip], s);
                     let on = usize::try_from(tab).ok() == Some(k);
                     let lit = hovered == Some(k);
@@ -1147,15 +1173,15 @@ impl P<'_, '_> {
                     let ring = if on && focused { 4.0 * s } else { 0.0 };
                     self.shape(cell, fill, rr, ([ring; 4], col(ColorToken::Focus)), clip);
                     let tc = col(if on { ColorToken::Ink } else { ColorToken::Sand });
-                    let t = t.to_string();
-                    self.label(
-                        &t,
+                    self.label_in(
+                        t,
                         cell,
                         TAB_TEXT * theme.text_scale(),
                         if on { 700.0 } else { 400.0 },
                         tc,
                         TextAlign::Center,
                         clip,
+                        bar.map(|b| [b[0], b[2]]),
                     );
                 }
                 if bar.is_some() {
@@ -1404,6 +1430,56 @@ pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
         Action::Tabs => tab_keys(glyphs).1,
         Action::Compact => key.unwrap_or("Right Shift"),
         Action::Key => key.unwrap_or("?"),
+    }
+}
+
+/// Fade only the visible ink of a cut title, from its inner end to the prompt.
+/// These are just text::paint's atlas quads. Splitting them on whole pixel columns
+/// preserves glyph sampling and works with the ordinary UI renderer and snapshots.
+fn paint_edge_caption(glyphs: &DrawList, left: f32, right: f32, out: &mut DrawList) {
+    let ink_left = glyphs.quads.iter().map(|q| q.rect[0]).fold(f32::INFINITY, f32::min);
+    let ink_right = glyphs.quads.iter().map(|q| q.rect[2]).fold(f32::NEG_INFINITY, f32::max);
+    let lo = ink_left.max(left);
+    let hi = ink_right.min(right);
+    if hi <= lo {
+        return;
+    }
+    let cut_left = ink_left < left;
+    let cut_right = ink_right > right;
+    // Bound the extra geometry even for very wide labels at high resolution.
+    let step = ((hi - lo) / 128.0).ceil().max(1.0);
+    for batch in &glyphs.batches {
+        let page = Texture::Page(batch.texture & !crate::draw::PAGE_BIT);
+        let start = batch.first as usize;
+        for q in &glyphs.quads[start..start + batch.count as usize] {
+            if !cut_left && !cut_right {
+                out.quad(*q, page);
+                continue;
+            }
+            let [x0, _, x1, _] = q.rect;
+            let u = |x: f32| q.uv[0] + (x - x0) / (x1 - x0) * (q.uv[2] - q.uv[0]);
+            let mut x = x0.max(lo.floor());
+            let end = x1.min(hi.ceil());
+            while x < end {
+                let next = (x + step).min(end);
+                let t = ((f32::midpoint(x, next) - lo) / (hi - lo)).clamp(0.0, 1.0);
+                let alpha = if cut_left && cut_right {
+                    2.0 * t.min(1.0 - t)
+                } else if cut_left {
+                    t
+                } else {
+                    1.0 - t
+                };
+                let mut strip = *q;
+                strip.rect[0] = x;
+                strip.rect[2] = next;
+                strip.uv[0] = u(x);
+                strip.uv[2] = u(next);
+                strip.color = q.color.map(|c| c * alpha);
+                out.quad(strip, page);
+                x = next;
+            }
+        }
     }
 }
 
@@ -1682,5 +1758,41 @@ fn banner_stops_follow_the_panel_across_label_changes_and_reset_on_resize() {
         assert_eq!(resized.cells[0], if rtl { [60.0, 90.0] } else { [0.0, 30.0] });
         let chosen = fit(&widths, 90.0, rtl, 2, Some(&resized));
         assert_eq!(chosen.cells[2], [30.0, 60.0]);
+    }
+}
+
+#[test]
+fn an_edge_caption_preserves_whole_letters_and_fades_across_a_partial_glyph() {
+    let mut glyphs = DrawList::new();
+    let glyph = Quad {
+        rect: [4.0, 0.0, 12.0, 10.0],
+        uv: [0.25, 0.0, 0.75, 1.0],
+        color: [0.5, 0.25, 0.0, 0.5],
+        kind: quad::MASK,
+        clip: 1,
+        ..Quad::default()
+    };
+    glyphs.quad(glyph, Texture::Page(3));
+    let render = |left, right| {
+        let mut out = DrawList::new();
+        paint_edge_caption(&glyphs, left, right, &mut out);
+        out
+    };
+    assert_eq!(render(4.0, 12.0), glyphs, "the ink fits even if the padding does not");
+    assert!(render(0.0, 4.0).is_empty());
+    assert!(render(12.0, 20.0).is_empty());
+    for (left, right, first_u, last_u, alpha) in
+        [(8.0, 20.0, 0.5, 0.75, [0.125, 0.375, 0.625, 0.875]), (0.0, 8.0, 0.25, 0.5, [0.875, 0.625, 0.375, 0.125])]
+    {
+        let faded = render(left, right);
+        assert_eq!(faded.textures, glyphs.textures);
+        assert_eq!(faded.batches.len(), 1);
+        assert_eq!(faded.quads.len(), 4);
+        assert_eq!(faded.quads[0].uv[0], first_u);
+        assert_eq!(faded.quads[3].uv[2], last_u);
+        for (q, a) in faded.quads.iter().zip(alpha) {
+            assert_eq!(q.color, glyph.color.map(|c| c * a));
+            assert_eq!(q.clip, glyph.clip);
+        }
     }
 }

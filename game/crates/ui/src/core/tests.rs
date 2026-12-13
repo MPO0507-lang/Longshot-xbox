@@ -1511,6 +1511,52 @@ fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
 }
 
 #[test]
+fn hosted_banner_fades_both_cut_names_but_neither_the_selected_name_nor_the_keys() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null],
+        ["create", 2, "Tabs", {"titles": ["WWWWWWWW", "WWWWWWWW", "WWWWWWWW"], "selected": 1}],
+        ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    u.tick(&Input {
+        flags: flag::MENU_OPEN | flag::HOSTED,
+        host: Some(Host {
+            rect: [100.0, 100.0, 900.0, 700.0],
+            mod_id: "test".into(),
+            surface: 1,
+            bar: Some([100.0, 0.0, 544.0, 80.0]),
+            fallback: None,
+            unhosted: None,
+            hint_bar: 0.0,
+            lift: false,
+            action: None,
+            density: 1.0,
+            ..Host::default()
+        }),
+        ..Input::default()
+    });
+    let [left, right] = u.core.widgets.banner.as_ref().unwrap().cells[1];
+    let mut edges = [Vec::new(), Vec::new()];
+    let mut whole = 0;
+    for q in &u.core.roots[&(1, 1)].painted.bar.quads {
+        if q.kind != crate::draw::quad::MASK {
+            continue;
+        }
+        let x = f32::midpoint(q.rect[0], q.rect[2]);
+        if q.clip == 0 || (left..right).contains(&x) {
+            assert_eq!(q.color[3], 1.0);
+            whole += 1;
+        } else {
+            edges[usize::from(x >= right)].push(q.color[3]);
+        }
+    }
+    assert!(whole >= 10);
+    for edge in &edges {
+        assert!(edge.iter().any(|a| *a < 0.2) && edge.iter().any(|a| *a > 0.8));
+    }
+    assert!(edges[0].first() < edges[0].last());
+    assert!(edges[1].first() > edges[1].last());
+}
+
+#[test]
 fn hosted_banner_browses_without_selecting_and_hits_only_the_visible_fragment() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
