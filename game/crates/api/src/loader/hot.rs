@@ -400,11 +400,15 @@ impl Loader {
             return None;
         };
         // (each changed mod's content module, run again or its plan kept, here: it needs the loader. Its declarations are
-        // the session's once the new layers are published, so scripts never look up outputs the old layers do not serve)
+        // the session's once the new layers are published, so scripts never look up outputs the old layers do not serve.
+        // The content modules below the first changed mod too: one that read a file a change above it touched runs
+        // again, the others' plans are kept, a check of what they read; docs/modding/content.md#reading-the-games-data.
+        // One pass in the list's order, so each module reads the outputs of the modules above it as staged anew)
         let mut declared = Vec::new();
-        for &i in &rows {
+        let first = rows.iter().min().copied().unwrap_or(self.rows.len());
+        for i in first..self.rows.len() {
             let id = self.rows[i].id.clone();
-            if !self.manifest(&id).is_some_and(|m| m.content.is_some()) {
+            if !self.loads(&id) || !self.manifest(&id).is_some_and(|m| m.content.is_some()) {
                 continue;
             }
             let mid = ModId::new(id.as_str());

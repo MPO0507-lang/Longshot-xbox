@@ -27,6 +27,9 @@
 //!   screen's place and capture of it and the dungeon its map's game parameters name (`Banc/GameBancParam/`,
 //!   `Scene/Component/DungeonParam/`, not compressed).
 //!
+//! A table's file, a map's placements and a page of the maps file are found and read as `api::services::served`
+//! does it, which the content stage's ordered reads share (`read.*Sync`).
+//!
 //! The cache keeps every file read, [`CACHE_BYTES`] at most (the least recently used let go past it); a file that
 //! cannot be read is told once and read as null for the session, as the C did.
 
@@ -36,6 +39,7 @@ use std::sync::Mutex;
 use api::disk::Disk;
 use api::error::ErrorClass;
 use api::services::host::{ContentReader, PART_BYTES, PartSink, PartStop, ReadJob};
+use api::services::served::{self, Served};
 use content::read::{PartEnd, PlacementQuery, Table, Texts};
 
 /// The bytes the cache keeps, at most (`MODREAD_CACHE`).
@@ -142,18 +146,7 @@ fn listing(dir: &str, tail: &str) -> Vec<String> {
         .collect()
 }
 
-/// The file of `name` among `list` (`"<dir>/<name>.Product.<n>..."`, `<dir>` of any depth), the last by its name where there are several (the
-/// highest version).
-#[must_use]
-pub fn file_of<'a>(list: &'a [String], name: &str) -> Option<&'a str> {
-    list.iter()
-        .filter(|f| {
-            let base = f.rsplit_once('/').map_or(f.as_str(), |(_, b)| b);
-            base.strip_prefix(name).is_some_and(|rest| rest.starts_with(".Product."))
-        })
-        .max()
-        .map(String::as_str)
-}
+pub use api::services::served::file_of;
 
 /// A map's name without its tails (`_MQ`, `_Alternative`, then `_Child` or `_Adult`): its place name's label.
 #[must_use]
@@ -185,12 +178,21 @@ fn banc_folders() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// A map's placement file of `layer` (`Dynamic`, `Static`): the first `Banc/` folder that has it.
-fn map_file(folders: &[String], map: &str, layer: &str) -> Option<(String, String)> {
-    folders.iter().find_map(|b| {
-        let rel = format!("Banc/{b}/{map}_{layer}.bcett.byml.zs");
-        served_exists(&rel).then(|| (b.clone(), rel))
-    })
+/// The RomFS as the layers serve it, for what `content.read` shares with the content stage's reads
+/// (`api::services::served`).
+struct Layered;
+
+impl Served for Layered {
+    fn file(&self, rel: &str) -> Option<std::rc::Rc<Vec<u8>>> {
+        let data = if content::plan::is_zs(rel) { read_served(rel) } else { read_served_raw(rel) };
+        data.map(std::rc::Rc::new)
+    }
+    fn exists(&self, rel: &str) -> bool {
+        served_exists(rel)
+    }
+    fn banc_folders(&self) -> Result<Vec<String>, String> {
+        banc_folders()
+    }
 }
 
 fn json_text(text: Option<String>) -> Option<String> {
@@ -298,9 +300,7 @@ impl RomfsReader {
         let rel = {
             let mut c = self.lock();
             let tables = c.tables.get_or_insert_with(|| listing("RSDB", ".rstbl.byml.zs"));
-            file_of(tables, table)
-                .map(str::to_owned)
-                .ok_or_else(|| (ErrorClass::UnknownName, format!("no table \"{table}\" in this game (RSDB/)")))?
+            served::table_file(tables, table)?
         };
         Ok(self
             .with(&rel, As::Table, |k| match k {
@@ -368,41 +368,6 @@ impl RomfsReader {
         Some(content::read::item_json(name.as_deref(), icon, alias.as_deref(), &bundle))
     }
 
-    fn placements(map: &str, param: Option<&str>, actor: Option<&str>, whole: bool) -> Result<Option<String>, Failure> {
-        let host = |m: String| (ErrorClass::Host, m);
-        let folders = banc_folders().map_err(|why| host(format!("map {map}: {why}")))?;
-        let files: Vec<(&str, String)> = [("Dynamic", "dynamic"), ("Static", "static")]
-            .into_iter()
-            .filter_map(|(layer, name)| map_file(&folders, map, layer).map(|(_, rel)| (name, rel)))
-            .collect();
-        if files.is_empty() {
-            return Ok(None);
-        }
-        let t0 = host_sys::time::now_ns();
-        let mut json = String::from("[");
-        let mut count = 0usize;
-        for (layer, rel) in &files {
-            let data = read_served(rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
-            let q = PlacementQuery { layer, file: Some(rel), param, actor, whole };
-            content::read::placements_json(&data, &q, &mut json, &mut count).map_err(|e| match e {
-                content::read::ReadError::PlacementsTooLarge => (
-                    ErrorClass::Limit,
-                    format!(
-                        "map {map}: its placements are over {} KiB as JSON (read fewer: options.param or options.actor)",
-                        content::read::PLACEMENTS_JSON >> 10
-                    ),
-                ),
-                e => host(format!("{rel}: {e}")),
-            })?;
-        }
-        json.push(']');
-        host_sys::log::info(&format!(
-            "mods: content.read: map {map}: {count} placements ({:.1} ms)",
-            (host_sys::time::now_ns() - t0) as f64 / 1e6
-        ));
-        Ok(Some(json))
-    }
-
     /// What a map's picture on the map screen shows of the world: the map screen's two files (served as they are,
     /// not compressed, read at each call: a few KiB), the picture's size from its BNTX and the part the map is drawn on
     /// from its pixels (`content::read::drawn_part`); a dungeon's floors from the pictures the game serves
@@ -449,70 +414,6 @@ impl RomfsReader {
             .map(Some)
             .ok_or_else(|| host(format!("{rel}: its picture has no pixels")))
     }
-
-    /// A page of the maps file (decompressed at each call, some 120 KiB), with its map screen's place and capture (the
-    /// map screen's two files, as `map_menu` and `map_frame` read them: a place with no capture keeps its place) and
-    /// its dungeon (its map's game parameters, through their `$parent`s, naming a DungeonParam). Null when the RomFS
-    /// serves no such maps file or it has no such page.
-    fn map_param(page: &str) -> Result<Option<String>, Failure> {
-        let host = |m: String| (ErrorClass::Host, m);
-        let rel = content::read::MAP_PARAM_FILE;
-        if !served_exists(rel) {
-            return Ok(None);
-        }
-        let t0 = host_sys::time::now_ns();
-        let data = read_served(rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
-        // (no such page: nothing else read)
-        let found = content::read::has_map_page(&data, page).map_err(|e| match e {
-            e @ content::read::ReadError::MapPageTooLong => (ErrorClass::Limit, format!("map page {page}: {e}")),
-            e => host(format!("{rel}: {e}")),
-        })?;
-        if !found {
-            return Ok(None);
-        }
-        let map = page;
-        let read = |rel: &str| read_served_raw(rel).ok_or_else(|| host(format!("{rel}: it cannot be read")));
-        let (menu, capture) = (read(content::read::MAP_MENU_FILE)?, read(content::read::MAP_CAPTURE_FILE)?);
-        let place = content::read::map_menu(&menu, map).map_err(|e| host(format!("map {map}'s place: {e}")))?;
-        let frame =
-            content::read::map_frame(&menu, &capture, map).map_err(|e| host(format!("map {map}'s frame: {e}")))?;
-        // (the map's game parameters, then those it inherits, until one names a DungeonParam)
-        let mut dungeon = None;
-        let mut at = Some(map.to_owned());
-        for _ in 0..4 {
-            let Some(name) = at.take() else { break };
-            let rel = content::read::game_banc_param_file(&name);
-            if !served_exists(&rel) {
-                break;
-            }
-            let (param, parent) =
-                content::read::game_banc_links(&read(&rel)?).map_err(|e| host(format!("{rel}: {e}")))?;
-            if let Some(param) = param {
-                let rel = content::read::dungeon_param_file(&param);
-                if served_exists(&rel) {
-                    let d =
-                        content::read::map_dungeon(&read(&rel)?, &param).map_err(|e| host(format!("{rel}: {e}")))?;
-                    dungeon = Some(d);
-                }
-                break;
-            }
-            at = parent;
-        }
-        let at = content::read::MapPage { menu: place.as_ref(), frame: frame.as_ref(), dungeon: dungeon.as_ref() };
-        let json = content::read::map_param(&data, page, &at).map_err(|e| match e {
-            content::read::ReadError::DocTooLarge { .. } => {
-                (ErrorClass::Limit, format!("map page {page}: it is over {} KiB as JSON", content::read::JSON >> 10))
-            }
-            e @ content::read::ReadError::MapPageTooLong => (ErrorClass::Limit, format!("map page {page}: {e}")),
-            e => host(format!("{rel}: {e}")),
-        })?;
-        host_sys::log::info(&format!(
-            "mods: content.read: map page {page} of {rel}: {} ({:.1} ms)",
-            if json.is_some() { "read" } else { "none" },
-            (host_sys::time::now_ns() - t0) as f64 / 1e6
-        ));
-        Ok(json)
-    }
 }
 
 /// One part sent: `members` (comma-separated) as an array. `false`: its promise is gone, the read stops.
@@ -534,11 +435,7 @@ impl RomfsReader {
         out: &mut dyn PartSink,
     ) -> Result<bool, Failure> {
         let host = |m: String| (ErrorClass::Host, m);
-        let folders = banc_folders().map_err(|why| host(format!("map {map}: {why}")))?;
-        let files: Vec<(&str, String)> = [("Dynamic", "dynamic"), ("Static", "static")]
-            .into_iter()
-            .filter_map(|(layer, name)| map_file(&folders, map, layer).map(|(_, rel)| (name, rel)))
-            .collect();
+        let files = served::map_files(&Layered, map)?;
         if files.is_empty() {
             return Ok(false);
         }
@@ -622,10 +519,10 @@ impl ContentReader for RomfsReader {
             }
             ReadJob::Component { actor, name } => Ok(self.component(actor, name)),
             ReadJob::Placements { map, param, actor, whole } => {
-                Self::placements(map, param.as_deref(), actor.as_deref(), *whole)
+                served::placements(&Layered, map, param.as_deref(), actor.as_deref(), *whole)
             }
             ReadJob::MapFrame { map } => Self::map_frame(map),
-            ReadJob::MapParam { page } => Self::map_param(page),
+            ReadJob::MapParam { page } => served::map_param(&Layered, page),
         }
     }
 
@@ -639,20 +536,6 @@ impl ContentReader for RomfsReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_highest_version_of_a_name_is_its_file() {
-        let list = vec![
-            "RSDB/ActorInfo.Product.100.rstbl.byml.zs".to_owned(),
-            "RSDB/ActorInfo.Product.110.rstbl.byml.zs".to_owned(),
-            "RSDB/ActorInfoX.Product.120.rstbl.byml.zs".to_owned(),
-        ];
-        assert_eq!(file_of(&list, "ActorInfo"), Some("RSDB/ActorInfo.Product.110.rstbl.byml.zs"));
-        assert_eq!(file_of(&list, "Actor"), None);
-        // (a folder deeper than one: the name is the path's last part)
-        let deep = vec!["UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs".to_owned()];
-        assert_eq!(file_of(&deep, "Common"), Some(deep[0].as_str()));
-    }
 
     #[test]
     fn what_was_read_is_let_go_when_the_mods_files_change() {

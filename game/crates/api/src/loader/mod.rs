@@ -46,6 +46,7 @@ mod switching;
 pub mod tab;
 mod themes;
 pub mod trust;
+mod view;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1735,20 +1736,21 @@ impl Loader {
     /// Where each loading mod's layer comes from, in the list's order: what [`build_layers`] reads of the rows, taken on
     /// the main thread so the layers can be built off it. A package with files is unpacked here, once.
     fn layer_sources(&mut self) -> Vec<LayerSource> {
-        let mut out = Vec::new();
-        for i in 0..self.rows.len() {
-            if !self.loads(&self.rows[i].id) || self.rows[i].gone {
-                continue;
-            }
-            let r = &self.rows[i];
-            let switched = r.live && !r.system && self.has_files(r);
-            let content = r.content_out.clone();
-            let base = self.files_root(i);
-            // (the game language the run is played in, when this mod adds it)
-            let language = crate::game_languages::active().filter(|a| a.mod_id == self.rows[i].id);
-            out.push(LayerSource { id: self.rows[i].id.clone(), switched, content, base, language });
+        (0..self.rows.len()).filter_map(|i| self.layer_source(i)).collect()
+    }
+
+    /// Where row `i`'s layer comes from (see [`Loader::layer_sources`]); `None` when it does not load.
+    fn layer_source(&mut self, i: usize) -> Option<LayerSource> {
+        if !self.loads(&self.rows[i].id) || self.rows[i].gone {
+            return None;
         }
-        out
+        let r = &self.rows[i];
+        let switched = r.live && !r.system && self.has_files(r);
+        let content = r.content_out.clone();
+        let base = self.files_root(i);
+        // (the game language the run is played in, when this mod adds it)
+        let language = crate::game_languages::active().filter(|a| a.mod_id == self.rows[i].id);
+        Some(LayerSource { id: self.rows[i].id.clone(), switched, content, base, language })
     }
 
     /// Whether the row's `reshade/` folder gives presets now: a mod of the player's that loads (and is not on its way

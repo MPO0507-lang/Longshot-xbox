@@ -132,6 +132,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stage's reader that has one row, `Enemy_Octorok`'s, and counts the reads it is asked.
+    struct OneRow(std::cell::Cell<usize>);
+
+    impl api::services::host::StageReader for OneRow {
+        fn read(&self, job: &api::services::host::ReadJob) -> Result<Option<String>, (api::error::ErrorClass, String)> {
+            self.0.set(self.0.get() + 1);
+            match job {
+                api::services::host::ReadJob::Row { key, .. } if key == "Enemy_Octorok" => {
+                    Ok(Some("{\"Size\": 3}".into()))
+                }
+                _ => Ok(None),
+            }
+        }
+    }
+
+    /// `read.rowSync` answers at the call through the stage's reader, with `content.read`; without it, the read is
+    /// refused before the reader is asked.
+    #[test]
+    fn a_content_module_reads_at_the_call_with_content_read() {
+        let dir = module_dir(
+            "sync",
+            &[(
+                "c.js",
+                "import { item, read } from 'longshot/content';\n\
+                 const row = read.rowSync('ActorInfo', 'Enemy_Octorok');\n\
+                 if (row.Size !== 3 || read.rowSync('ActorInfo', 'Enemy_None') !== null) throw new Error('read');\n\
+                 item({ id: 'boots', from: 'Item_Boots_Iron' });\n",
+            )],
+        );
+        for (perms, ok) in [(&["content.add", "content.read"][..], true), (&["content.add"][..], false)] {
+            let mut s = services();
+            let id = ModId::new("me/sync");
+            granted(&mut s, &id, perms);
+            s.content_begin(&id, "", false);
+            let reader = std::rc::Rc::new(OneRow(std::cell::Cell::new(0)));
+            s.content_reads(Some(std::rc::Rc::clone(&reader) as std::rc::Rc<dyn api::services::host::StageReader>));
+            let r = ContentModules::new(crate::NATIVES)
+                .run(&s, &ContentModule { id: &id, root: &dir, module: "c.js", system: false });
+            if ok {
+                assert_eq!(r, Ok(()));
+                assert_eq!(reader.0.get(), 2, "each read asked the stage's reader at the call");
+                assert_eq!(s.content_end().expect("declared").len(), 1);
+            } else {
+                assert!(r.unwrap_err().contains("content.read"), "refused for the permission");
+                assert_eq!(reader.0.get(), 0, "the reader is not asked");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_declaration_without_its_permission_is_refused() {
         let dir = module_dir(

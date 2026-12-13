@@ -5,9 +5,9 @@ use strict_json::{JsonError, Rules};
 
 use super::value::{self, Value};
 use super::{
-    FLAG_TEXT, FLAG_VALUES, FlagKind, KEY_MAX, MAX, OPS, OpKind, PARTS, Patch, PatchError, PatchKind, PatchOp,
+    FLAG_TEXT, FLAG_VALUES, FlagKind, KEY_MAX, MAX, OPS, OpKind, PARTS, Patch, PatchError, PatchKind, PatchOp, Select,
 };
-use super::{flag_hash, name_ok};
+use super::{flag_hash, name_ok, relative};
 use crate::byml::kind;
 
 /// What an op's reader refuses with: the message, which the caller puts after "op N: ".
@@ -129,6 +129,8 @@ fn new_op(op: OpKind) -> PatchOp {
         rail: None,
         link: None,
         from: None,
+        select: None,
+        relative: None,
         raw: None,
     }
 }
@@ -137,6 +139,94 @@ fn set_value(op: &mut PatchOp, v: &Value) {
     op.value = Some(v.to_json());
     op.raw = Some(v.clone());
 }
+
+/// `v` as a relative change, when it is an object with `"$add"` or `"$mul"`: then it is one of them, a number.
+fn relative_in(v: &Value) -> Result<Option<super::Relative>, Why> {
+    let Value::Obj(m) = v else { return Ok(None) };
+    if !m.iter().any(|(k, _)| k == "$add" || k == "$mul") {
+        return Ok(None);
+    }
+    relative(&v.to_json())
+        .map(Some)
+        .ok_or_else(|| "a relative value is {\"$add\": n} or {\"$mul\": n}, one of them, n a number".to_owned())
+}
+
+/// A set's or add's value: a relative change (`$add`, `$mul`) only of a set, and without a type.
+fn op_value(op: &mut PatchOp, v: &Value) -> Result<(), Why> {
+    set_value(op, v);
+    op.relative = relative_in(v)?;
+    if op.relative.is_some() && op.op != OpKind::Set {
+        return Err("a relative value ($add, $mul) goes with a set op".to_owned());
+    }
+    Ok(())
+}
+
+/// A relative value keeps the type the value has: no `"type"` beside it.
+fn relative_untyped(op: &PatchOp) -> Result<(), Why> {
+    if op.relative.is_some() && op.value_type.is_some() {
+        return Err("a relative value ($add, $mul) keeps the value's type: no \"type\"".to_owned());
+    }
+    Ok(())
+}
+
+/// Paths and values a `"where"` may name, at most.
+const WHERE_FIELDS: usize = 64;
+
+/// A keyed op's `"where"` ([`Select`]) in place of its key or hash: only on a set or a remove. Its names are
+/// `name` (the glob), `has`, and `fields` (paths and values), each path under `under` (a placement's `Dynamic`).
+fn read_where(o: &Value, op: OpKind, (name, fields): (&str, &str), under: Option<&str>) -> Result<Option<Select>, Why> {
+    let Some(w) = o.get("where") else { return Ok(None) };
+    if op == OpKind::Add {
+        return Err("\"where\" goes with a set or remove op (an add names its own key)".to_owned());
+    }
+    let list = format!("{name}, has, {fields}");
+    let shape = || format!("\"where\" is an object of {list}, one or more");
+    let Value::Obj(m) = w else { return Err(shape()) };
+    if m.is_empty() {
+        return Err(shape());
+    }
+    for (k, _) in m {
+        if k != name && k != "has" && k != fields {
+            return Err(format!("\"where\" has the key \"{}\", which is not one of {list}", cut(k, 60)));
+        }
+    }
+    let path = |p: &str| -> Result<Vec<String>, Why> {
+        let mut parts: Vec<String> = under.into_iter().map(str::to_owned).collect();
+        parts.extend(split_path(p)?);
+        Ok(parts)
+    };
+    let mut sel = Select { name: None, has: None, fields: Vec::new() };
+    if let Some(n) = w.get(name) {
+        match n {
+            Value::Str(n) if name_ok(n, KEY_MAX) => sel.name = Some(n.clone()),
+            _ => {
+                return Err(format!(
+                    "\"where\"'s \"{name}\" is a name, '*' for any run of characters (1 to {} bytes of text)",
+                    KEY_MAX - 1
+                ));
+            }
+        }
+    }
+    if let Some(h) = w.get("has") {
+        let Value::Str(h) = h else { return Err("\"where\"'s \"has\" is a path (text)".to_owned()) };
+        sel.has = Some(path(h)?);
+    }
+    if let Some(f) = w.get(fields) {
+        let Value::Obj(f) = f else {
+            return Err(format!("\"where\"'s \"{fields}\" is an object of paths and their values"));
+        };
+        if f.len() > WHERE_FIELDS {
+            return Err(format!("\"where\"'s \"{fields}\" names at most {WHERE_FIELDS} paths"));
+        }
+        for (k, v) in f {
+            sel.fields.push((path(k)?, v.clone()));
+        }
+    }
+    Ok(Some(sel))
+}
+
+/// The key a `"where"` op stands at: its path's first part, until it is applied.
+const ANY: &str = "*";
 
 /// The BYML type a `"type"` names.
 fn type_named(t: &Value) -> Result<u8, Why> {
@@ -194,7 +284,7 @@ fn read_op(o: &Value) -> Result<PatchOp, Why> {
     match (kind, val) {
         (OpKind::Remove, Some(_)) => return Err("a remove op with a value".to_owned()),
         (OpKind::Set | OpKind::Add, None) => return Err(format!("a {name} op without a value")),
-        (_, Some(v)) => set_value(&mut op, v),
+        (_, Some(v)) => op_value(&mut op, v)?,
         (OpKind::Remove, None) => {}
     }
     if let Some(t) = o.get("type") {
@@ -203,15 +293,25 @@ fn read_op(o: &Value) -> Result<PatchOp, Why> {
             return Err("a remove op with a type".to_owned());
         }
     }
+    relative_untyped(&op)?;
     Ok(op)
 }
 
 /// A rows op.
 fn read_row_op(o: &Value) -> Result<PatchOp, Why> {
-    keys_only(o, &["op", "key", "path", "value", "from", "set", "type"], "op, key, path, value, from, set, type")?;
+    keys_only(
+        o,
+        &["op", "key", "where", "path", "value", "from", "set", "type"],
+        "op, key, where, path, value, from, set, type",
+    )?;
     let (path, val, from, set) = (o.get("path"), o.get("value"), o.get("from"), o.get("set"));
     let mut op = new_op(op_name(o.get("op"), true)?);
+    op.select = read_where(o, op.op, ("key", "fields"), None)?;
     let key = match o.get("key") {
+        _ if op.select.is_some() && o.get("key").is_some() => {
+            return Err("an op has \"key\" or \"where\", one of them".to_owned());
+        }
+        _ if op.select.is_some() => ANY,
         Some(Value::Str(k)) if name_ok(k, KEY_MAX) => k.as_str(),
         _ => return Err(format!("an op without \"key\" (the row's key: 1 to {} bytes of text)", KEY_MAX - 1)),
     };
@@ -242,12 +342,15 @@ fn read_row_op(o: &Value) -> Result<PatchOp, Why> {
                 let Value::Obj(m) = s else {
                     return Err("\"set\" is an object of paths inside the row and their values".to_owned());
                 };
-                for (k, _) in m {
+                for (k, v) in m {
                     split_path(k)?;
+                    relative_in(v)?;
                 }
             }
-            if let Some(v) = val.or(set) {
-                set_value(&mut op, v);
+            if let Some(v) = val {
+                op_value(&mut op, v)?;
+            } else if let Some(s) = set {
+                set_value(&mut op, s);
             }
             key_path(&mut op, key, None)?;
         }
@@ -258,7 +361,7 @@ fn read_row_op(o: &Value) -> Result<PatchOp, Why> {
             if from.is_some() || set.is_some() {
                 return Err("only an add op copies a row".to_owned());
             }
-            set_value(&mut op, v);
+            op_value(&mut op, v)?;
             key_path(&mut op, key, Some(path))?;
         }
         OpKind::Remove => {
@@ -269,6 +372,10 @@ fn read_row_op(o: &Value) -> Result<PatchOp, Why> {
         }
     }
     op_type(o.get("type"), &mut op)?;
+    relative_untyped(&op)?;
+    if op.select.is_some() {
+        op.key = None;
+    }
     Ok(op)
 }
 
@@ -283,15 +390,16 @@ pub(super) fn hash_text(s: &str) -> Option<u64> {
 
 /// A placements op.
 fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
-    keys_only(o, &["op", "hash", "path", "value", "type", "rail", "link"], "op, hash, path, value, type, rail, link")?;
+    keys_only(
+        o,
+        &["op", "hash", "where", "path", "value", "type", "rail", "link"],
+        "op, hash, where, path, value, type, rail, link",
+    )?;
     let (path, val, rail, link) = (o.get("path"), o.get("value"), o.get("rail"), o.get("link"));
     let mut op = new_op(op_name(o.get("op"), true)?);
-    op.hash = o
-        .get("hash")
-        .and_then(Value::as_str)
-        .and_then(hash_text)
-        .ok_or("an op without \"hash\" (the placement's: \"0x\" and up to 16 hex digits)")?;
-    let key = format!("0x{:016x}", op.hash);
+    op.select = read_where(o, op.op, ("actor", "params"), Some("Dynamic"))?;
+    let key =
+        keyed_hash(o, &mut op, "an op without \"hash\" (the placement's: \"0x\" and up to 16 hex digits)", false)?;
     if let Some(rail) = rail {
         // (the placement follows a rail of the file: its Rails and MoveRadius, made by the applier)
         if op.op != OpKind::Set || path.is_some() || val.is_some() || o.get("type").is_some() {
@@ -308,7 +416,7 @@ fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
         op.rail = Some(hash);
         set_value(&mut op, &Value::Str(format!("0x{hash:016x}")));
         key_path(&mut op, &key, Some("Rails"))?;
-        return Ok(op);
+        return Ok(unkeyed(op));
     }
     if let Some(link) = link {
         // (the placement is linked to another of the file: its Links and MoveRadius, made by the applier)
@@ -324,21 +432,21 @@ fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
         let to = format!("0x{hash:016x}");
         set_value(&mut op, &Value::Str(to.clone()));
         key_path(&mut op, &key, Some(&format!("Links/{to}")))?;
-        return Ok(op);
+        return Ok(unkeyed(op));
     }
     match op.op {
         OpKind::Add => {
             let (None, Some(v @ Value::Obj(_))) = (path, val) else {
                 return Err("an add op has \"value\", the placement (an object), and no path".to_owned());
             };
-            set_value(&mut op, v);
+            op_value(&mut op, v)?;
             key_path(&mut op, &key, None)?;
         }
         OpKind::Set => {
             let (Some(Value::Str(path)), Some(v)) = (path, val) else {
                 return Err("a set op has \"path\" inside the placement and \"value\"".to_owned());
             };
-            set_value(&mut op, v);
+            op_value(&mut op, v)?;
             key_path(&mut op, &key, Some(path))?;
         }
         OpKind::Remove => {
@@ -349,35 +457,53 @@ fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
         }
     }
     op_type(o.get("type"), &mut op)?;
-    Ok(op)
+    relative_untyped(&op)?;
+    Ok(unkeyed(op))
+}
+
+/// A placements or rails op's `"hash"` (a rail's not 0), or its `"where"` in its place: the key its path starts with.
+fn keyed_hash(o: &Value, op: &mut PatchOp, without: &str, nonzero: bool) -> Result<String, Why> {
+    if op.select.is_some() {
+        if o.get("hash").is_some() {
+            return Err("an op has \"hash\" or \"where\", one of them".to_owned());
+        }
+        return Ok(ANY.to_owned());
+    }
+    op.hash =
+        o.get("hash").and_then(Value::as_str).and_then(hash_text).filter(|h| !nonzero || *h != 0).ok_or(without)?;
+    Ok(format!("0x{:016x}", op.hash))
+}
+
+/// A `"where"` op has no key of its own until it is applied.
+fn unkeyed(mut op: PatchOp) -> PatchOp {
+    if op.select.is_some() {
+        op.key = None;
+    }
+    op
 }
 
 /// A rails op.
 fn read_rail_op(o: &Value) -> Result<PatchOp, Why> {
-    keys_only(o, &["op", "hash", "path", "value", "type"], "op, hash, path, value, type")?;
+    keys_only(o, &["op", "hash", "where", "path", "value", "type"], "op, hash, where, path, value, type")?;
     let (path, val) = (o.get("path"), o.get("value"));
     let mut op = new_op(op_name(o.get("op"), true)?);
-    op.hash = o
-        .get("hash")
-        .and_then(Value::as_str)
-        .and_then(hash_text)
-        .filter(|h| *h != 0)
-        .ok_or("an op without \"hash\" (the rail's: \"0x\" and up to 16 hex digits, not 0)")?;
-    let key = format!("0x{:016x}", op.hash);
+    op.select = read_where(o, op.op, ("gyaml", "fields"), None)?;
+    let key =
+        keyed_hash(o, &mut op, "an op without \"hash\" (the rail's: \"0x\" and up to 16 hex digits, not 0)", true)?;
     match op.op {
         OpKind::Add => {
             let (None, Some(v @ Value::Obj(_))) = (path, val) else {
                 return Err("an add op has \"value\", the rail (an object), and no path".to_owned());
             };
             rail_ok(v)?;
-            set_value(&mut op, v);
+            op_value(&mut op, v)?;
             key_path(&mut op, &key, None)?;
         }
         OpKind::Set => {
             let (Some(Value::Str(path)), Some(v)) = (path, val) else {
                 return Err("a set op has \"path\" inside the rail and \"value\"".to_owned());
             };
-            set_value(&mut op, v);
+            op_value(&mut op, v)?;
             key_path(&mut op, &key, Some(path))?;
         }
         OpKind::Remove => {
@@ -388,7 +514,8 @@ fn read_rail_op(o: &Value) -> Result<PatchOp, Why> {
         }
     }
     op_type(o.get("type"), &mut op)?;
-    Ok(op)
+    relative_untyped(&op)?;
+    Ok(unkeyed(op))
 }
 
 /// Points of one rail, at most.
@@ -1256,6 +1383,79 @@ mod tests {
         assert_eq!(
             bad(r#"{"op": "remove", "hash": "0x1", "link": "0x3"}"#),
             "op 1: \"link\" goes with a set op, in place of its path, value and type"
+        );
+    }
+
+    #[test]
+    fn reads_where_and_relative_values() {
+        let p = parse(
+            br#"{"target": "Banc/a_Dynamic.bcett.byml.zs", "placements": [
+              {"op": "set", "where": {"actor": "Obj_Pot*", "has": "Drop__DropActor", "params": {"Drop__DropActor": "Obj_Rupee_Red"}},
+               "path": "Translate/1", "value": {"$add": 60}},
+              {"op": "remove", "where": {"actor": "Obj_Rock"}}]}"#,
+        )
+        .unwrap();
+        let sel = p.ops[0].select.as_ref().unwrap();
+        assert_eq!(sel.name.as_deref(), Some("Obj_Pot*"));
+        assert_eq!(sel.has.as_deref(), Some(&["Dynamic".to_owned(), "Drop__DropActor".to_owned()][..]));
+        assert_eq!(sel.fields[0].0, ["Dynamic", "Drop__DropActor"]);
+        assert_eq!(p.ops[0].relative, Some(super::super::Relative::Add(60.0)));
+        assert_eq!(p.ops[0].path, "*/Translate/1");
+        assert_eq!(p.ops[0].parts, ["*", "Translate", "1"]);
+        assert!(p.ops[0].key.is_none());
+        assert_eq!(p.ops[1].path, "*");
+        let r = parse(
+            br#"{"target": "RSDB/X.rstbl.byml.zs", "rows": [
+              {"op": "set", "where": {"key": "Enemy_*", "fields": {"Category": "Enemy"}}, "path": "Life", "value": {"$mul": 2}},
+              {"op": "set", "key": "Obj_A", "path": "Life", "value": {"$add": -1}},
+              {"op": "add", "key": "Obj_B", "from": "Obj_A", "set": {"Life": {"$mul": 3}}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(r.ops[0].select.as_ref().unwrap().fields[0].0, ["Category"]);
+        assert_eq!(r.ops[1].relative, Some(super::super::Relative::Add(-1.0)));
+        let k = parse(br#"{"target": "t", "ops": [{"op": "set", "path": "Life", "value": {"$mul": 0.5}}]}"#).unwrap();
+        assert_eq!(k.ops[0].relative, Some(super::super::Relative::Mul(0.5)));
+        let rails = parse(
+            br#"{"target": "t", "rails": [{"op": "set", "where": {"gyaml": "Guide"}, "path": "IsClosed", "value": true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(rails.ops[0].select.as_ref().unwrap().name.as_deref(), Some("Guide"));
+        let bad = |kind: &str, op: &str| err(&format!(r#"{{"target": "t", "{kind}": [{op}]}}"#));
+        assert_eq!(
+            bad("placements", r#"{"op": "add", "where": {"actor": "A"}, "value": {}}"#),
+            "op 1: \"where\" goes with a set or remove op (an add names its own key)"
+        );
+        assert_eq!(
+            bad("placements", r#"{"op": "remove", "hash": "0x1", "where": {"actor": "A"}}"#),
+            "op 1: an op has \"hash\" or \"where\", one of them"
+        );
+        assert_eq!(
+            bad("rows", r#"{"op": "remove", "key": "A", "where": {"key": "A"}}"#),
+            "op 1: an op has \"key\" or \"where\", one of them"
+        );
+        assert_eq!(
+            bad("placements", r#"{"op": "remove", "where": {}}"#),
+            "op 1: \"where\" is an object of actor, has, params, one or more"
+        );
+        assert_eq!(
+            bad("placements", r#"{"op": "remove", "where": {"key": "A"}}"#),
+            "op 1: \"where\" has the key \"key\", which is not one of actor, has, params"
+        );
+        assert_eq!(
+            bad("rows", r#"{"op": "set", "key": "A", "path": "L", "value": {"$add": "1"}}"#),
+            "op 1: a relative value is {\"$add\": n} or {\"$mul\": n}, one of them, n a number"
+        );
+        assert_eq!(
+            bad("ops", r#"{"op": "set", "path": "L", "value": {"$add": 1, "$mul": 2}}"#),
+            "op 1: a relative value is {\"$add\": n} or {\"$mul\": n}, one of them, n a number"
+        );
+        assert_eq!(
+            bad("ops", r#"{"op": "add", "path": "L", "value": {"$add": 1}}"#),
+            "op 1: a relative value ($add, $mul) goes with a set op"
+        );
+        assert_eq!(
+            bad("ops", r#"{"op": "set", "path": "L", "value": {"$add": 1}, "type": "int"}"#),
+            "op 1: a relative value ($add, $mul) keeps the value's type: no \"type\""
         );
     }
 
