@@ -794,7 +794,7 @@ fn a_dependency_installed_too_old_is_named_and_keeps_its_trust() {
     let mods = json!([
         {"id": "a/lib", "releases": [release("1.0.0", &hash(&old), "https://cdn.example/old.lsmod"),
                                      release("1.2.0", &hash(&lib), "https://cdn.example/lib.lsmod")]},
-        {"id": "a/app", "releases": [{"version": "1.0.0", "api": 1, "sha256": hash(&app), "size": 1,
+        {"id": "a/app", "releases": [{"version": "1.0.0", "api": API.0, "api_minor": API.1, "sha256": hash(&app), "size": 1,
             "dependencies": ["a/lib>=1.1.0"], "files": [{"url": "https://cdn.example/app.lsmod"}]}]},
     ]);
     w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
@@ -847,7 +847,7 @@ fn a_dependency_it_does_not_take_is_told_the_release_that_fits() {
         {"id": "a/lib", "releases": [release("1.2.0", &hash(&lib), "https://cdn.example/lib.lsmod"),
                                      release("3.0.0", &hash(&lib3), "https://cdn.example/lib3.lsmod"),
                                      release("3.1.0", &"3".repeat(64), "https://cdn.example/lib31.lsmod")]},
-        {"id": "a/app", "releases": [{"version": "1.0.0", "api": 1, "sha256": hash(&app), "size": 1,
+        {"id": "a/app", "releases": [{"version": "1.0.0", "api": API.0, "api_minor": API.1, "sha256": hash(&app), "size": 1,
             "dependencies": ["a/lib<2.0.0"], "files": [{"url": "https://cdn.example/app.lsmod"}]}]},
     ]);
     w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
