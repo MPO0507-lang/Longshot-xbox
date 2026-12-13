@@ -329,15 +329,27 @@ fn the_exception_keeps_its_formatting_out_of_it() {
     assert_eq!(without_named_entries("docs/x.md", &elsewhere), elsewhere);
 }
 
-/// F12: a longer key that ends in one of the labels, the label there behind an escaped quote, is a property of its
-/// own and is not the entry to blank; its value still names the title, so the scan must find it.
+/// F12: the exception is the table's own top-level entry, not a label seen anywhere in the text. The tables do hold
+/// these labels, so a mask that searched the text for the quoted label found a second spelling of it under another
+/// property as well, blanked that one, and hid a hit; only the top-level entry is blanked here.
 #[test]
-fn the_exception_matches_a_whole_key() {
+fn the_exception_is_the_tables_own_entry() {
     let rel = "game/mods/menu/strings/xx.json";
     let t = Title::new();
-    let sneaky = format!("{{\"note \\\"{Z}'s Letter\\\"\":\"{Z}\"}}");
-    let masked = without_named_entries(rel, &sneaky);
-    assert!(!t.hits(rel, &masked).is_empty(), "{sneaky} -> {masked}");
-    let nested = format!("{{ {letter} : {{ \"x\": \"{Z}\" }} }}", letter = format!("\"{Z}'s Letter\""));
-    assert!(t.hits(rel, &without_named_entries(rel, &nested)).is_empty(), "{nested}");
+    let twice = format!("{{\"{Z}'s Letter\": \"the {Z} of the story\", \"Note\": {{\"{Z}'s Letter\": \"{Z}\"}}}}");
+    let masked = without_named_entries(rel, &twice);
+    assert!(!t.hits(rel, &masked).is_empty(), "{twice} -> {masked}");
+}
+
+/// F12: an entry is blanked whole, whatever its value is. A value that is an object or an array is still the entry's,
+/// so the scan must not report the title from inside it. This fails with the mask that blanked only a value opening
+/// with a quote: that one left these in the scan.
+#[test]
+fn the_exception_takes_its_value_whole() {
+    let rel = "game/mods/menu/strings/xx.json";
+    let t = Title::new();
+    let object = format!("{{\"Note\": \"none\", \"{Z}'s Letter\": {{\"x\": \"{Z}\"}}}}");
+    assert!(t.hits(rel, &without_named_entries(rel, &object)).is_empty(), "{object}");
+    let array = format!("{{\"{Z}'s Letter\": [\"{Z}\"]}}");
+    assert!(t.hits(rel, &without_named_entries(rel, &array)).is_empty(), "{array}");
 }
