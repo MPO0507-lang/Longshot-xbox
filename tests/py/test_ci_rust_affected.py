@@ -212,7 +212,7 @@ class Workflow(unittest.TestCase):
             else:
                 self.assertIn("if: ${{ success() && needs.plan.outputs.save == 'true'", st, st[:200])
             if "matrix" in job("rust") and st in job("rust"):   # (the rust job's two parts: part 1 alone writes)
-                self.assertIn("matrix.part == 1 && ", st, st[:200])
+                self.assertIn("matrix.part == 1", st, st[:200])
 
     def test_the_rust_job(self):
         rust, quick = job("rust"), job("quick")
