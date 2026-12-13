@@ -963,11 +963,12 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   of another name: only the DungeonParam's own name (`param`) and that name without `_Child` or `_Adult` are tried, so
   a mod's DungeonParam whose target is a dungeon of another name reads `null` too. Each is `null` when the game has
   none, `menu` and `capture` each on its own (a place with no capture still has its `menu`). `null` when the file has
-  no such page; a page past 256 KiB as JSON, or one that takes more than 4 Mi steps to read (an entry or an item
-  looked at, a byte of a key compared: a mod's page whose lists point at one big entry many times), is `LimitError`,
-  a file that cannot be read or is broken (a list, an entry or a key the page names outside the file) `HostError`.
-  Each call reads the file again (some 120 KiB, on Longshot's reader thread): read the pages you need once and keep
-  them.
+  no such page; a page past 256 KiB as JSON, or one that takes more than 4 Mi steps to read (a byte of the file's
+  key table, an entry or an item looked at, a byte of a key compared: a mod's page whose lists point at one big entry
+  many times, or a file whose keys pass 4 MiB, for any page), is `LimitError`,
+  a file that cannot be read or is broken (a list, an entry or a key the page names outside the file, a key
+  without its end) `HostError`. Each call reads the file again (some 120 KiB, on Longshot's reader thread): read the
+  pages you need once and keep them.
 
   ```ts
   const deku = await read.mapParam("InsideTheDekuTree");

@@ -139,8 +139,9 @@ as `mapFrame` reads them: `location`, `picture`; the capture's middle `x` and `z
 dungeon whose `DungeonInfo.<name>` flags hold its map, compass and boss key, null when it names none or one of \
 another name: only the DungeonParam's own name and that name without `_Child` or `_Adult` are tried; `field` an \
 area's), each null when the game has none. Null when the maps file has no such page. A page past 256 KiB as JSON, \
-or one that takes more than 4 Mi steps to read (an entry or an item looked at, a byte of a key compared: a page \
-whose lists point at one big entry many times), is LimitError; a file \
+or one that takes more than 4 Mi steps to read (a byte of the file's key table, an entry or an item looked at, a \
+byte of a key compared: a page whose lists point at one big entry many times, or a file whose keys pass 4 MiB), is \
+LimitError; a file \
 that cannot be read or is broken is HostError."""
 params = [
   { name = "page", type = "string", doc = "The page, a map's name: `KokiriForest_Child`, `InsideTheDekuTree`." },

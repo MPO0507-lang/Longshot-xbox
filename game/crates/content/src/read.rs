@@ -225,8 +225,22 @@ impl<'a> Doc<'a> {
         let z = self.d[at..at + span].iter().position(|&c| c == 0)?;
         Some((at, z))
     }
+    /// Whether every key of the key table ends (a NUL before the next key's start), and the bytes looked at to see it
+    /// (each key's once: no more than the table).
+    fn keys_end(&self) -> (bool, usize) {
+        let mut looked = 0usize;
+        for i in 0..self.h.nkeys {
+            let Some((at, span)) = self.table_raw(self.h.keys, self.h.nkeys, i) else { return (false, looked) };
+            match self.d[at..at + span].iter().position(|&c| c == 0) {
+                Some(z) => looked += z + 1,
+                None => return (false, looked + span),
+            }
+        }
+        (true, looked)
+    }
     /// Whether key `i` is `key`: compared no further than `key`'s bytes and the NUL after them, so a long key is
-    /// never scanned for its end. `None` when `i` is no key of the table.
+    /// never scanned for its end. Exact only in a document whose keys all end ([`Doc::keys_end`]): a key without its
+    /// end that starts with `key` is not `key` here. `None` when `i` is no key of the table.
     fn key_is(&self, i: u32, key: &[u8]) -> Option<bool> {
         let (at, span) = self.table_raw(self.h.keys, self.h.nkeys, i)?;
         Some(span > key.len() && &self.d[at..at + key.len()] == key && self.d[at + key.len()] == 0)
@@ -1303,10 +1317,10 @@ fn dict_fits(x: &Doc<'_>, off: u32) -> bool {
     x.fits(off, 4) && x.d[off] == 0xC1 && x.fits(off + 4, x.rd(off + 1, 3) as usize * 8)
 }
 
-/// The most work one map page's read does, in steps: an entry of a dictionary looked at is one and its key's
-/// compare as many as the key asked for has bytes, an item of a list or an array one. A page's lists may point at one
-/// entry many times, so the JSON's cap alone does not bound the work; the game's largest page takes some tens of
-/// thousands.
+/// The most work one map page's read does, in steps: first a byte of the key table each, its keys' ends looked for
+/// once ([`Doc::keys_end`]); then an entry of a dictionary looked at one and its key's compare as many as the key
+/// asked for has bytes, an item of a list or an array one. A page's lists may point at one entry many times, so the
+/// JSON's cap alone does not bound the work; the game's largest page takes some tens of thousands.
 pub const MAP_STEPS: usize = 1 << 22;
 
 /// `n` more steps; `false` (and `o` stopped) past [`MAP_STEPS`].
@@ -1534,14 +1548,22 @@ pub struct MapPage<'a> {
 
 /// The maps file `data`, its page `page`'s dictionary (`None`: it has no such page, or that page is no dictionary)
 /// and the steps its lookup spent ([`entry_is`]). A root that is no dictionary, or does not fit, is
-/// [`ReadError::NoMapPages`]; a page that does not fit, or a root entry whose key is not in the key table,
-/// [`ReadError::DocBroken`]; a lookup past [`MAP_STEPS`] [`ReadError::MapPageTooLong`].
+/// [`ReadError::NoMapPages`]; a page that does not fit, a key table with a key that does not end ([`Doc::keys_end`],
+/// its bytes the first steps spent) or a root entry whose key is not in the key table, [`ReadError::DocBroken`]; a
+/// lookup past [`MAP_STEPS`] [`ReadError::MapPageTooLong`].
 fn map_page<'a>(data: &'a [u8], page: &str) -> Result<(Doc<'a>, Option<u32>, usize), ReadError> {
     let (x, root) = Doc::open(data)?;
     if !dict_fits(&x, root) {
         return Err(ReadError::NoMapPages);
     }
-    let mut steps = 0;
+    // (every key ends, so a compare that stops at the key asked for is exact: [`Doc::key_is`])
+    let (ends, mut steps) = x.keys_end();
+    if !ends {
+        return Err(ReadError::DocBroken);
+    }
+    if steps > MAP_STEPS {
+        return Err(ReadError::MapPageTooLong);
+    }
     for i in 0..x.rd(root as usize + 1, 3) as usize {
         let e = root as usize + 4 + 8 * i;
         match entry_is(&x, e, page.as_bytes(), &mut steps) {
@@ -2622,6 +2644,17 @@ mod tests {
             let e = entry_of(&f, dict, key);
             f[e..e + 3].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
             assert_eq!(map_param(&f, "Cave", &at), Err(ReadError::DocBroken), "{}", String::from_utf8_lossy(key));
+        }
+        // (a key inside the file without its end: broken too, not a page or a field the file lacks; the page's own
+        //  key, and a field's that starts like a key asked for)
+        for key in [&b"Cave"[..], &b"ZoomScale"[..]] {
+            let mut f = file.clone();
+            let x = Doc::open(&f).unwrap().0;
+            let i = (0..x.h.nkeys).find(|&i| x.key(i) == Some(key)).unwrap();
+            let (start, span) = x.table_raw(x.h.keys, x.h.nkeys, i).unwrap();
+            f[start..start + span].iter_mut().filter(|c| **c == 0).for_each(|c| *c = b'X');
+            assert_eq!(map_param(&f, "Cave", &at), Err(ReadError::DocBroken), "{}", String::from_utf8_lossy(key));
+            assert_eq!(has_map_page(&f, "Cave"), Err(ReadError::DocBroken));
         }
         // (a value of another type is left out, as before: a bool where a list is)
         let mut root = Dict::new();
