@@ -142,6 +142,11 @@ static void memory_stamp_gpu(uint64_t guest_addr, uint64_t size) { stamps.push_b
 #include "cut/wo_pool_piece.inc"
 std::vector<Range> u8_clear_writes;
 void u8_writes_note_gpu(uint64_t gpu, uint64_t size, const uint8_t* = nullptr) { u8_clear_writes.push_back({gpu, size}); }
+// (SegXfer, vk_internal.h: no segmented domain here)
+struct SpanRef { uint32_t count = 0; };
+static bool gpu_span_any() { return false; }
+static SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { return {}; }
+static bool gpu_write_pieces(VkCommandBuffer, const SpanRef&, const uint8_t*) { return false; }
 #include "cut/inline_write.inc"
 #include "cut/wo_fill.inc"
 #include "cut/occ_payload.inc"

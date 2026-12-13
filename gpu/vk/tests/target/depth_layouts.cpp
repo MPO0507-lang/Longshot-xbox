@@ -225,6 +225,9 @@ VkRect2D clear_rect(const NvnState& s, uint32_t, uint32_t) { return s.scissor; }
 bool work_since_barrier = false;
 uint64_t w8_serial = 0;
 void widen8_before_pass(VkCommandBuffer, uint64_t) {}   // (Widen8: MoltenVK only)
+struct MeshBp { std::vector<VkCommandBuffer> segs; };   // (MeshBatch: no batch opens here)
+MeshBp& mesh_bp() { static MeshBp b; return b; }
+template <class T, class R> bool mesh_batch_open(VkCommandBuffer, const T&, const R&) { return false; }
 int64_t st_passes = 0, st_clears = 0, st_load_op_clears = 0;
 struct Trans { Texture* tex; VkImageLayout from, to; bool discard; };
 struct Begin {

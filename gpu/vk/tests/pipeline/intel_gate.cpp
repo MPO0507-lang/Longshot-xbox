@@ -51,6 +51,8 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
     return create(nullptr, ci, pl);
 }
 bool intel_compiles_side_by_side();
+static bool compiles_watched() { return false; }   // (compiler_service, RX_VK_SLOW_COMPILE_S: off here)
+template <class F, class C> VkResult create_watched(F, const C*, VkPipeline*) { return VK_SUCCESS; }
 #include "cut/intel_gate.inc"
 #include "cut/intel_rows.inc"
 #include "cut/intel_cached.inc"

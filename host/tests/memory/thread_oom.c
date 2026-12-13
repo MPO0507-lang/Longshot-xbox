@@ -47,6 +47,8 @@ static int pthread_create(fake_pthread_t *th, const fake_attr_t *a, void *(*fn)(
     return 0;
 }
 static void sched_yield(void) {}
+static int pthread_mutex_destroy(fake_mutex_t *m) { (void)m; return 0; }   /* (a refused create's monitor, given back) */
+static int pthread_cond_destroy(fake_cond_t *c) { (void)c; return 0; }
 #define calloc fake_calloc
 #include "cut/alloc_thread_oom.inc"
 } HThread;

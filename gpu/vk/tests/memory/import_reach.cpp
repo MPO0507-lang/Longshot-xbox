@@ -89,6 +89,8 @@ static thread_local bool import_cooling;
 static thread_local VkResult import_result = VK_SUCCESS;
 static Pool* pool_lookup(uint64_t, uint64_t);
 static void retire_pool(std::map<uint64_t, Pool>::iterator);
+static bool alias_dirty = false;   // (alias isolation: off here)
+static uint64_t alias_epoch = 0;
 #include "cut/import_table.inc"
 #include "cut/import_scans.inc"
 

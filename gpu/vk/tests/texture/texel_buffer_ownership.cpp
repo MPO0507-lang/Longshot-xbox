@@ -3,6 +3,7 @@
 // the buffer is destroyed (retired, evicted, dropped), failures (driver, allocation) retried a frame later.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include "gpu/vk/texel_codec.h"   // (a cut of the renderer uses it)
 #include "self_run.h"
 #include "source_text.h"
 #include "std_all.h"

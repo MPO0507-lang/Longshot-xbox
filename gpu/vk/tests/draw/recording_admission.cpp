@@ -21,7 +21,7 @@ template <class T> struct FaultVector : std::vector<T> {   // (the container's c
 };
 struct Allocation { std::vector<uint8_t> bytes; };
 using VmaAllocation = Allocation*;
-struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; } dev;
+struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; struct { bool set_for_tables = false; } policy; } dev;
 static std::map<VkBuffer, Allocation> buffers;
 static std::set<VkDescriptorPool> pools;
 static std::map<VkDescriptorSet, VkDescriptorPool> sets;

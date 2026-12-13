@@ -40,7 +40,8 @@ struct Program {};
 struct Targets {};
 
 namespace stub {
-static struct { bool index_uint8 = false; } dev;
+static struct { bool index_uint8 = false; uint32_t driver_id = 0; } dev;   // (driver_id: not MoltenVK, no Index8 notes)
+template <class D> static void index8_note(const D&) {}
 
 // (guest memory, as submitted: the game's indices, records and counts. Addresses from 2^40 are the GPU's own, mapped a
 // page at a time: page k of them is guest page kMapped[k], pages apart, as the game's GPU mappings can be)

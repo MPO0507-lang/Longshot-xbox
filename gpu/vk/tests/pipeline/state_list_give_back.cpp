@@ -104,6 +104,7 @@ void vkDestroyShaderModule(uintptr_t, VkShaderModule m, const void*) {
     --active_modules;
 }
 
+struct SegSig { uint64_t hash = 0; };   // (Program::seg: no segmented variant here)
 #include "cut/seed_types.inc"
 ;
 #include "cut/give_back_given.inc"

@@ -33,6 +33,7 @@ void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
 
 using VkResult = int;
 constexpr VkResult VK_SUCCESS = 0, VK_ERROR_UNKNOWN = -13;
+#include <shared_mutex>
 struct { int device = 1; } dev;
 int pcache = 2;
 // (vk_draw.cpp: a merge into pcache holds pcache_mu alone, and a save's reads of its data hold it shared where the worker caches

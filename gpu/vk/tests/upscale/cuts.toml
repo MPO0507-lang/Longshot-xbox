@@ -163,7 +163,7 @@ parts = [{block = "bool gameplay_network(uint64_t key) {"}, {block = "static boo
 
 [movie_upscale_slow]
 source = "gpu/vk/vk_draw.cpp"
-between = ["const bool slow_network =", "const uint64_t stub_key ="]
+between = ["const bool slow_network =", "const bool stub = !cp || cp->failed || slow_network;"]
 
 # (test_movie_upscale_prewarm_lock: the start-up dispatch on the replay's queue, under its lock)
 [movie_queue_mutex]

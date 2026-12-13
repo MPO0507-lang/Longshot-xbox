@@ -11,6 +11,7 @@ constexpr uint32_t RENDERAREA_LAYOUT_OFFSET = 0;
 constexpr uint32_t RESCALING_LAYOUT_DOWN_FACTOR_OFFSET = 16;
 constexpr uint32_t GUEST_PAGES_PUSH_OFFSET = 24;
 constexpr uint32_t MESH_FIRST_PUSH_OFFSET = 32;
+constexpr uint32_t MESH_DRAW_ID_PUSH_OFFSET = MESH_FIRST_PUSH_OFFSET + 4;   // (emit_spirv.h, MeshCountDraws)
 constexpr uint32_t MESH_FALLBACK_PAYLOAD_PUSH_OFFSET = 40;
 constexpr uint32_t MESH_FALLBACK_RECORDS_PUSH_OFFSET = 48;
 constexpr uint32_t MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET = 56;
@@ -121,6 +122,7 @@ static bool mesh_args_ready() { return false; }
 static uint64_t mesh_args_address = 0;
 static thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0, fallback_indirect_input = 0;
 static thread_local uint32_t fallback_fit_shift = 0;
+static thread_local uint32_t fallback_draw_id = 0;   // (MeshCountDraws: a single draw)
 static int g_begin_calls = 0, g_end_calls = 0;
 static void end_pass(VkCommandBuffer) { if (g_pass.open) { g_pass.open = false; g_end_calls++; } }
 static void full_barrier(VkCommandBuffer, const char* = "") {}

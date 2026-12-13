@@ -1,6 +1,7 @@
 // The driver's pipeline cache and the pipeline notes outlive a change of the program cache's format (kProgramCacheFormat;
 // #1809 raised it and nightly-622 dropped every player's pipeline cache): kept by a later format of the same translator,
 // carried for another (pcache_stamp.h). Four builds (vk_draw.cpp, vk_progcache.cpp, cut) in namespaces, each start a child run.
+#include "gpu/vk/fan_key.h"   // (a cut of the renderer uses it)
 #include "self_run.h"
 #include "source_text.h"
 #include "gpu/vk/pcache_stamp.h"
@@ -44,6 +45,9 @@ namespace now {
 ;
 }
 static_assert(now::kProgramCacheFormat >= 2, "the check needs an earlier format to start from");
+// (program_cache_stamp's MoltenVK word, FanKey: another driver here)
+constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;
+static const struct { uint32_t driver_id = 0; } dev;
 #define LS_VARIANT(ns, translator, format)                       \
     namespace ns {                                               \
     static uint64_t translator_stamp() { return translator; }    \

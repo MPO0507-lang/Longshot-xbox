@@ -8,7 +8,8 @@ using VkCommandBuffer = int;
 using VkBuffer = int;
 int skipped, draws, binds, bound_type = -1, drawn_count, drawn_instances;
 #define SKIP_HERE() { ++skipped; return; }
-struct Dev { bool index_uint8 = false; } dev;
+struct Dev { bool index_uint8 = false; uint32_t driver_id = 0; } dev;   // (driver_id: not MoltenVK, no Index8 notes)
+template <class D> static void index8_note(const D&) {}
 struct Occ { void issue() {} } occ;
 struct Stream { uint8_t* mapped; VkBuffer stream = 1; };
 uint8_t mapped[4096];

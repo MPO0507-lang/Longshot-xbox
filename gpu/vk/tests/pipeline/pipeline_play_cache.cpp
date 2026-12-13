@@ -1,6 +1,7 @@
 // The play caches of vk_draw.cpp (cut) on a model of Vulkan pipeline caches and NVIDIA's own disk cache: what play makes goes
 // into a cache of its own per save, written alone to longshot_vk_pipelines_play_<n>.bin and merged at the next start;
 // RX_VK_PLAY_CACHE, RX_VK_PCACHE_LOAD and the fetch lock (Intel). Each case a fresh child (the switches are read once).
+#include "gpu/vk/thread_stack.h"   // (a cut of the renderer uses it)
 #include "self_run.h"
 #include "std_all.h"
 #include <filesystem>

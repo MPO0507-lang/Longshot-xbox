@@ -4,6 +4,7 @@
 // flush_pending_clears, draw_pass_open, draw()'s loop over the depths it samples and the switch's reader, over stand-ins
 // that log the Vulkan calls. (run_submit's burst flush, run: replay/occ_report_list.cpp; begin_pass's depth layouts with a
 // waiting clear: target/depth_layouts.cpp)
+#include "gpu/vk/perf_lines.h"   // (a cut of the renderer uses it)
 #include "check.h"
 #include "src_rules.h"
 #include <vulkan/vulkan_core.h>

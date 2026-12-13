@@ -173,7 +173,7 @@ replace = [["void span_game_pools(uint64_t& lo, uint64_t& hi, uint64_t chunk) {"
 
 [import_windows_guard]
 source = "gpu/vk/vk_memory.cpp"
-between = ["bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {", "    p.lo = lo;"]
+between = ["bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {", "#if defined(__APPLE__)\n    const bool ok = darwin_import_pool("]
 
 [import_windows_lookup]
 source = "gpu/vk/vk_memory.cpp"
