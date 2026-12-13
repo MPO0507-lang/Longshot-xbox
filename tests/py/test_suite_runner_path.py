@@ -38,3 +38,27 @@ class BundledLlvmPath(unittest.TestCase):
 
     def test_left_alone_without_the_bundled_clang(self):
         self.assertEqual(self.add(exe=False), "x")
+
+
+class MainSetsUpPath(unittest.TestCase):
+    def test_cpp_job_sees_the_bundled_clang_when_it_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "tools" / "llvm-mingw" / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "clang++.exe").write_text("")
+            real = runner.add_bundled_llvm
+            seen = []
+
+            def cpp_job(*args):
+                seen.append(os.environ["PATH"])
+
+            with mock.patch.dict(os.environ, {"PATH": "x"}), \
+                    mock.patch.object(runner.sys, "argv", ["test.py", "cpp"]), \
+                    mock.patch.object(runner.shutil, "which", return_value=None), \
+                    mock.patch.object(runner, "add_bundled_llvm", lambda env: real(env, root, True)), \
+                    mock.patch.object(runner, "untracked", return_value=None), \
+                    mock.patch.object(runner, "run_cpp", cpp_job), \
+                    mock.patch.object(runner, "say"):
+                runner.main()
+        self.assertEqual(seen, [str(bin_dir) + os.pathsep + "x"])
