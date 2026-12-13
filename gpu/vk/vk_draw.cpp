@@ -2300,9 +2300,8 @@ static uint32_t pcache_file_mb() {
 bool pcache_load_off() {
     static const bool off = [] {
         const char* e = getenv("RX_VK_PCACHE_LOAD");
-        if (e) return env_value_off(e);   // (longshot_env.h: 0/off/false/no, or empty)
-        if (dev.policy.pcache_no_load) return true;   // (device_policy.h: MoltenVK's default, the files not used)
-        const int sw = -1;   // (no switch: the automatic rule below decides)
+        const int sw = e && *e ? (env_value_off(e) ? 0 : 1) : -1;   // (longshot_env.h: 0/off/false/no)
+        if (sw < 0 && dev.policy.pcache_no_load) return true;   // (device_policy.h: MoltenVK's default, the files not used)
         const bool preparing = env_on("LONGSHOT_PREPARE_ONLY"), at_create = programs_load_at_create();
 #ifdef _WIN32
         const bool linux_nvidia = false;
@@ -19787,6 +19786,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             if (progress) progress(done.load(), total);
             prepare_progress_log("noted pipelines", done.load(), total, built0, log_at);
             warm_save_tick(save_at);
+            if (!braked && programs_start_over()) braked = true, brake();
         },
         [] { return prepare_stopped(); }, [] { Sleep(100); },
         [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); },
