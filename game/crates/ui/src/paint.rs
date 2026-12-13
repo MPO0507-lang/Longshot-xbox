@@ -13,6 +13,7 @@ use crate::doc::ModDoc;
 use crate::draw::{DrawList, Quad, Texture, Transform, quad};
 use crate::layout::{Laid, RootLayout, TAB_STRIP, TITLE_BAR, TextCache};
 use crate::ops::{Action, Fit, Kind, NodeProps, want};
+use crate::scroll::ScrollMotion;
 use crate::style::{Color, ColorToken, Direction, Theme};
 use crate::text::{self, Editor, Fonts, TextAlign, TextStyle};
 use crate::widgets::{Key, Widgets, list_range};
@@ -1521,6 +1522,10 @@ pub struct BannerTabs {
     sizes: [f32; 2],
     remainder: f32,
     requested: Option<usize>,
+    // Logical pixels from the first title. Only the final cell positions are mirrored for RTL.
+    offset: f32,
+    most: f32,
+    motion: ScrollMotion,
     /// Unclipped target pixels in panel order.
     pub cells: Vec<[f32; 2]>,
 }
@@ -1532,14 +1537,12 @@ impl BannerTabs {
             *width = width.min(room);
         }
         let total = widths.iter().sum::<f32>();
-        let start = if total > room && !widths.is_empty() {
+        self.most = (total - room).max(0.0);
+        if self.most > 0.0 {
             let at = self.selected.min(widths.len() - 1);
             let centre = widths[..at].iter().sum::<f32>() + widths[at] * 0.5;
-            -(centre - room * 0.5).clamp(0.0, total - room)
-        } else {
-            (room - total) * 0.5
-        };
-        self.cells = place_tabs(&widths, self.room, self.rtl, start);
+            self.offset = (centre - room * 0.5).clamp(0.0, self.most);
+        }
         if let Some(old) = previous.filter(|b| {
             b.key == self.key
                 && b.room == self.room
@@ -1554,7 +1557,43 @@ impl BannerTabs {
             } else if old.requested == Some(self.selected) {
                 self.remainder = old.remainder;
             }
+            // Slide only within an unchanged strip. A new menu, resize or refit
+            // gets its final position immediately, in step with the rest of the pane.
+            if (self.most - old.most).abs() < 0.01
+                && (old.selected != self.selected || old.moving())
+                && (self.offset - old.offset).abs() > f32::EPSILON
+            {
+                let target = self.offset;
+                self.offset = old.offset;
+                self.motion = old.motion.reveal(target);
+                // Carry speed into the next notch, but never coast past a nearer
+                // target or continue the wrong way after a reversal.
+                let limit = (target - self.offset) * self.motion.omega;
+                self.motion.vel = self.motion.vel.clamp(limit.min(0.0), limit.max(0.0));
+            }
         }
+        let start = ((room - total) * 0.5).max(0.0) - self.offset;
+        self.cells = place_tabs(&widths, self.room, self.rtl, start);
+    }
+
+    /// Whether the hosted strip needs another frame.
+    #[must_use]
+    pub(crate) fn moving(&self) -> bool {
+        self.motion.target.is_some()
+    }
+
+    /// Advance once per present, even when the page paints more than once.
+    /// Input still uses the last visible cells until the next paint.
+    pub(crate) fn step(&mut self, dt: f32) -> bool {
+        if !self.moving() || dt <= 0.0 {
+            return false;
+        }
+        let (offset, done) = self.motion.step(self.offset, dt, self.most);
+        self.offset = offset;
+        if done {
+            self.motion = ScrollMotion::default();
+        }
+        true
     }
 
     /// The visible title at a pointer position, excluding both prompts.
@@ -1746,16 +1785,55 @@ fn banner_centres_the_selected_panel_across_label_changes_and_resizes() {
         assert_eq!(start.wheel(1.0), Some(1));
         let near = fit(&widths, 100.0, rtl, 1, Some(&start));
         assert_eq!(near.cells, start.cells, "the second tab fits at the same offset");
-        let middle = fit(&widths, 100.0, rtl, 2, Some(&near));
+        assert!(!near.moving());
+        let mut slide = fit(&widths, 100.0, rtl, 2, Some(&near));
+        assert_eq!(slide.cells, near.cells);
+        assert!(slide.step(1.0));
+        let middle = fit(&widths, 100.0, rtl, 2, Some(&slide));
+        assert!(!middle.moving());
         assert_eq!(middle.cells[2], [35.0, 65.0]);
-        let end = fit(&widths, 100.0, rtl, 4, Some(&middle));
+        let mut slide = fit(&widths, 100.0, rtl, 4, Some(&middle));
+        slide.step(1.0);
+        let end = fit(&widths, 100.0, rtl, 4, Some(&slide));
         assert_eq!(end.cells[4], if rtl { [0.0, 30.0] } else { [70.0, 100.0] });
         let renamed = fit(&[40.0, 30.0, 200.0, 35.0, 30.0], 100.0, rtl, 2, Some(&end));
         assert_eq!(renamed.cells[2], [0.0, 100.0]);
         let resized = fit(&widths, 90.0, rtl, 0, Some(&renamed));
         assert_eq!(resized.cells[0], if rtl { [60.0, 90.0] } else { [0.0, 30.0] });
-        let chosen = fit(&widths, 90.0, rtl, 2, Some(&resized));
+        let mut slide = fit(&widths, 90.0, rtl, 2, Some(&resized));
+        slide.step(1.0);
+        let chosen = fit(&widths, 90.0, rtl, 2, Some(&slide));
         assert_eq!(chosen.cells[2], [30.0, 60.0]);
+    }
+}
+
+#[test]
+fn banner_slide_retargets_from_the_painted_position_and_stops_on_resize() {
+    for rtl in [false, true] {
+        let fit = |selected, width, previous: Option<&BannerTabs>| {
+            let mut b = BannerTabs { selected, room: [0.0, width], rtl, ..BannerTabs::default() };
+            b.fit(vec![100.0; 7], previous);
+            b
+        };
+        let start = fit(0, 300.0, None);
+        let mut slide = fit(4, 300.0, Some(&start));
+        assert!(slide.step(1.0 / 30.0));
+        let mut onward = fit(6, 300.0, Some(&slide));
+        let x = onward.offset;
+        assert!(x > 0.0 && x < 300.0);
+        assert!(onward.motion.vel > 0.0);
+        let mut reverse = fit(0, 300.0, Some(&onward));
+        assert_eq!(reverse.cells, onward.cells, "no jump on reversal");
+        reverse.step(1.0 / 60.0);
+        let mut reverse = fit(0, 300.0, Some(&reverse));
+        assert!(reverse.offset < x && reverse.offset > 0.0);
+        let resized = fit(0, 250.0, Some(&reverse));
+        assert!(!resized.moving());
+        assert_eq!(resized.cells, fit(0, 250.0, None).cells);
+        reverse.step(1.0);
+        assert_eq!(fit(0, 300.0, Some(&reverse)).cells, start.cells);
+        onward.step(1.0);
+        assert_eq!(fit(6, 300.0, Some(&onward)).cells, fit(6, 300.0, None).cells);
     }
 }
 

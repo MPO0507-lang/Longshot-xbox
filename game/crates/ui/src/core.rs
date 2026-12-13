@@ -996,6 +996,13 @@ impl Core {
             }
             changed = true;
         }
+        // Refresh the hosted titles and hitboxes during the slide without laying out the page again.
+        if let Some((host, _)) = self.hosted
+            && self.widgets.banner.as_mut().is_some_and(|b| b.step(dt))
+            && let Some(root) = self.roots.get_mut(&host)
+        {
+            root.repaint = true;
+        }
         // (the open dropdown's list easing to its cursor)
         if let Some(pp) = self.widgets.popup.as_mut()
             && pp.ease(dt)
@@ -3300,6 +3307,7 @@ impl Core {
         if self.widgets.drag.is_some()
             || self.reorder_moving()
             || self.bar_in != self.bar_to
+            || self.widgets.banner.as_ref().is_some_and(paint::BannerTabs::moving)
             || !self.widgets.easing.is_empty()
             || !self.animating.is_empty()
             || !self.ghosts.is_empty()

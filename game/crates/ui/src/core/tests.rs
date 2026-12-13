@@ -1565,6 +1565,7 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
     }], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
     let menu = |wheel| Input {
         flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+        dt: 1.0 / 60.0,
         pointer: [120.0, 140.0],
         wheel_at: Some([300.0, 40.0]),
         wheel: [0.0, wheel],
@@ -1583,6 +1584,15 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
         }),
         ..Input::default()
     };
+    let settle = |u: &mut Ui| {
+        for _ in 0..60 {
+            if !u.core.widgets.banner.as_ref().unwrap().moving() {
+                return;
+            }
+            assert!(u.tick(&menu(0.0)).is_some());
+        }
+        panic!("banner never settled");
+    };
     let cells = |u: &Ui| u.core.widgets.banner.as_ref().unwrap().cells.clone();
     u.tick(&menu(0.0));
     u.tick(&menu(0.0));
@@ -1592,12 +1602,21 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
     assert_eq!(cells(&u), first);
     assert!(changes(&mut u).is_empty());
     u.tick(&menu(-0.5));
+    assert_eq!(changes(&mut u), vec![Payload::Number(1.0)], "the panel changes immediately");
+    assert_eq!(cells(&u), first, "the strip starts at the last paint");
+    assert_ne!(u.core.output().flags & out::ANIMATING, 0);
+    let layouts = u.core.work.layouts;
     u.tick(&menu(0.0));
-    assert_eq!(changes(&mut u), vec![Payload::Number(1.0)]);
-    assert!(cells(&u)[0][0] < first[0][0]);
+    let during = cells(&u);
+    assert_eq!(u.core.work.layouts, layouts);
+    assert!(during[0][0] < first[0][0]);
+    u.tick(&menu(0.0));
+    assert!(cells(&u)[0][0] < during[0][0]);
     u.tick(&menu(-30.0));
     u.tick(&menu(0.0));
     assert_eq!(changes(&mut u), vec![Payload::Number(6.0)]);
+    settle(&mut u);
+    assert_eq!(u.core.output().flags & out::ANIMATING, 0);
     let end = cells(&u);
     let hit = u.core.hit((1, 2)).unwrap().clone();
     assert!(end[0][1] <= hit.rect[0]);
@@ -1612,11 +1631,18 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
     u.tick(&Input { nav: navb::TAB_NEXT, ..menu(0.0) });
     u.tick(&menu(0.0));
     assert_eq!(changes(&mut u), vec![Payload::Number(6.0)]);
+    settle(&mut u);
     assert_eq!(cells(&u), end);
     let left = hit.rect[0];
     let index = end.iter().position(|c| c[0] < left && c[1] > left).expect("a clipped title");
     u.tick(&Input { pointer: [f32::midpoint(left, end[index][1]), 40.0], pressed: button::LEFT, ..menu(0.0) });
     assert_eq!(changes(&mut u), vec![Payload::Number(f64::from(u32::try_from(index).unwrap()))]);
+    assert!(u.core.widgets.banner.as_ref().unwrap().moving());
+    u.tick(&menu(0.0));
+    let moving = cells(&u);
+    let i = moving.iter().position(|c| c[0] <= 300.0 && c[1] > 300.0).unwrap();
+    u.tick(&Input { pointer: [300.0, 40.0], pressed: button::LEFT, ..menu(0.0) });
+    assert_eq!(changes(&mut u), vec![Payload::Number(f64::from(u32::try_from(i).unwrap()))]);
     u.tick(&Input::default());
     assert!(u.core.widgets.banner.is_none());
 }
