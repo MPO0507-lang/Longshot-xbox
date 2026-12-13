@@ -1318,6 +1318,8 @@ mod tests {
 
     #[test]
     fn a_gift_writes_only_into_the_frames_own_buffer() {
+        // (the fake memory and the gift's state are the process's: one such test at a time, as the dungeon tests)
+        let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
         fake::map(BASE, 0x1000);
@@ -1347,6 +1349,8 @@ mod tests {
     /// are held off, no gift names the action's item, nor gives its count.
     #[test]
     fn no_gift_is_written_while_gifts_are_held_off() {
+        // (the fake memory and the gift's state are the process's: one such test at a time, as the dungeon tests)
+        let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
         fake::map(BASE, 0x1000);
@@ -1379,6 +1383,8 @@ mod tests {
         // system actor's tree, an actor of no place; the chest is the actor that started the event playing, and its
         // placement record has bit 3, the saved-by-id bit, clear. A gift naming the chest as giver is matched.)
         use crate::layout::{actors as la, flags as lf, state as ls};
+        // (one such test at a time, as the dungeon tests)
+        let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
         fake::map(BASE, 0x2000);
@@ -1675,12 +1681,21 @@ mod tests {
         /// The action of `name` with `count` (below 1 a remove): its gift's site, then its count's.
         fn act(&self, name: &str, gifts: &[Gift], places: &[Reward], count: i32) -> u32 {
             fake::write(self.gtext, format!("{name}\0").as_bytes());
+            self.node_count(Some(count));
             let t = GiftTable::new(gifts, places).unwrap_or_else(GiftTable::empty);
             let mut raw = guest::Ctx::zeroed();
             raw.x[31] = 0x8400_8000;
             let mut caller = guest::GuestCtx::new(&mut raw);
             gift(&t, self.gframe, self.gnode);
             gift_count_with(&mut caller, self.gframe, count as u32)
+        }
+
+        /// The action's count as its node keeps it, where the count's site loads it from: the parameter [x19 + 0x30],
+        /// its low bits a tag (`and x9, x9, #~3`), then its first word. `None`: no parameter there.
+        fn node_count(&self, count: Option<i32>) {
+            let param = BASE + 0x3800;
+            fake::write_u32(param, count.unwrap_or(0) as u32);
+            fake::write_u64(self.gnode + 0x30, count.map_or(0, |_| param | 1));
         }
 
         fn given(&self) -> Vec<(u32, i32)> {
@@ -1881,6 +1896,52 @@ mod tests {
         assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
         assert_eq!(g.given(), []);
         assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
+    }
+
+    #[test]
+    fn a_dungeon_gift_in_place_of_another_item_is_decided_before_the_name_is_written() {
+        // (#3924's review: the action reads its name between the two sites, so the game's item is written only for a
+        // give that gives: not for an event that takes the item, whose count its node already holds, nor for a dungeon
+        // the game has no flags of. The put-back at the count's site stays for a count it could not read)
+        let g = DungeonGame::new();
+        let bomb = "Item_Bomb";
+        let key = [gift_of(0, bomb, "Item_Dungeon_SmallKey_ForestTemple", 0)];
+        let t = GiftTable::new(&key, &[]).expect("a gift");
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = 0x8400_8000;
+        let mut caller = guest::GuestCtx::new(&mut raw);
+        for take in [-1, 0] {
+            fake::write(g.gtext, b"Item_Bomb\0");
+            g.node_count(Some(take));
+            gift(&t, g.gframe, g.gnode);
+            assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0", "a take ({take}) reads its own item throughout");
+            assert_eq!(gift_count_with(&mut caller, g.gframe, take as u32), take as u32);
+            assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
+        }
+        // (a dungeon the game has no flags of: never written)
+        let typo = GiftTable::new(&[gift_of(0, bomb, "Item_Dungeon_SmallKey_ForestTempl", 0)], &[]).expect("a gift");
+        g.node_count(Some(1));
+        gift(&typo, g.gframe, g.gnode);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0", "an unknown dungeon's gift writes nothing");
+        assert_eq!(gift_count_with(&mut caller, g.gframe, 1), 1);
+        assert_eq!(g.given(), []);
+        // (a give: written, and given)
+        gift(&t, g.gframe, g.gnode);
+        assert_eq!(fake::read(g.gtext, 22), b"Item_Dungeon_SmallKey\0");
+        assert_eq!(gift_count_with(&mut caller, g.gframe, 1), 1);
+        assert_eq!(g.given(), [(g.held, 1), (g.total, 1)]);
+        assert!(dungeon_hold_take(DungeonKind::SmallKey, || ID));
+        // (a count the node does not show, or one the count's site disagrees with: written, then put back for a take)
+        for (node, at_count) in [(None, -1), (Some(1), -1)] {
+            fake::write(g.gtext, b"Item_Bomb\0");
+            g.node_count(node);
+            gift(&t, g.gframe, g.gnode);
+            assert_eq!(fake::read(g.gtext, 22), b"Item_Dungeon_SmallKey\0", "{node:?}");
+            assert_eq!(gift_count_with(&mut caller, g.gframe, at_count as u32), at_count as u32);
+            assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0", "{node:?}: put back");
+            assert_eq!(g.given(), []);
+            assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
+        }
     }
 
     #[test]
