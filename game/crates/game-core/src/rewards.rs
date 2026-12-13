@@ -1720,6 +1720,69 @@ mod tests {
     }
 
     #[test]
+    fn a_gift_of_a_dungeons_item_in_place_of_any_item_gives_the_games_item_of_its_kind() {
+        // (#3924: a randomizer's Forest Temple small key as an NPC's prize, by Longshot's name in place of any item the
+        // event gives. No action knows that name: the event gives the game's own item of its kind, and the named
+        // dungeon's flags are given, the gift's count of small keys or one: never the action's, as ten bombs are not
+        // ten keys)
+        let g = DungeonGame::new();
+        let bomb = "Item_Bomb";
+        let any = [gift_of(0, bomb, "Item_Dungeon_SmallKey_ForestTemple", 0)];
+        assert_eq!(g.act(bomb, &any, &[], 10), 1, "the action gives the game's one key, not ten");
+        assert_eq!(fake::read(g.gtext, 22), b"Item_Dungeon_SmallKey\0", "the game's own key, a name the action knows");
+        assert_eq!(g.given(), [(g.held, 1), (g.total, 1)], "one of the Forest Temple's keys, through the game's adder");
+        assert_eq!(crate::items::held("Item_Dungeon_SmallKey_ForestTemple"), Some(1));
+        // (inside another dungeon the game's own add of the key, after this give, is held: that one alone)
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID + 1), "another event's");
+        assert!(dungeon_hold_take(DungeonKind::SmallKey, || ID));
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID), "the next add of the kind is the game's");
+        // (the gift's count of small keys)
+        let three = [gift_of(0, bomb, "Item_Dungeon_SmallKey_ForestTemple", 3)];
+        assert_eq!(g.act(bomb, &three, &[], 1), 1);
+        assert_eq!(g.given(), [(g.held, 3), (g.total, 3)]);
+        assert!(dungeon_hold_take(DungeonKind::SmallKey, || ID));
+        // (an event that takes the item: the event's own taken, nothing given, the game's add not held)
+        assert_eq!(g.act(bomb, &three, &[], -1), (-1i32) as u32);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0", "the event's own item put back for its take");
+        assert_eq!(g.act(bomb, &three, &[], 0), 0);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
+        assert_eq!(g.given(), [], "a remove gives nothing");
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID), "nor holds the game's add");
+        // (a buffer too small for the game's item: the event's own, and nothing given)
+        fake::write_u32(g.gframe - layout::GIFT_CAP_BELOW, 21);
+        assert_eq!(g.act(bomb, &any, &[], 1), 1);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
+        assert_eq!(g.given(), []);
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
+        fake::write_u32(g.gframe - layout::GIFT_CAP_BELOW, 32);
+        // (a map, in place of the game's own small key: the game's map, and the Forest Temple's map's flag set)
+        let set = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&set);
+        let setter = 0x8a06_0000_u64;
+        fake::add_function(setter, move |a| {
+            seen.borrow_mut().push((a[2] as u32, a[1]));
+            host_sys::call::CallResult::default()
+        });
+        crate::locations::fake::set(Location::flags_setBool, setter);
+        let map = [gift_of(0, "Item_Dungeon_SmallKey", "Item_Dungeon_Map_ForestTemple", 0)];
+        assert_eq!(g.act("Item_Dungeon_SmallKey", &map, &[], 1), 1);
+        assert_eq!(fake::read(g.gtext, 17), b"Item_Dungeon_Map\0");
+        assert_eq!(
+            *set.borrow(),
+            [(flags::hash(b"DungeonInfo.ForestTemple.IsGetMap"), 1)],
+            "through the game's setter"
+        );
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID), "the game's add of a key was not given");
+        assert!(dungeon_hold_take(DungeonKind::Map, || ID));
+        // (a dungeon the game has no flags of: nothing given, and the event gives its own item, not a stray key)
+        let typo = [gift_of(0, bomb, "Item_Dungeon_SmallKey_ForestTempl", 0)];
+        assert_eq!(g.act(bomb, &typo, &[], 1), 1);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
+        assert_eq!(g.given(), []);
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
+    }
+
+    #[test]
     fn a_reward_by_place_of_a_dungeon_item_is_a_game_chests_alone() {
         // (a placement of another actor, rewarded with a dungeon's item by Longshot's name, starts an event giving the
         // game's item: its own give, and the game's add of it not held)
