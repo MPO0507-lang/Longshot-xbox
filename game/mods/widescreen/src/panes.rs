@@ -304,7 +304,15 @@ impl Ui {
                 mem.mark_rect(pane);
             }
         }
-        let up = if pushed_y != 0.0 { 0.0 } else { n.plany };
+        // (the minimap at the screen's bottom, as across: from its first frame after the map page too, before a
+        // present plans it)
+        let up = if pushed_y != 0.0 {
+            0.0
+        } else if n.live_map_anchor() {
+            -shape.ey
+        } else {
+            n.plany
+        };
         n.movedy = inherited_y + up;
         n.pushedy = pushed_y + up;
         if up != 0.0 {
