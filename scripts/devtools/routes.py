@@ -106,6 +106,7 @@ def check_lines(lines, saves=SAVES):
                 problems.append("the header: %s is not what the game writes there" % k)
         elif k in HEADER and not number(v):
             problems.append("the header: %s is not a number" % k)
+    last_tab_frame = 0
     for n, text in enumerate(lines[1:], 2):
         if not text.strip():
             continue
@@ -124,8 +125,13 @@ def check_lines(lines, saves=SAVES):
         if cmd == "tab":
             if e.get("page") not in ("collection", "equipment", "items", "system"):
                 problems.append("line %d (tab): page must name a stock pause tab" % n)
-            if type(e.get("f")) is not int or not 0 <= e["f"] <= 0x7fffffff:
+            frame = e.get("f")
+            if type(frame) is not int or not 0 <= frame <= 0x7fffffff:
                 problems.append("line %d (tab): invalid frame" % n)
+            elif frame < last_tab_frame:
+                problems.append("line %d (tab): frame %d is before the previous tab frame %d" % (n, frame, last_tab_frame))
+            else:
+                last_tab_frame = frame
             continue
         for k, v in e.items():
             if k == "cmd":
