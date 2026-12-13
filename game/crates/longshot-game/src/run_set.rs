@@ -453,6 +453,19 @@ mod tests {
     }
 
     #[test]
+    fn other_choice_switches_keep_trimming_all_white_space() {
+        // (#3423 review: only the Intel alias reads as the old parser did; RX_VK_GPU_CLOCK="\n0" is still Off)
+        let d = crate::registry::NATIVE_MODS
+            .iter()
+            .flat_map(|m| m.manifest().settings.iter())
+            .find(|d| d.key == "gpu_clock")
+            .expect("the row");
+        for off in ["0", "\n0", " 0\r\n", "\t0"] {
+            assert_eq!(api::settings::decl::switch_value(d, off), Ok(d.native.saved(1).to_string()), "={off:?}: Off");
+        }
+    }
+
+    #[test]
     fn a_benchmark_preset_fixes_the_graphics_tab() {
         let vars = |from: &'static str, preset: &'static str| {
             move |k: &str| match k {

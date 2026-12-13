@@ -370,9 +370,11 @@ pub fn switch_value(d: &SettingDecl, text: &str) -> Result<String, String> {
         SettingKind::Toggle => Ok(if switch_off(t) { "0" } else { "1" }.to_owned()),
         SettingKind::Choice { choices, .. } => {
             let index = if !n.switch_values.is_empty() {
-                // (the host's old parser: spaces and tabs off the front, spaces, tabs and line ends off the back; the text
-                // `<empty>` itself is no empty value)
-                let t = text.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t', '\r', '\n']);
+                // A choice that names `<empty>` is the Intel compatibility alias, read as the host's old parser did (spaces
+                // and tabs off the front, spaces, tabs and line ends off the back; the text `<empty>` itself is no empty
+                // value); every other choice keeps `str::trim`.
+                let legacy = n.switch_values.iter().any(|v| v.split('|').any(|w| w == "<empty>"));
+                let t = if legacy { text.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t', '\r', '\n']) } else { t };
                 let spelled = |v: &String, f: &dyn Fn(&str) -> bool| v.split('|').any(f);
                 n.switch_values
                     .iter()
