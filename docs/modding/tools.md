@@ -505,7 +505,9 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 
 - A release's **tier**: `risk` (`low`, `medium`, `high`, `unsafe`: its riskiest permission; one the schema does not
   have counts as `unsafe`), `unsafe` (bool), `replaces_game_files` (bool: it ships a whole file in `romfs/` or
-  `romfslite/`; [asset patches](files.md#asset-patches) alone do not count). Its **fit**: `fits`
+  `romfslite/`; [asset patches](files.md#asset-patches) alone do not count. Longshot works it out from the files for
+  a single-mod source; for a repository it is the index's own value, `false` when the index leaves it out). Its
+  **fit**: `fits`
   (bool, or `null` for a 0.x API release that gives no `api_minor`), by the loader's rule against `game_api`.
 - `search`: `{"mods": [{"id", "name", "summary", "description", "source_code", "tags", "categories", "icon", "source", "from_repo", "latest": {"version",
   "api", "sha256", "size"}, "installed", "clash", "risk", "unsafe", "replaces_game_files", "fits", "licence"}], "total", ...}`, the
