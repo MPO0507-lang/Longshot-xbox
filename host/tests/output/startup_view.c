@@ -2,6 +2,7 @@
    its shaders, so the host must know the renderer before the start returns; a start that failed is not started. */
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>   /* (getenv: rx_start reads RX_D3D12 on Windows) */
 #include "c_check.h"
 typedef void *PVOID;
 typedef void *HMODULE;
