@@ -191,6 +191,9 @@ TEST_CASE("recordings vk_work.h cannot see come after a B_DIRECT boundary, and e
     CHECK(direct_sites("gpu/vk/vk_rt_scene.cpp", kRt) > 0);
     // (a note_work() written by hand marks commands vk_work.h did not see: each follows a recording this check knows)
     const std::regex opaque(kUi + "|" + kNgx + "|" + kFfx + "|" + kXess + "|" + kRt + R"(|\bnr_(?:create|evaluate)_feature\s*\()");
+    // Private AA and prep packets are published to this recorder's own ring. They do not use B_DIRECT.
+    // Only a successful post immediately followed by note_other_work earns the exception.
+    const std::regex queued_private(R"(\bif\s*\(\s*(?:!rec\s*::\s*post_private_work\(packet\)\s*\)\s*return\s*;|rec\s*::\s*post_private_work\(packet\)\s*\)\s*\{)\s*$)");
     for (const fs::path& p : files("gpu/vk", {".cpp"})) {
         std::string code = blank(read(p), false);
 #if LS_MUTANT == 2
@@ -209,7 +212,10 @@ TEST_CASE("recordings vk_work.h cannot see come after a B_DIRECT boundary, and e
                 if (from && (word(code[from - 1]) || code[from - 1] == ':')) continue;
                 if (squash(code.substr(at + std::strlen(n), 8)).rfind("();", 0) != 0) continue;
                 const std::string window = code.substr(from > 600 ? from - 600 : 0, std::min<size_t>(from, 600));
-                CHECK_MESSAGE(std::regex_search(window, opaque), p.filename().string(), ": note_work() after a recording this check does not know");
+                const bool counted_packet = std::strcmp(n, "note_other_work") == 0 && std::regex_search(window, queued_private);
+                const bool known_recording = counted_packet || std::regex_search(window, opaque);
+                CHECK_MESSAGE(known_recording, p.filename().string(),
+                              ": note_work() after a recording this check does not know");
             }
     }
 }
