@@ -241,8 +241,8 @@ inline bool pipe_same(uint64_t, uint64_t, int, uint32_t, int, uint32_t, const ui
                       uint32_t, uint32_t) {
     return false;
 }
-inline uint64_t pipeline_key(const Program& p, const NvnState&, const Targets&, VkPrimitiveTopology topo) {
-    return (p.key << 16) ^ (p.variant << 4) ^ (uint64_t)topo;
+inline uint64_t pipeline_key(const Program& p, const NvnState&, const Targets& at, VkPrimitiveTopology topo) {
+    return (uint64_t(at.n) << 48) ^ (p.key << 16) ^ (p.variant << 4) ^ (uint64_t)topo;
 }
 inline bool pipeline_note(uint64_t, const Program&, const NvnState&, const Targets&, VkPrimitiveTopology, const uint8_t*) {
     return stub_fresh_note;
@@ -356,7 +356,7 @@ static int reads = 0;
     return at == 64;
 }
 [[maybe_unused]] static bool note_key_holds(const Program& p, const PipeNote& note) {
-    return pipeline_key(p, note.s, {}, 3) == note.key;
+    return pipeline_key(p, note.s, Targets{int(note.n)}, 3) == note.key;
 }
 struct PipeSource {
     const char* name() const { return "pipeline caches"; }
@@ -558,8 +558,8 @@ TEST_CASE("save-load warm cache: play-cache init, load-at-create index, marker g
     CHECK(census.load_pipes_cold.load() == 0);
 
     // The logical key omits dynamic blend. AMD can still require the prepared equation even with blending disabled.
-    enum Trial { Restored, Warm, Busy, Stale, Unreadable, Static, Cold, OtherDriver, SameEquation };
-    for (auto trial : {Restored, Warm, Busy, Stale, Unreadable, Static, Cold, OtherDriver, SameEquation}) {
+    enum Trial { Restored, Warm, Busy, Stale, ChangedTargets, Unreadable, Static, Cold, OtherDriver, SameEquation, Released };
+    for (auto trial : {Restored, Warm, Busy, Stale, ChangedTargets, Unreadable, Static, Cold, OtherDriver, SameEquation, Released}) {
         CAPTURE(trial);
         reset_pipe_counters();
         Program prog{uint64_t(0x80 + trial), 7};
@@ -574,22 +574,31 @@ TEST_CASE("save-load warm cache: play-cache init, load-at-create index, marker g
         cached_blend = trial == Warm ? live.blend[0] : 0;
         stub_probe_busy = trial == Busy;
         if (trial == Stale) prod_index::saved.variant++;
+        if (trial == ChangedTargets) prod_index::saved.n++;   // matching header, different baked key
         if (trial == Unreadable) prod_index::index_notes[prog.key][0].at++;
         if (trial == SameEquation) prod_index::saved.s = live;
+        // Start can release an undrawn pipeline but never publishes a note index.
+        const auto released_cold = kept_rebuilt_cold.load();
+        if (trial == Released) {
+            kept_released.insert(key);
+            prod_index::index_ready = false;
+        }
         dev.driver_id = trial == OtherDriver ? 0 : VK_DRIVER_ID_AMD_PROPRIETARY;
         dev.eds3_blend = trial != Static;
         stub_probe_hits = trial != Cold;
         auto* entry = graphics_pipeline(prog, live, at, 3, types);
         const bool ready = trial == Restored || trial == Warm;
         const bool retry = trial == Restored || trial == Cold;
-        const bool read = retry || trial == Stale || trial == Unreadable || trial == SameEquation;
+        const bool read = retry || trial == Stale || trial == ChangedTargets || trial == Unreadable || trial == SameEquation;
         CHECK(entry->ready.load() == ready);
         CHECK(stub_jobs_pushed == !ready);
         CHECK(stub_build_probe_calls == (retry ? 2 : 1));
         CHECK(prod_index::reads == read);
-        CHECK(census.load_pipes_cold.load() == !ready);
+        CHECK(census.load_pipes_cold.load() == (!ready && trial != Released));
+        CHECK(kept_rebuilt_cold.load() == released_cold + (trial == Released));
         CHECK(live.blend[0] == 123);
     }
+    prod_index::index_ready = true;
     dev.driver_id = 0;
     cached_blend = 0;
     stub_probe_hits = true;

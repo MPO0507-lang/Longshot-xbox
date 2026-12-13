@@ -668,6 +668,12 @@ parts = [{block = "void programs_index("}, {block = "VkPipeline programs_retry_d
 [[warm_programs_index.mutant]]
 name = "retry a note replaced with another variant"
 replace = [["note->variant != p.variant || ", ""]]
+[[warm_programs_index.mutant]]
+name = "retry a note whose baked state no longer matches its key"
+replace = [[" || !note_key_holds(p, *note)", ""]]
+[[warm_programs_index.mutant]]
+name = "read the index before it is published"
+replace = [["if (!index_ready.load(std::memory_order_acquire)) return VK_NULL_HANDLE;", ""]]
 
 # (test_warm_saves_as_it_goes: when a warm's next save is due)
 [warm_save_due]
