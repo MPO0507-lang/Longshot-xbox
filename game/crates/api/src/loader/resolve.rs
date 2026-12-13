@@ -55,10 +55,19 @@ pub struct Here<'a> {
 }
 
 /// The version a Longshot that is no release counts as: a nightly, a build of a checkout, a version not known. Newer
-/// than every release, so `longshot >= x.y.z` takes it (a nightly has what the next release will have, and nightlies
-/// are recent: the oldest kept is a few days old); a mod that needs something a nightly may lack names it in
-/// `requires`, which every build checks by what it has.
-pub const UNRELEASED: Version = Version::new(65_535, 65_535, 65_535);
+/// than every release (above every version a manifest can write, so `longshot = x.y.z` never takes it and
+/// `longshot > x.y.z` always does), so `longshot >= x.y.z` takes it (a nightly has what the next release will have,
+/// and nightlies are recent: the oldest kept is a few days old); a mod that needs something a nightly may lack names
+/// it in `requires`, which every build checks by what it has.
+pub const UNRELEASED: Version = Version::new(crate::manifest::version::VERSION_PART_MAX + 1, 0, 0);
+
+/// Whether a `game.builds` entry names the game build `build`: a build id is 8 to 64 hex digits, its start enough
+/// (the game knows its whole id, the builder the start it checks a dump by), so either may be the other's start.
+#[must_use]
+pub fn same_build(entry: &str, build: &str) -> bool {
+    let (short, long) = if entry.len() <= build.len() { (entry, build) } else { (build, entry) };
+    short.len() >= 8 && long.starts_with(short)
+}
 
 /// This Longshot's release from its version's name (`v4.1.0`, `4.1.0`, `v4.1.0 (abc1234)`): [`UNRELEASED`] for any
 /// other (`nightly-412-1a2b3c4d`, `v4.1.0-3-gabc1234`, `unknown`, empty).
@@ -109,7 +118,7 @@ pub fn own_check(n: &Needs<'_>, here: &Here<'_>) -> Option<(OffReason, Option<St
     if let Some(build) = here.game_build
         && !n.builds.is_empty()
         && !(n.builds.len() == 1 && n.builds[0] == "*")
-        && !n.builds.iter().any(|b| b == build)
+        && !n.builds.iter().any(|b| same_build(b, build))
     {
         return Some((OffReason::GameBuild, Some(build.to_owned())));
     }
@@ -761,5 +770,21 @@ mod tests {
         let want: Vec<(String, &str, Option<String>)> =
             want.iter().map(|(i, s, h)| ((*i).to_owned(), *s, h.map(str::to_owned))).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_build_entry_matches_by_its_start_and_a_nightly_is_above_every_version() {
+        let whole = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+        assert!(same_build("e0f3ccfa", whole), "the start a dump is checked by, in a manifest");
+        assert!(same_build(whole, "e0f3ccfa"), "the whole id, for the builder's start");
+        assert!(same_build(whole, whole));
+        assert!(!same_build("e0f3ccfb", whole));
+        assert!(!same_build("e0f3cc", whole), "fewer than 8 digits names no build");
+        let top = Version::new(65_535, 65_535, 65_535);
+        assert!(UNRELEASED > top);
+        let exactly = crate::manifest::Dep::parse("longshot = 65535.65535.65535").unwrap();
+        assert!(!exactly.takes(UNRELEASED));
+        let above = crate::manifest::Dep::parse("longshot > 65535.65535.65535").unwrap();
+        assert!(above.takes(UNRELEASED));
     }
 }

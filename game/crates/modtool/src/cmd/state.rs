@@ -388,7 +388,11 @@ pub(crate) fn installed(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
         let on = if m["on"] == true { "" } else { " [off]" };
         let pinned = if m["pinned"].is_string() { " [pinned]" } else { "" };
         let beta = if m["beta"] == true { " [betas]" } else { "" };
-        let up = m["update"]["version"].as_str().map(|v| format!(" (update: {v})")).unwrap_or_default();
+        let up = if m["update"].is_object() {
+            format!(" (update: {})", crate::cmd::install::marked(&m["update"]))
+        } else {
+            String::new()
+        };
         let held = m["held"]["why"].as_str().map(|w| format!(" (held back: {w})")).unwrap_or_default();
         let state = m["state"].as_str().unwrap_or_default();
         let ver = m["version"].as_str().unwrap_or("-");

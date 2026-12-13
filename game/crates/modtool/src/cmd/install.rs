@@ -138,9 +138,12 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
                 }),
             )?;
             for m in r["mods"].as_array().into_iter().flatten() {
-                let latest = m["latest"]["version"].as_str().unwrap_or("-");
+                let latest = marked(&m["latest"]);
                 let note = if m["from_repo"] == true { String::new() } else { " (not from a repo)".into() };
                 out.line(format!("{} {latest}: {}, from {}{note}", s(m, "id"), s(m, "name"), s(m, "source")));
+                if let Some(why) = m["held"]["why"].as_str() {
+                    out.line(format!("  held back: {why}"));
+                }
                 if let Some(c) = m["clash"].as_array().filter(|c| !c.is_empty()) {
                     out.line(format!(
                         "  also offered by {} (your source order uses the first)",
@@ -158,7 +161,9 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
                 perform(cx, ops::Op::Details(ops::DetailsArgs { id, source: a.value("--source").map(str::to_owned) }))?;
             out.line(format!("{} ({}), from {}", s(&r, "name"), s(&r, "id"), s(&r, "source")));
             for v in r["versions"].as_array().into_iter().flatten() {
-                out.line(format!("  {} {}", s(v, "version"), s(v, "sha256")));
+                let why = v["why"].as_str().map(|w| format!(" (does not load here: {w})")).unwrap_or_default();
+                let gone = if v["withdrawn"] == true { " [withdrawn]" } else { "" };
+                out.line(format!("  {} {}{gone}{why}", marked(v), s(v, "sha256")));
             }
             out.result(r);
         }
@@ -321,5 +326,14 @@ fn pick(a: &Args, id: String) -> ops::Pick {
         version: a.value("--version").map(str::to_owned),
         sha256: a.value("--sha256").map(str::to_owned),
         plan: a.has("--plan"),
+    }
+}
+
+/// A release's version as a line says it, `-` for none: `1.3.0 [beta]` for a beta.
+pub(crate) fn marked(release: &Value) -> String {
+    match release["version"].as_str() {
+        None => "-".into(),
+        Some(v) if release["prerelease"] == true => format!("{v} [beta]"),
+        Some(v) => v.to_owned(),
     }
 }

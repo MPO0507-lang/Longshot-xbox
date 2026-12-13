@@ -26,28 +26,29 @@ pub struct Here {
     pub longshot: Version,
     /// Its API version, `(major, minor)`.
     pub api: (u32, u32),
-    /// The game build it supports.
+    /// The game build it supports (the start of its id that a dump is checked by: [`resolve::same_build`]).
     pub game_build: Option<String>,
-    /// The API features it has: every feature of this build, whatever the renderer draws (a release is never held
-    /// back for what one player's renderer lacks: the loader says so at the start).
+    /// The API features it has: every feature this API knows. Whether this game build places a feature's hooks, and
+    /// whether one player's renderer draws it, only the game knows (the builder has no game running): the loader
+    /// says so at the start, and a release is never held back for it here.
     pub features: Vec<String>,
 }
 
 impl Here {
-    /// This builder's: the release its version folder says (`longshot_version.txt`), its API, its game build and
-    /// features.
+    /// This builder's: the release its version folder's game says (`longshot_version.txt`), else the one the builder
+    /// carries (before its first game build), its API, its game build and features.
     #[must_use]
     pub fn of(cx: &BuilderCx<'_>) -> Self {
-        let longshot =
-            cx.version_dir.as_deref().and_then(crate::handle::resolve::longshot_release).unwrap_or(resolve::UNRELEASED);
+        let longshot = cx
+            .version_dir
+            .as_deref()
+            .and_then(crate::handle::resolve::longshot_release)
+            .unwrap_or_else(|| cx.release.as_deref().map_or(resolve::UNRELEASED, resolve::release_of));
         Here {
             longshot,
             api: crate::handle::resolve::api_version(),
             game_build: Some(game_files::checks::SUPPORTED_BUILD.to_ascii_lowercase()),
-            features: api::services::features::present(
-                true,
-                api::services::host::Drawn { prompts: true, effects: true, world: true, models: true, programs: true },
-            ),
+            features: api::bindings::Feature::ALL.iter().map(|f| f.name().to_owned()).collect(),
         }
     }
 
@@ -181,14 +182,48 @@ impl Betas {
         place.root.join("betas.json")
     }
 
-    /// The file read (none, or one this builder cannot read: no betas).
+    /// The file read, for a listing: none, or one this builder cannot read, is no betas.
     #[must_use]
     pub fn read(place: &Place) -> Self {
-        std::fs::read(Self::path(place))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Betas>(&b).ok())
-            .filter(|b| b.v == 1)
-            .unwrap_or(Betas { v: 1, mods: BTreeSet::new() })
+        Self::load(place).unwrap_or_else(|_| Self::none())
+    }
+
+    fn none() -> Self {
+        Betas { v: 1, mods: BTreeSet::new() }
+    }
+
+    /// The file read, for a change: none is no betas, but one that does not read (a newer builder's format, a broken
+    /// file, a read refused) is an error, never written over with this change alone.
+    fn load(place: &Place) -> Result<Self, OpError> {
+        let path = Self::path(place);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::none()),
+            Err(e) => return Err(OpError::new("failed", format!("{}: {e}", path.display()))),
+        };
+        serde_json::from_slice::<Betas>(&bytes).ok().filter(|b| b.v == 1).ok_or_else(|| {
+            OpError::new(
+                "failed",
+                format!("{} is not a list of betas this Longshot reads (one of a newer Longshot?)", path.display()),
+            )
+        })
+    }
+
+    /// The store's lock for a change of the list, held until it is dropped: two builders on one cache (two profiles,
+    /// the launcher and a game) change it one after the other, neither dropping the other's change. Its file is in the
+    /// store's `tmp/`.
+    fn lock(place: &Place) -> Result<std::fs::File, OpError> {
+        let dir = place.root.join("tmp");
+        let failed = |e: std::io::Error| OpError::new("failed", format!("{}: {e}", dir.display()));
+        std::fs::create_dir_all(&dir).map_err(failed)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("betas.lock"))
+            .map_err(failed)?;
+        file.lock().map_err(failed)?;
+        Ok(file)
     }
 
     /// Whether the player asked betas of `id`.
@@ -199,7 +234,8 @@ impl Betas {
 
     /// Betas of `id` asked for (`on`) or not, written: whether that changed anything.
     pub fn set(place: &Place, id: &str, on: bool) -> Result<bool, OpError> {
-        let mut b = Self::read(place);
+        let _lock = Self::lock(place)?;
+        let mut b = Self::load(place)?;
         let changed = if on { b.mods.insert(id.to_owned()) } else { b.mods.remove(id) };
         if changed {
             let mut text = serde_json::to_vec_pretty(&b).map_err(|e| OpError::new("failed", e.to_string()))?;
@@ -345,7 +381,54 @@ mod tests {
         assert!(Betas::read(&place).of("a/b"));
         assert!(Betas::set(&place, "a/b", false).unwrap());
         assert!(!Betas::read(&place).of("a/b"));
-        std::fs::write(dir.path().join("betas.json"), r#"{"v": 2, "mods": ["a/b"], "more": 1}"#).unwrap();
-        assert!(!Betas::read(&place).of("a/b"), "a format it does not read: none");
+        let newer = r#"{"v": 2, "mods": ["a/b"], "more": 1}"#;
+        std::fs::write(dir.path().join("betas.json"), newer).unwrap();
+        assert!(!Betas::read(&place).of("a/b"), "a format it does not read: none, for a listing");
+        assert!(Betas::set(&place, "c/d", true).is_err(), "never written over by a change");
+        assert_eq!(std::fs::read_to_string(dir.path().join("betas.json")).unwrap(), newer);
+    }
+
+    #[test]
+    fn two_changes_at_once_both_land() {
+        let dir = crate::testing::Scratch::new("compat-betas-race");
+        let root = dir.path().to_path_buf();
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let place = Place { root: root.clone() };
+                std::thread::spawn(move || Betas::set(&place, &format!("a/m{i}"), true).unwrap())
+            })
+            .collect();
+        for t in threads {
+            assert!(t.join().unwrap());
+        }
+        assert_eq!(Betas::read(&Place { root }).mods.len(), 8);
+    }
+
+    #[test]
+    fn here_is_this_builder_before_its_first_game_build() {
+        let b = crate::testing::FakeBuilder::new("compat-here");
+        let at = |release: Option<&str>| {
+            let b = crate::testing::FakeBuilder {
+                release: release.map(str::to_owned),
+                ..crate::testing::FakeBuilder::new("compat-here-r")
+            };
+            b.with(Here::of)
+        };
+        assert_eq!(b.with(Here::of).longshot, resolve::UNRELEASED, "a developer's build");
+        assert_eq!(at(Some("v4.1.0")).longshot, Version::new(4, 1, 0), "the release it carries, no game built yet");
+        assert_eq!(at(Some("nightly-70-1a2b3c4d")).longshot, resolve::UNRELEASED);
+        let h = b.with(Here::of);
+        // (a hook-backed feature: the builder runs no game, so every feature this API knows counts)
+        assert_eq!(h.check(&Release { requires: vec!["actors.list".into()], ..rel_of(&h, "1.0.0") }), Ok(()));
+        assert!(h.check(&Release { requires: vec!["no.such.feature".into()], ..rel_of(&h, "1.0.0") }).is_err());
+        // (a mod tied to the game's whole build id, as the game knows it)
+        let whole = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+        assert_eq!(h.check(&Release { game_builds: vec![whole.into()], ..rel_of(&h, "1.0.0") }), Ok(()));
+        let other = "e0f3ccfb00000000000000000000000000000000";
+        assert!(h.check(&Release { game_builds: vec![other.into()], ..rel_of(&h, "1.0.0") }).is_err());
+    }
+
+    fn rel_of(h: &Here, version: &str) -> Release {
+        Release { version: version.into(), api: h.api.0, api_minor: Some(h.api.1), ..Release::default() }
     }
 }

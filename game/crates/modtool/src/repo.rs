@@ -332,6 +332,13 @@ pub fn check_release(r: &Release) -> Result<(), String> {
     if r.game_builds.len() > 1 && r.game_builds.iter().any(|b| b == "*") {
         return Err("game_builds: \"*\" with build ids".into());
     }
+    // (as a manifest's lists: a value twice is refused, so an index never says what no manifest could)
+    for (name, list) in [("requires", &r.requires), ("game_builds", &r.game_builds)] {
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(twice) = list.iter().find(|v| !seen.insert(v.as_str())) {
+            return Err(format!("{name}: \"{twice}\" is listed twice"));
+        }
+    }
     Ok(())
 }
 
@@ -463,6 +470,8 @@ pub(crate) mod tests {
             r#", "game_builds": ["E0F3CCFA"]"#,
             r#", "game_builds": ["abc"]"#,
             r#", "game_builds": ["*", "e0f3ccfa"]"#,
+            r#", "game_builds": ["e0f3ccfa", "e0f3ccfa"]"#,
+            r#", "requires": ["player.state.life", "player.state.life"]"#,
         ] {
             assert!(parse(index(&pk, bad).as_bytes()).is_err(), "{bad}");
         }

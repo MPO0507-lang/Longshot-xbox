@@ -929,6 +929,10 @@ fn installs_and_updates_take_the_newest_release_that_loads_and_say_why_a_newer_o
     w.cli(Op::Beta(crate::ops::BetaArgs { id: "a/hud".into(), on: false }));
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
     assert_eq!((hud(&inst)["version"].as_str(), hud(&inst)["update"].clone()), (Some("1.1.0"), Value::Null));
+    // (nor does a named update move it back to the older stable)
+    let r = w.cli(Op::Update(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
+    assert_eq!(r["to"], "1.1.0");
+    assert_eq!(w.pin("a/hud"), Some(Pin::Source { version: "1.1.0".into(), hash: hash(&two) }));
 }
 
 #[test]
@@ -1691,7 +1695,7 @@ fn a_moved_source_keeps_its_last_listing_while_the_new_address_fails() {
     let place = crate::sources::Place::new(w.b.cache.path());
     let moved = place.read().unwrap().sources.remove(0);
     // (absent already where hard links aren't, which is the case this covers)
-    match std::fs::remove_file(place.dir_of(&moved).join("listing.json")) {
+    match std::fs::remove_file(place.dir_of(&moved).join("listing-2.json")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{e}"),
         _ => (),
     }

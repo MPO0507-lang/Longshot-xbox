@@ -262,7 +262,11 @@ An install or an update takes **the newest release that loads on the player's Lo
 fetched by the loader's own check of a mod alone: its `api`, a `longshot >= ...` in its `dependencies`, its
 `game_builds` and its `requires`. A newer release that would not load is **held back**: the player is told why (`1.3.0
 needs Longshot >= 4.2.0; this is 4.1.0`) and is not offered it as an update. So a mod ships one id, and a release
-for a newer Longshot simply waits for the players who don't have it yet.
+for a newer Longshot simply waits for the players who don't have it yet. Before the player's first game build, the
+Longshot judged for is the one their builder is (a stable's release; a nightly counts as newer than every release).
+A build in `game_builds` matches by its start (the 8 digits a dump is checked by, or the whole id). A feature in
+`requires` that this Longshot does not know holds a release back; whether this game build places a known one's hooks
+only the game can tell, and its loader says so at the start.
 
 A release marked `prerelease` is a **beta**: it is offered only to the players who asked for that mod's betas (the
 launcher's *Get beta versions* on the mod's page, `Longshot.exe mod beta <id> on`), and then as one more candidate:
