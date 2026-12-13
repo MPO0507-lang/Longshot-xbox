@@ -10259,8 +10259,6 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const Targets at = targets(s);
     if (index < 0 || index >= at.n || !at.color_view[index]) return;
     clear_after_draws(cmd);
-    begin_pass(cmd, at);
-    cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
     const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
@@ -10281,6 +10279,7 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
         }
     }
     begin_pass(cmd, at);
+    cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
     if (!rect.extent.width || !rect.extent.height) return;
     mesh_bp().st.draw(0, (uint16_t)(1u << index), false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
     st_clears++, pass().clears++;
@@ -12790,7 +12789,8 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
                                                                                                p.fallback_payload_words) : 0;
     auto& sets = fallback_buffers();
     for (auto it = sets.rbegin(); it != sets.rend(); ++it) {
-        if (it->records && it->records_bytes >= buffer_bytes(records) && (!payload || (it->payload && it->payload_bytes >= payload))) {
+        if (it->records && it->records_bytes >= buffer_bytes(records) && !(it->records_address & 15) &&
+            (!payload || (it->payload && it->payload_bytes >= payload))) {
             out = &*it;
             return true;
         }
@@ -12810,7 +12810,8 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
                      (unsigned long long)(allowed >> 20), known ? "" : " (unknown)");
             records = largest;
             for (auto it = sets.rbegin(); it != sets.rend(); ++it)
-                if (it->records_bytes >= buffer_bytes(records) && (!payload || (it->payload && it->payload_bytes >= payload))) {
+                if (it->records_bytes >= buffer_bytes(records) && !(it->records_address & 15) &&
+                    (!payload || (it->payload && it->payload_bytes >= payload))) {
                     out = &*it;
                     return true;
                 }
@@ -12832,7 +12833,8 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     // (only the payload outgrown: the newest pair's records, which every program takes from, go with the bigger payload. Made
     // again, each growth left another records area on the thread for the session, that no draw used again)
     const uint64_t bytes = buffer_bytes(records);
-    const bool shared = !sets.empty() && sets.back().records && sets.back().records_bytes >= bytes;
+    const bool shared = !sets.empty() && sets.back().records && sets.back().records_bytes >= bytes &&
+                        !(sets.back().records_address & 15);
     const auto drop_records = [&] {
         if (!shared) destroy_buffer(f.records, f.records_mem);
     };
@@ -12843,12 +12845,21 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
         f.area_words = last.area_words;   // (the header's area word is that buffer's, which the draw writes)
         f.warp_counters_cleared = last.warp_counters_cleared;   // (the shared warp's counters are in those records: not zeroed again)
     } else {
-        // (the records' header is the vertex stage's indirect draw and the mesh stage's indirect dispatch)
-        if (!create_buffer(bytes, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, &mapped)) return false;
+        // (the records' header is the vertex stage's indirect draw and the mesh stage's indirect dispatch). Demand 16-byte
+        // alignment (#1477 CS-1): the packed4 layout's vector record accesses promise Aligned 16 to SPIR-V, and their word
+        // arithmetic lands every vector access at (records base + 16k), so the promise is only as good as the base. A base
+        // that comes back unaligned (a driver not honouring the request) is rejected like a failed allocation: the draw is
+        // left out, which is how every other impossible fallback case already reads
+        if (!create_buffer(bytes, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, &mapped, false, 16))
+            return false;
         f.records_address = fallback_buffer_address(f.records);
         f.records_bytes = bytes;
         f.area_words = records / 4 - header;
-        if (!f.records_address) {
+        if (!f.records_address || (f.records_address & 15)) {
+            static std::atomic<int> told_align{0};
+            if (f.records_address && told_align++ < 2)
+                logf("vk: fallback: the records buffer's address %llx is not 16-aligned: draws left out",
+                     (unsigned long long)f.records_address);
             drop_records();
             return false;
         }
@@ -12900,9 +12911,9 @@ bool batch_records_of(int j, uint64_t bytes, BatchRecords& out) {
         const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                          VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT;   // (as fallback_buffers_of's records)
-        if (!create_buffer(bytes, usage, false, r.buffer, r.mem, &mapped)) return false;
+        if (!create_buffer(bytes, usage, false, r.buffer, r.mem, &mapped, false, 16)) return false;   // (16-aligned, as the set's)
         r.address = fallback_buffer_address(r.buffer), r.bytes = bytes;
-        if (!r.address) {
+        if (!r.address || (r.address & 15)) {
             destroy_buffer(r.buffer, r.mem);
             return false;
         }
@@ -19573,7 +19584,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     compile_retry = precompile_handoff::Retry::Now;
                     made_it = made != VK_NULL_HANDLE;
                     if (made) {
-                        p.compute_pipeline = made;
+                        std::atomic_ref<VkPipeline>(p.compute_pipeline).store(made, std::memory_order_release);
                         if (quick) p.optimize_owed.store(true, std::memory_order_release);
                     }
                     p.compute_state.store(made ? 2 : 0, std::memory_order_release);   // (0: the dispatch makes it, as one never listed)
@@ -20551,7 +20562,7 @@ void compute_alone_one(Program& q) {
                     if (service_skipped) compile_board().alone_refund(t.key, t.variant);
                     return false;
                 }
-                q.compute_pipeline = pl;
+                std::atomic_ref<VkPipeline>(q.compute_pipeline).store(pl, std::memory_order_release);
                 return true;
             },
             [&](unsigned, bool ok) {
@@ -20566,13 +20577,13 @@ void compute_alone_one(Program& q) {
         logf("vk: compute pipeline of %016llx: its retry alone failed", (unsigned long long)t.key);
     }
     if (!made && unreached) {   // (MtlCrash: asked for again at its next dispatch, with its tries alone)
-        q.compute_pipeline = VK_NULL_HANDLE;
+        std::atomic_ref<VkPipeline>(q.compute_pipeline).store(VK_NULL_HANDLE, std::memory_order_release);
         static std::atomic<int> told{0};
         if (told++ < 8)
             logf("vk: compute pipeline of %016llx not made while Metal's compiler service could not be reached: asked for again at "
                  "its next dispatch, its tries alone kept", (unsigned long long)t.key);
     } else if (!made) {
-        q.compute_pipeline = VK_NULL_HANDLE;
+        std::atomic_ref<VkPipeline>(q.compute_pipeline).store(VK_NULL_HANDLE, std::memory_order_release);
         q.failed = true;
         alone_used_up("", t, "its dispatches are left out");
     }
@@ -20963,12 +20974,15 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             }
             seg = const_cast<Program*>(sp);
             if (!seg->layout) ensure_layout(*seg);
-            if (!seg->compute_pipeline && !seg->failed && !taau_key(seg->key)) {
+            if (!std::atomic_ref<VkPipeline>(seg->compute_pipeline).load(std::memory_order_acquire) && !seg->failed && !taau_key(seg->key)) {
                 pcache_init();
                 VkComputePipelineCreateInfo ci = compute_pipeline_info(*seg, true);
-                if (const VkResult made = cached_compute(&ci, &seg->compute_pipeline); made != VK_SUCCESS || !seg->compute_pipeline) {
-                    seg->compute_pipeline = VK_NULL_HANDLE, seg->failed = true;
+                VkPipeline made_pl = VK_NULL_HANDLE;   // (made, then published: other recording threads read it)
+                if (const VkResult made = cached_compute(&ci, &made_pl); made != VK_SUCCESS || !made_pl) {
+                    seg->failed = true;
                     seg_variant_lost(plain, sig);
+                } else {
+                    std::atomic_ref<VkPipeline>(seg->compute_pipeline).store(made_pl, std::memory_order_release);
                 }
             }
             if (seg->failed) SKIP_DISPATCH(plain.key, "its segmented variant failed (SegBind)");
