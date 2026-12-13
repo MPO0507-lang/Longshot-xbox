@@ -331,10 +331,15 @@ TEST_CASE("the glue, a process a scenario") {
         REQUIRE(p.k["ENTRANCE"].size() == 1);   // (at the action's frame, wherever the route's playback puts it)
         CHECK(p.k["ENTRANCE"].begin()->second == Row{"2", "-", "-", "1"});
         CHECK(val(lines(route)[0], "format") == "ls-input-recording/3");
-        // (a route entrance the game side could not take: counted as not given, and the replay diverged at once)
+        // (a route entrance this build's table lacks, on the recording's last action: not given, and the replay
+        // diverged in the call that would have given it, so it can never end clean)
         p = run({{"HOS_INPUT_PLAY", route}, {"ACTIONAT", "50"}, {"UNRESOLVE", "1"}}, 170);
-        CHECK((p.log("its action 1001 could not be taken (test)") && p.log("0 of 1 actions given (1 not)") &&
-               p.log("1 of the recording's actions could not be taken here")));
+        REQUIRE(p.k["ENTRANCE"].size() == 1);
+        CHECK(p.k["ENTRANCE"].begin()->second == Row{"3", "-", "-", "1"});
+        for (const auto &[fr, row] : p.k["ACTION"]) CHECK(row[0] == "0");   // (nothing given: no default arrival)
+        CHECK(p.log("the replay diverged at frame"));
+        CHECK((p.log("its action 1001 could not be taken (route entrance 1, which this build's table lacks)") &&
+               p.log("0 of 1 actions given (1 not)") && p.log("1 of the recording's actions could not be taken here")));
         // (one a route cannot hold, not in the table: entrance 0, logged, and the route refused when played, not
         // played to the default arrival)
         Out r = run({{"HOS_INPUT_RECORD", lost}, {"HOS_INPUT_ROUTE", "1"}, {"HOS_INPUT_SAVE", "kokiri-start"},

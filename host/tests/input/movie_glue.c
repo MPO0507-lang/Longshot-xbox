@@ -301,11 +301,12 @@ int movie_glue_main(int argc, char **argv) {
             const int live = fr == action_at + (scramble ? 3 : 0) ? code : 0;
             char gm[64], ga[128];
             int ge = 0, kind = 0;
-            const int act = hos_input_movie_action_arrival(live, &dropped, gm, sizeof gm, ga, sizeof ga, &ge, &kind);
+            /* (the route entrance ids the game side holds, game-core's table's; UNRESOLVE: a table without them) */
+            static const uint16_t ids[] = {1};
+            const int nids = getenv("UNRESOLVE") ? 0 : 1;
+            const int act = hos_input_movie_action_arrival(live, &dropped, gm, sizeof gm, ga, sizeof ga, &ge, &kind, ids, nids);
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
             if (kind) printf("ENTRANCE %d %d %s %s %d\n", fr, kind, gm[0] ? gm : "-", ga[0] ? ga : "-", ge);
-            /* (UNRESOLVE: the game side could not take a route's entrance, as a table without its id) */
-            if (kind == 2 && getenv("UNRESOLVE")) hos_input_movie_action_unresolved(act, "test");
             if (ent_map[0] && act == code) hos_input_movie_action_taken_at(act, ent_map, ent_at, ent_id);
             else hos_input_movie_action_taken(act);
             for (int call = 0; call < calls; call++)

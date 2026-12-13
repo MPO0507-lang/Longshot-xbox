@@ -97,6 +97,18 @@ pub fn route_entrance_id(dest: usize, map: &str, start: &str) -> Option<u16> {
     ROUTE_ENTRANCES.iter().find(|e| usize::from(e.dest) == dest && e.map == map && e.start == start).map(|e| e.id)
 }
 
+/// The ids of [`ROUTE_ENTRANCES`], in its order: what a playback's route entrance is checked against, in the call
+/// that gives its action (`host_sys::movie::action_arrival`).
+pub const ROUTE_ENTRANCE_IDS: [u16; ROUTE_ENTRANCES.len()] = {
+    let mut ids = [0; ROUTE_ENTRANCES.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        ids[i] = ROUTE_ENTRANCES[i].id;
+        i += 1;
+    }
+    ids
+};
+
 /// The route entrance of an id; `None` when the table lacks it (a route of a newer table, or a damaged one).
 #[must_use]
 pub fn route_entrance(id: u16) -> Option<&'static RouteEntrance> {
@@ -2065,6 +2077,7 @@ mod tests {
             assert_eq!(route_entrance_id(usize::from(e.dest), e.map, e.start), Some(e.id), "{e:?}: twice");
             assert_eq!(route_entrance_id(usize::from(e.dest) + 1, e.map, e.start), None, "{e:?}: through another");
             assert_eq!(route_entrance(e.id), Some(e));
+            assert_eq!(ROUTE_ENTRANCE_IDS[n], e.id, "{e:?}: the ids a playback is checked against");
         }
         // (the one the game-tests arrived at)
         assert_eq!(route_entrance_id(1, "HyruleField_Child", "FindCuccoStartPos"), Some(1));

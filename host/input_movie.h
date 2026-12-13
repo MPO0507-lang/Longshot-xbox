@@ -692,6 +692,24 @@ static inline int movie_int_exact(const char *line, const char *key, long long l
     return end != p && (*end == ',' || *end == '}') && *v >= lo && *v <= hi;
 }
 
+/* (how many times a line names "key", as a key or not: an entrance field there at all, read or not; its names hold no
+   quotes, so on an action line only a key or a name spelled the same can match, and either is refused unless read) */
+static inline int movie_key_count(const char *line, const char *key) {
+    char pat[40];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    int n = 0;
+    for (const char *p = strstr(line, pat); p; p = strstr(p + 1, pat)) n++;
+    return n;
+}
+
+/* (a whole string value after "key":, then only spaces before ',' or '}': movie_json_text, with nothing after it) */
+static inline int movie_text_exact(const char *line, const char *key, char *out, size_t cap) {
+    if (!movie_json_text(line, key, out, cap)) return 0;
+    const char *end = movie_json_at(line, key) + 1 + strlen(out) + 1;
+    while (*end == ' ' || *end == '\t') end++;
+    return *end == ',' || *end == '}';
+}
+
 /* (a line's "i", its hook's call within the frame: 0 when it has none; -1 when out of range) */
 static inline int movie_call_of(const char *line, uint32_t *i) {
     long long v = 0;
@@ -835,14 +853,14 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         memset(&m, 0, sizeof m);
         if (!movie_long_in(line, "a", 1, 0x7fffffff, &a)) return -1;
         m.f = (uint32_t)f, m.a = (int32_t)a;
-        /* (its own arrival, format 3 only: map and at both or neither, each a whole string of the names' marks; or a
-           route's entrance id, an integer from 1 (0: one not held), never both. A field there but not read is refused,
-           never taken as missing) */
-        const int has_map = movie_json_at(line, "map") != NULL, has_at = movie_json_at(line, "at") != NULL,
-                  has_e = movie_json_at(line, "e") != NULL;
+        /* (its own arrival, format 3 only: map and at both or neither, each once and a whole string of the names'
+           marks; or a route's entrance id, once, an integer from 1 (0: one not held), never both. A field named but
+           not read in full (no ':', not a string, more after it, named twice) refuses the line, never taken as missing) */
+        const int has_map = movie_key_count(line, "map"), has_at = movie_key_count(line, "at"),
+                  has_e = movie_key_count(line, "e");
         if ((has_map || has_at || has_e) && t->version < 3) return -1;
-        if (has_map != has_at || (has_map && has_e)) return -1;
-        if (has_map && (!movie_json_text(line, "map", m.map, sizeof m.map) || !movie_json_text(line, "at", m.at, sizeof m.at) ||
+        if (has_map > 1 || has_at > 1 || has_e > 1 || has_map != has_at || (has_map && has_e)) return -1;
+        if (has_map && (!movie_text_exact(line, "map", m.map, sizeof m.map) || !movie_text_exact(line, "at", m.at, sizeof m.at) ||
                         !movie_entrance_name_ok(m.map, sizeof m.map) || !movie_entrance_name_ok(m.at, sizeof m.at)))
             return -1;
         if (has_e) {

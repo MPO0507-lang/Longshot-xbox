@@ -142,7 +142,7 @@ typedef struct {
     int32_t opt_rec[MOVIE_OPTIONS];     /* (recording: the options last written) */
     uint32_t opt_rec_have;
     uint32_t actions_given, actions_dropped;
-    uint32_t actions_unresolved;   /* (given, but the game side could not take them: hos_input_movie_action_unresolved) */
+    uint32_t actions_unresolved;   /* (a route entrance this build lacks: not given, the replay diverged there) */
     int format3;                   /* (recording: the header's version made 3, at the first action with its own arrival) */
     /* (a playback started at run time, before its start: Link taken to the recording's age and map first, through the
        Debug tab's age switch and teleport (movie_prep_step); prep 1 while that goes on) */
@@ -226,7 +226,7 @@ static void movie_summary(const char *how) {
                 S.syncs_link ? S.sync_total / S.syncs_link : 0.0, S.diverged ? "; diverged" : "");
     size_t untaken = 0;
     for (size_t i = 0; i < S.tape.naction; i++) untaken += !S.tape.action[i].used;
-    untaken += S.actions_unresolved;   /* (given, but the game side could not take them: not given) */
+    untaken += S.actions_unresolved;   /* (marked used, but not given: their route entrance is not in this build) */
     if (S.tape.nanchor || S.tape.naction || S.actions_dropped)
         hos_log("input: %u of %zu anchors met; %u of %zu actions given (%zu not); %u live actions not taken", S.anchors_met,
                 S.tape.nanchor, S.actions_given, S.tape.naction, untaken, S.actions_dropped);
@@ -858,7 +858,8 @@ void hos_input_movie_menu_done(int met) {
    played: live, no arrival. Playing: the recording's for this frame, and the live one not taken (*dropped 1: the
    caller answers the bridge). *kind: 1 with map and at its map and start position (a full recording's), 2 with *e its
    route entrance id (a route's); 0 none. map, at, e and kind may be NULL (no arrival wanted) */
-int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_cap, char *at, int at_cap, int *e, int *kind) {
+int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_cap, char *at, int at_cap, int *e, int *kind,
+                                   const uint16_t *ids, int nids) {
     *dropped = 0;
     if (kind) *kind = 0;
     if (e) *e = 0;
@@ -876,12 +877,22 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
         }
         const MovieAction *a = S.held ? NULL : movie_tape_action(&S.tape, movie_hook_frame());
         if (a) {
-            r = a->a, S.actions_given++;
-            const int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0;
+            int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = has != 2;
+            for (int i = 0; !known && ids && i < nids; i++) known = ids[i] == a->e;
+            if (known) r = a->a, S.actions_given++;
+            else {
+                /* (a route's entrance this build's table lacks: not given, and the replay diverged here, under the
+                   lock that gave it, so no end of the playback comes between and it never ends clean) */
+                has = 3, S.actions_unresolved++;
+                char text[160];
+                snprintf(text, sizeof text, "its action %d could not be taken (route entrance %u, which this build's table lacks)",
+                         a->a, (unsigned)a->e);
+                movie_diverge(movie_hook_frame(), text);
+            }
             if (kind && e && map && at && map_cap > 0 && at_cap > 0) {
                 *kind = has;
                 if (has == 1) snprintf(map, (size_t)map_cap, "%s", a->map), snprintf(at, (size_t)at_cap, "%s", a->at);
-                if (has == 2) *e = a->e;
+                if (has >= 2) *e = a->e;
             }
         }
     }
@@ -890,22 +901,7 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
 }
 
 int hos_input_movie_action(int live, int *dropped) {
-    return hos_input_movie_action_arrival(live, dropped, NULL, 0, NULL, 0, NULL, NULL);
-}
-
-/* The action hos_input_movie_action_arrival gave this frame could not be taken here (a route's entrance this build's
-   table lacks): counted as not given, and the replay diverged at once, why said, so it never ends clean */
-void hos_input_movie_action_unresolved(int a, const char *why) {
-    if (movie_mode_now() != MOVIE_PLAY) return;
-    AcquireSRWLockExclusive(&movie_lock);
-    if (movie_on()) {
-        if (S.actions_given) S.actions_given--;
-        S.actions_unresolved++;
-        char text[160];
-        snprintf(text, sizeof text, "its action %d could not be taken (%s)", a, why ? why : "");
-        movie_diverge(movie_hook_frame(), text);
-    }
-    ReleaseSRWLockExclusive(&movie_lock);
+    return hos_input_movie_action_arrival(live, dropped, NULL, 0, NULL, 0, NULL, NULL, NULL, 0);
 }
 
 /* (after the Debug tools acted: the action the game took, recorded with its own arrival when it had one (map and at

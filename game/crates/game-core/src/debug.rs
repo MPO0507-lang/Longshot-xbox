@@ -538,35 +538,31 @@ impl Tools {
         // the player's (the menu's, the live file's, the bridge's, which is told so)
         let live = code;
         // (the action and the arrival recorded with it, read in one call: a stop between two would lose the arrival)
-        let (given, dropped, recorded) = host_sys::movie::action_arrival(live);
+        let (given, dropped, recorded) = host_sys::movie::action_arrival(live, &travel::ROUTE_ENTRANCE_IDS);
         code = given;
         if dropped && let Some(t) = bridge.take() {
             travel::finish(t, Outcome::Refused(Refusal::RecordingPlays));
             arrive = None;
         }
         // (a playback's teleport: the arrival recorded with it, as the live one was; given only with an action, so
-        // nothing is asked on the frames without one)
-        if code != 0
-            && let Some(at) = recorded
-        {
-            let named = match at {
-                RecordedEntrance::Named { map, start } => Some((map, start)),
-                RecordedEntrance::RouteId(id) => {
-                    let e = travel::route_entrance(id);
-                    if e.is_none() {
-                        // (not the destination's own arrival in its place: not taken, and the playback told at once,
-                        // so it diverges here and never ends clean)
-                        let why = format!(
-                            "route entrance {id}, which this build's table (game-core travel.rs ROUTE_ENTRANCES) lacks"
-                        );
-                        log::warn(&format!("cheats: the recording's teleport is to {why}: not taken"));
-                        host_sys::movie::action_unresolved(code, &why);
-                        code = 0;
-                    }
-                    e.map(|e| (e.map.to_owned(), e.start.to_owned()))
-                }
-            };
-            arrive = named.map(|(map, start)| travel::Entrance { map, start: Some(start), boot: None });
+        // nothing is asked on the frames without one. A route's entrance this build lacks was not given (code 0) and
+        // the playback diverged in that call, not the destination's own arrival in its place)
+        match recorded {
+            Some(RecordedEntrance::Unresolved(id)) => log::warn(&format!(
+                "cheats: the recording's teleport is to route entrance {id}, which this build's table (game-core \
+                 travel.rs ROUTE_ENTRANCES) lacks: not taken, the playback diverged"
+            )),
+            Some(RecordedEntrance::Named { map, start }) if code != 0 => {
+                arrive = Some(travel::Entrance { map, start: Some(start), boot: None });
+            }
+            Some(RecordedEntrance::RouteId(id)) if code != 0 => {
+                arrive = travel::route_entrance(id).map(|e| travel::Entrance {
+                    map: e.map.to_owned(),
+                    start: Some(e.start.to_owned()),
+                    boot: None,
+                });
+            }
+            _ => {}
         }
         if code != live {
             bridge_adult = None; // (the recording's age switch: a switch, as it was taken)

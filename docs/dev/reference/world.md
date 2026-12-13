@@ -229,8 +229,9 @@ one, so a build that reads format 2 alone refuses the file rather than play the 
 recording without them stays format 2. The action and its arrival are given to the game side in one locked call, so a
 stop of the playback cannot part them. An entrance the recording cannot hold (a route's not in the table) is written as
 `"e":0` and logged: the route check and a playback refuse it, so it never plays as the destination's own arrival, and
-a route id the playing build's table lacks is not taken: logged, counted as not given, and the replay diverges at once
-(`hos_input_movie_action_unresolved`), so it never ends clean. A teleport the game refuses at once (`Refusal`) is not recorded. An entrance without an event plays none (the destination's event belongs to
+a route id the playing build's table lacks is never given: Link's update passes the table's ids
+(`travel::ROUTE_ENTRANCE_IDS`) into that same locked call, which counts such an action as not given and marks the
+replay diverged there, before any end of the playback, so it never ends clean. A teleport the game refuses at once (`Refusal`) is not recorded. An entrance without an event plays none (the destination's event belongs to
 its own start position). In the game (kokiri-start): `HyruleField_Child` at `FindCuccoStartPos` arrives 276 m from the destination's
 `HyruleField_FrontOfLostWoodBridge`; a start position the map lacks has gone either way: answered 0 by the event
 manager, twice (the request sent again), with nothing reserved, and Link stays (`done: true` with a `why`); or taken

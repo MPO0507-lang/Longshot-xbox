@@ -39,19 +39,22 @@ pub fn playing() -> bool {
 /// unless a recording plays, which gives its own; and whether the live one was dropped for it.
 #[must_use]
 pub fn action(live: i32) -> (i32, bool) {
-    let (a, dropped, _) = action_arrival(live);
+    let (a, dropped, _) = action_arrival(live, &[]);
     (a, dropped)
 }
 
 /// [`action`], with the arrival the recording holds for the action it gives (a playback's teleport to a mod's
-/// entrance), read with it in one call: a stop of the playback between two calls cannot part them.
+/// entrance), read with it in one call: a stop of the playback between two calls cannot part them. `route_ids`: the
+/// route entrance ids this build's table holds; a route's entrance not among them is not given (the action 0,
+/// [`RecordedEntrance::Unresolved`]), and the playback diverges in the same call, so it never ends clean.
 #[must_use]
-pub fn action_arrival(live: i32) -> (i32, bool, Option<RecordedEntrance>) {
+pub fn action_arrival(live: i32, route_ids: &[u16]) -> (i32, bool, Option<RecordedEntrance>) {
     #[cfg(not(feature = "fake"))]
     {
         let (mut dropped, mut e, mut kind) = (0, 0i32, 0);
         let (mut m, mut a) = ([0u8; 64], [0u8; 128]);
-        // SAFETY: every pointer is to a local, the buffers of the sizes given.
+        let n = i32::try_from(route_ids.len()).unwrap_or(i32::MAX);
+        // SAFETY: every pointer is to a local or to route_ids, the buffers of the sizes given, route_ids n long.
         let code = unsafe {
             crate::ffi::hos_input_movie_action_arrival(
                 live,
@@ -62,6 +65,8 @@ pub fn action_arrival(live: i32) -> (i32, bool, Option<RecordedEntrance>) {
                 128,
                 &raw mut e,
                 &raw mut kind,
+                route_ids.as_ptr(),
+                n,
             )
         };
         let text =
@@ -69,29 +74,16 @@ pub fn action_arrival(live: i32) -> (i32, bool, Option<RecordedEntrance>) {
         let arrival = match kind {
             1 => Some(RecordedEntrance::Named { map: text(&m), start: text(&a) }),
             2 => u16::try_from(e).ok().map(RecordedEntrance::RouteId),
+            3 => u16::try_from(e).ok().map(RecordedEntrance::Unresolved),
             _ => None,
         };
         (code, dropped != 0, arrival)
     }
     #[cfg(feature = "fake")]
     {
+        let _ = route_ids;
         (live, false, None)
     }
-}
-
-/// The action [`action_arrival`] gave this frame could not be taken here (a route's entrance this build's table
-/// lacks): the playback counts it as not given and diverges at once, saying `why`.
-pub fn action_unresolved(action: i32, why: &str) {
-    #[cfg(not(feature = "fake"))]
-    {
-        let why = std::ffi::CString::new(why.replace('\0', " ")).unwrap_or_default();
-        // SAFETY: why is a NUL-terminated string that outlives the call.
-        unsafe {
-            crate::ffi::hos_input_movie_action_unresolved(action, why.as_ptr());
-        }
-    }
-    #[cfg(feature = "fake")]
-    let _ = (action, why);
 }
 
 /// The action the game took at Link's update, for a recording (0 none).
@@ -140,6 +132,8 @@ pub enum RecordedEntrance {
     },
     /// A route's: its id in the route entrance table.
     RouteId(u16),
+    /// A route's entrance id this build's table lacks: its action was not given, and the playback diverged.
+    Unresolved(u16),
 }
 
 /// Link's position, facing (radians, `atan2` of his facing's x and z; `None` when not read) and velocity after his

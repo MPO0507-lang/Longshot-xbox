@@ -289,6 +289,15 @@ int movie_format_main(void) {
             "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":+1}",
             "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":0}",                             /* (one not held) */
             "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":65536}",
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\" \"M\",\"at\" \"S\"}",         /* (named, no ':') */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\" 1}",
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\"x,\"at\":\"S\"}",       /* (more after a name) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\",\"at\":\"S\"\"T\"}",
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\",\"at\":\"S}",          /* (not closed) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"\",\"at\":\"S\"}",        /* (empty) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\",\"at\":\"S\",\"at\":\"T\"}", /* (twice) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":1,\"e\":2}",
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\\\"x\",\"at\":\"S\"}",  /* (an escape) */
         };
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(movie_parse_line(&t2, bad[i]) == -1);
         CHECK(t2.naction == 3);
