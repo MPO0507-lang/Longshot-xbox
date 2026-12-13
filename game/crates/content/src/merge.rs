@@ -1612,6 +1612,18 @@ impl Step<'_, '_, '_> {
         self.rom.game_size(rel).map_or(0, |n| mix(mix_str(h, "game"), &n.to_le_bytes()))
     }
 
+    /// [`Self::identity`], with the bytes of a file the game serves (as stored): the key of a file made of its contents,
+    /// as a skin's tinted or painted texture is (the game's by its size alone: an update may change a texture's bytes
+    /// and keep its size). A layer's or a made file's as `identity` has it.
+    fn content_identity(&self, rel: &str) -> u64 {
+        let id = self.identity(rel);
+        let by_game = self.b.find(&layers::key(rel)).is_none_or(|e| e.made().is_none() && e.top().is_none());
+        match self.rom.game_raw(rel).or_else(|| self.rom.game(rel)) {
+            Some(d) if by_game => mix(mix_str(id, "bytes"), &d),
+            _ => id,
+        }
+    }
+
     /// The checks of a new pack's model of the mod's (or a game model of `content.modelOf`'s) and its animations
     /// The first texture a game model's materials name that is no `Tex/` file the layers or the game serve (cut to one
     /// log line's worth, control characters made `?`): `None` when it has none, when it is not a file, or when a mod
@@ -1748,7 +1760,8 @@ impl Step<'_, '_, '_> {
 
     /// A new actor's skin, once its pack is served (the C's `content_skin`): the copied actor's model made again
     /// with the skin's textures and served under the skin's project, with each texture its image made a BNTX
-    /// (`crate::assets::skin`). Said when it cannot be made: the actor then shows the copied model's textures.
+    /// (`crate::assets::skin`). Said when it cannot be made: the copied model is then served unchanged under the skin's
+    /// project, which the actor's pack and its ActorInfo row name, and the actor shows the copied model's textures.
     fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) {
         let who = (self.names)(np.layer);
         let sk = match crate::pack::skin(spec) {
@@ -1774,14 +1787,16 @@ impl Step<'_, '_, '_> {
             self.say(&line);
             return;
         }
-        // (the key: the spec, the model as served, each image's bytes and each game texture as served)
+        // (the key: the spec, the model as served, each image's bytes and each game texture as served; one whose
+        // pixels are read, tinted or painted over, by its bytes: a game update may change them and keep the size)
         let mut key = mix(mix_str(mix(SEED, b"longshot content skin 1"), &fmdb), spec);
         key = mix(key, &self.identity(&model_rel).to_le_bytes());
         for t in &sk.textures {
             let image = if rel_ok(&t.file) { self.rom.host(&np.dir.join(&t.file), false) } else { None };
             key = image.map_or(mix(key, &[0]), |d| mix(mix(key, &[1]), &d));
-            let of = t.game.as_deref().unwrap_or(&t.texture);
-            key = mix(key, &self.identity(&format!("Tex/{of}.bntx.zs")).to_le_bytes());
+            let of = format!("Tex/{}.bntx.zs", t.game.as_deref().unwrap_or(&t.texture));
+            let read = t.game.is_some() && !t.renames();
+            key = mix(key, &if read { self.content_identity(&of) } else { self.identity(&of) }.to_le_bytes());
         }
         // (one that is only another of the game's textures makes no file)
         let made = sk.textures.iter().enumerate().filter(|(_, t)| !t.renames());
@@ -1816,8 +1831,10 @@ impl Step<'_, '_, '_> {
         let made = match made {
             Ok(m) => m,
             Err(e) => {
-                let line = format!("{who}: content: {name}'s skin is not made: {e}");
+                let line =
+                    format!("{who}: content: {name}'s skin is not made: {e}; it has the copied model's textures");
                 self.say(&line);
+                self.skin_unchanged(&model, &sk.project, &fmdb, key, &format!("{who}: content: {name}"));
                 return;
             }
         };
@@ -1829,6 +1846,7 @@ impl Step<'_, '_, '_> {
             if !self.rom.exists(&path) {
                 if !self.rom.write(&path, &m.data, true) {
                     host_sys::log::warn(&format!("mods: cannot write {}: {name}'s skin is not served", path.display()));
+                    self.skin_unchanged(&model, &sk.project, &fmdb, key, &format!("{who}: content: {name}"));
                     return;
                 }
                 self.out.written += 1;
@@ -1838,13 +1856,29 @@ impl Step<'_, '_, '_> {
         for (rel, path) in &paths {
             self.serve_made(rel, path);
         }
+        // (the files made but the model: one that is only another of the game's textures makes none)
         let line = format!(
             "{who}: content: {name}'s skin made: {} textures and the model {}.{fmdb}, {} ms",
-            sk.textures.len(),
+            made.len() - 1,
             sk.project,
             (host_sys::time::now_ns() - t0) / 1_000_000
         );
         self.say(&line);
+    }
+
+    /// A skin that cannot be made: the copied model as it is, served under the skin's project, which the actor's pack
+    /// and ActorInfo row name already ([`crate::assets::skin_unchanged`]). Said when that cannot be either.
+    fn skin_unchanged(&mut self, model: &[u8], project: &str, fmdb: &str, key: u64, said: &str) {
+        match crate::assets::skin_unchanged(model, project, fmdb) {
+            Ok(m) => {
+                // (its own key: a skin made later, with the same inputs, is not taken for this)
+                self.serve(&format!("{}.zs", m.path), mix_str(key, "unchanged"), &m.data);
+            }
+            Err(e) => {
+                let line = format!("{said}'s skin: the copied model cannot be served unchanged either: {e}");
+                self.say(&line);
+            }
+        }
     }
 }
 
@@ -3258,10 +3292,58 @@ mod tests {
         let (_, again) = stage_pack(&rom, spec, &[]);
         assert_eq!(again, served);
         assert_eq!(rom.writes.get(), writes, "nothing made again");
-        // (an image that cannot be read: the actor stays, with the copied model's look)
+        // (an image that cannot be read: the actor stays, with the copied model's look under the skin's project)
         rom.host.borrow_mut().remove(Path::new("/g/stage/skins/n/0.png"));
         let (out, served) = stage_pack(&rom, spec, &[]);
-        assert_eq!((out.counts[&1].packs, &served[1]), (1, &None));
+        assert_eq!(out.counts[&1].packs, 1);
+        let model = served[1].as_ref().expect("the copied model is served under the skin's project");
+        assert_eq!(crate::assets::bfres::textures(model).unwrap(), ["Tex_A", "Tex_B"]);
+        assert_eq!(served[2], None);
+    }
+
+    /// A skin of the game's texture that cannot be made (the game has no file of it): the pack and its ModelInfo name
+    /// the skin's project still, and a model is served there, the copied one unchanged; once the game has the texture,
+    /// the skin is made; and the game's texture changed with its size kept, made again (its key has its bytes).
+    #[test]
+    fn a_skin_that_cannot_be_made_leaves_a_model_its_actor_names() {
+        let mut rom = actor_game();
+        let patch = br#"{"target": "component", "ops": [{"op": "set", "path": "ModelProjectName", "value": "M_W"}]}"#;
+        rom.put("/g/stage/packs/n/ModelInfoRef.json", patch);
+        let spec = "longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent ModelInfoRef packs/n/ModelInfoRef.json\n\
+                    skin-model M_W\nskin-of Tex_A rgba8 - #ff0000 -\n";
+        let (out, served) = stage_pack(&rom, spec, &[]);
+        assert_eq!(out.counts[&1].packs, 1);
+        let pack = served[0].as_ref().expect("the actor is served");
+        let (doc, _) = crate::pack::component(pack, "Obj_N", "ModelInfo").unwrap();
+        let root = doc.root.as_ref().unwrap();
+        let names = |k: &str| root.get(k).and_then(Node::text).map(str::to_owned);
+        assert_eq!((names("ModelProjectName"), names("FmdbName")), (Some("M_W".into()), Some("Body".into())));
+        let model = served[1].as_ref().expect("Model/M_W.Body.bfres.zs, which the pack names, is served");
+        assert_eq!(crate::assets::bfres::textures(model).unwrap(), ["Tex_A", "Tex_B"], "the copied model's textures");
+        assert_eq!(served[2], None, "no texture made");
+        // (the game's texture there: the skin made, tinted)
+        let tex = |v: u8| {
+            crate::assets::bntx::from_rgba(
+                "Tex_A",
+                crate::assets::bntx::format::RGBA8_SRGB,
+                [2, 3, 4, 5],
+                &[v; 16],
+                2,
+                2,
+            )
+            .unwrap()
+        };
+        rom.game.insert("Tex/Tex_A.bntx.zs".into(), tex(200));
+        let (_, served) = stage_pack(&rom, spec, &[]);
+        assert_eq!(crate::assets::bfres::textures(served[1].as_ref().unwrap()).unwrap(), ["M_W_0", "Tex_B"]);
+        let pixel =
+            |s: &[Option<Vec<u8>>]| crate::assets::decode::texture(s[2].as_ref().unwrap(), 64).unwrap().1[..4].to_vec();
+        assert_eq!(pixel(&served), [200, 0, 0, 200]);
+        // (the same size, other bytes: made again, not the old one served)
+        assert_eq!(tex(100).len(), tex(200).len());
+        rom.game.insert("Tex/Tex_A.bntx.zs".into(), tex(100));
+        let (_, served) = stage_pack(&rom, spec, &[]);
+        assert_eq!(pixel(&served), [100, 0, 0, 100]);
     }
 
     #[test]

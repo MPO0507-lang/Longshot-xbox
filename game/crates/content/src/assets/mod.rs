@@ -306,8 +306,25 @@ fn skin_format(how: SkinFormat, orig: Option<&bntx::Info>) -> u32 {
     }
 }
 
+/// The stored channel each sampled red, green and blue is read from (the BRTI's channel sources, `comp`: 2 red to 5
+/// alpha), each stored channel once (the first sampled channel it feeds); `None` for a constant (0 zero, 1 one) or one
+/// already given. The decoder gives the stored channels and the writer keeps `comp`, so a colour meant for what the
+/// shader samples goes to these.
+fn sampled_rgb(comp: [u8; 4]) -> [Option<usize>; 3] {
+    let mut out = [None; 3];
+    for (j, o) in out.iter_mut().enumerate() {
+        let k = comp[j].checked_sub(2).map(usize::from).filter(|k| *k < 4);
+        if k.is_some() && !comp[..j].contains(&comp[j]) {
+            *o = k;
+        }
+    }
+    out
+}
+
 /// A game texture a skin changes: its pixels, multiplied by the tint (the values as stored, as a paint program's multiply
-/// layer has them), `paint` laid over them by its alpha, stretched to their size.
+/// layer has them), `paint` laid over them by its alpha, stretched to their size (filtered premultiplied, so a
+/// transparent texel beside an opaque one does not darken it). Both go to the channels the shader samples as red, green
+/// and blue (the texture's `comp`); the sampled alpha is kept.
 fn changed(
     t: &SkinTexture,
     game: &str,
@@ -317,21 +334,26 @@ fn changed(
     let fail = |why: String| AssetsError::GameTexture { texture: t.texture.clone(), game: game.to_owned(), why };
     let orig = orig.ok_or_else(|| fail("the game has no file of it".to_owned()))?;
     let (i, mut rgba) = decode::texture(orig, SIDE).map_err(|e| fail(e.to_string()))?;
+    let rgb = sampled_rgb(i.comp);
     if let Some(tint) = t.tint {
         for px in rgba.as_chunks_mut::<4>().0 {
-            for (c, by) in px.iter_mut().zip(tint) {
-                *c = ((u32::from(*c) * u32::from(by) + 127) / 255) as u8;
+            for (k, by) in rgb.iter().zip(tint) {
+                if let Some(k) = *k {
+                    px[k] = ((u32::from(px[k]) * u32::from(by) + 127) / 255) as u8;
+                }
             }
         }
     }
     if let Some(p) = paint {
         for y in 0..i.height {
             for x in 0..i.width {
-                let over = sample(p, x, y, i.width, i.height);
+                let (over, a) = sample(p, x, y, i.width, i.height);
                 let at = (y as usize * i.width as usize + x as usize) * 4;
-                let a = u32::from(over[3]);
-                for (c, o) in rgba[at..at + 3].iter_mut().zip(over) {
-                    *c = ((u32::from(*c) * (255 - a) + u32::from(o) * a + 127) / 255) as u8;
+                for (k, o) in rgb.iter().zip(over) {
+                    if let Some(k) = *k {
+                        let c = &mut rgba[at + k];
+                        *c = (f32::from(*c) * (1.0 - a / 255.0) + o + 0.5).min(255.0) as u8;
+                    }
                 }
             }
         }
@@ -339,8 +361,9 @@ fn changed(
     Ok(png::Image { width: i.width, height: i.height, rgba })
 }
 
-/// An image's pixel at a place of a picture of another size: the four nearest, by how near.
-fn sample(p: &png::Image, x: u32, y: u32, width: u32, height: u32) -> [u8; 4] {
+/// An image's pixel at a place of a picture of another size, the four nearest by how near: its colour premultiplied by
+/// its alpha (0 to 255 each), and its alpha.
+fn sample(p: &png::Image, x: u32, y: u32, width: u32, height: u32) -> ([f32; 3], f32) {
     let place = |x: u32, side: u32, of: u32| {
         let f = ((x as f32 + 0.5) * of as f32 / side as f32 - 0.5).clamp(0.0, (of - 1) as f32);
         let k = f as u32;
@@ -349,12 +372,15 @@ fn sample(p: &png::Image, x: u32, y: u32, width: u32, height: u32) -> [u8; 4] {
     let (x0, x1, fx) = place(x, width, p.width);
     let (y0, y1, fy) = place(y, height, p.height);
     let at = |x: u32, y: u32| (y as usize * p.width as usize + x as usize) * 4;
-    core::array::from_fn(|c| {
-        let g = |x: u32, y: u32| f32::from(p.rgba[at(x, y) + c]);
+    // (each texel's colour premultiplied before the filter: straight, a transparent texel's colour bleeds in)
+    let filtered = |g: &dyn Fn(u32, u32) -> f32| {
         let top = g(x0, y0) * (1.0 - fx) + g(x1, y0) * fx;
         let low = g(x0, y1) * (1.0 - fx) + g(x1, y1) * fx;
-        (top * (1.0 - fy) + low * fy + 0.5) as u8
-    })
+        top * (1.0 - fy) + low * fy
+    };
+    let alpha = |x: u32, y: u32| f32::from(p.rgba[at(x, y) + 3]);
+    let rgb = core::array::from_fn(|c| filtered(&|x, y| f32::from(p.rgba[at(x, y) + c]) * alpha(x, y) / 255.0));
+    (rgb, filtered(&alpha))
 }
 
 /// A skin's files, from the copied actor's model (decompressed) and its FmdbName: each texture's
@@ -421,6 +447,16 @@ pub fn skin(
     }
     made.push(Made { path: format!("Model/{file_name}.bfres"), data: copy });
     Ok(made)
+}
+
+/// The copied actor's model as it is, served under a skin's project (`Model/<project>.<fmdb>.bfres`): what the actor's
+/// pack and ActorInfo row name when its skin cannot be made, so they still find a model, with the game's textures.
+pub fn skin_unchanged(model: &[u8], project: &str, fmdb: &str) -> Result<Made, AssetsError> {
+    let info = bfres::info(model).map_err(AssetsError::CopiedModel)?;
+    let file_name = cut(&format!("{project}.{fmdb}"), 299).to_owned();
+    let data = bfres::rename_textures(model, &[], Some(&file_name))
+        .map_err(|why| AssetsError::CopiedModelRename { file: info.file.clone(), why })?;
+    Ok(Made { path: format!("Model/{file_name}.bfres"), data })
 }
 
 /// The bones named once, in their first order, each a name of 1 to 127 bytes that is no path or file (no '/' or '.'),
@@ -914,5 +950,35 @@ mod tests {
         let painted = [SkinTexture { file: "p.png".into(), ..tinted[0].clone() }];
         let made = skin(&model, "P", "Body", &painted, read).unwrap();
         assert_eq!(decode::texture(&made[0].data, 64).unwrap().1[..4], [228, 20, 0, 200]);
+    }
+
+    /// A tint and a paint go to the channels the shader samples as red, green and blue (the texture's channel sources,
+    /// kept by the texture made), and a paint stretched is filtered premultiplied: an opaque red texel beside a
+    /// transparent black one stays red over white, not darkened.
+    #[test]
+    fn a_skin_changes_the_sampled_channels_and_paints_premultiplied() {
+        let model = bfres("Body", "Game.Body", &["Tex_A", "Tex_B"], &["Root"], 64);
+        let of = |file: &str, tint: Option<[u8; 3]>| SkinTexture {
+            texture: "Tex_A".into(),
+            format: SkinFormat::Rgba8,
+            file: file.into(),
+            game: Some("Tex_A".into()),
+            tint,
+        };
+        let pixels = |made: &[Made]| decode::texture(&made[0].data, 64).unwrap().1;
+        // (red sampled from the stored blue, blue from the stored red)
+        let swapped = bntx::from_rgba("Tex_A", bntx::format::RGBA8_SRGB, [4, 3, 2, 5], &[200; 16], 2, 2).unwrap();
+        let made = skin(&model, "P", "Body", &[of("", Some([255, 51, 0]))], |_| Some(swapped.clone())).unwrap();
+        assert_eq!(bntx::info(&made[0].data).unwrap().comp, [4, 3, 2, 5]);
+        assert_eq!(pixels(&made)[..4], [0, 40, 200, 200], "stored: blue (sampled red) kept, red (sampled blue) 0");
+        // (white, 4x1, painted with a 2x1 of opaque red and transparent black)
+        let white = bntx::from_rgba("Tex_A", bntx::format::RGBA8_SRGB, [2, 3, 4, 5], &[255; 16], 4, 1).unwrap();
+        let paint = png::make::rgba(2, 1, &[255, 0, 0, 255, 0, 0, 0, 0]);
+        let read = |rel: &str| if rel == "p.png" { Some(paint.clone()) } else { Some(white.clone()) };
+        let px = pixels(&skin(&model, "P", "Body", &[of("p.png", None)], read).unwrap());
+        let column = |c: usize| px.iter().skip(c).step_by(4).copied().collect::<Vec<u8>>();
+        assert_eq!(column(0), [255, 255, 255, 255], "red stays full: no dark fringe");
+        assert_eq!(column(1), [0, 64, 191, 255], "green: the paint's alpha, filtered");
+        assert_eq!(column(3), [255, 255, 255, 255], "the texture's alpha kept");
     }
 }

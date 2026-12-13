@@ -30,12 +30,16 @@ actor({
 });
 ```
 
-`skin` is an object of **texture names** of the copied actor's model and **PNG images** of the mod's (at most 32). The
-new actor gets a model of its own: a copy of the copied actor's (`Model/<word>_<id>.<its FmdbName>.bfres.zs`, its
-ModelInfo's `ModelProjectName` and its ActorInfo row's set to `<word>_<id>`), whose materials name `<word>_<id>_<n>` in
-place of each texture the skin gives, and each of those is the mod's image made a texture of the Switch 2's
-(`Tex/<word>_<id>_<n>.bntx.zs`: mipmaps down to 1x1, laid out in the Switch 2's tiling). The game's own actor and every
-other actor using that model keep their textures: only this copy's references change.
+`skin` is an object of **texture names** of the copied actor's model and, for each, a **PNG image** of the mod's or
+**the game's own texture changed** (`game`, `tint`, `paint`, below; at most 32 in all). The new actor gets a model of
+its own: a copy of the copied actor's (`Model/<word>_<id>.<its FmdbName>.bfres.zs`, its ModelInfo's `ModelProjectName`
+and its ActorInfo row's set to `<word>_<id>`), whose materials name `<word>_<id>_<n>` in place of each texture the skin
+makes, and each of those is a texture of the Switch 2's (`Tex/<word>_<id>_<n>.bntx.zs`: mipmaps down to 1x1, laid out in
+the Switch 2's tiling) made of the mod's image, or of the game's texture tinted or painted over. An entry with `game`
+alone makes no texture: the copy's materials name the game's texture it gives. The game's own actor and every other
+actor using that model keep their textures: only this copy's references change. A skin that cannot be made (an image or
+a game texture that cannot be read, a name the model does not use) is said in the log, and the copy is served with the
+copied actor's textures, so the actor still has its model.
 
 - **The texture names** are the names the model's materials give: `Mt_Body_Animal_Cucco_Alb`, `CmnTex_...` for a shared
   one (a skin of a shared texture renames it only in this model). A name the model does not use: the skin is not made,
@@ -51,9 +55,11 @@ other actor using that model keep their textures: only this copy's references ch
 - **The game's own texture, changed**: in place of an image, `{ tint: "#ff8040" }` multiplies the game's texture by a
   colour, `{ paint: "skins/moss.png" }` lays an image over it by the image's alpha (stretched to the texture's size), and
   `{ game: "Rock_..._Alb" }` takes another of the game's textures. They go together: the other texture first, then its
-  tint, then the paint. Nothing of the game is in your mod: each is made on the player's PC from their game, once. A tint
-  is for colour textures (`_Alb`), and only darkens, as a paint program's multiply layer does. With `game` alone nothing is
-  made: the model names the other texture. Read: ASTC, BC1, BC3, BC7 and RGBA8, which the game's colour textures are.
+  tint, then the paint, each in the colours the shader samples (a texture whose channels are stored in another order is
+  changed in that order), the texture's alpha kept. Nothing of the game is in your mod: each is made on the player's PC
+  from their game, once, and made again when the game's texture changes. A tint is for colour textures (`_Alb`), and only
+  darkens, as a paint program's multiply layer does. With `game` alone nothing is made: the model names the other
+  texture. Read: ASTC, BC1, BC3, BC7 and RGBA8, which the game's colour textures are.
   A `tint` or a `paint` is refused on a texture whose name does not end in `_Alb` (the one `game` names, else the one
   replaced): it would change a normal map's or another data texture's values. With `game` and `format: "auto"`, the
   texture made takes the colour space and channel order of the texture `game` names, not of the one it replaces.
