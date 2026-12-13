@@ -877,6 +877,18 @@ fn a_claim_holds_the_paths_own_encoding_on_windows_too() {
     claim(&out, &odd).unwrap();
 }
 
+/// Windows' names as the claim writes them, checked on every system: text as its UTF-8, and a lone surrogate as bytes
+/// no text has, so it never reads as the replacement character a lossy spelling would give it.
+#[test]
+fn a_windows_name_is_written_as_wtf8() {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    assert_eq!(wtf8(units("tree é 樹").into_iter()), "tree é 樹".as_bytes());
+    let lone = [u16::from(b't'), 0xD800];
+    assert_eq!(wtf8(lone.into_iter()), [b't', 0xED, 0xA0, 0x80]);
+    assert_ne!(wtf8(lone.into_iter()), wtf8(units("t\u{FFFD}").into_iter()));
+    assert_eq!(wtf8(units("a😀").into_iter()), "a😀".as_bytes(), "a pair is one character");
+}
+
 /// A `STAMP.part` left as a link elsewhere is replaced, not written through: `fs::write` follows a link, and the bytes
 /// of a build beside a tree would land in one of the tree's own files.
 #[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)

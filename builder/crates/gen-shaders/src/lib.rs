@@ -387,14 +387,34 @@ fn claim_bytes(root: &Path) -> Vec<u8> {
     bytes
 }
 
+/// A path's own bytes, never a lossy spelling: Unix's as they are, and Windows' UTF-16 as WTF-8, which keeps a lone
+/// surrogate apart from the replacement character. Written out by hand rather than taken from `as_encoded_bytes`,
+/// whose encoding Rust leaves unspecified and does not promise to keep between versions: a claim is read again by a
+/// later build.
 fn path_bytes(root: &Path) -> Vec<u8> {
     #[cfg(unix)]
-    let raw = {
-        use std::os::unix::ffi::OsStrExt as _;
-        root.as_os_str().as_bytes().to_vec()
-    };
-    #[cfg(not(unix))]
-    let raw = root.display().to_string().into_bytes();
+    let raw = std::os::unix::ffi::OsStrExt::as_bytes(root.as_os_str()).to_vec();
+    #[cfg(windows)]
+    let raw = wtf8(std::os::windows::ffi::OsStrExt::encode_wide(root.as_os_str()));
+    #[cfg(not(any(unix, windows)))]
+    let raw = root.as_os_str().as_encoded_bytes().to_vec();
+    raw
+}
+
+/// UTF-16 as WTF-8: UTF-8, and a lone surrogate as the three bytes UTF-8's pattern gives its value, which no character
+/// is ever written as.
+#[cfg(any(windows, test))]
+fn wtf8(units: impl Iterator<Item = u16>) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for unit in char::decode_utf16(units) {
+        match unit {
+            Ok(c) => raw.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            Err(e) => {
+                let u = e.unpaired_surrogate();
+                raw.extend([0xE0 | (u >> 12) as u8, 0x80 | ((u >> 6) & 0x3F) as u8, 0x80 | (u & 0x3F) as u8]);
+            }
+        }
+    }
     raw
 }
 
