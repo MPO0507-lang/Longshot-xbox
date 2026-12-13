@@ -731,6 +731,103 @@ fn a_split_function_runs_as_the_whole_one() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
 
+// ---- instructions whose lowering is not their pseudocode's word for word, run against it: CRC32 (by bytes) ----
+
+/// The C harness of [`lowered_instructions_run_as_the_arm_arm_says`]: each function one instruction and a RET, run on
+/// operands from a fixed generator (and the edge values), its result against the Arm ARM's definition written out here.
+const LOWERED_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
+uint8_t a64_dirty[4096 + 4096 / 256];
+void a64_poll_cur(void) {}
+FUNCTIONS
+static uint64_t state = 0x9e3779b97f4a7c15ull;
+static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state; }
+/* CRC32 (the Arm ARM's, bit by bit): each of the data's `bits` bits, low first, added in and shifted out */
+static uint32_t crc_ref(uint32_t crc, uint64_t data, int bits, uint32_t poly) {
+    for (int i = 0; i < bits; i++) {
+        crc ^= (uint32_t)(data >> i) & 1;
+        crc = (crc >> 1) ^ ((crc & 1) ? poly : 0);
+    }
+    return crc;
+}
+int main(void) {
+    int bad = 0;
+    static const uint64_t edge[] = {0, 1, 0xff, 0x80, 0xffffffffull, 0x80000000ull, ~0ull, 0x8000000000000000ull};
+    for (int k = 0; k < 8; k++) {
+        int bits = 8 << (k & 3);
+        uint32_t poly = k & 4 ? 0x82f63b78u : 0xedb88320u;
+        for (int n = 0; n < 20000; n++) {
+            Ctx c; memset(&c, 0, sizeof c);
+            c.x[1] = n < 64 ? edge[n % 8] : next();
+            c.x[2] = n < 64 ? edge[n / 8] : next();
+            c.x[0] = 0x5555;
+            uint32_t want = crc_ref((uint32_t)c.x[1], bits == 64 ? c.x[2] : c.x[2] & ((1ull << bits) - 1), bits, poly);
+            crcs[k](&c);
+            if (c.x[0] != want) {
+                printf("FAIL crc32%s%c x1=%llx x2=%llx: %llx, not %x\n", k & 4 ? "c" : "", "bhwx"[k & 3],
+                       (unsigned long long)c.x[1], (unsigned long long)c.x[2], (unsigned long long)c.x[0], want);
+                bad = 1;
+                break;
+            }
+        }
+    }
+    return bad;
+}
+"#;
+
+#[test]
+fn lowered_instructions_run_as_the_arm_arm_says() {
+    // (crc32{b,h,w,x} and crc32c{b,h,w,x} w0, w1, w2/x2: each a function of it and a RET)
+    let crc = |c: u32, sz: u32| 0x1ac2_4020 | c << 12 | sz << 10 | u32::from(sz == 3) << 31;
+    let insns: Vec<u32> = (0..8).map(|k| crc(k >> 2, k & 3)).collect();
+    let words: Vec<u32> = insns.iter().flat_map(|&w| [w, RET]).collect();
+    let img = image(&words);
+    let entries: Vec<u64> = (0..insns.len() as u64).map(|i| BASE + 8 * i).collect();
+    let p = plan(&entries.iter().map(|&e| (e, 2)).collect::<Vec<_>>());
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    for &e in &entries {
+        let mut f = Program::new(&img, &p, &NONE).lift(e).unwrap().body;
+        passes::simplify(&mut f);
+        f.verify().unwrap();
+        m.add(&f, llvm::Runs::default());
+    }
+    let text = m.finish();
+    // (CRC32 by bytes: one lookup a byte, no bit-by-bit step left)
+    assert!(text.contains("@lifter.crc32 = private") && text.contains("@lifter.crc32c = private"));
+    let bit_steps =
+        text.lines().filter(|l| l.starts_with("  %") && (l.contains("-306674912") || l.contains("-2097792136")));
+    assert_eq!(bit_steps.count(), 0, "a CRC32 step of a bit (an and with the polynomial) is left");
+    let names: Vec<String> = entries.iter().map(|e| format!("f_{e:x}")).collect();
+    let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
+    let harness = LOWERED_HARNESS
+        .replace("FUNCTIONS", &format!("{decls}static void (*const crcs[])(Ctx *) = {{{}}};", names.join(", ")));
+    let Some(clang) = clang() else { return };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-builder-lowered-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), text).unwrap();
+    std::fs::write(dir.join("h.c"), harness).unwrap();
+    let exe = dir.join("t");
+    let built = std::process::Command::new(clang)
+        .args(["-O1", "-Wno-override-module"])
+        .arg(dir.join("h.c"))
+        .arg(dir.join("f.ll"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}
+
 // ---- more sites' contracts, run: the rules' gates and values, a replaced call while on, the entry hook's size
 // boundary, two sites at one instruction, a callback's flags ----
 
