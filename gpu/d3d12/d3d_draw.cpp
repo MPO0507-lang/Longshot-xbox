@@ -4389,7 +4389,7 @@ void pipes_let_go(int64_t present) {
     const int64_t keep = pressed ? std::min(keep_pressed, keep_calm) : keep_calm;
     std::vector<Pipe*> held, old;
     const auto look = [&](Pipe* pe) {
-        if (!pe->pso.p || !pipe_made(*pe)) return;   // (refused, let go already, or being made)
+        if (!pipe_made(*pe) || !pe->pso.p) return;   // (being made, whose worker writes pso; refused; or let go already)
         held.push_back(pe);
         if (present - pe->used >= unused) old.push_back(pe);
     };
@@ -4424,9 +4424,9 @@ std::string pipelines_line() {
         std::lock_guard<std::mutex> g(remade_mu);
         waiting = remade.size();
     }
-    size_t graphics = 0, compute = 0;   // (with a pso: not refused, not let go)
-    for (const auto& kv : pipelines) graphics += kv.second->pso.p != nullptr;
-    for (const auto& kv : compute_pipelines) compute += kv.second->pso.p != nullptr;
+    size_t graphics = 0, compute = 0;   // (made, with a pso: not refused, not let go)
+    for (const auto& kv : pipelines) graphics += pipe_made(*kv.second) && kv.second->pso.p;
+    for (const auto& kv : compute_pipelines) compute += pipe_made(*kv.second) && kv.second->pso.p;
     char b[300];
     snprintf(b, sizeof b, "pipelines: %zu graphics, %zu compute held, %zu put out of use not let go yet, %zu made again waiting, "
              "%lld let go unused and %lld made again after in the run",

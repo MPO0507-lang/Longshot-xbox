@@ -24,6 +24,8 @@ const LsSettings kNone{};   // (before the first snapshot: every field 0)
 std::atomic<const LsSettings*> latest{nullptr};
 std::atomic<const LsSettings*> first{nullptr};
 std::atomic<int64_t> upscale_rows{-1};   // (the Upscaler and Render resolution rows of the last snapshot taken: settings_take)
+/// A snapshot of this layout: the one game/settings_abi.h was made with (gpu/vk/settings/settings.cpp snapshot_ok)
+bool snapshot_ok(const LsSettings* s) { return s && s->size == sizeof(LsSettings) && s->layout == LS_SETTINGS_LAYOUT; }
 std::atomic<float> texture_bias{0.0f};   // (options_texture_bias, worked out once a snapshot: every draw's samplers ask)
 
 }  // namespace
@@ -31,12 +33,14 @@ std::atomic<float> texture_bias{0.0f};   // (options_texture_bias, worked out on
 float texture_bias_of_rows();
 
 int settings_take(const LsSettings* now, const LsSettings* at_start) {
-    if (!now || now->size != sizeof(LsSettings)) return 0;   // (another layout: refused, as gpu/vk/settings refuses it)
-    if (at_start && at_start->size == sizeof(LsSettings)) {
-        first.store(at_start, std::memory_order_release);
+    if (!snapshot_ok(now)) return 0;   // (another layout: refused, as gpu/vk/settings refuses it)
+    if (snapshot_ok(at_start)) {
         // (the task programs' mesh workgroup cap for the run, as vk_coopmat.cpp coopmat_init sets it: the translator's, and
-        // the program cache's stamp, translator_stamp)
-        Shader::Backend::SPIRV::task_mesh_cap = (uint32_t)std::max(0, at_start->task_mesh_cap);
+        // the program cache's stamp, translator_stamp. Once, at the first snapshot, which the host hands over before it starts
+        // the renderer: the workers read it as a plain word, and each row changed in the game brings at_start again)
+        if (!first.load(std::memory_order_acquire))
+            Shader::Backend::SPIRV::task_mesh_cap = (uint32_t)std::max(0, at_start->task_mesh_cap);
+        first.store(at_start, std::memory_order_release);
     }
     latest.store(now, std::memory_order_release);
     // (the Upscaler or the Render resolution changed: a failed Intel XeSS tries again from the next frame, as Vulkan forgets a
