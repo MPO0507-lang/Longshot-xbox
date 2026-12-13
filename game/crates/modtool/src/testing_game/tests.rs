@@ -1249,6 +1249,8 @@ update.on(() => {
   const shown = messageShown();
   if (n > 0 && shown !== seen) log.info(`seen ${mode} ${shown}`);
   seen = shown;
+  // (where the box is not seen, a close is refused whatever the box: in the pause menu, at the title, pauses unread)
+  if (n > 0 && !shown && closeMessage()) log.info(`wrong ${mode}`);
   if (mode === "title") {
     if (n > 0) log.info(`title ${closeMessage()} ${messageShown()}`);
     return;
@@ -1303,7 +1305,7 @@ update.on(() => {
     game.allowPause(false);
     game.showText("Unread");
     await game.frames(3);
-    const said = game.logs.map((l) => l.text).filter((t) => /^(seen|title|none|up|later|next) /.test(t));
+    const said = game.logs.map((l) => l.text).filter((t) => /^(seen|title|none|up|later|next|wrong) /.test(t));
     assert.deepEqual(said, [
       "none false false",
       "seen play true", "up play true true", "later true false", "seen play false", "next false",
@@ -1312,6 +1314,66 @@ update.on(() => {
       "title false false", "title false false",
       "seen play true", "up play true true", "later true false", "seen play false", "next false",
     ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "message").status, Status::Passed, "{r:#?}");
+}
+
+/// A close accepted in play is dropped when the game pauses before it is made (here a later listener's `pause()` in the
+/// same frame): the box is still up once the pause ends, and closed then.
+#[test]
+fn an_accepted_message_close_is_dropped_when_the_game_pauses_first() {
+    let s = Scratch::new("message-paused");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "state.write", "camera.write"], "multiplayer": "all" }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { closeMessage, messageShown, pause, state, update } from "longshot/game";
+import log from "longshot/log";
+let step = 0;
+let hold = null;
+update.on(() => {
+  if (state().mode === "title") return;
+  if (step === 0 && messageShown()) {
+    log.info(`close ${closeMessage()}`);
+    step = 1;
+  } else if (step === 2) {
+    log.info(`held ${state().mode} ${messageShown()}`);
+    hold.release();
+    step = 3;
+  } else if (step === 3) {
+    log.info(`after ${messageShown()} ${closeMessage()}`);
+    step = 4;
+  } else if (step === 4) {
+    log.info(`closed ${messageShown()}`);
+    step = 5;
+  }
+});
+// (a later listener of the same frame: the game pauses before the accepted close is made)
+update.on(() => {
+  if (step === 1) {
+    hold = pause();
+    step = 2;
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "message": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    game.showText("Hold");
+    await game.frames(6);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(close|held|after|closed) /.test(t));
+    assert.deepEqual(said, ["close true", "held paused false", "after true true", "closed false"]);
   },
 };"#,
     );

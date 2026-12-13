@@ -595,8 +595,7 @@ impl GameApi for Services {
             return Ok(false);
         }
         // (accepted now, made after the frame's listeners, as a write is: a later listener still sees the box up)
-        let accepted = self.message_box_allowed()
-            && game_core::call::message::shown(&mut game_core::call::OwnThread).unwrap_or(false);
+        let accepted = self.message_box_allowed() && message_up();
         if accepted {
             *self.message_close.borrow_mut() = Some((cx.mod_id.clone(), options.instant.unwrap_or(false)));
         }
@@ -606,8 +605,22 @@ impl GameApi for Services {
     fn message_shown(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
         cx.main()?;
         message_outside_hooks("messageShown")?;
-        Ok(self.message_box_allowed()
-            && game_core::call::message::shown(&mut game_core::call::OwnThread).unwrap_or(false))
+        Ok(self.message_box_allowed() && message_up())
+    }
+}
+
+/// Whether the box is up, the look-up made: false when it fails (a function not found, a guest call's fault), said once
+/// in the log.
+fn message_up() -> bool {
+    match game_core::call::message::shown(&mut game_core::call::OwnThread) {
+        Ok(up) => up,
+        Err(e) => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                host_sys::log::warn(&format!("mod runtime: the message box's look-up failed (said once): {e}"));
+            }
+            false
+        }
     }
 }
 
@@ -626,7 +639,10 @@ fn message_outside_hooks(what: &str) -> ApiResult<()> {
 impl Services {
     /// Whether the message box may be looked for (`messageShown`, `closeMessage` and its step) now: in play or during
     /// an event (a conversation's or a cutscene's box is the one a mod most often closes), and only when the game's
-    /// pauses are read and none is the pause menu's. The look-up calls the UI's own code on the UI manager's table and
+    /// pauses are read and none is the pause menu's, no menu screen updated within the last few frames (the pause
+    /// screen is torn down after its pause ends, [`game_core::menus::up_now`]) and the title's screen is not up (the
+    /// mode reads an event for a while after the player leaves for the title, [`game_core::menus::title_up`]). A
+    /// mod's own `game.pause()` makes play read paused: false then too. The look-up calls the UI's own code on the UI manager's table and
     /// the box's layout ([`game_core::call::message`]), from the acquire phase on the game's main thread, between two
     /// of its frames. Outside play and events the UI's screens may be being made or torn down (the pause menu's screen
     /// is made with the menu and destroyed after it, on a thread the site table does not promise is the main one: the
@@ -634,6 +650,8 @@ impl Services {
     fn message_box_allowed(&self) -> bool {
         matches!(self.game_mode(), GameMode::Play | GameMode::Movie)
             && game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES == 0)
+            && !game_core::menus::up_now()
+            && !game_core::menus::title_up()
     }
 
     /// After the frame's listeners (beside the writes): the `closeMessage` accepted this frame, made when its mod
