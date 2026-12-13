@@ -244,10 +244,17 @@ fn the_ui_hears_the_controller_s_buttons_only_with_the_game_in_front() {
     r.frame(0, false);
     assert!(!r.m.present(&i, &down, &counts).pad_held, "in play: the game's");
     r.frame(out::FOCUS | out::LISTENS | out::LISTENS_PAD, false);
-    assert!(r.m.present(&i, &down, &counts).pad_held, "a pad Keybind listening");
+    let p = r.m.present(&i, &down, &counts);
+    assert!(p.pad_held && !p.pad_lost, "a pad Keybind listening");
     r.at.front = false;
     r.begin();
-    assert!(!r.m.present(&i, &down, &counts).pad_held, "in the background: not the player's here");
+    let p = r.m.present(&i, &down, &counts);
+    assert!(!p.pad_held, "in the background: not the player's here");
+    assert!(p.pad_lost, "lost, not let go: the Keybind stops with no change");
+    // (headless: no window to be in front of, nothing lost)
+    r.at.offscreen = true;
+    r.begin();
+    assert!(!r.m.present(&i, &down, &counts).pad_lost);
     let mut r = Rig::new();
     r.press(vk::F1);
     r.tick();

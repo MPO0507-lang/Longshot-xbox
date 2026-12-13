@@ -27,8 +27,13 @@ const SHELL_PAD: u32 = 8;
 const PROMPT_SWITCH: i32 = 0;
 
 fn bound() -> (i32, i32) {
+    crate::options::early_doc().with_binds(confirm_back_inputs)
+}
+
+/// The pad inputs bound to A and B (the menu's Confirm and Back).
+fn confirm_back_inputs(t: &binds::Table) -> (i32, i32) {
     use binds::{Set, control};
-    crate::options::early_doc().with_binds(|t| (t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)))
+    (t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0))
 }
 
 /// The Switch's controls the pads' inputs `raw` (`hos_pad_raw`, a bit a `HOS_PAD_*`) press by the player's bindings `t`
@@ -98,23 +103,27 @@ pub unsafe extern "C" fn game_ui_begin(flags: u32, reserved: *mut u32) -> u32 {
 /// (the Menu size's) come back for the menu's page, unit 0 without one.
 pub(crate) fn input(inp: &mut Input, width: u32, height: u32) -> (f32, f32, f32) {
     let settings = link::now();
+    let raw = host::pad_raw();
+    // (one read of the bindings: Confirm and Back, and with a button held the controls it presses, what a pad Keybind
+    // takes)
+    let (bound, controls) = crate::options::early_doc()
+        .with_binds(|t| (confirm_back_inputs(t), if raw != 0 { controls_held(t, raw) } else { 0 }));
     let read = MenuInput {
         keys: &inp.keys,
         typed: !inp.text.is_empty(),
         pressed: inp.pressed,
         compact_key: settings.as_ref().map_or(0, |s| s.compact_menu_key),
-        pad: host::pad_raw(),
-        bound: bound(),
+        pad: raw,
+        bound,
         nintendo: host::prompts_face() == PROMPT_SWITCH,
     };
     let (confirm, back) = menu::confirm_back(read.bound.0, read.bound.1);
     let compact = menu::compact_button(read.nintendo, confirm, back);
     let p: Present = menu::with(|m| m.present(&read, &host::key_held, &host::keyboard_counts));
-    // (the controls held, as the game names them: what a pad Keybind takes; the bindings read only when the UI may
-    // take them and a button is held)
-    if p.pad_held && read.pad != 0 {
-        inp.pad = crate::options::early_doc().with_binds(|t| controls_held(t, read.pad));
+    if p.pad_held {
+        inp.pad = controls;
     }
+    inp.pad_lost = p.pad_lost;
     inp.set_playstation_action_buttons(confirm, back, compact);
     apply(inp, &p, width, height, settings.as_ref().map_or(0, |s| s.menu_size))
 }

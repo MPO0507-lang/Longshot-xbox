@@ -354,6 +354,9 @@ pub struct Present {
     /// The UI is told the controller's buttons held (what a pad Keybind takes): only with the game in front (Controller
     /// in background feeds a pad that is not the player's here), and the menu open or a pad Keybind listening.
     pub pad_held: bool,
+    /// The game's window is not in front (a window of its own, not headless): the controller is not the player's here,
+    /// and a pad Keybind listening stops with no change rather than take a let-go that was never made.
+    pub pad_lost: bool,
 }
 
 /// What a present's input says that the menu reads.
@@ -682,8 +685,13 @@ impl Menu {
         let host = self.hosted_page();
         let hosting = host.is_some() && self.hosted;
         let pad_held = self.front && (self.open || self.flags & out::LISTENS_PAD != 0);
-        let mut p =
-            Present { menu_open: self.open || (hosting && !self.offscreen), hosting, pad_held, ..Present::default() };
+        let mut p = Present {
+            menu_open: self.open || (hosting && !self.offscreen),
+            hosting,
+            pad_held,
+            pad_lost: !self.front && !self.offscreen,
+            ..Present::default()
+        };
         p.host = host;
         let pressed = i.pad & !self.pad_present;
         self.pad_present = i.pad;
