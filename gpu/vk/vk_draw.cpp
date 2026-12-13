@@ -12343,18 +12343,26 @@ static uint32_t capture_corners(int count, int instances) {
 
 /// Why a program's stages cannot be captured, or null: the capture draws it again with its vertex stage's copy alone
 /// changed, nothing rasterized. A tessellation or geometry stage would give other positions than that copy captures,
-/// and a stage before the rasterizer that writes a storage buffer or an image would write it twice. The default list's
-/// programs have neither; a list given by RX_VK_DLSS_CAPTURE can name any program
+/// a program with no vertex stage has no copy, and a vertex stage that writes memory would write it twice: a storage
+/// buffer, a texel buffer, an image, or memory by its address (the kinds writes_memory knows). The default list's
+/// programs have none of these; a list given by RX_VK_DLSS_CAPTURE can name any program
 static const char* capture_stages_unfit(const Program& p) {
+    const auto written = [](const auto& ds) {
+        for (const auto& d : ds)
+            if (d.is_written) return true;
+        return false;
+    };
+    bool vertex = false;
     for (const Stage& st : p.stages) {
         if (st.nvn_stage >= 2 && st.nvn_stage <= 4) return "a tessellation or geometry stage";
         if (st.nvn_stage != 0) continue;
-        for (const auto& d : st.info.storage_buffers_descriptors)
-            if (d.is_written) return "its vertex stage writes a storage buffer";
-        for (const auto& d : st.info.image_descriptors)
-            if (d.is_written) return "its vertex stage writes an image";
+        vertex = true;
+        if (st.info.stores_global_memory) return "its vertex stage writes memory by its address";
+        if (written(st.info.storage_buffers_descriptors)) return "its vertex stage writes a storage buffer";
+        if (written(st.info.image_buffer_descriptors)) return "its vertex stage writes a texel buffer";
+        if (written(st.info.image_descriptors)) return "its vertex stage writes an image";
     }
-    return nullptr;
+    return vertex ? nullptr : "no vertex stage";
 }
 
 template <class Query>

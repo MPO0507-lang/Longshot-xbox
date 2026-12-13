@@ -2021,8 +2021,17 @@ State::Capture capture_taken;   // (the last take's, for temporal_capture_drop: 
 bool capture_open = false;
 } // namespace
 
+/// Whether this device can draw a capture again, so that one is recorded at all: transform feedback for the record
+/// (rt::xfb_available), and for the shaders that draw it the buffers' addresses and 64-bit integers (dlss_capture.vert
+/// reads the corners by their address; make_actor_pipeline, which each capture pipeline asks first, refuses without
+/// them). A capture that nothing can draw is one more draw of the game's geometry for nothing
+static bool capture_device_fit(bool xfb, bool addresses, bool int64) {
+    return xfb && addresses && int64;
+}
+
 bool temporal_capture_on() {
-    return !capture_list().keys.empty() && (temporal_wanted() || temporal_fg_inputs()) && rt::xfb_available();
+    return !capture_list().keys.empty() && (temporal_wanted() || temporal_fg_inputs()) &&
+           capture_device_fit(rt::xfb_available(), dev.vk12.bufferDeviceAddress, dev.features.shaderInt64);
 }
 
 bool temporal_capture_program(uint64_t program) {

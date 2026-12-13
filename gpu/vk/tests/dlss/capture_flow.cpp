@@ -21,8 +21,26 @@
 #include "cut/capture_taken_already.inc"
 #include "cut/capture_stale.inc"
 #include "cut/capture_corners.inc"
+#include "cut/capture_device_fit.inc"
 #include "cut/capture_flow_push.inc"
 ;
+
+// (stand-ins for capture_stages_unfit: a program's stages, each with what its translation says it writes)
+struct Written {
+    bool is_written;
+};
+struct StageInfo {
+    bool stores_global_memory = false;
+    std::vector<Written> storage_buffers_descriptors, image_buffer_descriptors, image_descriptors;
+};
+struct Stage {
+    int nvn_stage;   // (0 vertex, 1 fragment, 2 to 4 tessellation and geometry)
+    StageInfo info;
+};
+struct Program {
+    std::vector<Stage> stages;
+};
+#include "cut/capture_stages_unfit.inc"
 
 TEST_CASE("a flow layer's phase step is its rate x the time's step, the same when the time starts again") {
     // (Zora's River's ripples: rate 80, the time moves 1/1800 a frame at 30 fps)
@@ -200,9 +218,52 @@ TEST_CASE("the capture's pass is ordered after actor motion's, and only fit prog
     const std::string pass = src_block(chain, "int capture_motion(VkCommandBuffer cmd");
     CHECK(src_at(pass, "VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);") < src_at(pass, "vkCmdBeginRendering(cmd, &ri);"));
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
-    const std::string unfit = src_block(draw, "static const char* capture_stages_unfit(const Program& p) {");
-    CHECK(src_has(unfit, "if (st.nvn_stage >= 2 && st.nvn_stage <= 4) return"));
-    CHECK(src_has(unfit, "for (const auto& d : st.info.storage_buffers_descriptors)"));
-    CHECK(src_has(unfit, "for (const auto& d : st.info.image_descriptors)"));
     CHECK(src_has(draw, "d.count >= 3 && corners && !unfit &&"));
+}
+
+TEST_CASE("a program is drawn again for its capture only when the second draw changes nothing") {
+    const auto why = [](std::vector<Stage> stages) {
+        const char* w = capture_stages_unfit(Program{std::move(stages)});
+        return std::string(w ? w : "");
+    };
+    const Stage vertex{0, {}}, fragment{1, {}};
+    CHECK(why({vertex, fragment}) == "");
+    CHECK(why({vertex}) == "");   // (a depth-only draw)
+    // (nothing is rasterized in the second draw: what a fragment stage writes is written once)
+    StageInfo writes;
+    writes.stores_global_memory = true;
+    writes.storage_buffers_descriptors = {{true}}, writes.image_buffer_descriptors = {{true}}, writes.image_descriptors = {{true}};
+    CHECK(why({vertex, Stage{1, writes}}) == "");
+    // (buffers and images a vertex stage only reads)
+    StageInfo reads;
+    reads.storage_buffers_descriptors = {{false}, {false}}, reads.image_buffer_descriptors = {{false}}, reads.image_descriptors = {{false}};
+    CHECK(why({Stage{0, reads}, fragment}) == "");
+    // each kind of write in the vertex stage would be made twice
+    StageInfo by_address, storage, texels, image;
+    by_address.stores_global_memory = true;
+    storage.storage_buffers_descriptors = {{false}, {true}};
+    texels.image_buffer_descriptors = {{true}};
+    image.image_descriptors = {{false}, {true}};
+    CHECK(why({Stage{0, by_address}, fragment}) == "its vertex stage writes memory by its address");
+    CHECK(why({Stage{0, storage}, fragment}) == "its vertex stage writes a storage buffer");
+    CHECK(why({Stage{0, texels}, fragment}) == "its vertex stage writes a texel buffer");
+    CHECK(why({Stage{0, image}, fragment}) == "its vertex stage writes an image");
+    // the stages after the vertex stage give other positions than its copy captures
+    for (int nvn = 2; nvn <= 4; nvn++) CHECK(why({vertex, Stage{nvn, {}}, fragment}) == "a tessellation or geometry stage");
+    // no vertex stage: no copy to capture with
+    CHECK(why({fragment}) == "no vertex stage");
+    CHECK(why({Stage{5, {}}}) == "no vertex stage");
+    CHECK(why({}) == "no vertex stage");
+}
+
+TEST_CASE("no capture is recorded on a device that cannot draw it") {
+    CHECK(capture_device_fit(true, true, true));
+    CHECK_FALSE(capture_device_fit(false, true, true));   // (no transform feedback)
+    CHECK_FALSE(capture_device_fit(true, false, true));   // (the corners are read by their buffer's address)
+    CHECK_FALSE(capture_device_fit(true, true, false));   // (the addresses are 64-bit integers in the shaders)
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    CHECK(src_has(src_block(chain, "bool temporal_capture_on() {"),
+                  "capture_device_fit(rt::xfb_available(), dev.vk12.bufferDeviceAddress, dev.features.shaderInt64);"));
+    // (the pipelines that draw a capture are refused by the same two features)
+    CHECK(src_has(src_block(chain, "bool make_actor_pipeline() {"), "if (!dev.vk12.bufferDeviceAddress || !f.features.shaderInt64) {"));
 }

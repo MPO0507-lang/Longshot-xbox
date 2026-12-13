@@ -377,6 +377,52 @@ replace = [
   ["const uint64_t corners = (uint64_t)(count > 0 ? count / 3 * 3 : 0) * (uint64_t)std::max(1, instances);", "const uint64_t corners = (uint32_t)((uint32_t)(count > 0 ? count / 3 * 3 : 0) * (uint32_t)std::max(1, instances));"],
 ]
 
+[capture_stages_unfit]
+source = "gpu/vk/vk_draw.cpp"
+block = "static const char* capture_stages_unfit("
+
+# (the second draw runs the vertex stage once more: each of its writes would be made twice)
+[[capture_stages_unfit.mutant]]
+name = "a vertex stage that writes memory by its address drawn again"
+replace = [
+  ['if (st.info.stores_global_memory) return "its vertex stage writes memory by its address";', ""],
+]
+
+[[capture_stages_unfit.mutant]]
+name = "a vertex stage that writes a texel buffer drawn again"
+replace = [
+  ['if (written(st.info.image_buffer_descriptors)) return "its vertex stage writes a texel buffer";', ""],
+]
+
+[[capture_stages_unfit.mutant]]
+name = "a vertex stage that writes a storage buffer or an image drawn again"
+replace = [
+  ['if (written(st.info.storage_buffers_descriptors)) return "its vertex stage writes a storage buffer";', ""],
+  ['if (written(st.info.image_descriptors)) return "its vertex stage writes an image";', ""],
+]
+
+[[capture_stages_unfit.mutant]]
+name = "a fragment stage's writes taken for the vertex stage's: a program that can be captured refused"
+replace = [
+  ["if (st.nvn_stage != 0) continue;", "if (st.nvn_stage != 0 && st.nvn_stage != 1) continue;"],
+]
+
+[[capture_stages_unfit.mutant]]
+name = "a program with no vertex stage drawn again"
+replace = [
+  ['return vertex ? nullptr : "no vertex stage";', "return nullptr;"],
+]
+
+[capture_device_fit]
+source = "gpu/vk/vk_temporal.cpp"
+block = "static bool capture_device_fit("
+
+[[capture_device_fit.mutant]]
+name = "captures recorded on a device with no 64-bit integers in shaders: nothing draws them"
+replace = [
+  ["return xfb && addresses && int64;", "return xfb && addresses;"],
+]
+
 [capture_flow_light_ready]
 source = "gpu/vk/vk_temporal.cpp"
 block = "static bool flow_light_ready("
