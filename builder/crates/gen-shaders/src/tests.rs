@@ -181,23 +181,112 @@ fn the_shaders_made_beside_a_tree_are_the_shaders_made_in_it() {
     assert_eq!((made.made, made.why.as_ref()), (0, None));
 }
 
-/// A tree whose `gen` cannot be made at all: the answer is the same for root and for anyone else, so this is the case CI
-/// runs. (A folder of mode 555 is only a block for a user who is not root, and the checks run as root.)
-#[cfg(unix)]
+/// A folder answered as refused for a test, whoever runs it: the error a sealed tree gives, for the folder `denied`
+/// names, and the real question for every other.
+fn denying(denied: &'static str, kind: std::io::ErrorKind) -> impl Fn(&Path) -> std::io::Result<()> {
+    move |dir: &Path| if dir.ends_with(denied) { Err(std::io::Error::from(kind)) } else { probe(dir) }
+}
+
+/// A tree that refuses a file, for want of permission or on a read-only filesystem, has its shaders made beside it,
+/// the reason naming the folder and the error. Asked through the seam, so root (CI) runs it too.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
 #[test]
-fn a_tree_that_cannot_make_its_gen_folder_has_its_shaders_made_beside_it() {
+fn a_tree_refused_a_file_has_its_shaders_made_beside_it() {
+    for kind in [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::ReadOnlyFilesystem] {
+        let s = Scratch::new().unwrap();
+        let tree = s.0.join("tree");
+        let glslang = made_up_tree(&tree, "9.9.9");
+        let out = s.0.join("out");
+        let made = build_asking(&tree, &out, &glslang, &Set::ALL, &denying("gen", kind)).unwrap();
+        assert_eq!(made.at, absolute(&out).unwrap(), "{kind:?}: made beside the tree");
+        assert_eq!(made.made, 2);
+        let why = made.why.unwrap_or_default();
+        assert!(why.contains("gen") && why.contains(&std::io::Error::from(kind).to_string()), "{kind:?}: {why}");
+        assert_eq!(read_text(&at(&out, OWNER)).unwrap(), format!("{}\n", absolute(&tree).unwrap().display()));
+        assert!(!tree.join("gen").exists(), "{kind:?}: the tree is as it was");
+    }
+}
+
+/// Every folder a full run writes into is asked, each built-in mod's effect folder included: one refused moves the
+/// whole run, so a build never half-writes a tree it was told to leave alone.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
+#[test]
+fn every_folder_a_full_run_writes_in_is_asked() {
+    for folder in [
+        "gen",
+        "gen/shaders",
+        "gpu/vk/shaders",
+        "gpu/vk/host_shaders",
+        "gen/shaders/mods",
+        "gen/shaders/mods/m/effects",
+    ] {
+        let s = Scratch::new().unwrap();
+        let tree = s.0.join("tree");
+        let glslang = made_up_tree(&tree, "9.9.9");
+        let out = s.0.join("out");
+        let ask = denying(folder, std::io::ErrorKind::PermissionDenied);
+        let made = build_asking(&tree, &out, &glslang, &Set::ALL, &ask).unwrap();
+        assert_eq!(made.at, absolute(&out).unwrap(), "{folder}: {:?}", made.why);
+        assert!(made.why.as_deref().is_some_and(|w| w.contains(folder)), "{folder}: {:?}", made.why);
+        assert!(at(&out, "gen/shaders/mods/m/effects/e.glsl.spv").is_file(), "{folder}");
+    }
+}
+
+/// Only a refusal means the tree cannot hold its shaders. A full disk, an I/O error or a process out of files is a
+/// fault of this build, said as it is, and not a reason to compile everything somewhere else.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
+#[test]
+fn any_other_error_asking_a_folder_stops_the_build() {
+    for code in [28, 5, 24] {
+        let s = Scratch::new().unwrap();
+        let tree = s.0.join("tree");
+        let glslang = made_up_tree(&tree, "9.9.9");
+        let out = s.0.join("out");
+        let failing = move |dir: &Path| {
+            if dir.ends_with("gen") { Err(std::io::Error::from_raw_os_error(code)) } else { probe(dir) }
+        };
+        let e = build_asking(&tree, &out, &glslang, &Set::ALL, &failing).unwrap_err();
+        let said = std::io::Error::from_raw_os_error(code).to_string();
+        assert!(e.contains("gen") && e.contains(&said), "os error {code}: {e}");
+        assert!(!out.exists(), "os error {code}: nothing was made beside the tree");
+    }
+}
+
+/// A file where the run needs a folder is not a tree that cannot be written: it stops the build, naming the file, and
+/// nothing is made beside the tree.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
+#[test]
+fn a_file_in_the_way_of_a_folder_the_run_needs_stops_the_build() {
+    for blocked in
+        ["gen", "gen/shaders/mods", "gen/shaders/mods/m", "gen/shaders/mods/m/effects", "gpu/vk/host_shaders"]
+    {
+        let s = Scratch::new().unwrap();
+        let tree = s.0.join("tree");
+        let glslang = made_up_tree(&tree, "9.9.9");
+        write(&tree, blocked, "not a folder");
+        let out = s.0.join("out");
+        let e = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap_err();
+        assert!(e.contains(blocked) && e.contains("in the way"), "{blocked}: {e}");
+        assert!(!out.exists(), "{blocked}: nothing was made beside the tree");
+        assert_eq!(read_text(&at(&tree, blocked)).unwrap(), "not a folder", "{blocked}: the tree is as it was");
+    }
+}
+
+/// A `game/mods` that is there and cannot be listed hides the effect folders a run would need: the build stops on it
+/// rather than guessing. A link to itself gives ELOOP, which root cannot ignore either.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
+#[test]
+fn a_mods_folder_that_cannot_be_listed_stops_the_build() {
     let s = Scratch::new().unwrap();
     let tree = s.0.join("tree");
     let glslang = made_up_tree(&tree, "9.9.9");
-    write(&tree, "gen", "not a folder");
+    let mods = tree.join("game/mods");
+    fs::remove_dir_all(&mods).unwrap();
+    std::os::unix::fs::symlink(&mods, &mods).unwrap();
     let out = s.0.join("out");
-    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
-    assert_eq!(made.at, absolute(&out).unwrap(), "made beside the tree");
-    assert_eq!(made.made, 2);
-    assert!(made.why.as_deref().is_some_and(|w| w.contains("gen")), "{:?}", made.why);
-    assert_eq!(read_text(&at(&out, OWNER)).unwrap(), format!("{}\n", absolute(&tree).unwrap().display()));
-    assert_eq!(read_text(&at(&tree, "gen")).unwrap(), "not a folder", "the tree is as it was");
-    assert!(make(&tree, &glslang, &Set::ALL).is_err(), "make fails at the same write");
+    let e = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains("game/mods"), "{e}");
+    assert!(!out.exists(), "nothing was made beside the tree");
 }
 
 /// A tree that already holds current shaders is answered without a probe and without a compile: the test farm's and a
@@ -310,40 +399,6 @@ fn an_output_folder_over_the_trees_own_shaders_is_refused() {
     assert!(!at(&tree, OWNER).exists() && !at(&tree, "gpu/vk/gen").exists());
 }
 
-/// Every folder a full run writes into is asked, and asked in a way that does not depend on who is running: each is
-/// blocked by a file of its own name, which stops root and everyone else alike.
-#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
-#[test]
-fn every_folder_a_full_run_writes_in_is_asked() {
-    for folder in ["gen", "gpu/vk/shaders", "gpu/vk/host_shaders", "gen/shaders/mods"] {
-        let s = Scratch::new().unwrap();
-        let tree = s.0.join("tree");
-        made_up_tree(&tree, "9.9.9");
-        if tree.join(folder).is_dir() {
-            fs::remove_dir_all(tree.join(folder)).unwrap();
-        }
-        write(&tree, folder, "not a folder");
-        let why = unwritable(&tree).unwrap_or_else(|| panic!("a tree whose {folder} is a file is asked for it"));
-        assert!(why.contains(folder), "{folder}: {why}");
-    }
-}
-
-/// One of them blocked for real moves the whole run, so a build never half-writes a tree it was told to leave alone.
-#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
-#[test]
-fn a_tree_that_cannot_hold_its_effects_folder_has_them_made_beside_it_too() {
-    let s = Scratch::new().unwrap();
-    let tree = s.0.join("tree");
-    let glslang = made_up_tree(&tree, "9.9.9");
-    write(&tree, "gen/shaders/mods", "not a folder");
-    let out = s.0.join("out");
-    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
-    assert_eq!(made.at, absolute(&out).unwrap(), "{:?}", made.why);
-    assert!(made.why.as_deref().is_some_and(|w| w.contains("gen/shaders/mods")), "{:?}", made.why);
-    assert!(at(&out, "gen/shaders/mods/m/effects/e.glsl.spv").is_file());
-    assert_eq!(read_text(&at(&tree, "gen/shaders/mods")).unwrap(), "not a folder", "the tree is as it was");
-}
-
 /// A folder claimed under one spelling of its tree is still claimed under another: the same tree through a `..` and
 /// through a symlink is not a second tree being refused its own output folder.
 #[cfg(unix)]
@@ -414,26 +469,6 @@ fn a_tree_holding_its_shaders_is_answered_though_a_folder_is_blocked() {
     assert_eq!(made.at, absolute(&tree).unwrap(), "the tree's own, which is what its builder reads: {:?}", made.why);
     assert_eq!((made.made, made.why.as_ref()), (0, None), "nothing recompiled, nothing said: {:?}", made.why);
     assert!(!out.exists(), "and nothing was made beside it: {:?}", files_under(&out, |_| true));
-}
-
-/// Asking reaches the folders the outputs actually land in, not only the top ones: a mod's effect folder blocked by a
-/// file moves the run as a whole, where asking only the parents would promise a run that writes headers and then stops.
-#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
-#[test]
-fn a_tree_that_cannot_hold_a_mods_effect_folder_has_it_made_beside_it_too() {
-    let s = Scratch::new().unwrap();
-    let tree = s.0.join("tree");
-    let glslang = made_up_tree(&tree, "9.9.9");
-    write(&tree, "gen/shaders/mods/m/effects", "not a folder");
-    let out = s.0.join("out");
-    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
-    assert_eq!(made.at, absolute(&out).unwrap(), "{:?}", made.why);
-    assert!(
-        made.why.as_deref().is_some_and(|w| w.contains("gen/shaders/mods/m/effects")),
-        "the reason names the folder that is in the way: {:?}",
-        made.why
-    );
-    assert_eq!(read_text(&at(&tree, "gen/shaders/mods/m/effects")).unwrap(), "not a folder", "the tree is as it was");
 }
 
 /// An output folder cannot sit inside another tree's output folder: the run that owns the outer one removes outputs no
@@ -543,26 +578,6 @@ fn an_output_lock_that_links_into_the_tree_is_replaced_not_followed() {
     assert_eq!(read_text(&at(&tree, "lock-sentinel")).unwrap(), "do not touch me", "the tree's file was not written");
     let lock = at(&out, "gen/shaders.lock");
     assert!(lock.is_file() && !lock.symlink_metadata().unwrap().file_type().is_symlink(), "{lock:?}");
-}
-
-/// A folder wanted deeper down, blocked by a file of its own name part-way along, is refused as it is blocked: asking
-/// stops at the first thing that is there, and a file there means the folder can never be made.
-#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
-#[test]
-fn a_folder_blocked_below_its_parent_is_refused() {
-    let s = Scratch::new().unwrap();
-    let tree = s.0.join("tree");
-    let glslang = made_up_tree(&tree, "9.9.9");
-    write(&tree, "gen/shaders/mods/m", "not a folder");
-    let out = s.0.join("out");
-    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
-    assert_eq!(made.at, absolute(&out).unwrap(), "{:?}", made.why);
-    assert!(
-        made.why.as_deref().is_some_and(|w| w.contains("gen/shaders/mods/m") && w.contains("in the way")),
-        "the reason names the file that is in the way: {:?}",
-        made.why
-    );
-    assert_eq!(read_text(&at(&tree, "gen/shaders/mods/m")).unwrap(), "not a folder", "the tree is as it was");
 }
 
 /// A stamp that is otherwise current does not mean the tree's sources are all in it: a mod added since the last run

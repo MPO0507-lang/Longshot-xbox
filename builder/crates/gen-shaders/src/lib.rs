@@ -424,11 +424,17 @@ fn clock_nanos() -> u32 {
 /// needs nothing, which is the test farm's and a release pack's path, and probing first would recompile every shader
 /// into `out` for nothing.
 pub fn make_for_build(root: &Path, out: &Path, glslang: &Path, sets: &[Set]) -> Result<Made, String> {
+    build_asking(root, out, glslang, sets, &probe)
+}
+
+/// The test seam of [`make_for_build`]: each folder is asked with `ask` instead of [`probe`], so a test can give the
+/// answer a sealed tree gives (or any other error) whoever runs it, root included.
+fn build_asking(root: &Path, out: &Path, glslang: &Path, sets: &[Set], ask: &Asking) -> Result<Made, String> {
     let (root, out) = (tree(root)?, absolute(out)?);
     if sets == Set::ALL && current(&root, &root, &version_line(glslang)?) {
         return Ok(Made { at: root, made: 0, why: None });
     }
-    if let Some(why) = unwritable(&root) {
+    if let Some(why) = unwritable_asking(&root, ask) {
         let made = make_into(&out, &root, glslang, sets)?;
         return Ok(Made { at: out, made, why: Some(why) });
     }
@@ -455,6 +461,13 @@ pub struct Made {
 /// file. A tree that turns unwritable in between fails as it does without this, and one that turns writable merely gets
 /// its shaders in the other folder, which its builder then refuses until they are made in the tree.
 pub fn unwritable(root: &Path) -> Option<String> {
+    unwritable_asking(root, &probe)
+}
+
+/// How a folder is asked whether it can hold a file: [`probe`], or a test's stand-in.
+type Asking = dyn Fn(&Path) -> std::io::Result<()>;
+
+fn unwritable_asking(root: &Path, ask: &Asking) -> Option<String> {
     if !root.is_dir() {
         return Some(said(root, std::io::Error::other("there is no tree here")));
     }
@@ -465,7 +478,7 @@ pub fn unwritable(root: &Path) -> Option<String> {
         Err(why) => return Some(why),
     };
     for dir in dirs {
-        if let Err(e) = probe(&dir) {
+        if let Err(e) = ask(&dir) {
             return Some(said(&dir, e));
         }
     }
