@@ -1508,8 +1508,8 @@ pub fn bar_room(b: [f32; 4], s: f32) -> [f32; 2] {
     [b[0] + 72.0 * s, (b[2] - 72.0 * s).max(b[0] + 72.0 * s)]
 }
 
-/// The hosted strip has a browsing position independent of the selected panel.
-/// Stops are logical scroll distances, so RTL only mirrors the final cells.
+/// The hosted strip's painted cells and input state. Only the selected tab
+/// positions the strip, even while the menu processes wheel requests.
 #[derive(Debug, Default)]
 pub struct BannerTabs {
     /// Hosted Tabs widget.
@@ -1519,46 +1519,42 @@ pub struct BannerTabs {
     order: Vec<u32>,
     rtl: bool,
     sizes: [f32; 2],
-    anchor: usize,
     remainder: f32,
+    requested: Option<usize>,
     /// Unclipped target pixels in panel order.
     pub cells: Vec<[f32; 2]>,
-    stops: Vec<f32>,
 }
 
 impl BannerTabs {
     fn fit(&mut self, mut widths: Vec<f32>, previous: Option<&Self>) {
         let room = self.room[1] - self.room[0];
-        // A single oversized title stays reachable as one cell.
         for width in &mut widths {
             *width = width.min(room);
         }
         let total = widths.iter().sum::<f32>();
-        let mut start = ((room - total) * 0.5).max(0.0);
-        if total > room + 0.01 {
-            self.anchor = self.selected;
-            if let Some(old) = previous.filter(|b| {
-                b.key == self.key
-                    && b.selected == self.selected
-                    && b.room == self.room
-                    && b.sizes == self.sizes
-                    && b.rtl == self.rtl
-                    && b.order == self.order
-                    && b.cells.len() == widths.len()
-                    && !b.stops.is_empty()
-            }) {
-                self.anchor = old.anchor;
+        let start = if total > room && !widths.is_empty() {
+            let at = self.selected.min(widths.len() - 1);
+            let centre = widths[..at].iter().sum::<f32>() + widths[at] * 0.5;
+            -(centre - room * 0.5).clamp(0.0, total - room)
+        } else {
+            (room - total) * 0.5
+        };
+        self.cells = place_tabs(&widths, self.room, self.rtl, start);
+        if let Some(old) = previous.filter(|b| {
+            b.key == self.key
+                && b.room == self.room
+                && b.sizes == self.sizes
+                && b.rtl == self.rtl
+                && b.order == self.order
+                && b.cells.len() == widths.len()
+        }) {
+            if old.selected == self.selected {
+                self.requested = old.requested;
+                self.remainder = old.remainder;
+            } else if old.requested == Some(self.selected) {
                 self.remainder = old.remainder;
             }
-            self.anchor = self.anchor.min(widths.len() - 1);
-            let mut before = 0.0;
-            for width in &widths {
-                self.stops.push((before + width * 0.5 - room * 0.5).clamp(0.0, total - room));
-                before += width;
-            }
-            start = -self.stops[self.anchor];
         }
-        self.cells = place_tabs(&widths, self.room, self.rtl, start);
     }
 
     /// The visible title at a pointer position, excluding both prompts.
@@ -1569,32 +1565,33 @@ impl BannerTabs {
         self.cells.iter().position(|c| (c[0]..c[1]).contains(&x))
     }
 
-    /// Consume even at the ends. Skip coincident stops so reversing moves immediately.
-    pub fn pan(&mut self, delta: f32) -> bool {
-        if self.stops.is_empty() || !delta.is_finite() || delta == 0.0 {
-            return false;
+    /// One tab per notch, including adjacent tabs that share the same scroll offset.
+    /// A controlled page can take another tick to show the tab it was asked for.
+    pub fn wheel(&mut self, delta: f32) -> Option<u32> {
+        let last = self.cells.len().checked_sub(1)?;
+        if !delta.is_finite() || delta == 0.0 {
+            return None;
         }
         if self.remainder.signum() != delta.signum() {
             self.remainder = 0.0;
         }
         self.remainder += delta;
-        let step = if delta > 0.0 { 1 } else { -1 };
+        let from = self.requested.unwrap_or(self.selected).min(last);
+        let mut next = from;
         while self.remainder.abs() >= 1.0 - 1e-3 {
-            let from = self.stops[self.anchor];
-            loop {
-                let next = self.anchor.saturating_add_signed(step);
-                if next == self.anchor || next >= self.stops.len() {
-                    self.remainder = 0.0;
-                    return true;
-                }
-                self.anchor = next;
-                if (self.stops[next] - from).abs() > 0.01 {
-                    break;
-                }
+            let step = if delta > 0.0 { next.saturating_add(1).min(last) } else { next.saturating_sub(1) };
+            if step == next {
+                self.remainder = 0.0;
+                break;
             }
+            next = step;
             self.remainder -= delta.signum();
         }
-        true
+        if next == from {
+            return None;
+        }
+        self.requested = Some(next);
+        u32::try_from(next).ok()
     }
 }
 
@@ -1726,7 +1723,7 @@ mod corner_tests {
 }
 
 #[test]
-fn banner_stops_follow_the_panel_across_label_changes_and_reset_on_resize() {
+fn banner_centres_the_selected_panel_across_label_changes_and_resizes() {
     let fit = |widths: &[f32], room, rtl, selected, old: Option<&BannerTabs>| {
         let mut b = BannerTabs {
             key: (1, 2),
@@ -1743,16 +1740,17 @@ fn banner_stops_follow_the_panel_across_label_changes_and_reset_on_resize() {
     for rtl in [false, true] {
         let widths = [30.0; 5];
         let mut exact = fit(&widths, 150.0, rtl, 0, None);
-        assert!(!exact.pan(1.0));
+        assert_eq!(exact.wheel(1.0), Some(1));
+        assert_eq!(exact.wheel(1.0), Some(2), "another notch before the page responds");
         let mut start = fit(&widths, 100.0, rtl, 0, None);
-        assert!(start.pan(1.0));
-        let mut middle = fit(&widths, 100.0, rtl, 0, Some(&start));
+        assert_eq!(start.wheel(1.0), Some(1));
+        let near = fit(&widths, 100.0, rtl, 1, Some(&start));
+        assert_eq!(near.cells, start.cells, "the second tab fits at the same offset");
+        let middle = fit(&widths, 100.0, rtl, 2, Some(&near));
         assert_eq!(middle.cells[2], [35.0, 65.0]);
-        assert!(middle.pan(1.0));
-        let mut end = fit(&widths, 100.0, rtl, 0, Some(&middle));
+        let end = fit(&widths, 100.0, rtl, 4, Some(&middle));
         assert_eq!(end.cells[4], if rtl { [0.0, 30.0] } else { [70.0, 100.0] });
-        assert!(end.pan(-1.0));
-        let renamed = fit(&[40.0, 30.0, 200.0, 35.0, 30.0], 100.0, rtl, 0, Some(&end));
+        let renamed = fit(&[40.0, 30.0, 200.0, 35.0, 30.0], 100.0, rtl, 2, Some(&end));
         assert_eq!(renamed.cells[2], [0.0, 100.0]);
         let resized = fit(&widths, 90.0, rtl, 0, Some(&renamed));
         assert_eq!(resized.cells[0], if rtl { [60.0, 90.0] } else { [0.0, 30.0] });

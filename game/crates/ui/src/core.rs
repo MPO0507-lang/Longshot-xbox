@@ -4673,7 +4673,7 @@ impl Core {
         let took_wheel = took_wheel
             || (inp.wheel[1] != 0.0
                 && !wheel_footer
-                && wheel_window.is_some_and(|w| self.pan_banner(w, wp, -inp.wheel[1])));
+                && wheel_window.is_some_and(|w| self.wheel_banner(w, wp, -inp.wheel[1])));
         let wheel_to = if inp.wheel[1] != 0.0 && !took_wheel && !wheel_footer {
             // A fitting view on a pause page leaves the wheel to its parent or the tab strip.
             wheel_window
@@ -5027,24 +5027,28 @@ impl Core {
         }
     }
 
-    /// Wheel browsing never chooses a tab or transfers focus to its panel.
-    fn pan_banner(&mut self, w: Key, p: [f32; 2], delta: f32) -> bool {
+    /// The wheel on a hosted title chooses a tab like a click. Consume fractions
+    /// and end stops too, so no part of the gesture scrolls the panel underneath.
+    fn wheel_banner(&mut self, w: Key, p: [f32; 2], delta: f32) -> bool {
         if self.hosted.is_none_or(|h| h.0 != w) || self.widgets.banner.is_none() {
             return false;
         }
         let Some(hit) = self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled) else {
             return false;
         };
-        if let Some(banner) = self.widgets.banner.as_mut()
-            && banner.key == (hit.serial, hit.id)
-            && banner.pan(delta)
+        let k = (hit.serial, hit.id);
+        let Some(banner) = self.widgets.banner.as_mut().filter(|b| b.key == k && b.hit(hit.visible, p).is_some())
+        else {
+            return false;
+        };
+        if self.widgets.popup.is_none()
+            && let Some(next) = banner.wheel(delta)
         {
-            if let Some(root) = self.roots.get_mut(&w) {
-                root.repaint = true;
-            }
-            return true;
+            self.end_edit(true);
+            self.set_focus(Some(k));
+            self.choose_tab(k, &hit, next, false);
         }
-        false
+        true
     }
 
     /// The hosted strip uses the exact cells of the last paint, clipped to its title hit.
@@ -5964,11 +5968,6 @@ impl Core {
         let n = u32::try_from(h.props.options.len()).unwrap_or(0);
         if t >= n {
             return;
-        }
-        if self.widgets.banner.as_ref().is_some_and(|b| b.key == k) {
-            // Reselecting a controlled tab can return from a subpage without changing its index.
-            self.widgets.banner = None;
-            self.dirty_root_of(k);
         }
         if h.props.selected_index.is_none() {
             let previous = self.widgets.tab.insert(k, t);

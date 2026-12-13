@@ -1557,7 +1557,7 @@ fn hosted_banner_fades_both_cut_names_but_neither_the_selected_name_nor_the_keys
 }
 
 #[test]
-fn hosted_banner_browses_without_selecting_and_hits_only_the_visible_fragment() {
+fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
         "titles": ["Graphics", "Controls", "Interface", "Gameplay", "Camera", "Advanced", "Accessibility"],
@@ -1587,15 +1587,17 @@ fn hosted_banner_browses_without_selecting_and_hits_only_the_visible_fragment() 
     u.tick(&menu(0.0));
     u.tick(&menu(0.0));
     u.core.take_events();
-    let focus = u.core.focused();
     let first = cells(&u);
     u.tick(&menu(-0.5));
     assert_eq!(cells(&u), first);
+    assert!(changes(&mut u).is_empty());
     u.tick(&menu(-0.5));
     u.tick(&menu(0.0));
+    assert_eq!(changes(&mut u), vec![Payload::Number(1.0)]);
     assert!(cells(&u)[0][0] < first[0][0]);
     u.tick(&menu(-30.0));
     u.tick(&menu(0.0));
+    assert_eq!(changes(&mut u), vec![Payload::Number(6.0)]);
     let end = cells(&u);
     let hit = u.core.hit((1, 2)).unwrap().clone();
     assert!(end[0][1] <= hit.rect[0]);
@@ -1603,23 +1605,61 @@ fn hosted_banner_browses_without_selecting_and_hits_only_the_visible_fragment() 
     u.tick(&menu(-3.0));
     u.tick(&Input { pointer: [300.0, 40.0], ..menu(0.0) });
     assert_eq!(cells(&u), end);
-    assert_eq!(u.core.focused(), focus);
-    assert!(changes(&mut u).is_empty());
+    assert!(changes(&mut u).is_empty(), "at the end without reselecting");
     u.tick(&menu(1.0));
     u.tick(&menu(0.0));
-    assert!(cells(&u)[0][0] > end[0][0]);
+    assert_eq!(changes(&mut u), vec![Payload::Number(5.0)]);
     u.tick(&Input { nav: navb::TAB_NEXT, ..menu(0.0) });
     u.tick(&menu(0.0));
-    assert_eq!(changes(&mut u), vec![Payload::Number(1.0)]);
-    assert!(cells(&u)[0][0] > end[0][0]);
-    u.tick(&menu(-30.0));
-    u.tick(&menu(0.0));
+    assert_eq!(changes(&mut u), vec![Payload::Number(6.0)]);
+    assert_eq!(cells(&u), end);
     let left = hit.rect[0];
     let index = end.iter().position(|c| c[0] < left && c[1] > left).expect("a clipped title");
     u.tick(&Input { pointer: [f32::midpoint(left, end[index][1]), 40.0], pressed: button::LEFT, ..menu(0.0) });
     assert_eq!(changes(&mut u), vec![Payload::Number(f64::from(u32::try_from(index).unwrap()))]);
     u.tick(&Input::default());
     assert!(u.core.widgets.banner.is_none());
+}
+
+#[test]
+fn wheel_on_fitting_banner_changes_controlled_tabs_and_respects_prompts_and_popups() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
+        "titles": ["Display", "Graphics", "Gameplay", "Audio"], "selected": 0, "onChange": true
+    }], ["create", 3, "Choice", {"banner": true, "label": "Exit", "options": ["Quit", "Restart"]}],
+    ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "settings", null]]));
+    let wheel = |x, delta| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+        pointer: [100.0, 300.0],
+        wheel_at: Some([x, 36.0]),
+        wheel: [0.0, delta],
+        ..menu_input(false, 0)
+    };
+    u.tick(&wheel(960.0, 0.0));
+    u.tick(&wheel(960.0, 0.0));
+    u.core.take_events();
+    let cells = u.core.widgets.banner.as_ref().unwrap().cells.clone();
+    u.tick(&wheel(cells[0][0] - 32.0, -1.0));
+    u.tick(&wheel(960.0, 1.0));
+    assert!(changes(&mut u).is_empty(), "prompt and first-tab end stop");
+    u.tick(&wheel(960.0, -1.0));
+    u.tick(&wheel(960.0, -1.0));
+    assert_eq!(changes(&mut u), vec![Payload::Number(1.0), Payload::Number(2.0)]);
+    let selected = |u: &Ui| u.core.widgets.tab_of((1, 2), &u.core.hit((1, 2)).unwrap().props);
+    assert_eq!(selected(&u), 0, "the page controls selection");
+    u.commit(json!([["set", 2, {"selected": 2}]]));
+    u.tick(&wheel(960.0, 0.0));
+    assert_eq!(selected(&u), 2);
+    assert_eq!(u.core.widgets.banner.as_ref().unwrap().cells, cells, "fitting titles stay put");
+    u.tick(&wheel(960.0, 1.0));
+    assert_eq!(changes(&mut u), vec![Payload::Number(1.0)]);
+    u.commit(json!([["set", 2, {"selected": 1}]]));
+    u.tick(&wheel(960.0, 0.0));
+    let exit = u.core.middle_of((1, 3)).unwrap();
+    u.tick(&Input { pointer: exit, pressed: button::LEFT, ..wheel(960.0, 0.0) });
+    assert!(u.core.dropdown().is_some());
+    u.tick(&wheel(960.0, -1.0));
+    assert!(changes(&mut u).is_empty(), "the dropdown keeps priority");
 }
 
 /// The menu's script in a headless run (RX_VK_MENU_SCRIPT: its TABR and TABL, the renderer's ui_host_nav) moves the
