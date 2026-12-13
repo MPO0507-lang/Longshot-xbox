@@ -10499,7 +10499,7 @@ int fallback_overlap_asked();
 void fallback_slot_reap();
 // (the draws this recording's batches take, a power of two from 2 to 16, or 0: mesh_conv_begin_recording)
 thread_local uint32_t fallback_overlap_n = 0;
-thread_local bool fallback_header_update = true;
+thread_local bool fallback_header_update = false;
 void mesh_conv_begin_recording() {
     static const int env = std::clamp(env_int("RX_VK_MESH_CONV", 2), 0, 2);
     // (HOS_AB=RX_VK_MESH_CONV=<v>: each recording converts one way whole)
@@ -10510,7 +10510,7 @@ void mesh_conv_begin_recording() {
     // ...) through the host's ab_value; a batch is drawn before its recording ends, so each recording batches or not, whole)
     // (the size asked, or HOS_AB's: 4 against 8, or 8 where the default is 0, are each measured within one run)
     // RX_VK_FALLBACK_HEADER changes only the commands that write the same eight words.
-    static const int update = env_int("RX_VK_FALLBACK_HEADER", 1);
+    static const int update = env_int("RX_VK_FALLBACK_HEADER", dev.facts.radv_gcn() ? 1 : 0);
     fallback_header_update = (host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_HEADER", update) : update) != 0;
     const int asked = fallback_overlap_asked();
     const int ov = std::clamp(host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_OVERLAP", asked) : asked, 0, 16);
