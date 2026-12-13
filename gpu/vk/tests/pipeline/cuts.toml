@@ -508,6 +508,10 @@ between = ["std::vector<uint64_t> computes = program_cache_compute_keys();", "co
 name = "every kept program warmed whatever the plan"
 replace = [["std::vector<uint64_t> computes = program_cache_compute_keys();", "std::vector<uint64_t> computes = program_cache_compute_keys(); return computes;"]]
 
+[[warm_pick.mutant]]
+name = "builder ignores mesh fallback stages"
+replace = [["program_cache_add_fallback_keys(computes);", "(void)computes;"]]
+
 [warm_built]
 source = "gpu/vk/vk_draw.cpp"
 parts = [{block = "void precompile_built_write("}, {block = "bool precompile_covers_notes() {"}]

@@ -16,10 +16,14 @@ static uint64_t program_cache_stamp() { return 42; }
 static bool pipelines_stamp_ok(uint64_t stamp) { return stamp == 42; }
 static std::string built_path;
 static std::string precompile_built_path() { return built_path; }
-static bool env_on(const char*) { return preparing; }
+static bool env_on(const char* name) { return preparing && std::string_view(name) == "LONGSHOT_PREPARE_ONLY"; }
 #include "cut/warm_built.inc"
 std::vector<uint64_t> program_cache_compute_keys() { return {11, 22, 33, 44}; }
 
+
+static constexpr int VK_DRIVER_ID_AMD_PROPRIETARY = 1;
+static struct { int driver_id; bool mesh_fallback; } dev{};
+static void program_cache_add_fallback_keys(std::vector<uint64_t>& keys) { keys.push_back(55); }
 
 std::vector<uint64_t> warm_keys() {
 #include "cut/warm_pick.inc"
@@ -34,6 +38,26 @@ static bool is(const std::vector<uint64_t>& got, std::vector<uint64_t> want) {
 }
 
 TEST_CASE("the warm's compute programs and its marker") {
+    plan_now = {};
+    plan_now.keys = {22};
+    dev = {VK_DRIVER_ID_AMD_PROPRIETARY, true};
+    preparing = false;
+    CHECK(is(warm_keys(), {22}));
+    preparing = true;
+    // The loop dispatches by index. Ordinary programs have to precede the fallback suffix.
+    CHECK((warm_keys() == std::vector<uint64_t>{22, 55}));
+    plan_now.learned_only = true;
+    CHECK(is(warm_keys(), {22}));
+    plan_now.learned_only = false;
+    plan_now.none = true;
+    CHECK(warm_keys().empty());
+    plan_now.none = false;
+    dev.mesh_fallback = false;
+    CHECK(is(warm_keys(), {22}));
+    dev = {0, true};
+    CHECK(is(warm_keys(), {22}));
+    preparing = false;
+
     TempDir tmp;
     built_path = tmp / "notes.built";
     plan_now = {};
