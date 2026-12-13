@@ -530,7 +530,7 @@ declare module "longshot/ui" {
     /** A HUD root's place across its cell (default its column's), and its virtual px from the screen's edges (32). */
     anchor?: "start" | "center" | "end";
     margin?: number;
-    /** Pass false to position a HUD root from its region without taking or using space in that region's stack. */
+    /** Pass false for a fixed screen origin (0, 0). Ignores region, anchor and margin and skips HUD Layout. */
     stack?: boolean;
     /** A slot's owner (its mod's id) and name. */
     mod?: string;

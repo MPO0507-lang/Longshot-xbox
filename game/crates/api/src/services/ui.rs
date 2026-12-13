@@ -602,7 +602,7 @@ impl Services {
             .shadow
             .mounts()
             .filter_map(|(i, s)| match s {
-                Surface::Hud { region, .. } => Some((i, region)),
+                Surface::Hud { region, stack: true, .. } => Some((i, region)),
                 _ => None,
             })
             .collect();
@@ -637,8 +637,12 @@ impl Services {
                 let mut n = 0;
                 let g = self.ui.borrow();
                 let Some(u) = g.mods.get(id) else { continue };
-                let mut roots: Vec<u32> =
-                    u.shadow.mounts().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| i).collect();
+                let mut roots: Vec<u32> = u
+                    .shadow
+                    .mounts()
+                    .filter(|(_, s)| matches!(s, Surface::Hud { stack: true, .. }))
+                    .map(|(i, _)| i)
+                    .collect();
                 roots.sort_unstable();
                 roots
                     .into_iter()

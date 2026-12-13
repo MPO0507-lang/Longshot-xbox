@@ -194,7 +194,7 @@ pub enum Surface {
         anchor: Option<u8>,
         /// Virtual px from the screen's edges (default 32).
         margin: u16,
-        /// Whether the root takes a space in its region's stack.
+        /// Use regional placement and stacking. If false, the origin is the top left of the screen.
         stack: bool,
     },
     /// A World root (its root a `World`): over its point of the world, as the main thread places it.

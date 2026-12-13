@@ -48,7 +48,8 @@ A HUD root, a settings page, a slot and a map root specify their surface in `mou
 [debug page](#a-debug-page)), and a `World` goes on the world. A HUD root's options: `region`, `id` and `title`
 (its name and label in the Mods tab's HUD layout, where the player may move it to another region or hide it), `anchor`
 and `margin`, `hideWithGame` and `stack`. HUD roots stack by region by default. Pass `stack: false` for a root
-that uses screen coordinates and has no space in that stack.
+fixed to the top left of the screen (0, 0). It ignores `region`, `anchor` and `margin`, takes no stack space
+and does not appear in HUD Layout.
 
 A slot uses `mod` and `name` for the slot's owner and name. A map root uses `map` to choose
 [which game map to draw on](#the-map-surface). `longshot/ui` uses `ui.hud` for HUD and map roots,
@@ -824,8 +825,9 @@ game's rules.
 
 To replace a picture, hold a hide handle for that direction and read `dpadIconAnchor(element)` when drawing
 your mod's HUD. It gives the centre in HUD virtual pixels from the top left of the screen, including the player's
-HUD placement. Centre an `Icon`, an `Image` or another HUD node on that point. The anchor is `null` before the
-game draws the shortcut layout, or when that direction is no longer hidden. The example uses `ui.hud` for the
+HUD placement and any bars around the picture. Use `stack: false` so HUD Layout cannot move the origin.
+Centre an `Icon`, an `Image` or another HUD node on that point. The anchor is `null` until the game draws the
+shortcut, while the gameplay HUD or native shortcut is hidden, and after the hide handle is released. The example uses `ui.hud` for the
 replacement and `state.read` for `useGame` to follow the anchor.
 
 ```tsx
@@ -846,7 +848,7 @@ function BootsShortcut() {
 }
 
 const replacement = mount(<Box><BootsShortcut /></Box>,
-  { surface: "hud", region: "top-left", margin: 0, stack: false });
+  { surface: "hud", stack: false });
 
 // When your replacement is disabled, unmount the root and release the hide.
 export function restoreBootsShortcut() {

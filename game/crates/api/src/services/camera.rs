@@ -293,7 +293,17 @@ pub use game_core::hud::{Element as HudElement, dpad::Direction as DpadHudDirect
 /// The centre of a suppressed native shortcut in the mod UI's virtual screen coordinates.
 pub fn dpad_icon_anchor(direction: DpadHudDirection) -> Option<[f32; 2]> {
     let ([w, h], scale) = super::ui::screen_now()?;
-    game_core::hud::dpad::anchor(direction, w as f32 / scale, h as f32 / scale)
+    let point = game_core::hud::dpad::anchor(direction)?;
+    Some(dpad_screen_point(point, w as f32, h as f32, game_core::camera::lens::picture(), scale))
+}
+
+// Match the renderer's picture_rect in vk_ui.cpp, including which side gets the odd pixel.
+// The native HUD occupies the picture, but mod HUD coordinates span the entire target.
+fn dpad_screen_point([x, y]: [f32; 2], w: f32, h: f32, aspect: f32, scale: f32) -> [f32; 2] {
+    let (pw, ph) = if w / h > aspect { ((h * aspect).round(), h) } else { (w, (w / aspect).round()) };
+    let left = ((w - pw) * 0.5).floor();
+    let top = ((h - ph) * 0.5).floor();
+    [(left + x * pw) / scale, (top + y * ph) / scale]
 }
 
 struct HeldElement {
@@ -1183,6 +1193,15 @@ impl GamePauseApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpad_centres_follow_the_picture_inside_the_target() {
+        let aspect = 16.0 / 9.0;
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, aspect, 2.0), [540.0, 360.0]);
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, 3440.0 / 1440.0, 2.0), [430.0, 360.0]);
+        assert_eq!(dpad_screen_point([0.0, 0.25], 1920.0, 1201.0, aspect, 1.0), [0.0, 330.0]);
+        assert_eq!(dpad_screen_point([1.0, 1.0], 3441.0, 1440.0, aspect, 1.0), [3000.0, 1440.0]);
+    }
     use crate::bindings::CameraOffset;
     use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
     use crate::disk::MemDisk;

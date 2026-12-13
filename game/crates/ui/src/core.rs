@@ -2395,9 +2395,9 @@ impl Core {
         for (s, d) in &self.mods {
             for r in &d.roots {
                 let surf = d.nodes.get(r).and_then(|n| n.mount);
-                if let Some(Surface::Hud { alone, .. }) = surf
+                if let Some(Surface::Hud { alone, stack, .. }) = surf
                     && (!self.hud_hidden || alone)
-                    && !self.hud_places.get(&(*s, *r)).is_some_and(|p| p.1)
+                    && (!stack || !self.hud_places.get(&(*s, *r)).is_some_and(|p| p.1))
                     && !self.expired.contains(&(*s, *r))
                 {
                     order.push((*s, *r));
@@ -2658,25 +2658,27 @@ impl Core {
         if let Some(Surface::Hud { region, anchor, margin, stack, .. }) = surface
             && let Some(r) = self.roots.get_mut(k)
         {
+            // A screen-space replacement already includes the native HUD's placement.
+            if !stack {
+                if r.at != [0.0, 0.0] {
+                    r.at = [0.0, 0.0];
+                    r.dirty = true;
+                }
+                return;
+            }
             let region = self.hud_places.get(k).and_then(|p| p.0).filter(|r| *r < 9).unwrap_or(region);
             let size = r.size();
             let m = f32::from(margin);
             let col = f32::from(anchor.unwrap_or(region % 3));
             let row = region / 3;
             let x = m + (self.screen[0] - 2.0 * m - size[0]) * col * 0.5;
-            let used = if stack {
-                let used = hud_stack.entry(region).or_insert(0.0);
-                let before = *used;
-                *used += size[1] + 12.0;
-                before
-            } else {
-                0.0
-            };
+            let used = hud_stack.entry(region).or_insert(0.0);
             let y = match row {
-                0 => m + used,
-                1 => (self.screen[1] - size[1]) * 0.5 + used,
-                _ => self.screen[1] - m - size[1] - used,
+                0 => m + *used,
+                1 => (self.screen[1] - size[1]) * 0.5 + *used,
+                _ => self.screen[1] - m - size[1] - *used,
             };
+            *used += size[1] + 12.0;
             if r.at != [x, y] {
                 r.at = [x, y];
                 r.dirty = true;

@@ -4,17 +4,12 @@ use std::sync::{Mutex, MutexGuard};
 
 use game_sites::{Handler, SiteCx, SiteId};
 
-use crate::mem::{self, Field};
+use crate::layout::menus::{
+    LAYOUT_COUNT, LAYOUT_PANES, LAYOUT_RES, PANE_LAYOUT, PANE_SIZE, PANE_X, PANE_Y, RES_NAME, RES_PANE_NAMES,
+};
+use crate::mem;
 
 const DRAW: &str = "hud.dpadIcon";
-const PANE_LAYOUT: Field<u64> = Field::new(0x18);
-const PANE_POS: [Field<f32>; 2] = [Field::new(0x4c), Field::new(0x50)];
-const PANE_SIZE: u64 = 0xb0;
-const LAYOUT_PANES: Field<u64> = Field::new(0x100);
-const LAYOUT_COUNT: Field<u16> = Field::new(0x13c);
-const LAYOUT_RESOURCE: Field<u64> = Field::new(0xf8);
-const RESOURCE_NAME: Field<u64> = Field::new(0x18);
-const RESOURCE_NAMES: Field<u64> = Field::new(0x20);
 const GUIDE: &[u8] = b"PaGuideCross_00\0";
 const VISIBLE: u32 = 1;
 const DIRECTION_MASK: u64 = 0xf;
@@ -103,11 +98,11 @@ impl Overrides {
         ((before != 0) != (after != 0)).then_some(after != 0)
     }
 
-    fn publish(&self, direction: Direction, request: u64, anchor: Anchor) {
+    fn publish(&self, direction: Direction, request: u64, anchor: Option<Anchor>) {
         let mut anchors = self.anchors();
         // A draw already in flight must not refill a cleared anchor, even if the same slot is hidden again.
         if self.request.load(Ordering::Relaxed) == request {
-            anchors[direction as usize] = Some(anchor);
+            anchors[direction as usize] = anchor;
         }
     }
 
@@ -125,13 +120,19 @@ impl Overrides {
             return flags;
         }
         let Some((direction, picture)) = shortcut_at(pane, mask) else { return flags };
-        if let Some(picture) = picture
-            && let [Some(x), Some(y)] = PANE_POS.map(|position| position.read(picture))
+        let anchor = if flags & VISIBLE != 0
+            && !super::player_hidden()
+            && !crate::pause::hud_hidden()
+            && let Some(picture) = picture
+            && let (Some(x), Some(y)) = (PANE_X.read(picture), PANE_Y.read(picture))
             && x.is_finite()
             && y.is_finite()
         {
-            self.publish(direction, request, Anchor { xy: [x, y], drawn_ns: host_sys::time::now_ns() });
-        }
+            Some(Anchor { xy: [x, y], drawn_ns: host_sys::time::now_ns() })
+        } else {
+            None
+        };
+        self.publish(direction, request, anchor);
         flags & !VISIBLE
     }
 }
@@ -160,9 +161,9 @@ pub fn projection(x: f32, y: f32) {
     PROJECTION.store(packed, Ordering::Relaxed);
 }
 
-/// The last drawn anchor, in the same virtual pixels as a mod HUD. The inactive HUD has no anchor.
-pub fn anchor(direction: Direction, w: f32, h: f32) -> Option<[f32; 2]> {
-    if crate::pause::hud_hidden() {
+/// The last drawn centre as fractions of the native picture, measured from its top left.
+pub fn anchor(direction: Direction) -> Option<[f32; 2]> {
+    if super::player_hidden() || crate::pause::hud_hidden() || crate::menus::up_now() {
         return None;
     }
     let a = OVERRIDES.anchor(direction)?;
@@ -172,7 +173,7 @@ pub fn anchor(direction: Direction, w: f32, h: f32) -> Option<[f32; 2]> {
     let packed = PROJECTION.load(Ordering::Relaxed);
     let qx = f32::from_bits(packed as u32);
     let qy = f32::from_bits((packed >> 32) as u32);
-    Some([(0.5 + a.xy[0] * qx / 3840.0) * w, (0.5 - a.xy[1] * qy / 2160.0) * h])
+    Some([0.5 + a.xy[0] * qx / 3840.0, 0.5 - a.xy[1] * qy / 2160.0])
 }
 
 fn name_is(ptr: u64, name: &[u8]) -> bool {
@@ -183,18 +184,18 @@ fn name_is(ptr: u64, name: &[u8]) -> bool {
 
 fn shortcut_at(pane: u64, mask: u8) -> Option<(Direction, Option<u64>)> {
     let layout = PANE_LAYOUT.read_ptr(pane)?;
-    let resource = LAYOUT_RESOURCE.read_ptr(layout)?;
-    if !name_is(RESOURCE_NAME.read_ptr(resource)?, GUIDE) {
+    let resource = LAYOUT_RES.read_ptr(layout)?;
+    if !name_is(RES_NAME.read_ptr(resource)?, GUIDE) {
         return None;
     }
     let panes = LAYOUT_PANES.read_ptr(layout)?;
     let offset = pane.checked_sub(panes)?;
     let index = offset / PANE_SIZE;
     let count = u64::from(LAYOUT_COUNT.read(layout)?);
-    if offset % PANE_SIZE != 0 || index >= count {
+    if !offset.is_multiple_of(PANE_SIZE) || index >= count {
         return None;
     }
-    let names = RESOURCE_NAMES.read_ptr(resource)?;
+    let names = RES_PANE_NAMES.read_ptr(resource)?;
     let name = mem::read_ptr(names, index * 8)?;
     let direction = Direction::ALL.into_iter().find(|&d| mask & (1 << d as u8) != 0 && name_is(name, d.pane()))?;
     let (after, picture) = direction.picture();
@@ -235,9 +236,9 @@ mod tests {
         fake::write(layout_name, GUIDE);
         assert!(LAYOUT_PANES.write(layout, panes));
         assert!(LAYOUT_COUNT.write(layout, 5));
-        assert!(LAYOUT_RESOURCE.write(layout, resource));
-        assert!(RESOURCE_NAME.write(resource, layout_name));
-        assert!(RESOURCE_NAMES.write(resource, names));
+        assert!(LAYOUT_RES.write(layout, resource));
+        assert!(RES_NAME.write(resource, layout_name));
+        assert!(RES_PANE_NAMES.write(resource, names));
         for (index, direction) in Direction::ALL.into_iter().enumerate() {
             let i = index as u64;
             let name = layout_name + 0x100 + 32 * i;
@@ -261,8 +262,8 @@ mod tests {
         let right = panes + PANE_SIZE * 3;
         assert_eq!(shortcut_at(right, 0xf), Some((Direction::Right, Some(panes + PANE_SIZE * 6))));
         let picture = panes + PANE_SIZE * 6;
-        assert!(PANE_POS[0].write(picture, -320.0));
-        assert!(PANE_POS[1].write(picture, 240.0));
+        assert!(PANE_X.write(picture, -320.0));
+        assert!(PANE_Y.write(picture, 240.0));
         let overrides = Overrides::new();
         assert_eq!(overrides.set_visible(Direction::Right, false), Some(true));
         assert_eq!(overrides.draw_flags(right, 0b111), 0b110, "only the visible bit is cleared");
@@ -273,6 +274,16 @@ mod tests {
         assert!(overrides.anchor(Direction::Right).is_none(), "the game hid the shortcut");
         assert_eq!(overrides.draw_flags(right, 0b111), 0b110);
         assert!(overrides.anchor(Direction::Right).is_some());
+
+        assert!(crate::hud::toggle_gameplay());
+        overrides.draw_flags(right, 0b111);
+        let hidden = overrides.anchor(Direction::Right);
+        assert!(!crate::hud::toggle_gameplay());
+        assert!(hidden.is_none(), "a collapsed projection still traverses visible panes");
+        assert!(overrides.anchor(Direction::Right).is_none());
+        assert!(PANE_X.write(picture, -240.0));
+        overrides.draw_flags(right, 0b111);
+        assert_eq!(overrides.anchor(Direction::Right).map(|a| a.xy), Some([-240.0, 240.0]));
         assert_eq!(overrides.set_visible(Direction::Right, true), Some(false));
         assert_eq!(overrides.draw_flags(right, 0b111), 0b111);
         assert!(overrides.anchor(Direction::Right).is_none());
@@ -287,7 +298,7 @@ mod tests {
         assert_eq!(overrides.set_visible(Direction::Up, false), Some(true));
         let other_request = overrides.request.load(Ordering::Relaxed);
         let other = Anchor { xy: [5.0, 10.0], drawn_ns: 0 };
-        overrides.publish(Direction::Up, other_request, other);
+        overrides.publish(Direction::Up, other_request, Some(other));
 
         assert_eq!(overrides.set_visible(direction, false), None);
         let first = overrides.request.load(Ordering::Relaxed);
@@ -295,13 +306,13 @@ mod tests {
         assert_eq!(overrides.set_visible(direction, false), None);
 
         let stale = Anchor { xy: [12.0, 24.0], drawn_ns: 1 };
-        overrides.publish(direction, first, stale);
+        overrides.publish(direction, first, Some(stale));
         assert!(overrides.anchor(direction).is_none());
 
         let current = overrides.request.load(Ordering::Relaxed);
         let fresh = Anchor { xy: [36.0, 48.0], drawn_ns: 2 };
-        overrides.publish(direction, current, fresh);
-        overrides.publish(direction, first, stale);
+        overrides.publish(direction, current, Some(fresh));
+        overrides.publish(direction, first, Some(stale));
         assert_eq!(overrides.anchor(direction).map(|a| a.xy), Some(fresh.xy));
         assert_eq!(overrides.anchor(Direction::Up).map(|a| a.xy), Some(other.xy));
     }
