@@ -8,6 +8,12 @@ enum {
 #include <cstring>
 #include <memory>
 #include <vector>
+#include "../../vk_program_hooks.h"
+namespace mkwvk {
+program_hooks::Table active_hooks;
+const program_hooks::Table* program_hooks_now() { return &active_hooks; }
+}
+using mkwvk::signed_scene_programs;
 using VkImage = uint64_t;
 using VkImageView = uint64_t;
 using VkCommandBuffer = uint64_t;
@@ -146,6 +152,7 @@ void check(bool ok, const char* reason) {
 }
 
 int main() {
+    mkwvk::active_hooks.signed_scene = {21, 22, kRetainedAaProgram, kQualityUpscaleProgram};
     const NvnState state;
     const Program aa{kRetainedAaProgram, {Stage{{{{0}, {1}}, {{2}}, true}}}};
     const Program quality{kQualityUpscaleProgram, {Stage{{{{0}}, {{2}}, true}}}};

@@ -264,7 +264,8 @@ struct StageInfo {
     std::vector<DescInfo> image_descriptors;
 };
 struct Stage { StageInfo info; };
-constexpr uint64_t kQualityUpscaleProgram = 0x6676619641320ba7ull;
+struct SignedScenePrograms { uint64_t upscale; };
+const SignedScenePrograms* signed_scene_programs() { std::abort(); }
 struct FitAaWitness {
     VkImage stock_image = VK_NULL_HANDLE, private_image = VK_NULL_HANDLE;
     uint64_t frame = 0, recording = 0, epoch = 0;

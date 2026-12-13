@@ -32,7 +32,7 @@ TEST_CASE("the product opt-in reserves the ordinary path when Quality or a prote
     const auto packet = read_repo_file("gpu/vk/psycho_fit_ordered.h");
     const auto switches = read_repo_file("gpu/vk/switches.def");
     const auto route = region(draw, "static bool psycho_fixed_basis_requested()", "static bool wide_fit_requested()");
-    for (const std::string_view gate : {"private_wide_dlss_on()", "keep_game_aa", "opts.hdr == 2", "hdr_tone_mapper == 1",
+    for (const std::string_view gate : {"private_wide_dlss_on()", "keep_game_aa", "opts.hdr == 2",
             "upscaler_rows::DLSS", "== 67", "settings.frame_generation == 0", "framegen_running() == 0", "!dlssg_active()",
             "rec::parts_wanted()", "private_fit_recording_part()"})
         CHECK_MESSAGE(has(route, gate), gate);

@@ -1,5 +1,11 @@
 #include <cstdint>
 #include <cstdio>
+#include "../../vk_program_hooks.h"
+namespace mkwvk {
+const program_hooks::Table* active_hooks = nullptr;
+const program_hooks::Table* program_hooks_now() { return active_hooks; }
+}
+using mkwvk::signed_scene_programs;
 namespace upscaler_rows {
 enum { GAME, DLSS, DLAA };
 int snap_render(int, int resolution) { return resolution; }
@@ -39,7 +45,7 @@ struct NvnState {
     float viewport[1][4] = {{0, 0, 1067, 598}};
     int32_t scissor[4] = {0, 0, 1067, 598};
 };
-struct Program { uint64_t codes[4] = {0x7429ff0f03692b43, 0x3479a1ad7833f9b1}; };
+struct Program { uint64_t codes[4] = {11, 12}; };
 struct Targets { uint32_t width = 1067, height = 598; };
 struct DrawArgs {
     int prim = NVN_DRAW_PRIMITIVE_TRIANGLES, count = 3, first = 0, base_vertex = 0, instances = 1, itype = 0;
@@ -52,6 +58,10 @@ int main() {
     const Targets target;
     const Program fit;
     const DrawArgs triangle;
+    check(!fit_draw_shape(fit, NvnState{}, triangle, target), "no signed scene hooks reached the private producer");
+    program_hooks::Table hooks;
+    hooks.signed_scene = {11, 12, 13, 14};
+    mkwvk::active_hooks = &hooks;
     check(fit_draw_shape(fit, NvnState{}, triangle, target), "the recognized full viewport was declined");
     NvnState scissor;
     scissor.scissor[2] = 1066;

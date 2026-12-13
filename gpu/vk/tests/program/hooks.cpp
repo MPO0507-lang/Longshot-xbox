@@ -321,6 +321,24 @@ TEST_CASE("the world hook names the composite") {
 }
 
 
+TEST_CASE("signed scene needs exactly one key for each role") {
+    auto vertex = hook(GAME_HOOK_SIGNED_SCENE_VERTEX, 11);
+    auto fragment = hook(GAME_HOOK_SIGNED_SCENE_FRAGMENT, 12);
+    auto aa = hook(GAME_HOOK_SIGNED_SCENE_AA, 13);
+    auto upscale = hook(GAME_HOOK_SIGNED_SCENE_UPSCALE, 14);
+    const auto complete = table({vertex, fragment, aa, upscale});
+    T(!complete->empty() && complete->signed_scene.complete() && complete->refused.empty());
+    T(complete->signed_scene.vertex == 11 && complete->signed_scene.fragment == 12 &&
+      complete->signed_scene.aa == 13 && complete->signed_scene.upscale == 14);
+    const auto partial = table({vertex, fragment, aa});
+    T(partial->empty() && !partial->signed_scene.complete());
+    const auto duplicate = table({vertex, fragment, aa, upscale, vertex});
+    T(duplicate->empty() && !duplicate->signed_scene.complete() && duplicate->refused.size() == 1);
+    upscale.program = 0;
+    const auto invalid = table({vertex, fragment, aa, upscale});
+    T(invalid->empty() && !invalid->signed_scene.complete() && invalid->refused.size() == 1);
+}
+
 TEST_CASE("the ABI and the draw path ask the table") {
     const std::string api = read_repo_file("gpu/vk/vk_api.h"), game = read_repo_file("game/game.h");
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");

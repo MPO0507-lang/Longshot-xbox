@@ -780,9 +780,6 @@ struct FitAaWitness {
     uint64_t stock_gpu = 0, stock_size = 0, stock_upload_gen = 0;
 };
 
-constexpr uint64_t kRetainedAaProgram = 0x5363e57b5646599dull;
-constexpr uint64_t kQualityUpscaleProgram = 0x6676619641320ba7ull;
-
 struct WideAaImage {
     Texture texture;
     VkImageView view = VK_NULL_HANDLE;
@@ -12478,7 +12475,8 @@ static bool fit_stock_compatible(const Program& stock, const Program& wide) {
 static bool fit_draw_shape(const Program& p, const NvnState& s, const DrawArgs& d, const Targets& at) {
     // The fit's known vertex program maps attribute 0 to clip XY by multiplying by two. Its constant bank
     // 4 word at byte 48 is clip Z before the renderer's depth-range conversion. Other draws use stock.
-    if (p.codes[0] != 0x7429ff0f03692b43ull || p.codes[1] != 0x3479a1ad7833f9b1ull ||
+    const auto* scene = signed_scene_programs();
+    if (!scene || p.codes[0] != scene->vertex || p.codes[1] != scene->fragment ||
         d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || !d.indexed || d.itype != 0 || d.count != 3 ||
         d.first || d.base_vertex || d.instances != 1 || s.raster_discard || s.ms.a2c ||
         s.poly.mode != NVN_POLYGON_MODE_FILL ||
@@ -12504,7 +12502,7 @@ static bool psycho_fixed_basis_requested() {
     if (!private_wide_dlss_on() || !keep_game_aa || !rec::parts_wanted() || !private_fit_recording_part()) return false;
     const auto& settings = settings_now();
     // Renderer-owned FG reports off while Streamline is generating. Require every FG route to be off.
-    return settings.game_aa == 0 && dev.hdr && !dev.offscreen && opts.hdr == 2 && settings.hdr_tone_mapper == 1 &&
+    return settings.game_aa == 0 && dev.hdr && !dev.offscreen && opts.hdr == 2 &&
            temporal_mode() == upscaler_rows::DLSS &&
            upscaler_rows::percent(upscaler_rows::snap_render(upscaler_rows::DLSS, opts.resolution)) == 67 &&
            settings.frame_generation == 0 && framegen_running() == 0 && !dlssg_active() && !sharpen_on() && settings.dlss5 == 0;
@@ -14436,8 +14434,9 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
         out_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
     uint32_t input_level = 0;
-    const bool fixed_basis = p.key == kQualityUpscaleProgram && cur && in && out &&
-                             psycho_fixed_basis_requested() && scene_rgba16f() && !fx_any() && !fx_output_on() && !rt::on() &&
+    const auto* scene = cur && in && out && psycho_fixed_basis_requested() ? signed_scene_programs() : nullptr;
+    const bool fixed_basis = scene && p.key == scene->upscale &&
+                             scene_rgba16f() && !fx_any() && !fx_output_on() && !rt::on() &&
                              in->format == VK_FORMAT_R16G16B16A16_SFLOAT && out->format == in->format &&
                              in->layers == 1 && out->layers == 1 && !level && in->image != out->image && in_view && out_view &&
                              texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -16749,7 +16748,8 @@ static void record_private_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, c
 
 static void replay_wide_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, const NvnState& s, const Program& p,
                                uint32_t x, uint32_t y, uint32_t z) {
-    if (p.key != kRetainedAaProgram || p.stages.size() != 1 || !cur) return;
+    const auto* scene = signed_scene_programs();
+    if (!scene || p.key != scene->aa || p.stages.size() != 1 || !cur) return;
     const auto& fit = cur->fit_aa;
     const auto& borrow = cur->borrowed_fit;
     const bool inherited = borrow && borrow->texture.image == fit.private_image;
@@ -17243,7 +17243,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             vkCmdDispatch(cmd, x, y, z);
         }
     }
-    if (p.key == kRetainedAaProgram && !indirect && cur && cur->fit_aa.stock_image && wide_fit_requested())
+    if (!indirect && cur && cur->fit_aa.stock_image && wide_fit_requested())
         replay_wide_fit_aa(cmd, optimized ? optimized : pipe, s, p, x, y, z);
     if (population.demand) {
         if (cur) sim_turf_prepare_readback(*cur);

@@ -16,6 +16,11 @@ void program_hooks_poll();
 /// The table now (null: no hook). A table is kept 16 generations after it was current: a draw that took it may use it
 /// for its whole recording
 const program_hooks::Table* program_hooks_now();
+/// The game side has named each program in the signed scene route.
+inline const program_hooks::SignedScenePrograms* signed_scene_programs() {
+    const auto* table = program_hooks_now();
+    return table && table->signed_scene.complete() ? &table->signed_scene : nullptr;
+}
 /// Program key drawn or dispatched now (a watched program's last draw: any thread; nothing with none watched)
 void program_hooks_drawn(uint64_t key);
 /// Whether program key is the world's lighting composite, as the game side told it (never before it has): the opaque

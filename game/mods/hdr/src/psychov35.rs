@@ -345,6 +345,17 @@ fn scene_tone_map_with_fit<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak
     (out, [level, scale, target[0], target[1], target[2]])
 }
 
+/// Program identities for the built-in signed scene path, published only with this mod's active curve.
+/// The producer is identified by both shader stage keys, and the consumers by their compute program keys.
+pub fn signed_scene_programs() -> [u64; 4] {
+    [
+        0x7429_ff0f_0369_2b43,
+        0x3479_a1ad_7833_f9b1,
+        0x5363_e57b_5646_599d,
+        0x6676_6196_4132_0ba7,
+    ]
+}
+
 /// PsychoV35 as a curve patch's operations.
 #[must_use]
 pub fn curve() -> Vec<CurveOp> {

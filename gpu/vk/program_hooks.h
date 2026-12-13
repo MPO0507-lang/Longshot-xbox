@@ -188,6 +188,13 @@ constexpr float kHistoryWeightMax = 0.95f;
 constexpr float kFactorMax = 1024.0f;
 
 /// The hooks of one generation of the game side's list, copied (nothing points into the list). Read-only once made:
+/// The stage keys of a signed colour producer, and the program keys of its two consumers.
+struct SignedScenePrograms {
+    uint64_t vertex = 0, fragment = 0, aa = 0, upscale = 0;
+
+    bool complete() const { return vertex && fragment && aa && upscale; }
+};
+
 /// the draw threads share it
 struct Table {
     uint64_t generation = 0;
@@ -198,11 +205,13 @@ struct Table {
     uint64_t curves_hash = 0;   // (of every curve's: 0 none; a change drops the programs picked before it)
     std::vector<History> histories;
     uint64_t world = 0;   // (the world's lighting composite, a WORLD hook's program; 0 none told. Not in empty(): no draw asks the table for it)
+    SignedScenePrograms signed_scene;
     bool pipelines_by_program = false;   // (a PIPELINE hook by program: one the draw's packed state does not hold)
     std::vector<const char*> refused;   // (a reason for each hook left out, for the log)
 
     bool empty() const {
-        return watched.empty() && pipelines.empty() && constants.empty() && curves.empty() && histories.empty();
+        return watched.empty() && pipelines.empty() && constants.empty() && curves.empty() && histories.empty() &&
+               !signed_scene.complete();
     }
 
     bool is_watched(uint64_t key) const { return std::binary_search(watched.begin(), watched.end(), key); }
@@ -312,6 +321,10 @@ inline const char* refuse(const GameProgramHook& h) {
         if (!h.history_channels || h.history_channels > 0xF) return "its channels are none of R, G, B and A";
         return nullptr;
     case GAME_HOOK_WORLD:
+    case GAME_HOOK_SIGNED_SCENE_VERTEX:
+    case GAME_HOOK_SIGNED_SCENE_FRAGMENT:
+    case GAME_HOOK_SIGNED_SCENE_AA:
+    case GAME_HOOK_SIGNED_SCENE_UPSCALE:
         return h.program ? nullptr : "it names no program";
     default:
         return "it is of a kind the renderer does not know";
@@ -323,6 +336,14 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
     auto t = std::make_shared<Table>();
     if (!l) return t;
     t->generation = l->generation;
+    bool ambiguous_scene = false;
+    const auto take_scene_key = [&](uint64_t& key, uint64_t program) {
+        if (key) {
+            ambiguous_scene = true;
+            t->refused.push_back("another hook names the same signed scene role");
+        }
+        key = program;
+    };
     for (uint32_t i = 0; l->hooks && i < l->count; i++) {
         const GameProgramHook& h = l->hooks[i];
         if (const char* why = refuse(h)) {
@@ -359,9 +380,14 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             t->histories.push_back({h.program, h.history_weight, h.history_radius, h.history_channels});
             break;
         case GAME_HOOK_WORLD: t->world = h.program; break;
+        case GAME_HOOK_SIGNED_SCENE_VERTEX: take_scene_key(t->signed_scene.vertex, h.program); break;
+        case GAME_HOOK_SIGNED_SCENE_FRAGMENT: take_scene_key(t->signed_scene.fragment, h.program); break;
+        case GAME_HOOK_SIGNED_SCENE_AA: take_scene_key(t->signed_scene.aa, h.program); break;
+        case GAME_HOOK_SIGNED_SCENE_UPSCALE: take_scene_key(t->signed_scene.upscale, h.program); break;
         default: break;
         }
     }
+    if (ambiguous_scene || !t->signed_scene.complete()) t->signed_scene = {};
     t->pipelines_by_program = std::any_of(t->pipelines.begin(), t->pipelines.end(), [](const Pipeline& p) { return !p.by_shape; });
     std::sort(t->watched.begin(), t->watched.end());
     t->watched.erase(std::unique(t->watched.begin(), t->watched.end()), t->watched.end());

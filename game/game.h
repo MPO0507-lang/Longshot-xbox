@@ -220,6 +220,12 @@ struct MkwUiOutput;
 // opaque world is lit.
 #define GAME_HOOK_WORLD 6
 
+// The four program keys required by the built-in signed scene colour path, published together.
+#define GAME_HOOK_SIGNED_SCENE_VERTEX 7
+#define GAME_HOOK_SIGNED_SCENE_FRAGMENT 8
+#define GAME_HOOK_SIGNED_SCENE_AA 9
+#define GAME_HOOK_SIGNED_SCENE_UPSCALE 10
+
 // A `GameTargetShape` field that matches anything.
 #define GAME_HOOK_ANY 4294967295
 

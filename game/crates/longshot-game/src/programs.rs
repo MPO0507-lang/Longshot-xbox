@@ -25,6 +25,11 @@ pub const GAME_HOOK_HISTORY: u32 = 5;
 /// Which program is the world's lighting composite (`system/scene`'s), by which the renderer's ray tracing knows the
 /// opaque world is lit.
 pub const GAME_HOOK_WORLD: u32 = 6;
+// These are game-owned entries, with no mod API to publish them.
+const GAME_HOOK_SIGNED_SCENE_VERTEX: u32 = 7;
+const GAME_HOOK_SIGNED_SCENE_FRAGMENT: u32 = 8;
+const GAME_HOOK_SIGNED_SCENE_AA: u32 = 9;
+const GAME_HOOK_SIGNED_SCENE_UPSCALE: u32 = 10;
 /// A `GameTargetShape` field that matches anything.
 pub const GAME_HOOK_ANY: u32 = 0xFFFF_FFFF;
 
@@ -209,11 +214,31 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64) -> Arc<Published> {
     let held = hooks.to_vec();
     let mut texts = Vec::with_capacity(held.len());
     let mut out = Vec::with_capacity(held.len() + 1);
+    let mut hdr_curve = None;
     for h in &held {
         // (a CString's buffer does not move when the CString is moved into the Vec: the pointer stays valid)
         let owner = CString::new(h.owner.replace('\0', "")).unwrap_or_default();
-        out.push(entry(h, owner.as_ptr()));
+        let e = entry(h, owner.as_ptr());
+        if h.owner == sysmod_hdr::ID && e.kind == GAME_HOOK_CURVE {
+            hdr_curve = Some(e.owner);
+        }
+        out.push(e);
         texts.push(owner);
+    }
+    if let Some(owner) = hdr_curve {
+        out.reserve(4);
+        let kinds = [
+            GAME_HOOK_SIGNED_SCENE_VERTEX,
+            GAME_HOOK_SIGNED_SCENE_FRAGMENT,
+            GAME_HOOK_SIGNED_SCENE_AA,
+            GAME_HOOK_SIGNED_SCENE_UPSCALE,
+        ];
+        for (kind, program) in kinds.into_iter().zip(sysmod_hdr::psychov35::signed_scene_programs()) {
+            let h = ProgramHook { id: 0, owner: String::new(), kind: ProgramHookKind::Watch { program } };
+            let mut e = entry(&h, owner);
+            e.kind = kind;
+            out.push(e);
+        }
     }
     if world != 0 {
         let h = ProgramHook { id: 0, owner: String::new(), kind: ProgramHookKind::Watch { program: world } };
@@ -369,6 +394,40 @@ mod tests {
         assert_eq!((e[2].kind, e[2].curve_find, e[2].curve_find_count), (GAME_HOOK_CURVE, find.as_ptr(), 2));
         assert_eq!((e[2].curve_weights, e[2].curve_ops, e[2].curve_op_count), ([0.3, 0.6, 0.1], ops.as_ptr(), 3));
         assert_eq!((e[3].kind, e[3].buffer, e[3].word, e[3].factor, e[3].power), (GAME_HOOK_CONSTANT, 3, 46, 2.0, -1));
+    }
+
+    #[test]
+    fn only_the_hdr_system_curve_publishes_signed_scene_roles() {
+        let patch = sysmod_hdr::psychov35::patch();
+        let mut curve = hook(
+            21,
+            ProgramHookKind::Curve {
+                find: patch.find.into(),
+                weights: patch.weights,
+                ops: api::services::curve::encode(&patch.ops).into(),
+            },
+        );
+        assert_eq!(make(1, &[curve.clone()], 0).list.count, 1);
+        assert_eq!(make(2, &[], 0).list.count, 0);
+
+        curve.owner = sysmod_hdr::ID.into();
+        let published = make(3, &[curve], 0);
+        assert_eq!(published._hooks.len(), 5);
+        let roles = &published._hooks[1..];
+        assert_eq!(
+            roles.iter().map(|h| h.kind).collect::<Vec<_>>(),
+            [
+                GAME_HOOK_SIGNED_SCENE_VERTEX,
+                GAME_HOOK_SIGNED_SCENE_FRAGMENT,
+                GAME_HOOK_SIGNED_SCENE_AA,
+                GAME_HOOK_SIGNED_SCENE_UPSCALE,
+            ]
+        );
+        assert_eq!(
+            roles.iter().map(|h| h.program).collect::<Vec<_>>(),
+            sysmod_hdr::psychov35::signed_scene_programs(),
+        );
+        assert!(roles.iter().all(|h| h.owner == published._hooks[0].owner));
     }
 
     #[test]
