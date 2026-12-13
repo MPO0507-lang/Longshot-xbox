@@ -371,7 +371,7 @@
     "allowTextShown", "showText", "claimHeldBy", "modStats", "grant", "revoke", "removeFeature", "setState", "enterMap",
     "toTitle", "setSetting", "setting", "answer", "hotReload", "turnOff", "turnOn", "checkPlace", "takeItem", "setHeld",
     "setVersion", "saveGame", "loadSlot", "reload", "copySlot", "deleteSlot", "storedData", "storedFlags", "seedStorage",
-    "storageSnapshot", "addMod", "fakeMod", "mod", "allowPause", "allowHideHud", "allowActionPrompt", "setGamePaused", "setGameHudShown",
+    "storageSnapshot", "addMod", "fakeMod", "mod", "allowPause", "allowHideHud", "allowActionPrompt", "setGamePaused", "setGameHudShown", "setScreenUp",
     "ui", "input", "camera", "memory", "romfs", "stats", "sites", "audio", "net", "gfx", "content", "writes",
     "actorWrites", "lights", "rules", "rulesPublished", "speedRate", "rewards", "texts", "grants", "prompts", "controls", "claims",
     "saveSlot", "reloads", "turnedOff", "paused", "hudHidden", "actionPrompt", "granted", "system", "devMode", "manifest", "modDir"]);

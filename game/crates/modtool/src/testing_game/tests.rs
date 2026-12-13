@@ -1321,6 +1321,64 @@ update.on(() => {
     assert_eq!(status_of(&r, "message").status, Status::Passed, "{r:#?}");
 }
 
+/// The box is not looked for while a menu's screen is still up after its pause ends (the pause screen is torn down
+/// then), nor while the title's screen is up whatever the mode reads (an event for a while after leaving for the
+/// title): `messageShown` is false and a close refused, and the box stays up.
+#[test]
+fn the_message_box_is_not_looked_for_with_a_menu_or_the_title_screen_up() {
+    let s = Scratch::new("message-screens");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "state.write"], "multiplayer": "all" }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { closeMessage, messageShown, state, update } from "longshot/game";
+import log from "longshot/log";
+let seen;
+update.on(() => {
+  const mode = state().mode;
+  if (mode === "title") return;
+  const shown = messageShown();
+  if (shown !== seen) log.info(`seen ${mode} ${shown}`);
+  seen = shown;
+  if (!shown && closeMessage()) log.info(`wrong ${mode}`);
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "message": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    game.showText("Hey");
+    await game.frames(2);
+    // (the pause screen still updating, its pause over)
+    game.setScreenUp("pause");
+    await game.frames(2);
+    game.setScreenUp(null);
+    await game.frames(60);
+    // (the title's screen up while the mode reads an event)
+    game.setState({ mode: "movie" });
+    game.setScreenUp("title");
+    await game.frames(2);
+    game.setScreenUp(null);
+    game.setState({ mode: "play" });
+    await game.frames(120);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(seen|wrong) /.test(t));
+    assert.deepEqual(said, [
+      "seen play false", "seen play true", "seen play false", "seen play true", "seen movie false", "seen play true",
+    ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "message").status, Status::Passed, "{r:#?}");
+}
+
 /// A close accepted in play is dropped when the game pauses before it is made (here a later listener's `pause()` in the
 /// same frame): the box is still up once the pause ends, and closed then.
 #[test]
