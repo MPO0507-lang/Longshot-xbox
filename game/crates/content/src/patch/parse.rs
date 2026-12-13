@@ -1035,6 +1035,7 @@ mod tests {
             ("params", "9007199254740993.0", "a double does not hold exactly"),
             ("params", "18446744073709551615", "a double does not hold exactly"),
             ("params", "9.007199254740993e15", "a double does not hold exactly"),
+            ("params", "340282366920938463463374607431768211455.0", "a double does not hold exactly"),
             ("p\\u0061rams", "18446744073709551617", "past 64 bits"),
         ] {
             let text = format!(r#"{{"target": "a", "flow": [{{"op": "{op}", "event": "E", "set": {{"N": {v}}}}}]}}"#);
