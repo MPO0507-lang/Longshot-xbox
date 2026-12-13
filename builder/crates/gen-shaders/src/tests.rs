@@ -277,17 +277,37 @@ fn an_output_folder_holding_strangers_shaders_is_refused() {
     assert!(!at(&out, "gen/shaders/STAMP").exists(), "and nothing was written there");
 }
 
-/// An output folder is outside the tree: a read-only checkout gains nothing from shaders written inside it, and its
-/// own place for them is the one it already has.
-#[cfg(unix)]
+/// A read-only checkout with a writable `target/` inside it is cargo's own layout: a build's `OUT_DIR` is under
+/// `<tree>/target`, and its shaders are made there, the tree's own folders left as they are.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
 #[test]
-fn an_output_folder_inside_the_tree_is_refused() {
+fn an_output_folder_inside_the_tree_but_apart_from_its_shaders_is_taken() {
     let s = Scratch::new().unwrap();
     let tree = s.0.join("tree");
     let glslang = made_up_tree(&tree, "9.9.9");
-    let e = make_into(&tree.join("made-here"), &tree, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("inside the tree"), "{e}");
-    assert!(!tree.join("made-here").exists(), "nothing was made");
+    let out = tree.join("target/debug/build/api-0/out/shaders");
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2));
+    assert!(at(&out, "gen/shaders/STAMP").is_file() && at(&out, "gpu/vk/shaders/a_comp_spv.h").is_file());
+    assert!(!tree.join("gen").exists(), "the tree's own gen is not made");
+    assert!(!at(&tree, "gpu/vk/shaders/a_comp_spv.h").exists(), "nor its headers");
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(0), "and the next run finds them current");
+}
+
+/// An output folder is never the tree itself, nor in or over a folder the tree's own run writes into: the two runs
+/// would write, and sweep, the same files.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
+#[test]
+fn an_output_folder_over_the_trees_own_shaders_is_refused() {
+    let s = Scratch::new().unwrap();
+    let tree = s.0.join("tree");
+    let glslang = made_up_tree(&tree, "9.9.9");
+    for rel in ["", "gen", "gen/out", "gpu", "gpu/vk", "gpu/vk/shaders", "gpu/vk/host_shaders/out"] {
+        let out = if rel.is_empty() { tree.clone() } else { at(&tree, rel) };
+        let e = make_into(&out, &tree, &glslang, &Set::ALL).unwrap_err();
+        assert!(e.contains("the tree"), "{rel}: {e}");
+    }
+    assert!(!tree.join("gen").exists(), "nothing was made");
+    assert!(!at(&tree, OWNER).exists() && !at(&tree, "gpu/vk/gen").exists());
 }
 
 /// Every folder a full run writes into is asked, and asked in a way that does not depend on who is running: each is
@@ -339,8 +359,8 @@ fn one_tree_spelled_two_ways_keeps_its_output_folder() {
     let link = s.0.join("link");
     std::os::unix::fs::symlink(fs::canonicalize(&tree).unwrap(), &link).unwrap();
     assert_eq!(make_into(&out, &link, &glslang, &Set::ALL), Ok(0), "the same tree, through a symlink");
-    let e = make_into(&spelled.join("inside"), &spelled, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("inside the tree"), "{e}");
+    let e = make_into(&spelled.join("gen/inside"), &spelled, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains("the tree"), "{e}");
 }
 
 /// Two builds reaching for one folder: whoever makes the claim first holds it, and the other is refused before either
@@ -480,11 +500,11 @@ fn an_output_folder_whose_climb_lands_in_the_tree_is_refused() {
     let s = Scratch::new().unwrap();
     let tree = s.0.join("tree");
     let glslang = made_up_tree(&tree, "9.9.9");
-    let out = s.0.join("nowhere").join("..").join("tree").join("gen-out");
+    let out = s.0.join("nowhere").join("..").join("tree").join("gen").join("out");
     let e = make_into(&out, &tree, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("inside the tree"), "{e}");
+    assert!(e.contains("the tree"), "{e}");
     assert!(!s.0.join("nowhere").exists(), "and it made nothing on the way to the refusal");
-    assert!(!at(&tree, "gen-out").exists(), "and the tree holds no output folder");
+    assert!(!at(&tree, "gen").exists(), "and the tree holds no output folder");
 }
 
 /// A link in one of the deeper output folders is the tree under another name: the effects of a built-in mod, asked
@@ -502,7 +522,7 @@ fn an_output_folder_whose_effects_folder_links_into_the_tree_is_refused() {
         .unwrap();
     let before = files_under(&tree, |_| true).unwrap();
     let e = make_into(&out, &tree, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("would write into the tree after all"), "{e}");
+    assert!(e.contains("would write"), "{e}");
     assert_eq!(files_under(&tree, |_| true).unwrap(), before, "and the tree holds what it held");
 }
 
