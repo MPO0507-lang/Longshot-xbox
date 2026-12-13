@@ -828,6 +828,228 @@ fn lowered_instructions_run_as_the_arm_arm_says() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
 
+/// The C harness of [`float_checks_left_out_change_no_result`]: each function one instruction and a RET (in `kinds`'
+/// order), run with FPCR.FZ and FPCR.DN each off and on over the edge values (zeros, subnormals, the smallest normals,
+/// halves, NaNs, infinities) and random bits, against the Arm ARM's result written out here, a NaN's bits included.
+const FP_HARNESS: &str = r#"
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint64_t tpidr[2], fpcr, fpsr; uint8_t rest[864 - 816]; } Ctx;
+uint8_t a64_dirty[4096 + 4096 / 256];
+void a64_poll_cur(void) {}
+FUNCTIONS
+enum { ZS, NS, AS, MS, ZSD, NSD, MAX, MIN, MAXNM, MINNM, MAXD, CVTSD, CVTDS, RZ, RN, RA, RM, RZD, KINDS };
+static const int dbl[KINDS] = {[ZSD] = 1, [NSD] = 1, [MAXD] = 1, [CVTSD] = 1, [RZD] = 1};
+static uint64_t state = 0x2545f4914f6cdd1dull;
+static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state; }
+static float f32(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+static double f64(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
+static uint32_t b32(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+static uint64_t b64(double d) { uint64_t b; memcpy(&b, &d, 8); return b; }
+/* FZ's flush: a subnormal to the zero of its sign */
+static double fl32(uint32_t b, int fz) { return f32(fz && !(b & 0x7f800000) ? b & 0x80000000 : b); }
+static double fl64(uint64_t b, int fz) { return f64(fz && !(b & 0x7ff0000000000000ull) ? b & 0x8000000000000000ull : b); }
+static int snan32(uint32_t b) { return (b & 0x7fc00000) == 0x7f800000 && (b & 0x3fffff); }
+static int snan64(uint64_t b) { return (b & 0x7ff8000000000000ull) == 0x7ff0000000000000ull && (b & 0x7ffffffffffffull); }
+/* a NaN result as the Arm ARM gives it: the default NaN under DN; else the first signalling operand, else the first
+   quiet one, quieted and converted to the result's size */
+static uint64_t nan_result(int k, uint64_t p, uint64_t q, int two, int dn) {
+    int d = dbl[k], outd = k == CVTDS || (d && k != CVTSD);
+    if (dn) return outd ? 0x7ff8000000000000ull : 0x7fc00000;
+    int np = d ? (p & 0x7fffffffffffffffull) > 0x7ff0000000000000ull : (p & 0x7fffffff) > 0x7f800000;
+    uint64_t b = (d ? snan64(p) : snan32((uint32_t)p)) ? p : two && (d ? snan64(q) : snan32((uint32_t)q)) ? q : np ? p : q;
+    uint64_t sign = d ? b >> 63 : (b >> 31) & 1, mant = d ? b & 0xfffffffffffffull : b & 0x7fffff;
+    if (d && !outd) mant >>= 29;
+    if (!d && outd) mant <<= 29;
+    return outd ? sign << 63 | 0x7ff8000000000000ull | mant : sign << 31 | 0x7fc00000 | mant;
+}
+static int64_t sat32(double r) { return r != r ? 0 : r >= 2147483648.0 ? 2147483647 : r < -2147483648.0 ? -2147483648ll : (int64_t)r; }
+/* FPMax, FPMin (nm: FPMaxNum, FPMinNum: a quiet NaN against a number taken as the infinity that loses) */
+static double minmax(double a, double b, int sa, int sb, int max, int nm) {
+    if (nm && a != a && !sa && b == b) a = max ? -INFINITY : INFINITY;
+    if (nm && b != b && !sb && a == a) b = max ? -INFINITY : INFINITY;
+    if (a != a || b != b) return NAN;
+    if (a == 0 && b == 0) return (max ? signbit(a) && signbit(b) : signbit(a) || signbit(b)) ? -0.0 : 0.0;
+    return max ? (a > b ? a : b) : (a < b ? a : b);
+}
+/* the expected result's bits (a float's in the low 32), *nan: it is a NaN */
+static uint64_t want(int k, uint64_t p, uint64_t q, int fz, int *nan) {
+    uint32_t p32 = (uint32_t)p, q32 = (uint32_t)q;
+    double a = dbl[k] ? fl64(p, fz) : fl32(p32, fz), b = dbl[k] ? fl64(q, fz) : fl32(q32, fz), r = 0;
+    int sa = dbl[k] ? snan64(p) : snan32(p32), sb = dbl[k] ? snan64(q) : snan32(q32);
+    *nan = 0;
+    switch (k) {
+    case ZS: case ZSD: return (uint32_t)sat32(trunc(a));
+    case NS: case NSD: return (uint32_t)sat32(nearbyint(a));
+    case AS: return (uint32_t)sat32(round(a));
+    case MS: return (uint32_t)sat32(floor(a));
+    case MAX: case MIN: case MAXNM: case MINNM:
+        r = minmax(a, b, sa, sb, k == MAX || k == MAXNM, k >= MAXNM); break;
+    case MAXD: r = minmax(a, b, sa, sb, 1, 0); *nan = r != r; return b64(r);
+    case CVTSD: r = fl32(b32((float)a), fz); break;
+    case CVTDS: *nan = a != a; return b64(a);
+    case RZ: r = trunc(a); break;
+    case RN: r = nearbyint(a); break;
+    case RA: r = round(a); break;
+    case RM: r = floor(a); break;
+    case RZD: r = trunc(a); *nan = r != r; return b64(r);
+    }
+    *nan = r != r;
+    return b32((float)r);
+}
+static const uint64_t edge32[] = {0, 0x80000000, 1, 0x80000001, 0x7fffff, 0x807fffff, 0x800000, 0x80800000, 0x3f000000,
+    0xbf000000, 0x3f800000, 0xbf800000, 0x3fc00000, 0x40200000, 0x4f000000, 0xcf000001, 0x7f800000, 0xff800000,
+    0x7fc00000, 0x7f800001, 0xffc00001, 0x00400000};
+static const uint64_t edge64[] = {0, 0x8000000000000000ull, 1, 0x8000000000000001ull, 0xfffffffffffffull, 0x10000000000000ull,
+    0x3fe0000000000000ull, 0xbfe0000000000000ull, 0x3ff8000000000000ull, 0x41e0000000000000ull, 0xc1e0000000200000ull,
+    0x36a0000000000000ull, 0xb6a0000000000000ull, 0x7ff0000000000000ull, 0x7ff8000000000000ull, 0x7ff0000000000001ull};
+int main(void) {
+    int bad = 0;
+    for (int k = 0; k < KINDS; k++)
+        for (int m = 0; m < 4; m++)
+            for (int n = 0; n < 30000; n++) {
+                int fz = m & 1, dn = m >> 1;
+                int ne = dbl[k] ? 16 : 22;
+                const uint64_t *e = dbl[k] ? edge64 : edge32;
+                uint64_t p = n < ne * ne ? e[n % ne] : next(), q = n < ne * ne ? e[n / ne] : next();
+                if (!dbl[k]) p = (uint32_t)p, q = (uint32_t)q;
+                Ctx c; memset(&c, 0, sizeof c);
+                c.v[1][0] = p; c.v[2][0] = q; c.x[0] = 0x5555; c.fpcr = (fz ? 1u << 24 : 0) | (dn ? 1u << 25 : 0);
+                int nan; uint64_t w = want(k, p, q, fz, &nan);
+                if (nan) w = nan_result(k, p, q, k >= MAX && k <= MAXD, dn);
+                fns[k](&c);
+                int wide = k == MAXD || k == CVTDS || k == RZD;
+                uint64_t got = k <= NSD ? c.x[0] : wide ? c.v[0][0] : c.v[0][0] & 0xffffffff;
+                if (got != w) {
+                    printf("FAIL kind %d fz %d dn %d p=%llx q=%llx: %llx, not %llx%s\n", k, fz, dn, (unsigned long long)p,
+                           (unsigned long long)q, (unsigned long long)got, (unsigned long long)w, nan ? " (a NaN)" : "");
+                    bad = 1;
+                    break;
+                }
+            }
+    return bad;
+}
+"#;
+
+#[test]
+fn float_checks_left_out_change_no_result() {
+    // (in FP_HARNESS's kinds' order; the operands in v1 and v2, the result in w0 or v0)
+    let insns: [u32; 18] = [
+        0x1e38_0020, // fcvtzs w0, s1
+        0x1e20_0020, // fcvtns w0, s1
+        0x1e24_0020, // fcvtas w0, s1
+        0x1e30_0020, // fcvtms w0, s1 (floor: its operand still tested)
+        0x1e78_0020, // fcvtzs w0, d1
+        0x1e60_0020, // fcvtns w0, d1
+        0x1e22_4820, // fmax s0, s1, s2
+        0x1e22_5820, // fmin s0, s1, s2
+        0x1e22_6820, // fmaxnm s0, s1, s2
+        0x1e22_7820, // fminnm s0, s1, s2
+        0x1e62_4820, // fmax d0, d1, d2
+        0x1e62_4020, // fcvt s0, d1
+        0x1e22_c020, // fcvt d0, s1
+        0x1e25_c020, // frintz s0, s1
+        0x1e24_4020, // frintn s0, s1
+        0x1e26_4020, // frinta s0, s1
+        0x1e25_4020, // frintm s0, s1 (floor: its operand still tested)
+        0x1e65_c020, // frintz d0, d1
+    ];
+    let words: Vec<u32> = insns.iter().flat_map(|&w| [w, RET]).collect();
+    let img = image(&words);
+    let entries: Vec<u64> = (0..insns.len() as u64).map(|i| BASE + 8 * i).collect();
+    let p = plan(&entries.iter().map(|&e| (e, 2)).collect::<Vec<_>>());
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    let mut tests = Vec::new();
+    for &e in &entries {
+        let mut f = Program::new(&img, &p, &NONE).lift(e).unwrap().body;
+        passes::simplify(&mut f);
+        f.verify().unwrap();
+        // (each test of the fast path: what it tests for, and whether of an operand or of the value computed)
+        let of = |x: mir::Value| match f.inst(x).op {
+            mir::Op::FBin(..) | mir::Op::FUn(..) | mir::Op::FCast(..) | mir::Op::Fma(..) => "result",
+            _ => "operand",
+        };
+        let mut these = Vec::new();
+        for (_, b) in f.blocks() {
+            for &v in &b.insts {
+                match f.inst(v).op {
+                    mir::Op::FClass(mir::FClass::Subnormal, x) => these.push(format!("subnormal {}", of(x))),
+                    mir::Op::FClass(mir::FClass::NanOrSubnormal, x) => {
+                        these.push(format!("nan or subnormal {}", of(x)))
+                    }
+                    mir::Op::FCmp(mir::FPred::Uno, x, y) if x == y => these.push(format!("nan {}", of(x))),
+                    mir::Op::FCmp(mir::FPred::Uno, x, y) => these.push(format!("nan {} or {}", of(x), of(y))),
+                    _ => {}
+                }
+            }
+        }
+        tests.push(these.join(", "));
+        m.add(&f, llvm::Runs::default());
+    }
+    let text = m.finish();
+    // (the tests of each fast path, in `insns`' order: towards zero or to nearest none, floor its operand; a max or
+    // min its result alone; a narrowing conversion its result, a widening one its operand; an integral value towards
+    // zero or to nearest its result's NaN alone, floor its operand too)
+    let (none, max, nan) = ("", "nan or subnormal result", "nan result");
+    let want = [
+        none,
+        none,
+        none,
+        "subnormal operand",
+        none,
+        none,
+        max,
+        max,
+        max,
+        max,
+        max,
+        "nan or subnormal result",
+        "nan or subnormal operand",
+        nan,
+        nan,
+        nan,
+        "subnormal operand, nan result",
+        nan,
+    ];
+    assert_eq!(tests, want);
+    // (to an integer towards zero and to nearest: no check at all; floor keeps its own)
+    for gone in ["toint.i32.s.0.zero", "toint.i32.s.0.roundeven", "toint.i32.s.0.round."] {
+        assert!(!text.contains(&format!("lifter.fp.{gone}")), "{gone} is still checked");
+    }
+    for kept in ["toint.i32.s.0.floor", "rint.floor", "lifter.fp.max", "lifter.fp.cvt"] {
+        assert!(text.contains(kept), "{kept}'s check is gone");
+    }
+    let names: Vec<String> = entries.iter().map(|e| format!("f_{e:x}")).collect();
+    let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
+    let harness = FP_HARNESS
+        .replace("FUNCTIONS", &format!("{decls}static void (*const fns[])(Ctx *) = {{{}}};", names.join(", ")));
+    let Some(clang) = clang() else { return };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-builder-fpchecks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), text).unwrap();
+    std::fs::write(dir.join("h.c"), harness).unwrap();
+    let exe = dir.join("t");
+    let built = std::process::Command::new(clang)
+        // (x86-64-v2, the oldest level a build is made for: SSE4.1's rounding, not a libm call)
+        .args(["-O1", "-march=x86-64-v2", "-Wno-override-module"])
+        .arg(dir.join("h.c"))
+        .arg(dir.join("f.ll"))
+        .args(["-lm", "-o"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}
+
 // ---- more sites' contracts, run: the rules' gates and values, a replaced call while on, the entry hook's size
 // boundary, two sites at one instruction, a callback's flags ----
 
