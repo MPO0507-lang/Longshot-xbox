@@ -93,8 +93,8 @@ pub fn make(root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> 
 /// removed, so a read-only checkout keeps its shape and the caller reads the outputs from `out`. A second run into the
 /// same `out` does nothing while its `STAMP` still matches `root`'s sources. A full run also removes outputs there that
 /// no set makes any more, exactly as a tree's own run does, so `out` is `root`'s and no one else's: it is claimed by
-/// [`OWNER`] on the first run, a folder another tree claimed is refused by name, and a folder that holds generated
-/// shaders it did not make is refused rather than pruned. Unlike a tree's `gen/`, an `out` is not cleaned up with
+/// [`OWNER`] on the first run, a folder another tree claimed is refused by name, and a folder that holds files with no
+/// claim is refused rather than pruned. Unlike a tree's `gen/`, an `out` is not cleaned up with
 /// anything: cargo leaves a crate's `OUT_DIR` as it is between builds, so a folder reused across them keeps what is
 /// current, and the stale outputs of a source that has gone are removed by the run that finds them.
 ///
@@ -211,8 +211,8 @@ fn settled(path: &Path) -> PathBuf {
 /// The file that says which tree's shaders an output folder holds, and that its generated files are ours to replace.
 const OWNER: &str = "gen/shaders/OWNER";
 
-/// Take `out` for `root`, or say why it cannot be taken: it already belongs to another tree, or it already holds
-/// generated shaders that no run of this command made there. Claiming it is what makes the stale-output clean-up of a
+/// Take `out` for `root`, or say why it cannot be taken: it already belongs to another tree, a folder under it does, or
+/// it already holds files while no tree has claimed it. Claiming it is what makes the stale-output clean-up of a
 /// full run safe, so it happens before anything is written.
 fn claim(out: &Path, root: &Path) -> Result<(), String> {
     let file = at(out, OWNER);
@@ -220,59 +220,28 @@ fn claim(out: &Path, root: &Path) -> Result<(), String> {
     if file.is_file() {
         return owned_by(&file, &mine, root);
     }
-    // Nothing claimed yet. A folder carrying a stamp and no claim was made before the claim file existed, and is taken
-    // over: a build that worked keeps working. A folder holding generated files with no stamp was made by a run that
-    // does not stamp what it makes, and is refused rather than pruned.
-    let stamp = at(out, OUT).join("STAMP");
-    if !stamp.is_file() {
-        for (folder, _) in OWNED {
-            let dir = at(out, folder);
-            if dir.is_dir() && !files_under(&dir, |_| true)?.is_empty() {
-                return Err(format!(
-                    "{} holds generated files this command did not make there: pass an empty output folder",
-                    dir.display()
-                ));
-            }
-        }
-    } else if let Ok(text) = read_text(&stamp) {
-        // (an unclaimed stamp is taken over because an earlier run of this same tree left it, before the claim existed:
-        //  one naming sources this tree does not have is another tree's, and taking it over would sweep that folder)
-        let foreign = text
-            .lines()
-            .filter_map(|l| l.split_once("  "))
-            .filter(|(kind, _)| *kind != "out")
-            .find(|(_, rel)| !at(root, rel).is_file());
-        // (the same paths with other bytes are another checkout's too: taking the folder would replace its shaders
-        //  with this tree's, and prune what it made)
-        let changed = text
-            .lines()
-            .filter_map(|l| l.split_once("  "))
-            .filter(|(kind, _)| *kind != "out")
-            .find(|(digest, rel)| sha256(&at(root, rel)).is_ok_and(|now| now != *digest));
-        if let Some((_, rel)) = changed {
-            return Err(format!(
-                "{} names {rel} with other bytes than this tree has: pass an empty output folder",
-                stamp.display()
-            ));
-        }
-        if let Some((_, rel)) = foreign {
-            return Err(format!(
-                "{} names {rel}, which {} does not have: pass an empty output folder",
-                stamp.display(),
-                root.display()
-            ));
-        }
-    }
-    // (and no folder under it may be claimed for a tree of its own: this run would clean the folder above, and that
-    //  tree's shaders are in it)
+    // (no folder under it may be claimed for a tree of its own: this run would clean the folder above, and that tree's
+    //  shaders are in it)
+    let found = files_under(out, |_| true)?;
     let leaf = OWNER.rsplit('/').next().unwrap_or(OWNER);
-    if let Some(deeper) =
-        files_under(out, |_| true)?.into_iter().find(|f| f != &file && f.file_name().is_some_and(|n| n == leaf))
-    {
+    if let Some(deeper) = found.iter().find(|f| **f != file && f.file_name().is_some_and(|n| n == leaf)) {
         return Err(format!(
             "{} is claimed below it, at {}: pass an output folder of its own",
             out.display(),
             deeper.display()
+        ));
+    }
+    // (nor may it hold anything else: an output folder is new with its claim, so files in one that nobody claimed were
+    //  put there by someone else, and a full run's clean-up would prune them. A run claiming it at this moment makes
+    //  its claim before anything else, so the claim is read first)
+    if let Some(first) = found.iter().find(|f| !others(f)) {
+        if file.is_file() {
+            return owned_by(&file, &mine, root);
+        }
+        return Err(format!(
+            "{} holds files that no claim covers ({}): empty it, or pass an empty output folder",
+            out.display(),
+            first.display()
         ));
     }
     // (claimed by linking a finished file into place: whoever links first holds the folder, and a second run never reads

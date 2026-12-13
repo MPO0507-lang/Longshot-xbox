@@ -349,7 +349,7 @@ fn an_output_folder_holding_strangers_shaders_is_refused() {
     write(&out, "gen/shaders/mods/somebody-elses/e.glsl.spv", "not ours");
     write(&out, "gpu/vk/shaders/not_ours_spv.h", "not ours");
     let e = make_into(&out, &tree, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("did not make there"), "{e}");
+    assert!(e.contains("no claim covers"), "{e}");
     for rel in ["gen/shaders/mods/somebody-elses/e.glsl.spv", "gpu/vk/shaders/not_ours_spv.h"] {
         assert_eq!(fs::read_to_string(at(&out, rel)).unwrap(), "not ours", "{rel}");
     }
@@ -429,19 +429,26 @@ fn two_builds_claim_one_folder_between_them() {
     assert!(refused.is_some_and(|e| e.contains("belongs to the tree")), "{refused:?}");
 }
 
-/// A folder holding a stamp and no claim was made there before the claim existed: it is taken over, so a build that
-/// worked keeps working instead of stopping on a file nobody was asked to leave behind.
+/// A folder holding files and no claim is refused, a stamp among them or not: an output folder is new with its claim,
+/// so whatever is in an unclaimed one was put there by someone else, and a full run's clean-up would prune it.
 #[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
 #[test]
-fn a_stamped_folder_claimed_by_no_one_is_taken_over() {
+fn an_unclaimed_output_folder_that_holds_files_is_refused() {
     let s = Scratch::new().unwrap();
     let tree = s.0.join("tree");
     let glslang = made_up_tree(&tree, "9.9.9");
     let out = s.0.join("out");
     assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2));
     fs::remove_file(at(&out, OWNER)).unwrap();
-    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(0), "taken over, and still current");
-    assert_eq!(read_text(&at(&out, OWNER)).unwrap().trim(), absolute(&tree).unwrap().display().to_string());
+    let e = make_into(&out, &tree, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains("no claim covers"), "{e}");
+    assert!(!at(&out, OWNER).exists(), "nothing was claimed");
+    assert!(at(&out, "gen/shaders/mods/m/effects/e.glsl.spv").is_file(), "nothing was pruned");
+    let other = s.0.join("other");
+    write(&other, "notes.txt", "mine");
+    let e = make_into(&other, &tree, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains("no claim covers") && e.contains("notes.txt"), "{e}");
+    assert_eq!(read_text(&other.join("notes.txt")).unwrap(), "mine");
 }
 
 /// A tree that holds current shaders is answered before any folder is asked, and asked in a way root can see: a folder a
@@ -561,9 +568,11 @@ fn an_output_lock_that_links_into_the_tree_is_replaced_not_followed() {
     let glslang = made_up_tree(&tree, "9.9.9");
     write(&tree, "lock-sentinel", "do not touch me");
     let out = s.0.join("out");
-    fs::create_dir_all(at(&out, "gen")).unwrap();
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the folder is claimed first");
+    fs::remove_file(at(&out, "gen/shaders.lock")).unwrap();
     std::os::unix::fs::symlink(fs::canonicalize(tree.join("lock-sentinel")).unwrap(), at(&out, "gen/shaders.lock"))
         .unwrap();
+    write(&tree, "game/mods/m/effects/e.glsl", "e changed");
     assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the link gives way to a real lock");
     assert_eq!(read_text(&at(&tree, "lock-sentinel")).unwrap(), "do not touch me", "the tree's file was not written");
     let lock = at(&out, "gen/shaders.lock");
@@ -600,27 +609,6 @@ fn an_output_folder_with_a_claim_below_it_is_refused() {
     let e = make_into(&out, &a, &glslang, &Set::ALL).unwrap_err();
     assert!(e.contains("is claimed below it"), "{e}");
     assert!(at(&out, "inner/gen/shaders/mods/m/effects/e.glsl.spv").is_file(), "the folder below is left alone");
-}
-
-/// An unclaimed stamp is taken over when it is this tree's: one naming sources the tree does not have belongs to
-/// another tree, and taking it over would sweep that tree's files.
-#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
-#[test]
-fn a_stamp_of_another_tree_is_not_taken_over() {
-    let s = Scratch::new().unwrap();
-    let tree = s.0.join("tree");
-    let glslang = made_up_tree(&tree, "9.9.9");
-    let out = s.0.join("out");
-    write(
-        &out,
-        "gen/shaders/STAMP",
-        &format!("glslang 11:9.9.9\n{}  game/mods/other/effects/x.glsl\n", "0".repeat(64)),
-    );
-    write(&out, "gen/shaders/mods/other/effects/x.glsl.spv", "not mine");
-    let e = make_into(&out, &tree, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("does not have"), "{e}");
-    assert_eq!(read_text(&at(&out, "gen/shaders/mods/other/effects/x.glsl.spv")).unwrap(), "not mine");
-    assert!(!at(&out, OWNER).exists(), "and nothing was claimed");
 }
 
 /// The claim is compared as the filesystem spells a path: two folders whose names differ only in bytes a lossy text
@@ -758,8 +746,10 @@ fn a_hard_linked_lock_is_taken_and_the_file_it_shares_keeps_its_bytes() {
     assert_eq!(make(&tree, &glslang, &Set::ALL), Ok(2), "the tree's own run takes its linked lock");
     assert_eq!(fs::read(&sentinel).unwrap(), b"do not touch me", "and the linked file keeps its bytes");
     let out = s.0.join("out");
-    fs::create_dir_all(at(&out, "gen")).unwrap();
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the folder beside it is claimed first");
+    fs::remove_file(at(&out, "gen/shaders.lock")).unwrap();
     fs::hard_link(tree.join("gpu/vk/shaders/a.comp"), at(&out, "gen/shaders.lock")).unwrap();
+    write(&tree, "game/mods/m/effects/e.glsl", "e changed");
     assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "so does a run beside it");
     assert_eq!(read_text(&tree.join("gpu/vk/shaders/a.comp")).unwrap(), "void main() {}\n", "the tree's file too");
 }
@@ -781,24 +771,6 @@ fn a_folder_of_the_output_that_links_elsewhere_is_refused() {
     let e = make_into(&out, &a, &glslang, &Set::ALL).unwrap_err();
     assert!(e.contains("outside the output folder"), "{e}");
     assert_eq!(fs::read(foreign.join("sentinel.txt")).unwrap(), b"do not touch me");
-}
-
-/// An unclaimed stamp whose paths all exist here, but whose bytes are other bytes, belongs to another checkout with
-/// the same layout. Taking the folder would replace its shaders and prune what it made.
-#[cfg(unix)]
-#[test]
-fn an_unclaimed_stamp_with_other_bytes_is_not_taken_over() {
-    let s = Scratch::new().unwrap();
-    let a = s.0.join("tree-a");
-    let b = s.0.join("tree-b");
-    let glslang = made_up_tree(&a, "9.9.9");
-    made_up_tree(&b, "9.9.9");
-    write(&b, "game/mods/m/effects/e.glsl", "other bytes");
-    let out = s.0.join("out");
-    assert_eq!(make_into(&out, &a, &glslang, &Set::ALL), Ok(2), "a makes the folder first");
-    fs::remove_file(at(&out, OWNER)).unwrap();
-    let e = make_into(&out, &b, &glslang, &Set::ALL).unwrap_err();
-    assert!(e.contains("other bytes"), "{e}");
 }
 
 /// A folder that is there but cannot be listed is not an absent folder: the tree must not answer current from a stamp
@@ -899,12 +871,13 @@ fn a_part_file_that_links_into_the_tree_is_replaced_not_followed() {
     let glslang = made_up_tree(&tree, "9.9.9");
     write(&tree, "stamp-sentinel", "do not touch me");
     let out = s.0.join("out");
-    fs::create_dir_all(at(&out, "gen/shaders")).unwrap();
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the folder is claimed first");
     std::os::unix::fs::symlink(
         fs::canonicalize(tree.join("stamp-sentinel")).unwrap(),
         at(&out, "gen/shaders/STAMP.part"),
     )
     .unwrap();
+    write(&tree, "game/mods/m/effects/e.glsl", "e changed");
     assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the link gives way to a real part file");
     assert_eq!(read_text(&at(&tree, "stamp-sentinel")).unwrap(), "do not touch me", "the tree's file was not written");
     assert!(at(&out, "gen/shaders/STAMP").is_file(), "and the stamp is there");
