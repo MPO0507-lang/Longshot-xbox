@@ -28,12 +28,12 @@ int main(void) {
             hos_gpu_pages_set(at, size);
             for (uint64_t p = at >> 12; p <= (at + size - 1) >> 12; p++) mapped[p] = 1;
         }
-        static const uint32_t lengths[] = {1, 2, 4, 8, 16, 32, 64, 65, 2048, 4095, 4096};
+        static const uint32_t lengths[] = {1, 2, 4, 8, 16, 32, 64, 65, 2048, 4095, 4096, 4097};
         for (uint64_t p = 0; p + 1 < A64_DIRTY_PAGES; p++) {
             if (!mapped[p] && !mapped[p + 1] && !bit(p << 12) && !bit((p + 1) << 12)) continue;
             for (unsigned l = 0; l < sizeof lengths / sizeof *lengths; l++)
                 for (int o = 0; o < 4; o++) {
-                    const uint64_t a = (p << 12) + (uint64_t[]){0, 1, 4096 - lengths[l], 4095}[o], last = a + lengths[l] - 1;
+                    const uint64_t a = (p << 12) + (uint64_t[]){0, 1, lengths[l] < 4096 ? 4096 - lengths[l] : 0, 4095}[o], last = a + lengths[l] - 1;
                     const int needed = mapped[a >> 12] || mapped[last >> 12];
                     checked++;
                     crossing += needed && !mapped[a >> 12];

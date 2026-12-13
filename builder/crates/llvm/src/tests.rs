@@ -767,7 +767,7 @@ fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
     for (n, (mark_bitmap, slim)) in [(false, off), (true, off), (true, marks), (true, calls)].into_iter().enumerate() {
         let opts = Options { polls: false, mark_bitmap, dirty_pages: 4096, slim, ..Options::default() };
         let mut m = Module::new(opts);
-        for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4096)] {
+        for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4097)] {
             let mut f = Function::new(entry);
             let b0 = f.start;
             let a = f.push(b0, Op::Get(Loc::X(0)));
@@ -795,7 +795,7 @@ int main(void) {
     f_80001000(&c);
     if (!(a64_dirty[0x1ff] && a64_dirty[4096 + 1] && set() == 2)) return 1;
     memset(a64_dirty, 0, sizeof a64_dirty);
-    c.x[0] = 0x1ff800;   /* (4 KB from page 0x1ff, group 1, into 0x200, group 2's first) */
+    c.x[0] = 0x1ff800;   /* (4 KB and a byte, the longest mark of two pages: page 0x1ff, group 1, and 0x200, group 2's first) */
     f_80002000(&c);
     if (!(a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[4096 + 1] && !a64_dirty[4096 + 2] && set() == 3)) return 2;
     memset(a64_dirty, 0, sizeof a64_dirty);
@@ -1697,11 +1697,10 @@ int main(void) {
 
 #[test]
 fn each_helper_is_called_by_the_convention_it_is_defined_with() {
-    // (a middle path's helpers are inlined and keep the C convention; a name is defined once, by the first function that
-    // has it, so a second one that has the same helper in the other place calls it as it was defined)
+    // (a name is defined once, by the first function that has it: a second one may have the same helper in the other
+    // place, inlined in a middle path or called)
     let first = mid_sample(0x8000_1000, Type::F32, true);
     let value = first.helpers().find_map(|(_, h)| h.mid.as_ref()).unwrap().value.clone();
-    let value_name = value.name.clone();
     let mut second = Function::new(0x8000_2000);
     let h = second.add_helper(value);
     let b = second.start;
@@ -1732,7 +1731,6 @@ fn each_helper_is_called_by_the_convention_it_is_defined_with() {
         for l in &calls {
             assert_eq!(defined.get(&name(l).unwrap()), Some(&cc(l)), "{l}:\n{text}");
         }
-        assert_eq!(calls.iter().any(|l| cc(l)), slim.slow, "{text}");
-        assert!(!calls.iter().any(|l| l.contains(&format!("@{value_name}(")) && cc(l)), "{text}");
+        assert!(calls.iter().all(|l| cc(l) == slim.slow), "{text}");
     }
 }

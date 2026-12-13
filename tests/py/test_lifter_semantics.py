@@ -1353,8 +1353,9 @@ class LifterSemantics(unittest.TestCase):
         except ImportError:
             self.fail("needs the unicorn Python module (pip install unicorn)")
         self.assertEqual(main(["--cargo", cargo, "--cxx", cxx]), 0)
-        # (and the smaller code, LONGSHOT_SLIM: fewer states, the same words)
-        self.assertEqual(main(["--cargo", cargo, "--cxx", cxx, "--trials", "1", "--slim", "marks,slow,sync"]), 0)
+        # (and the smaller code, LONGSHOT_SLIM: fewer states, the same words; a process of its own, as each maps the window)
+        self.assertEqual(subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--cargo", cargo, "--cxx", cxx,
+                                         "--trials", "1", "--slim", "marks,slow,sync"]).returncode, 0)
 
 
 if __name__ == "__main__":
