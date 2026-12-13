@@ -225,18 +225,21 @@ impl<'a> Doc<'a> {
         let z = self.d[at..at + span].iter().position(|&c| c == 0)?;
         Some((at, z))
     }
-    /// Whether every key of the key table ends (a NUL before the next key's start), and the bytes looked at to see it
-    /// (each key's once: no more than the table).
-    fn keys_end(&self) -> (bool, usize) {
+    /// The bytes looked at to see that every key of the key table ends (a NUL before the next key's start), each
+    /// key's once and no more than `budget` in all: [`Fail::Broken`] for a key without its end, [`Fail::TooLarge`]
+    /// when the budget runs out first (a search never goes past it).
+    fn keys_end(&self, budget: usize) -> Result<usize, Fail> {
         let mut looked = 0usize;
         for i in 0..self.h.nkeys {
-            let Some((at, span)) = self.table_raw(self.h.keys, self.h.nkeys, i) else { return (false, looked) };
-            match self.d[at..at + span].iter().position(|&c| c == 0) {
+            let (at, span) = self.table_raw(self.h.keys, self.h.nkeys, i).ok_or(Fail::Broken)?;
+            let room = span.min(budget - looked);
+            match self.d[at..at + room].iter().position(|&c| c == 0) {
                 Some(z) => looked += z + 1,
-                None => return (false, looked + span),
+                None if room < span => return Err(Fail::TooLarge),
+                None => return Err(Fail::Broken),
             }
         }
-        (true, looked)
+        Ok(looked)
     }
     /// Whether key `i` is `key`: compared no further than `key`'s bytes and the NUL after them, so a long key is
     /// never scanned for its end. Exact only in a document whose keys all end ([`Doc::keys_end`]): a key without its
@@ -1550,20 +1553,19 @@ pub struct MapPage<'a> {
 /// and the steps its lookup spent ([`entry_is`]). A root that is no dictionary, or does not fit, is
 /// [`ReadError::NoMapPages`]; a page that does not fit, a key table with a key that does not end ([`Doc::keys_end`],
 /// its bytes the first steps spent) or a root entry whose key is not in the key table, [`ReadError::DocBroken`]; a
-/// lookup past [`MAP_STEPS`] [`ReadError::MapPageTooLong`].
+/// lookup past [`MAP_STEPS`], the key table's ends looked for with it (a key that runs past them, ended or not),
+/// [`ReadError::MapPageTooLong`].
 fn map_page<'a>(data: &'a [u8], page: &str) -> Result<(Doc<'a>, Option<u32>, usize), ReadError> {
     let (x, root) = Doc::open(data)?;
     if !dict_fits(&x, root) {
         return Err(ReadError::NoMapPages);
     }
     // (every key ends, so a compare that stops at the key asked for is exact: [`Doc::key_is`])
-    let (ends, mut steps) = x.keys_end();
-    if !ends {
-        return Err(ReadError::DocBroken);
-    }
-    if steps > MAP_STEPS {
-        return Err(ReadError::MapPageTooLong);
-    }
+    let mut steps = match x.keys_end(MAP_STEPS) {
+        Ok(looked) => looked,
+        Err(Fail::TooLarge) => return Err(ReadError::MapPageTooLong),
+        Err(Fail::Broken) => return Err(ReadError::DocBroken),
+    };
     for i in 0..x.rd(root as usize + 1, 3) as usize {
         let e = root as usize + 4 + 8 * i;
         match entry_is(&x, e, page.as_bytes(), &mut steps) {
@@ -2566,6 +2568,19 @@ mod tests {
         assert_eq!(x.key(x.rd(r as usize + 4, 3)).map(<[u8]>::len), Some(1 << 20), "the long key first");
         assert_eq!(has_map_page(&file, "Cave"), Ok(true));
         assert_eq!(map_param(&file, "Nowhere", &at), Ok(None));
+        // (a key longer than the steps: its end looked for no further than they go, so MapPageTooLong whether it
+        //  ends past them or never does, not a whole scan and DocBroken)
+        let mut root = Dict::new();
+        root.insert("A".repeat(MAP_STEPS + 16).as_str(), Node::Int(1));
+        root.insert("Cave", Node::Dict(Dict::new()));
+        let mut file = doc(Node::Dict(root));
+        assert_eq!(has_map_page(&file, "Cave"), Err(ReadError::MapPageTooLong));
+        let (x, _) = Doc::open(&file).unwrap();
+        let (start, span) = x.table_raw(x.h.keys, x.h.nkeys, 0).unwrap();
+        assert_eq!(file[start + MAP_STEPS + 16], 0, "the long key's end");
+        file[start..start + span].iter_mut().filter(|c| **c == 0).for_each(|c| *c = b'A');
+        assert_eq!(has_map_page(&file, "Cave"), Err(ReadError::MapPageTooLong));
+        assert_eq!(map_param(&file, "Cave", &at), Err(ReadError::MapPageTooLong));
     }
 
     #[test]
