@@ -13565,6 +13565,18 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
         }
         return true;
     }
+    // (HOS_FRAME_SKIP_TAIL: the gameplay upscale drawn below in place of its network, by a gameplay network's key or a fixed
+    // share's, is noted for the frame limiter's part as the stand-in above is: the typed fallback draws the full-size pass at
+    // 100% Render resolution on a GPU without f16 shaders (a GTX 10), every frame, and Skip Upscaler Wait never applied there.
+    // Not another program's pass, nor a movie's upscale)
+    const auto note_upscale = [&] {
+        if (!(gameplay_network(key) || fixed_share_network(key)) || !s.has_prog || !skip_tail_on()) return;
+        skip_tail_note_upscale(s.prog.serial, s.prog.sd[0].data);
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true))
+            logf("vk: Skip Upscaler Wait: the gameplay upscale is network %016llx's fallback (it does not translate here)",
+                 (unsigned long long)key);
+    };
     VkFormatProperties fs{}, fd{};
     vkGetPhysicalDeviceFormatProperties(dev.physical, src->format, &fs);
     vkGetPhysicalDeviceFormatProperties(dev.physical, dst->format, &fd);
@@ -13612,6 +13624,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
                 full_barrier(cmd);
                 texture_written(dst);
                 route_publish(upscale_route::Route::StandIn, gameplay_network(key), src, dst, 0, upscaler_rows::GAME, true);
+                note_upscale();
                 return true;
             }
         }
@@ -13656,6 +13669,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
                         logf("vk: the full-size network 9dc98871eb7fc101 is drawn by the typed fallback (%ux%u -> %ux%u)",
                              in.d.width, in.d.height, out.d.width, out.d.height);
                 }
+                note_upscale();
                 return true;
             }
         }
@@ -13687,6 +13701,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
              "into %#llx %ux%u (vk %d)", (unsigned long long)key, (unsigned long long)in.gpu, in.d.width, in.d.height,
              (int)src->format, (unsigned long long)out.gpu, out.d.width, out.d.height, (int)dst->format);
     (void)in_h, (void)out_h;
+    note_upscale();
     return true;
 }
 
