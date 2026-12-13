@@ -477,6 +477,14 @@ fn an_unstacked_hud_root_neither_uses_nor_takes_stack_space() {
     assert_eq!(u.core.layout_of(1, 1).unwrap()[..2], [0.0, 0.0]);
     assert_eq!(u.core.layout_of(1, 2).unwrap()[..2], [0.0, 0.0]);
     assert_eq!(u.core.layout_of(1, 3).unwrap()[..2], [0.0, 42.0]);
+
+    // A saved Bottom Right placement must not offset screen coordinates.
+    for id in [2, 3] {
+        u.core.apply(Msg::HudPlace { mod_serial: 1, id, region: Some(8), hidden: false });
+    }
+    u.core.tick(&Input::default(), 3440, 1440);
+    assert_eq!(u.core.layout_of(1, 2).unwrap()[..2], [0.0, 0.0]);
+    assert!(u.core.layout_of(1, 3).unwrap()[0] > 0.0);
 }
 
 #[test]

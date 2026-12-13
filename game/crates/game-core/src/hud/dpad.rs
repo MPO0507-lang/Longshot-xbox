@@ -269,6 +269,10 @@ mod tests {
         assert_eq!(overrides.draw_flags(glyph, 0b111), 0b111);
         assert_eq!(overrides.draw_flags(panes, 0b111), 0b111);
         assert_eq!(overrides.anchor(Direction::Right).map(|a| a.xy), Some([-320.0, 240.0]));
+        assert_eq!(overrides.draw_flags(right, 0b110), 0b110);
+        assert!(overrides.anchor(Direction::Right).is_none(), "the game hid the shortcut");
+        assert_eq!(overrides.draw_flags(right, 0b111), 0b110);
+        assert!(overrides.anchor(Direction::Right).is_some());
         assert_eq!(overrides.set_visible(Direction::Right, true), Some(false));
         assert_eq!(overrides.draw_flags(right, 0b111), 0b111);
         assert!(overrides.anchor(Direction::Right).is_none());
