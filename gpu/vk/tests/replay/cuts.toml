@@ -545,6 +545,10 @@ parts = [{block = "void update_blocked() {"}, {between = ["std::atomic<int> gpu_
 name = "RX_VK_ORDER_PIN read the wrong way round"
 replace = [["    if (env_on_or(\"RX_VK_ORDER_PIN\", 0))", "    if (!env_on_or(\"RX_VK_ORDER_PIN\", 0))"]]
 
+[[swe_fns.mutant]]
+name = "RX_VK_ORDER_PIN on when unset"
+replace = [["    if (env_on_or(\"RX_VK_ORDER_PIN\", 0))", "    if (env_on_or(\"RX_VK_ORDER_PIN\", 1))"]]
+
 [swe_signal]
 source = "gpu/vk/vk_replay.cpp"
 block = "void event_signal_queued(uint64_t gpu, uint32_t value) {"

@@ -18,11 +18,11 @@ void SetThreadDescription(int, const wchar_t*) {}
 std::atomic<int> sleeps{0};
 void Sleep(int ms) { sleeps++; std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 bool switch_on = true;
-bool order_pin = false;   // (RX_VK_ORDER_PIN: the order thread kept on the replay's core, replay_pin_keep)
+int order_pin = -1;   // (RX_VK_ORDER_PIN: the order thread kept on the replay's core, replay_pin_keep; -1 unset)
 std::atomic<int> pin_keeps{0};
 bool replay_pin_keep() { pin_keeps++; return true; }
-bool env_on_or(const char* name, int) {
-    if (!std::strcmp(name, "RX_VK_ORDER_PIN")) return order_pin;
+bool env_on_or(const char* name, int unset) {
+    if (!std::strcmp(name, "RX_VK_ORDER_PIN")) return order_pin < 0 ? unset != 0 : order_pin != 0;
     EXPECT(!std::strcmp(name, "RX_VK_SYNC_WATCH_EVENT"));
     return switch_on;
 }
@@ -238,7 +238,7 @@ static int run_case(const char* name) {
         stop(1, true), stop(2), signal();
         EXPECT(mkwvk::st_watch_kicks.load() == 0 && blocked_since_ns.load() == 0);
     } else if (c == "order_pin") {   // (RX_VK_ORDER_PIN=1: the watch keeps its pin once, before it first sleeps)
-        order_pin = true;
+        order_pin = 1;
         start_watch();
         asleep_idle();
         EXPECT(pin_keeps == 1);
