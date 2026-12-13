@@ -50,3 +50,4 @@ fi
 if [ "$env_out" = true ]; then
   printf '%s\n' "${vars[@]}" | tee -a "${GITHUB_ENV:?}"
 fi
+
