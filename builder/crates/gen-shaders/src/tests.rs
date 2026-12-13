@@ -62,60 +62,61 @@ fn a_stamp_is_current_while_its_inputs_and_outputs_are() {
     assert!(!current(root, root, "1"), "an input gone");
 }
 
-/// `path`'s mode bits.
+/// A tree made read-only for one test, and writable again afterwards: the real seal, for what only the OS can say
+/// (its own error, a write that fails). Where it does not take (root ignores permission bits, and the checks run as
+/// root) there is no seal, and the test says it skipped; each such test has a twin that asks through the seam
+/// ([`build_asking`]) and runs everywhere.
 #[cfg(unix)]
-fn mode(path: &Path, bits: u32) {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
-}
-
-/// A folder no user can write (`Scratch` removes it, which needs the mode back).
-#[cfg(unix)]
-struct Unwritable(PathBuf);
+struct Sealed(PathBuf);
 
 #[cfg(unix)]
-impl Unwritable {
-    fn new(path: &Path) -> Self {
-        mode(path, 0o555);
-        Self(path.to_path_buf())
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Unwritable {
-    fn drop(&mut self) {
-        mode(&self.0, 0o755);
-    }
-}
-
-/// Whether `dir` refuses a new file to this process, asked directly rather than through [`unwritable`]: a test must not
-/// skip because the code under test stopped seeing the block it made.
-#[cfg(unix)]
-fn blocked(dir: &Path) -> bool {
-    let probe = dir.join(format!("longshot-blocked-{}", std::process::id()));
-    match fs::File::create_new(&probe) {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            false
+impl Sealed {
+    fn new(dir: &Path) -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let sealed = Self(dir.to_path_buf());
+        // (asked directly rather than through the code under test, and the file given back when the seal let it in)
+        let probe = dir.join(".longshot-seal-probe");
+        match fs::File::create_new(&probe) {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                None
+            }
+            Err(_) => Some(sealed),
         }
-        Err(_) => true,
     }
 }
 
-/// A read-only tree: refused, its name said, and nothing of it touched.
+#[cfg(unix)]
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A test that could not seal its tree, said where it shows: straight to the process's stderr, which the test harness
+/// does not capture, so every run lists the tests it skipped. A skip is not a pass.
+#[cfg(unix)]
+fn skipped(test: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED {test}: a folder of mode 555 takes new files here (running as root); its seam twin ran instead"
+    );
+}
+
+/// A read-only tree: refused, its name said, and nothing of it touched. Its twin through the seam:
+/// `a_tree_refused_a_file_has_its_shaders_made_beside_it`.
 #[cfg(unix)]
 #[test]
 fn a_tree_that_cannot_be_written_is_refused_by_name() {
     let s = Scratch::new().unwrap();
     let tree = s.0.join("tree");
     let glslang = made_up_tree(&tree, "9.9.9");
-    let _keep = Unwritable::new(&tree);
-    if !blocked(&tree) {
-        eprintln!("skipped: this PC writes into a folder of mode 555 (running as root)");
-        return;
-    }
+    let Some(_sealed) = Sealed::new(&tree) else { return skipped("a_tree_that_cannot_be_written_is_refused_by_name") };
     let why = unwritable(&tree).unwrap().unwrap();
-    assert!(why.contains("gen"), "the reason names the folder it cannot make: {why}");
+    assert!(why.contains("gen") && why.contains("Permission denied"), "the folder and the OS error: {why}");
     assert!(make(&tree, &glslang, &Set::ALL).is_err(), "make fails at the same write");
     assert!(!tree.join("gen").exists(), "it made no gen folder in the tree: {why}");
     let mut names: Vec<String> =
@@ -132,13 +133,9 @@ fn a_read_only_tree_has_its_shaders_made_beside_it() {
     let tree = s.0.join("tree");
     let glslang = made_up_tree(&tree, "9.9.9");
     let out = absolute(&s.0.join("out")).unwrap();
-    let _keep = Unwritable::new(&tree);
-    if !blocked(&tree) {
-        eprintln!("skipped: this PC writes into a folder of mode 555 (running as root)");
-        return;
-    }
     let before: Vec<String> = files_under(&tree, |_| true).unwrap().iter().map(|p| rel_of(&tree, p).unwrap()).collect();
-    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
+    let sealed = denying("gen", std::io::ErrorKind::PermissionDenied);
+    let made = build_asking(&tree, &out, &glslang, &Set::ALL, &sealed).unwrap();
     assert_eq!(made.at, out, "the shaders are made outside the tree");
     assert_eq!(made.made, 2);
     assert!(made.why.is_some(), "and why is said: {:?}", made.why);
@@ -152,7 +149,6 @@ fn a_read_only_tree_has_its_shaders_made_beside_it() {
     let after: Vec<String> = files_under(&tree, |_| true).unwrap().iter().map(|p| rel_of(&tree, p).unwrap()).collect();
     assert_eq!(after, before, "and nothing changed there");
     assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(0), "its own STAMP says they are current");
-    mode(&tree, 0o755);
     write(&tree, "gpu/vk/shaders/a.comp", "void main() { }\n");
     assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "a source of the tree changed");
     // (a tree that can be written again keeps its own shaders, which is what its builder reads)
@@ -183,6 +179,7 @@ fn the_shaders_made_beside_a_tree_are_the_shaders_made_in_it() {
 
 /// A folder answered as refused for a test, whoever runs it: the error a sealed tree gives, for the folder `denied`
 /// names, and the real question for every other.
+#[cfg(unix)]
 fn denying(denied: &'static str, kind: std::io::ErrorKind) -> impl Fn(&Path) -> std::io::Result<()> {
     move |dir: &Path| if dir.ends_with(denied) { Err(std::io::Error::from(kind)) } else { probe(dir) }
 }
@@ -290,8 +287,8 @@ fn a_mods_folder_that_cannot_be_listed_stops_the_build() {
 }
 
 /// A tree that already holds current shaders is answered without a probe and without a compile: the test farm's and a
-/// release pack's path, where the shaders are made before the tree is sealed read-only.
-#[cfg(unix)]
+/// release pack's path, where the shaders are made before the tree is sealed read-only. Any folder asked fails the test.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
 #[test]
 fn a_tree_that_holds_its_shaders_needs_nothing_made_elsewhere() {
     let s = Scratch::new().unwrap();
@@ -299,12 +296,9 @@ fn a_tree_that_holds_its_shaders_needs_nothing_made_elsewhere() {
     let glslang = made_up_tree(&tree, "9.9.9");
     assert_eq!(make(&tree, &glslang, &Set::ALL), Ok(2), "made in the tree first, as a pack or the farm does");
     let out = s.0.join("out");
-    let _keep = Unwritable::new(&tree);
-    if !blocked(&tree) {
-        eprintln!("skipped: this PC writes into a folder of mode 555 (running as root)");
-        return;
-    }
-    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
+    let never =
+        |dir: &Path| -> std::io::Result<()> { panic!("{} was asked: a current tree needs no probe", dir.display()) };
+    let made = build_asking(&tree, &out, &glslang, &Set::ALL, &never).unwrap();
     assert_eq!(made.at, absolute(&tree).unwrap(), "the tree's own, which is what its builder reads");
     assert_eq!((made.made, made.why.as_ref()), (0, None), "nothing recompiled, nothing said: {:?}", made.why);
     assert!(!out.exists(), "and nothing was made beside it: {:?}", files_under(&out, |_| true));
@@ -312,19 +306,15 @@ fn a_tree_that_holds_its_shaders_needs_nothing_made_elsewhere() {
 
 /// A tree that can hold its lock but not its renderer's headers goes elsewhere as a whole, rather than failing halfway
 /// through a run that promised to write nothing.
-#[cfg(unix)]
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
 #[test]
 fn a_tree_that_cannot_hold_its_headers_has_their_folder_made_beside_it_too() {
     let s = Scratch::new().unwrap();
     let tree = s.0.join("tree");
     let glslang = made_up_tree(&tree, "9.9.9");
-    let _keep = Unwritable::new(&tree.join("gpu/vk/shaders"));
-    if !blocked(&tree.join("gpu/vk/shaders")) {
-        eprintln!("skipped: this PC writes into a folder of mode 555 (running as root)");
-        return;
-    }
     let out = s.0.join("out");
-    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
+    let sealed = denying("gpu/vk/shaders", std::io::ErrorKind::PermissionDenied);
+    let made = build_asking(&tree, &out, &glslang, &Set::ALL, &sealed).unwrap();
     assert_eq!(made.at, absolute(&out).unwrap(), "the whole run moves: {:?}", made.why);
     assert!(made.why.as_deref().is_some_and(|w| w.contains("gpu/vk/shaders")), "{:?}", made.why);
     assert!(at(&out, "gpu/vk/shaders/a_comp_spv.h").is_file());
@@ -650,35 +640,9 @@ fn trees_whose_names_differ_only_in_a_trailing_space_keep_their_own_claims() {
     assert_eq!(fs::read(at(&out, OWNER)).unwrap(), claim_bytes(&absolute(&a).unwrap()).as_slice());
 }
 
-/// A tree made read-only for one test, and writable again afterwards. Where the seal does not take (a run as root
-/// ignores permission bits) the test says nothing rather than pretending, so CI's root run skips it and a developer's
-/// own run does not.
-#[cfg(unix)]
-struct Sealed(PathBuf);
-
-#[cfg(unix)]
-impl Sealed {
-    fn new(dir: &Path) -> Option<Self> {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).ok()?;
-        if fs::File::create(dir.join(".longshot-seal-probe")).is_ok() {
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
-            return None;
-        }
-        Some(Self(dir.to_path_buf()))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Sealed {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
-    }
-}
-
 /// A tree that already holds current shaders, and the lock a run leaves, is left alone when it is sealed: nothing is
-/// written beside it, and the build's own folder stays empty.
+/// written beside it, and the build's own folder stays empty. Its twin through the seam:
+/// `a_tree_that_holds_its_shaders_needs_nothing_made_elsewhere`.
 #[cfg(unix)]
 #[test]
 fn a_sealed_tree_with_current_shaders_is_left_alone() {
@@ -689,7 +653,7 @@ fn a_sealed_tree_with_current_shaders_is_left_alone() {
     assert!(at(&tree, "gen/shaders.lock").is_file(), "the lock is there before the seal");
     let out = s.0.join("out");
     fs::create_dir_all(&out).unwrap();
-    let Some(_sealed) = Sealed::new(&tree) else { return };
+    let Some(_sealed) = Sealed::new(&tree) else { return skipped("a_sealed_tree_with_current_shaders_is_left_alone") };
     let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
     assert_eq!(made.at, absolute(&tree).unwrap(), "the tree's own shaders are read");
     assert_eq!(made.made, 0);
@@ -698,7 +662,8 @@ fn a_sealed_tree_with_current_shaders_is_left_alone() {
 }
 
 /// A sealed tree keeps the bytes it holds, and the folder beside it loses the outputs this run no longer makes: the
-/// stale clean-up runs in the output folder, never in the tree. The reason names the OS error, not only the folder.
+/// stale clean-up runs in the output folder, never in the tree. The reason names the OS error, not only the folder. Its
+/// twin through the seam: `a_refused_tree_keeps_its_bytes_and_the_fallback_folder_loses_stale_outputs`.
 #[cfg(unix)]
 #[test]
 fn a_sealed_tree_keeps_its_bytes_and_the_fallback_folder_loses_stale_outputs() {
@@ -710,12 +675,44 @@ fn a_sealed_tree_keeps_its_bytes_and_the_fallback_folder_loses_stale_outputs() {
     assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the folder is claimed while the tree is writable");
     write(&out, "gpu/vk/shaders/old_comp_spv.h", "stale output header");
     write(&tree, "game/mods/m/effects/e.glsl", "e changed");
-    let Some(_sealed) = Sealed::new(&tree) else { return };
+    let Some(_sealed) = Sealed::new(&tree) else {
+        return skipped("a_sealed_tree_keeps_its_bytes_and_the_fallback_folder_loses_stale_outputs");
+    };
     let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
     assert_eq!(made.at, absolute(&out).unwrap(), "made beside the tree");
     assert!(
         made.why.as_deref().is_some_and(|w| w.contains("Permission denied")),
         "the OS error is named: {:?}",
+        made.why
+    );
+    assert_eq!(
+        read_text(&at(&tree, "gpu/vk/shaders/a_comp_spv.h")).unwrap(),
+        "stale tree header",
+        "the tree keeps its bytes"
+    );
+    assert!(!at(&out, "gpu/vk/shaders/old_comp_spv.h").exists(), "the stale header is swept from the output folder");
+    assert!(at(&out, "gen/shaders/STAMP").is_file(), "and the new stamp is there");
+}
+
+/// The same through the seam, whoever runs it: a tree refused a file keeps the bytes it holds, and the folder beside it
+/// loses the outputs this run no longer makes.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
+#[test]
+fn a_refused_tree_keeps_its_bytes_and_the_fallback_folder_loses_stale_outputs() {
+    let s = Scratch::new().unwrap();
+    let tree = s.0.join("tree");
+    let glslang = made_up_tree(&tree, "9.9.9");
+    write(&tree, "gpu/vk/shaders/a_comp_spv.h", "stale tree header");
+    let out = s.0.join("out");
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the folder is claimed while the tree is writable");
+    write(&out, "gpu/vk/shaders/old_comp_spv.h", "stale output header");
+    write(&tree, "game/mods/m/effects/e.glsl", "e changed");
+    let sealed = denying("gen", std::io::ErrorKind::PermissionDenied);
+    let made = build_asking(&tree, &out, &glslang, &Set::ALL, &sealed).unwrap();
+    assert_eq!(made.at, absolute(&out).unwrap(), "made beside the tree");
+    assert!(
+        made.why.as_deref().is_some_and(|w| w.contains("gen") && w.contains("permission denied")),
+        "the folder and the error are named: {:?}",
         made.why
     );
     assert_eq!(
@@ -812,7 +809,8 @@ fn a_folder_that_cannot_be_listed_is_not_answered_as_current() {
     let gpu = root.join(FFX_GPU);
     fs::create_dir_all(gpu.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&gpu, &gpu).unwrap();
-    assert_ne!(make(root, &glslang, &Set::ALL), Ok(0), "a tree that cannot list its inputs is not current");
+    let e = make(root, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains(FFX_GPU), "a tree that cannot list its inputs is not current, and says which: {e}");
 }
 
 /// A tree whose name ends in a line end keeps its own claim: only the line end the claim wrote comes off, so a tree
