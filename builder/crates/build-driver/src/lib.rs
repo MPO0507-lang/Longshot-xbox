@@ -41,6 +41,7 @@ pub mod read;
 pub mod runtimes;
 pub mod sdk;
 pub mod shaders;
+mod shaders_d3d12;
 pub mod sources;
 pub mod stages;
 pub mod storage;

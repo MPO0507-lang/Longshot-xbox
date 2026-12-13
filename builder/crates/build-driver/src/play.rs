@@ -130,6 +130,9 @@ pub struct Profile {
     /// `"streamline"`: whether the player chose NVIDIA Streamline (default false; written as `true`, the key taken out
     /// when off). Its runtime comes with the licenses' receipt as well: [`Profile::streamline_wanted`].
     pub streamline: bool,
+    /// `"d3d12"`: whether the game plays on the Direct3D 12 back end (default false: Vulkan; written as `true`, the key
+    /// taken out when off). Windows alone: [`Profile::d3d12_wanted`].
+    pub d3d12: bool,
 }
 
 impl Default for Profile {
@@ -141,6 +144,7 @@ impl Default for Profile {
             prepare_shaders: true,
             file: launcher_profile::Profile::default(),
             streamline: false,
+            d3d12: false,
         }
     }
 }
@@ -153,6 +157,7 @@ impl PartialEq for Profile {
             && self.language == o.language
             && self.prepare_shaders == o.prepare_shaders
             && self.streamline == o.streamline
+            && self.d3d12 == o.d3d12
             && match (self.synced(), o.synced()) {
                 (Ok(a), Ok(b)) => a == b,
                 _ => self.file == o.file,
@@ -236,7 +241,12 @@ impl Profile {
             Some("true") => true,
             Some(other) => return Err(bad(format!("its \"streamline\" is {other}, not true or false"))),
         };
-        Ok(Some(Profile { game, upscalers, language, prepare_shaders, file, streamline }))
+        let d3d12 = match file.raw("d3d12").map(|v| v.get()) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(other) => return Err(bad(format!("its \"d3d12\" is {other}, not true or false"))),
+        };
+        Ok(Some(Profile { game, upscalers, language, prepare_shaders, file, streamline, d3d12 }))
     }
 
     /// The file with the copy and the upscalers put in, each only when it changed (a value that did not keeps its
@@ -277,6 +287,12 @@ impl Profile {
             f.remove("streamline");
         } else if !had_streamline {
             f.put("streamline", serde_json::value::RawValue::from_string("true".into()).expect("JSON"));
+        }
+        let had_d3d12 = f.raw("d3d12").is_some_and(|v| v.get() == "true");
+        if !self.d3d12 {
+            f.remove("d3d12");
+        } else if !had_d3d12 {
+            f.put("d3d12", serde_json::value::RawValue::from_string("true".into()).expect("JSON"));
         }
         Ok(f)
     }
@@ -333,13 +349,19 @@ impl Profile {
         windows && self.streamline && self.upscalers.contains(&Upscaler::Dlss) && self.streamline_accepted()
     }
 
+    /// Whether the build makes the Direct3D 12 back end and the game plays on it: chosen ([`Profile::d3d12`]), on
+    /// Windows, the one system that has Direct3D 12.
+    pub fn d3d12_wanted(&self) -> bool {
+        cfg!(windows) && self.d3d12
+    }
+
     /// The player's copy, for profile folder `dir`.
     pub fn game_in(&self, dir: &Path) -> Option<PathBuf> {
         self.game.as_ref().map(|g| modtool::packs::parent(dir).unwrap_or(dir).join(g))
     }
 
-    /// The key of what of the profile decides the build (the copy as resolved, the upscalers, Streamline's runtime when
-    /// wanted; never a key it does not know, nor the language: the settings' game_language=, which the game reads at its
+    /// The key of what of the profile decides the build (the copy as resolved, the upscalers, Streamline's runtime and
+    /// the Direct3D 12 back end when wanted; never a key it does not know, nor the language: the settings' game_language=, which the game reads at its
     /// start, so a change needs no build), for profile folder `dir`. The copy's path is its canonical one: the same
     /// profile reached by another path (a relative `--profile`, a symbolic link, a launcher's id against its folder) is
     /// the same key, not a rebuild.
@@ -357,6 +379,9 @@ impl Profile {
         // (only when wanted: the key of every other profile is the one an earlier builder wrote)
         if self.streamline_wanted_on(windows) {
             k.text("streamline", crate::runtimes::SL_PIN);
+        }
+        if windows && self.d3d12 {
+            k.text("d3d12", crate::runtimes::MESA_PIN);
         }
         k.hex()
     }
@@ -712,7 +737,7 @@ pub enum RebuildReason {
     NoStamp,
     /// By another builder (a new release).
     Builder,
-    /// The profile's copy, upscalers or Streamline choice changed (another profile's, sharing the folder, among them).
+    /// The profile's copy, upscalers, Streamline or Direct3D 12 choice changed (another profile's, sharing the folder, among them).
     Profile,
     /// The player's copy changed (size, time, file).
     Game,
@@ -740,7 +765,7 @@ impl RebuildReason {
             RebuildReason::NotBuilt => "not built yet",
             RebuildReason::NoStamp => "built for no profile",
             RebuildReason::Builder => "another builder",
-            RebuildReason::Profile => "the profile's game files, upscalers or Streamline choice changed",
+            RebuildReason::Profile => "the profile's game files, upscalers, Streamline or Direct3D 12 choice changed",
             RebuildReason::Game => "the game files changed",
             RebuildReason::Mods => "the mods that need a build changed",
             RebuildReason::Shaders => "the shaders are to be prepared again",
@@ -864,13 +889,17 @@ pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Re
 }
 
 /// Whether profile `p`'s game folder in the version folder at `version` was built with an upscaler left out (its
-/// record's `left_out`), or Streamline's runtime deferred by a play's recovery: a launcher's Rebuild (`build --profile`) builds again then, to try its download whatever the
+/// record's `left_out`), Streamline's runtime deferred by a play's recovery, or a file of the Direct3D 12 back end's that
+/// could not be downloaded: a launcher's Rebuild (`build --profile`) builds again then, to try its download whatever the
 /// cache holds, where a play waits for the files ([`RebuildReason::Upscaler`]).
 pub fn left_out_pending(version: &Path, profile: &Path, p: &Profile, builder: &str) -> bool {
     let mods = mods_of(profile);
     let now = stamp_of(profile, p, builder, &mods);
-    Record::read(&game_folder(version, now.mods.as_deref()))
-        .is_ok_and(|r| !r.left_out.is_empty() || r.streamline.as_deref() == Some(crate::runtimes::SL_DEFERRED))
+    Record::read(&game_folder(version, now.mods.as_deref())).is_ok_and(|r| {
+        !r.left_out.is_empty()
+            || r.streamline.as_deref() == Some(crate::runtimes::SL_DEFERRED)
+            || r.d3d12.as_deref().is_some_and(|s| s != crate::runtimes::D3D12_PLACED)
+    })
 }
 
 /// [`ensure_built`]'s routine, shared by `longshot-builder build` and `play`: profile `p` (at `profile`, absolute) in
@@ -937,6 +966,7 @@ fn options_for(profile: &Path, p: &Profile, stamp: Stamp, folder: PathBuf) -> Re
     o.upscalers = p.upscalers.clone();
     o.licenses = p.licenses();
     o.streamline = p.streamline_wanted();
+    o.d3d12 = p.d3d12_wanted();
     o.profile = Some(std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf()));
     o.stamp = Some(stamp);
     Ok(o)
@@ -1630,6 +1660,34 @@ mod tests {
         assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(RebuildReason::NotBuilt));
         std::fs::remove_file(folder.join(crate::folder::RECORD_FILE)).unwrap();
         assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(RebuildReason::NotBuilt));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The profile's choice of Direct3D 12: read and written as Streamline's is, and in the key on Windows alone, so a
+    /// profile that never chose it is not built again.
+    #[test]
+    fn the_profile_holds_its_direct3d_12_choice_and_only_a_windows_build_s_key_has_it() {
+        let d = scratch("play-d3d12-profile");
+        let (prof, p) = built(&d, "b1");
+        let path = prof.join(PROFILE_FILE);
+        let before = std::fs::read(&path).unwrap();
+        assert!(!p.d3d12, "none said: Vulkan");
+        let mut on = p.clone();
+        on.d3d12 = true;
+        assert_ne!(on, p);
+        on.write(&prof).unwrap();
+        let back = Profile::read(&prof).unwrap().unwrap();
+        assert!(back.d3d12 && back == on);
+        assert_ne!(on.key_on(&prof, true), p.key_on(&prof, true));
+        assert_eq!(on.key_on(&prof, false), p.key_on(&prof, false));
+        assert_eq!(options(&d, &prof, &on, "b1").unwrap().d3d12, cfg!(windows));
+        let mut off = back;
+        off.d3d12 = false;
+        off.write(&prof).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before, "back on Vulkan: the file it was");
+        let odd = String::from_utf8(before).unwrap().replacen('{', "{\"d3d12\": \"yes\",", 1);
+        std::fs::write(&path, odd).unwrap();
+        assert!(Profile::read(&prof).is_err_and(|e| e.to_string().contains("\"d3d12\"")));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

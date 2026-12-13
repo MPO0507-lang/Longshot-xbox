@@ -368,6 +368,8 @@ component ModuleCard inherits Rectangle {
     in property <string> name;
     in property <bool> active;
     in property <string> extra;
+    // What it says in place of Enabled and Off (the renderers' cards, one of them chosen).
+    in property <string> status;
     in property <bool> enabled: true;
     // (in a dialog: it takes the focus while the dialog is open, the window behind it not)
     in property <bool> in-dialog;
@@ -392,7 +394,7 @@ component ModuleCard inherits Rectangle {
             overflow: elide;
         }
         Text {
-            text: root.active ? "✓  Enabled" + (root.extra != "" ? " · " + root.extra : "") : "Off";
+            text: root.status != "" ? (root.active ? "✓  " : "") + root.status : root.active ? "✓  Enabled" + (root.extra != "" ? " · " + root.extra : "") : "Off";
             color: root.active ? Ink.sage : Ink.muted;
             font-size: 12px;
             overflow: elide;
@@ -978,6 +980,10 @@ export component SetupWindow inherits Window {
     in property <bool> streamline-offered;
     in property <string> streamline-licence;
     in-out property <bool> streamline;
+    // The renderer, offered where there are two (Windows): Vulkan, or Direct3D 12 with its own steps.
+    in property <bool> d3d12-offered;
+    in property <string> d3d12-about;
+    in-out property <bool> d3d12;
     // Where the game is built, and the space free there.
     in property <string> folder;
     in property <string> free;
@@ -1112,6 +1118,31 @@ export component SetupWindow inherits Window {
                                 color: Ink.warning;
                             }
                         }
+                        if root.d3d12-offered: VerticalLayout {
+                            spacing: 10px;
+                            FormHeading { text: "Renderer"; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ModuleCard {
+                                    name: "Vulkan";
+                                    preferred-width: 0px;   // (both as wide, whichever is chosen)
+                                    active: !root.d3d12;
+                                    status: "Default, for every graphics card";
+                                    clicked => { root.d3d12 = false; }
+                                }
+                                ModuleCard {
+                                    name: "Direct3D 12";
+                                    preferred-width: 0px;   // (both as wide, whichever is chosen)
+                                    active: root.d3d12;
+                                    status: "Experimental, for Intel Arc";
+                                    clicked => { root.d3d12 = true; }
+                                }
+                            }
+                            if root.d3d12: Note {
+                                text: root.d3d12-about;
+                                font-size: 13px;
+                            }
+                        }
                         VerticalLayout {
                             spacing: 10px;
                             FormHeading { text: "Optional modules"; }
@@ -1119,8 +1150,10 @@ export component SetupWindow inherits Window {
                                 spacing: 6px;
                                 for m[i] in root.modules: ModuleCard {
                                     name: m.name;
-                                    active: m.on;
-                                    enabled: !root.modules-locked;
+                                    active: m.on && !(root.d3d12 && m.key != "xess");
+                                    // (Direct3D 12 has Intel XeSS; NVIDIA DLSS and AMD FSR 4 are the Vulkan renderer's)
+                                    enabled: !root.modules-locked && !(root.d3d12 && m.key != "xess");
+                                    status: root.d3d12 && m.key != "xess" ? "Vulkan only" : "";
                                     extra: m.key == "dlss" && root.streamline ? "Streamline FG" : "";
                                     clicked => { root.dialog = i; }
                                 }
@@ -1149,6 +1182,10 @@ export component SetupWindow inherits Window {
                         BuildField {
                             name: "Version";
                             value: root.version;
+                        }
+                        if root.d3d12-offered: BuildField {
+                            name: "Renderer";
+                            value: root.d3d12 ? "Direct3D 12" : "Vulkan";
                         }
                         BuildField {
                             name: "Disk space";

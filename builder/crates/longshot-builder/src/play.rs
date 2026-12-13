@@ -271,7 +271,7 @@ fn quiet(program: &str) -> std::process::Command {
 }
 
 /// The settings `build` writes into a profile before it builds it (its `--game`, `--upscaler`, `--language`,
-/// `--accept-licenses`, `--prepare-shaders` and `--streamline`): each given one replaces the profile's.
+/// `--accept-licenses`, `--prepare-shaders`, `--streamline` and `--d3d12`): each given one replaces the profile's.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     /// The copy.
@@ -289,6 +289,8 @@ pub struct Settings {
     pub streamline: Option<bool>,
     /// The player accepted Streamline's licenses (the setup window): their receipt written for this builder's pin.
     pub streamline_license: bool,
+    /// Whether the game is built with the Direct3D 12 back end and plays on it (Windows).
+    pub d3d12: Option<bool>,
     /// Upscalers turned on or off one at a time (the setup window's edits), applied to the profile as it is under its
     /// lock, after `upscalers`: the others kept as they are.
     pub upscaler_edits: Vec<(Upscaler, bool)>,
@@ -341,6 +343,7 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> SetUp) -> Resu
             set.prepare_shaders = set.prepare_shaders.or(chosen.prepare_shaders);
             set.streamline = set.streamline.or(chosen.streamline);
             set.streamline_license |= chosen.streamline_license;
+            set.d3d12 = set.d3d12.or(chosen.d3d12);
             set.upscaler_edits.extend(chosen.upscaler_edits);
             chosen.game
         }
@@ -390,6 +393,9 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> SetUp) -> Resu
     if set.streamline_license {
         p.accept_streamline();
     }
+    if let Some(on) = set.d3d12 {
+        p.d3d12 = on;
+    }
     if had.as_ref() != Some(&p) {
         std::fs::create_dir_all(dir).map_err(|e| failed(build_core::Error::io(dir, e)))?;
         p.write(dir).map_err(failed)?;
@@ -419,7 +425,7 @@ pub fn shown_build(
     use std::sync::{Arc, Mutex};
     let windows = crate::output::chosen().windows();
     let ui = Arc::new(Mutex::new(crate::progress::open()));
-    let view = Mutex::new((crate::progress::BuildView::new(full, launching), None::<std::time::Instant>));
+    let view = Mutex::new((crate::progress::BuildView::new(full, launching, o.d3d12), None::<std::time::Instant>));
     if format != Format::Json
         && let Some(t) = text
     {
@@ -588,6 +594,14 @@ impl Host for Player<'_> {
             .env(play::MOD_STORE_VAR, play::mod_store())
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         play::game_profile(&mut c, profile);
+        // (the Direct3D 12 back end, which only a game folder built for it has beside the game; a switch the player set
+        // chooses over it, host/rx_backend.c)
+        if build_driver::shaders::plays_d3d12(program, build_driver::env) {
+            c.env("RX_D3D12", "1");
+            if build_driver::shaders::d3d12_prepares_in_play(program, build_driver::env) {
+                c.env("RX_D3D12_PREPARE", "1");
+            }
+        }
         // (a restart the game asked for: not a Safe start again, nor --set's settings, which were the first start's)
         if again {
             for var in play::ONE_OFF_VARS {

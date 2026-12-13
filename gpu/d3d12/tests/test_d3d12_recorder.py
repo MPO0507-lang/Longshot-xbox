@@ -268,6 +268,13 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(3));   // (the recorder looks past its spin, and sleeps)
     }
     rec::settle();
+    // (a busy PC may have kept the recorder behind through every pause above: a pause with nothing left to make, until one wakes it)
+    for (int k = 0; k < 400 && !st.wakes; k++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        pack_number(n++);
+        rec::publish();
+        rec::settle();
+    }
     CHECK(in_order(n), "the calls were not all made, in order: %zu made of %u", seen.size(), n);
     CHECK(!wrong_arrays, "%d calls saw arrays the producer overwrote after packing them", wrong_arrays.load());
     CHECK(!on_producer, "%d packed calls were made on the producer's thread", on_producer.load());
@@ -406,7 +413,7 @@ def wiring():
             problems.append("the proxy makes %s at once, the recorder settled first: the replay waits for it" % name)
     made = subprocess.run([sys.executable, "-I", "-B", str(D3D12 / "recorder_proxy.py"), "--check"],
                           capture_output=True, text=True)
-    if made.returncode == 3:   # (the D3D12 headers come with the build tools: CI has them, LONGSHOT_DIRECTX_HEADERS)
+    if made.returncode == 3:   # (LONGSHOT_DIRECTX_HEADERS, or the repository's)
         print("SKIP the proxy's made part: " + made.stdout.strip())
     elif made.returncode:
         problems.append("the proxy's methods: " + (made.stdout + made.stderr).strip())

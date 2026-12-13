@@ -16,10 +16,12 @@ OS_NAME = "windows" if os.name == "nt" else "linux"
 
 
 def header_dir(env, probe, package):
-    """The include folder that holds `probe`: $env's, Homebrew's, the system's or the build tools' (CPM packages)"""
+    """The include folder that holds `probe`: $env's, Homebrew's, the system's, the build tools' (CPM packages) or the
+    repository's"""
     roots = [Path(os.environ[env])] if os.environ.get(env) else []
     roots += [Path("/opt/homebrew/include"), Path("/usr/local/include"), Path("/usr/include")]
     roots += sorted((ROOT / "tools" / "headers").glob(package + "/*/include"))
+    roots += [ROOT / "third_party" / package / "include"]
     for root in roots:
         for d in (root, root / "include"):
             if (d / probe).is_file():

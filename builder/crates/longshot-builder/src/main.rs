@@ -71,7 +71,7 @@ const USAGE: &str =
                             and, with --benchmark-out, written as JSON)
        longshot-builder build --profile <id | dir> [--builds-dir <dir>] [--game <file.nup | file.nx | dump folder>] [--upscaler dlss,fsr4,xess|none]
                             [--language <code>] [--accept-licenses nvidia,amd,intel] [--prepare-shaders on|off]
-                            [--streamline on|off] [--compile-shaders most|all] [--jobs N]
+                            [--streamline on|off] [--d3d12 on|off] [--compile-shaders most|all] [--jobs N]
                             (the settings given written into the profile's profile.json, then its game folder made
                             current: built, built again, its shaders prepared, or nothing when it is)
        longshot-builder check --game <file.nup | file.nx | dump folder>
@@ -181,6 +181,8 @@ struct Args {
     prepare_shaders: Option<bool>,
     /// `build --streamline on|off`: the profile's choice of NVIDIA Streamline, written.
     streamline: Option<bool>,
+    /// `build --d3d12 on|off`: the profile's choice of the Direct3D 12 back end, written.
+    d3d12: Option<bool>,
     /// `--accept-licenses`: the vendors whose licenses the player accepted (build_driver::runtimes).
     licenses: Option<Vec<build_driver::runtimes::Vendor>>,
     /// `compile --only renderer|game`: the renderer alone (no lift needed), or the game without the renderer.
@@ -298,6 +300,7 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
             "--prepare-only" if dev && cmd == "runtime" => a.prepare_only = true,
             "--prepare-shaders" if !dev && building => a.prepare_shaders = Some(on_off(value()?)?),
             "--streamline" if !dev && building => a.streamline = Some(on_off(value()?)?),
+            "--d3d12" if !dev && building => a.d3d12 = Some(on_off(value()?)?),
             "--accept-licenses" if building => {
                 let more = build_driver::runtimes::Vendor::parse_list(&value()?).map_err(player)?;
                 let all = a.licenses.get_or_insert_with(Vec::new);
@@ -553,6 +556,7 @@ fn settings(a: &Args) -> play::Settings {
         prepare_shaders: a.prepare_shaders,
         streamline: a.streamline,
         streamline_license: false,
+        d3d12: a.d3d12,
         upscaler_edits: Vec::new(),
     }
 }
@@ -2037,6 +2041,10 @@ mod tests {
         assert_eq!(args("build --profile /p --streamline on").ok().unwrap().streamline, Some(true));
         assert_eq!(args("build --profile /p --streamline off").ok().unwrap().streamline, Some(false));
         assert!(args("build --profile /p --streamline maybe").is_err());
+        assert_eq!(args("build --profile /p --d3d12 on").ok().unwrap().d3d12, Some(true));
+        assert_eq!(args("build --profile /p --d3d12 off").ok().unwrap().d3d12, Some(false));
+        assert_eq!(args("build --profile /p").ok().unwrap().d3d12, None);
+        assert!(args("build --profile /p --d3d12 maybe").is_err());
         assert!(
             args("dev build --game g --out o --streamline on").is_err(),
             "the profile's setting: not a developer's"

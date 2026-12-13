@@ -144,6 +144,9 @@ fn main() {
                 free_low: false,
                 version: "v4.1.0".into(),
                 streamline_on: false,
+                // (SHOTS_D3D12: the setup as Windows has it, Direct3D 12 chosen)
+                d3d12: Some("Experimental. What the Direct3D 12 build also does: its renderer compiled, Mesa's shader compiler downloaded, its shaders prepared, which can take an hour the first time.".into()),
+                d3d12_on: std::env::var_os("SHOTS_D3D12").is_some(),
                 ..ui::Setup::default()
             };
             println!("{:?}", ui.setup(&ask));

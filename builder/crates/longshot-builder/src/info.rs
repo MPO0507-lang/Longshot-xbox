@@ -14,7 +14,8 @@
 //!              "upscalers": [...], "keys": [every key in the file]},
 //!  "build": {"folder", "present", "up_to_date", "stale": null | "<why>", "builder", "stamp": {...} | null,
 //!            "game", "upscalers", "left_out": [...], "archives": {"dlss": "<the ZIP>", ...},
-//!            "streamline": "placed" | "kept" | "skipped" | "deferred" | null},
+//!            "streamline": "placed" | "kept" | "skipped" | "deferred" | null,
+//!            "d3d12": "placed" | "no_frame_generation" | "skipped" | null},
 //!  "features": [...],                        (the game's, as capabilities.game: longshot_version.txt's features= today)
 //!  "game": {"path": "<the profile's copy, resolved>" | null, "exists": bool},
 //!  "upscalers": [...]}                       (the choices used for this build)
@@ -36,7 +37,9 @@ pub const PROTOCOL: u32 = 2;
 /// `streamline`: `build --streamline on|off` writes the profile's choice of NVIDIA Streamline, and a build of a profile
 /// that takes it (its licenses' receipt at this builder's pin, DLSS, Windows) puts Streamline's runtime beside the game.
 /// `dev_runtime`: `dev runtime` (a build, a copy, `--prepare-only`, `--give-back`: docs/dev/reference/build.md).
-pub const BUILDER_CAPABILITIES: [&str; 14] = [
+/// `d3d12`: `build --d3d12 on|off` writes the profile's choice of the Direct3D 12 back end, which a Windows build then
+/// makes and the game plays on.
+pub const BUILDER_CAPABILITIES: [&str; 15] = [
     "play",
     "profiles",
     "fetch",
@@ -49,6 +52,7 @@ pub const BUILDER_CAPABILITIES: [&str; 14] = [
     "channel",
     "storage",
     "streamline",
+    "d3d12",
     "steam-art",
     "dev_runtime",
 ];
@@ -131,6 +135,7 @@ fn answer(
         // (for each, the vendor's ZIP at this builder's own pins: the one its import checks against)
         "archives": archives(rec.as_ref().map_or(&[][..], |r| &r.left_out)),
         "streamline": rec.as_ref().and_then(|r| r.streamline.clone()),
+        "d3d12": rec.as_ref().and_then(|r| r.d3d12.clone()),
     });
     let game = p.as_ref().and_then(|p| p.game_in(profile));
     let mut m = serde_json::Map::new();

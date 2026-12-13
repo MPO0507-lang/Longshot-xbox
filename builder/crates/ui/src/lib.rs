@@ -102,6 +102,10 @@ pub struct Setup {
     pub version: String,
     /// Streamline enabled when the setup opens (with DLSS).
     pub streamline_on: bool,
+    /// The Direct3D 12 renderer, offered beside Vulkan (Windows): what choosing it does; None when not offered.
+    pub d3d12: Option<String>,
+    /// Direct3D 12 chosen when the setup opens.
+    pub d3d12_on: bool,
     /// The modules are the version's own (a launcher's installation): shown as they are, not chosen here.
     pub modules_locked: bool,
     /// Said under the copy when the setup opens: why it is asked again.
@@ -131,6 +135,8 @@ pub struct SetupAnswer {
     pub streamline_edit: Option<bool>,
     /// Streamline's licence accepted in this setup (turned on in DLSS's dialog).
     pub streamline_accepted: bool,
+    /// The renderer changed in this setup: Direct3D 12 (true) or Vulkan (None: left as it was).
+    pub d3d12_edit: Option<bool>,
 }
 
 /// A stage of a build as the progress page lists it.
@@ -573,6 +579,9 @@ impl Ui {
                 p.set_streamline_offered(ask.streamline.is_some());
                 p.set_streamline_licence(ask.streamline.clone().unwrap_or_default().into());
                 p.set_streamline(ask.streamline_on);
+                p.set_d3d12_offered(ask.d3d12.is_some());
+                p.set_d3d12_about(ask.d3d12.clone().unwrap_or_default().into());
+                p.set_d3d12(ask.d3d12.is_some() && ask.d3d12_on);
                 let items: Vec<ModuleItem> = ask
                     .modules
                     .iter()
@@ -673,6 +682,7 @@ impl Ui {
                 let (t1, t2) = (tx.clone(), tx);
                 // (the answer, once the copy passed the builder's check: the window goes on to the progress page, or
                 // closes for a copy chosen again)
+                let d3d12_was = ask.d3d12_on;
                 let finish: std::rc::Rc<dyn Fn(PathBuf)> = {
                     let (weak, answered, tx) = (weak.clone(), answered, t1.clone());
                     std::rc::Rc::new(move |path: PathBuf| {
@@ -683,7 +693,13 @@ impl Ui {
                         }
                         let modules: Vec<String> = model.iter().filter(|m| m.on).map(|m| m.key.to_string()).collect();
                         let streamline = p.get_streamline() && modules.iter().any(|m| m == "dlss");
-                        let answer = SetupAnswer { game: path, modules, streamline, ..edits.borrow().clone() };
+                        let answer = SetupAnswer {
+                            game: path,
+                            modules,
+                            streamline,
+                            d3d12_edit: (p.get_d3d12() != d3d12_was).then(|| p.get_d3d12()),
+                            ..edits.borrow().clone()
+                        };
                         if !goes_on {
                             // (a copy chosen again: the window closes, and what follows shows as it would have)
                             let _ = p.hide();

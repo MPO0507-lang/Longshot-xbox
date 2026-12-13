@@ -29,6 +29,19 @@ const STAGES: [(Stage, &str, &str); 5] = [
     (Stage::Shaders, "Prepare the shaders", "Preparing shaders"),
 ];
 
+/// The same for a build with the Direct3D 12 back end: its own files fetched, it compiled too, its shaders prepared.
+const D3D12_STAGES: [(Stage, &str, &str); 5] = [
+    (
+        Stage::Read,
+        "Read your game and get the Direct3D 12 files",
+        "Reading your game and getting the Direct3D 12 files",
+    ),
+    (Stage::Lift, "Translate the game to PC code", "Translating the game to PC code"),
+    (Stage::Compile, "Compile with Direct3D 12", "Compiling with Direct3D 12"),
+    (Stage::Finish, "Put the game together", "Putting the game together"),
+    (Stage::Shaders, "Prepare the Direct3D 12 shaders", "Preparing the Direct3D 12 shaders"),
+];
+
 /// The time left is said only once the plan has gone on this long (the launcher's ETA_WARMUP), unless the builder
 /// says its estimate holds from the start (`eta_deferred`).
 const ETA_WARMUP: Duration = Duration::from_secs(10);
@@ -48,6 +61,7 @@ struct Sample {
 pub struct BuildView {
     full: bool,
     launching: bool,
+    d3d12: bool,
     samples: [Sample; 5],
     current: Option<usize>,
     shaders: bool,
@@ -61,11 +75,13 @@ pub struct BuildView {
 
 impl BuildView {
     /// A view of a build: `full`, the builder window's page (a first build), else the small window's bar; `launching`,
-    /// the game starts after it (play), not a build alone (`build`).
-    pub fn new(full: bool, launching: bool) -> BuildView {
+    /// the game starts after it (play), not a build alone (`build`); `d3d12`, with the Direct3D 12 back end, whose steps
+    /// ([`D3D12_STAGES`]) stand in the Vulkan ones' place.
+    pub fn new(full: bool, launching: bool, d3d12: bool) -> BuildView {
         BuildView {
             full,
             launching,
+            d3d12,
             samples: Default::default(),
             current: None,
             shaders: true,
@@ -132,6 +148,7 @@ impl BuildView {
     pub fn view(&self, now: Instant) -> ui::Progress {
         let mut rows = Vec::new();
         let mut rings = Vec::new();
+        let stages = if self.d3d12 { &D3D12_STAGES } else { &STAGES };
         for (i, s) in self.samples.iter().enumerate().filter(|(i, _)| *i != 4 || self.shaders) {
             let active = self.current == Some(i) && !s.done;
             let marker = if s.done {
@@ -150,7 +167,7 @@ impl BuildView {
             };
             rows.push(ui::StageRow {
                 marker: marker.into(),
-                title: (if active { STAGES[i].2 } else { STAGES[i].1 }).into(),
+                title: (if active { stages[i].2 } else { stages[i].1 }).into(),
                 detail,
             });
             rings.push(if s.done { 1.0 } else { s.fraction as f32 });
@@ -231,7 +248,7 @@ mod tests {
     fn the_view_lists_each_stage_its_ring_and_the_time_left_after_the_warmup() {
         let t = Instant::now();
         let at = |s: u64| t + Duration::from_secs(s);
-        let mut v = BuildView::new(true, true);
+        let mut v = BuildView::new(true, true, false);
         let plan =
             Event::BuildPlan { stages: vec![Stage::Read, Stage::Compile], eta_deferred: false, shaders_cached: false };
         v.observe(&plan, t);
@@ -257,6 +274,18 @@ mod tests {
         v.observe(&done, at(90));
         let p = v.view(at(90));
         assert!(p.done && p.rows[2].detail == "done in 18s");
+    }
+
+    #[test]
+    fn a_direct3d_12_build_lists_its_own_steps() {
+        let titles = |d3d12| {
+            let v = BuildView::new(true, true, d3d12);
+            v.view(Instant::now()).rows.into_iter().map(|r| r.title).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(true).len(), titles(false).len());
+        assert!(titles(true).iter().filter(|t| t.contains("Direct3D 12")).count() == 3);
+        assert!(titles(false).iter().all(|t| !t.contains("Direct3D 12")));
+        assert!(STAGES.iter().zip(&D3D12_STAGES).all(|(a, b)| a.0 == b.0), "the same stages, in the same order");
     }
 
     #[test]

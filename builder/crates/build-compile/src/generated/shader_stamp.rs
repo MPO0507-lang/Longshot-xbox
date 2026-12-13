@@ -284,4 +284,18 @@ mod tests {
         assert_eq!(&normal("x.h", b"#include <a//b>\n")[..], b"#include <a//b>\n");
         assert_eq!(&normal("x.h", b"a /* x\n y */ b")[NORMAL_TAG.len()..], b"a /*\n*/ b");
     }
+
+    /// The Direct3D 12 back end's stamp is gpu/d3d12/build.py's: the same files, so a DLL of either reads the other's
+    /// program cache.
+    #[test]
+    fn the_direct3d_12_stamp_is_of_the_shared_translator_and_its_own_files() {
+        let gpu = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu");
+        let script = std::fs::read_to_string(gpu.join("d3d12/build.py")).unwrap();
+        let stamped = script.lines().find(|l| l.starts_with("STAMPED")).expect("build.py's STAMPED");
+        assert!(D3D12_FILES.iter().all(|f| stamped.contains(f)), "{stamped}");
+        assert_eq!(stamped.matches(".cpp").count() + stamped.matches(".h").count(), D3D12_FILES.len(), "{stamped}");
+        let files = d3d12_files(&gpu);
+        assert!(files.iter().all(|f| f.is_file()) && files.iter().any(|f| f.starts_with(gpu.join("vk/eden"))));
+        assert_eq!(d3d12_stamp(&gpu).unwrap().len(), 16);
+    }
 }

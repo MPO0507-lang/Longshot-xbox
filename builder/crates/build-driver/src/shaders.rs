@@ -11,6 +11,7 @@
 //! `cache/`, where a game started by itself keeps them.
 
 use crate::options::CompileShaders;
+use crate::shaders_d3d12;
 use build_core::report::{Reporter, ShaderStatus, Stage};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -251,7 +252,7 @@ fn prepare_d3d12(
     if !cfg!(windows) || !has_d3d12(exe) {
         return false;
     }
-    r.stage(Stage::Shaders, "Preparing the Direct3D 12 shaders");
+    r.stage(Stage::Shaders, D3D12_STEP);
     let run = supervised_as(
         exe,
         folder,
@@ -278,12 +279,28 @@ fn prepare_d3d12(
     }
 }
 
+/// The shader step's words for the Direct3D 12 back end's.
+const D3D12_STEP: &str = "Preparing the Direct3D 12 shaders";
+
 /// The Direct3D 12 back end's file, beside the game program (host/rx_backend.c loads it for RX_D3D12=1).
 pub const D3D12_MODULE: &str = "longshot_d3d12.dll";
 
 /// Whether the game program `exe` has the Direct3D 12 back end beside it ([`D3D12_MODULE`]).
 pub fn has_d3d12(exe: &Path) -> bool {
     exe.parent().is_some_and(|dir| dir.join(D3D12_MODULE).is_file())
+}
+
+/// Whether the builder starts the game program `exe` on the Direct3D 12 back end: it is beside it ([`has_d3d12`]) and no
+/// switch in the environment (`get`) chooses the renderer (`RX_D3D12`, `HOS_D3D12`: 0, Vulkan).
+pub fn plays_d3d12(exe: &Path, get: impl Fn(&str) -> Option<String>) -> bool {
+    has_d3d12(exe) && ["RX_D3D12", "HOS_D3D12"].iter().all(|k| get(k).is_none())
+}
+
+/// Whether the game at `exe`, started on the Direct3D 12 back end, is left its shaders' preparation: none that stands
+/// (the preparation off in the profile, or left to the start by the play that found a new driver). Vulkan's prepares by
+/// itself at such a start; this back end does when told (`RX_D3D12_PREPARE=1`, gpu/d3d12/d3d_prepare.cpp).
+pub fn d3d12_prepares_in_play(exe: &Path, get: impl Fn(&str) -> Option<String>) -> bool {
+    get("RX_D3D12_PREPARE").is_none() && exe.parent().is_some_and(|dir| shaders_d3d12::would_prepare(dir, &get))
 }
 
 /// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`, each run's
@@ -304,6 +321,12 @@ fn supervised(
     stop: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
     supervised_as(exe, folder, cache, profile, level, jobs, false, line, started, stop)
+}
+
+/// Whether a preparation's line says the Direct3D 12 back end's did not finish and Vulkan's ran in its place
+/// (host/rx_backend.c `rx_prepare_shaders`): the run then ends well, with none of the shaders it was started for.
+fn vulkan_prepared_instead(line: &str) -> bool {
+    line.contains("the Direct3D 12 back end's preparation did not finish")
 }
 
 /// [`supervised`], on the Direct3D 12 back end when `d3d12` ([`prepare_d3d12`]).
@@ -327,7 +350,11 @@ fn supervised_as(
     }
     let limit = crate::supervisor::entry_limit(crate::env);
     let cache_unavailable = std::cell::Cell::new(false);
+    let vulkan_instead = std::cell::Cell::new(false);
     let report = |stream, message: &str| {
+        if d3d12 && vulkan_prepared_instead(message) {
+            vulkan_instead.set(true);
+        }
         if message.contains("vk: program cache ")
             && (message.contains("another Longshot is using it: this one runs without it")
                 || message.contains("did not open: this run without the cache"))
@@ -338,6 +365,7 @@ fn supervised_as(
     };
     let start = |extra: &[String]| {
         cache_unavailable.set(false);
+        vulkan_instead.set(false);
         run_once(exe, folder, shared, profile, level, jobs, d3d12, extra, &report, started, stop)
     };
     let say = |text: String| line(None, &text);
@@ -345,6 +373,9 @@ fn supervised_as(
         Err(e) => Err(e.to_string()),
         Ok((_, d)) if d.action == crate::supervisor::Action::Done && cache_unavailable.get() => {
             Err("the renderer could not use its shader cache".into())
+        }
+        Ok((_, d)) if d.action == crate::supervisor::Action::Done && vulkan_instead.get() => {
+            Err("the Direct3D 12 renderer gave up, and Vulkan's shaders were prepared instead".into())
         }
         Ok((_, d)) if d.action == crate::supervisor::Action::Done => Ok(()),
         // (the supervisor's own reasons: its bounds, a shader of the renderer's own)
@@ -1175,6 +1206,9 @@ pub fn would_prepare(
     if skipped(true, windows, &get).is_some() {
         return false;
     }
+    if shaders_d3d12::plays(folder, windows) {
+        return shaders_d3d12::would_prepare(folder, &get);
+    }
     let cache = cache_of(folder, &get);
     match Preparation::check(folder, &cache, profile, windows, level, &get) {
         Some(p) if p.reuse.is_some() => false,
@@ -1202,6 +1236,9 @@ pub fn note_failed(
     level: CompileShaders,
     get: impl Fn(&str) -> Option<String>,
 ) {
+    if shaders_d3d12::plays(folder, windows) {
+        return shaders_d3d12::note_failed(folder, &get);
+    }
     let cache = cache_of(folder, &get);
     if let Some(p) = Preparation::check(folder, &cache, profile, windows, level, &get) {
         let path = folder.join(FAILED_KEY);
@@ -1235,6 +1272,24 @@ pub fn prepare_unless_kept(
     } else {
         None
     };
+    // (a game folder with the Direct3D 12 back end plays on it (longshot-builder's play.rs): its shaders alone, by a
+    // record of their own; the Vulkan ones are prepared once the choice is back on Vulkan)
+    if shaders_d3d12::plays(folder, windows) {
+        let kept = shaders_d3d12::kept(folder, &get);
+        r.shaders_cached(kept);
+        if kept {
+            r.stage(Stage::Shaders, D3D12_STEP);
+            r.log("shaders: the Direct3D 12 shaders were prepared before from the same back end, shader list and driver: kept");
+            r.progress(1.0);
+            return true;
+        }
+        shaders_d3d12::forget(folder);
+        let done = prepare_d3d12(exe, folder, &cache, profile, level, jobs, r);
+        if done {
+            shaders_d3d12::remember(folder, &get);
+        }
+        return done;
+    }
     let checked = Preparation::check(folder, &cache, profile, windows, level, &get);
     r.shaders_cached(checked.as_ref().is_some_and(|p| p.reuse.is_some()));
     if let Some(p) = &checked
@@ -1629,6 +1684,14 @@ pub fn not_prepared(r: &Reporter, why: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_direct3d_12_preparation_that_vulkan_s_replaced_is_told_by_the_game_s_own_line() {
+        let host = include_str!("../../../../host/rx_backend.c");
+        let said = host.lines().filter(|l| l.contains("hos_log(") && vulkan_prepared_instead(l)).count();
+        assert_eq!(said, 1, "rx_prepare_shaders says it, and nothing else does");
+        assert!(!vulkan_prepared_instead("d3d12: the preparation: 38809 programs"));
+    }
 
     #[test]
     fn d3d12_preparation_only_where_its_back_end_is() {

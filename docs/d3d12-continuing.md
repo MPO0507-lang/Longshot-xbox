@@ -31,18 +31,15 @@ Arc A750 (an outside tester), an RTX 3070 and an RX 9070 XT (the Test Farm, 2026
   Direct3D 12's column is one run of 2026-11-28 with today's default, before the last rebase; Vulkan's is the mean of
   two runs of an earlier session that week.
   Where the difference comes from is §3.
-- **Built alone.** `python -I scripts/dev.py d3d12` builds the DLL; a full game build does not make it yet, and no CI
-  job builds it ([d3d12.md §10.1](d3d12.md#101-building-and-running-it)).
+- **Chosen in the builder.** The setup window (Windows) and `build --d3d12 on` build it with the game
+  ([the build](dev/reference/build.md#the-direct3d-12-renderer)); `python -I scripts/dev.py d3d12` builds the DLL alone
+  ([d3d12.md §10.1](d3d12.md#101-building-and-running-it)).
 
 ## 2. Before you build
 
-- **Microsoft's D3D12 headers are not in the repository.** The build takes them from the build tools' CPM packages.
-  The pin is in `builder/tools/pins.sh`, but the packages' archive carries them only after a maintainer runs *Make
-  tools* for `linux-x64/cpm` and `windows-x64/cpm` on main. Until then: fetch the pinned commit and set
-  `LONGSHOT_DIRECTX_HEADERS` (the two commands are in d3d12.md §10.1).
-- **Mesa's `spirv_to_dxil.dll` is still committed** (`third_party/mesa-spirv-to-dxil`, pinned by URL and SHA-256 in its
-  `PROVENANCE.md`). Its public archive is a `.7z`, which the tools' container cannot unpack. To fetch it instead: a
-  `windows-x64` tool recipe with p7zip in the tools' image, as SDL has one.
+- **The headers are in the repository** (`third_party/directx-headers`). **Mesa's `spirv_to_dxil.dll` is not:** the builder
+  downloads the pinned release and takes it out (`builder/crates/build-driver/src/runtimes.rs`, `MESA_7Z`). For a DLL built
+  alone, fetch it as `third_party/mesa-spirv-to-dxil/PROVENANCE.md` says.
 - **The shader stamp.** `gpu/d3d12/d3d_shader.*`, `d3d_bank.cpp`, `d3d_progcache.cpp` and the shared recompiler under
   `gpu/vk/eden` are in the program cache's stamp: a change there translates every program again at the next start (a
   session of stutter). The recompiler's files are in the Vulkan back end's stamp too. Say so in the pull request.
@@ -74,12 +71,12 @@ Arc A750 (an outside tester), an RTX 3070 and an RX 9070 XT (the Test Farm, 2026
 5. **Other GPUs.** On the Test Farm an earlier head hung loading the market on an RTX 3070 (1 of 3 starts) and an
    RX 9070 XT (2 of 3); an Arc A750 drew the title's text on solid boxes and lost its device after about 15 minutes.
    None of the three has run a head since, and none of it was seen on the B580. Ask the Test Farm on the pull request
-   ([AGENTS.md](../AGENTS.md), *Testing on hardware you don't have*); it needs the builder to place the DLL first (7). `RX_D3D12_FRAGZ_NUDGE` and the 16-lane wave
+   ([AGENTS.md](../AGENTS.md), *Testing on hardware you don't have*). `RX_D3D12_FRAGZ_NUDGE` and the 16-lane wave
    handling ([d3d12.md §3.4](d3d12.md#34-16-lane-waves)) are Intel-specific and are the first places to look.
 6. **`gpu/d3d12/d3d_draw.cpp` is 6,700 lines.** Splitting it changes no behaviour but moves the text many checks cut
    their functions from (`tests/srccut.py` anchors): do it as its own pull request, with nothing else in it.
-7. **What a full game build, the launcher and CI need** to offer the back end as an option: a CI job that builds the
-   DLL, the builder placing it and Mesa's DLL in the game folder, and Intel's XeSS licence text beside its DLLs.
+7. **The launcher** has no row for the choice yet: it can pass `--d3d12 on|off` to a builder whose `info` lists the
+   `d3d12` capability.
 
 ## 4. How the work was done
 

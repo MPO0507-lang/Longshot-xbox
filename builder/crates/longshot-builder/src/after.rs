@@ -224,6 +224,8 @@ fn setup_from(
             runtimes::SL_PIN
         )
     });
+    // (Direct3D 12: Windows' alone. Its build takes the files XeSS's licence covers with XeSS alone, said in its dialog)
+    let d3d12 = windows.then(|| D3D12_ABOUT.to_string());
     let builds = build_driver::play::builds_dir(version);
     let free = game_files::disk::free_bytes(&builds);
     let on: Option<&[Upscaler]> = fixed.or(current.map(|p| p.upscalers.as_slice()));
@@ -234,6 +236,8 @@ fn setup_from(
     }
     let ask = ui::Setup {
         streamline_on: current.is_some_and(|p| p.streamline),
+        d3d12,
+        d3d12_on: current.is_some_and(|p| p.d3d12),
         modules_locked: fixed.is_some(),
         note: note.into(),
         check: Some(check_copy),
@@ -252,6 +256,12 @@ fn setup_from(
     };
     SetUp::Chosen(settings_of(&answer, fixed.is_some(), windows))
 }
+
+/// What choosing Direct3D 12 in the setup does, said there.
+const D3D12_ABOUT: &str = "Experimental, and tested on an Intel Arc A750. The build also compiles the Direct3D 12 \
+     renderer, downloads Mesa's shader compiler (56 MB, MIT license) and prepares its shaders, which can take an hour the \
+     first time. With Intel XeSS it has XeSS Frame Generation and low latency on Intel Arc. If Direct3D 12 can't start, \
+     the game plays on Vulkan.";
 
 /// A copy the setup may take: the builder's own check of it (`longshot-builder check --game`: a .nup's package read,
 /// its main module the supported build; a dump folder's romfs holding the game's files, game-files' checks), its
@@ -289,6 +299,7 @@ pub fn settings_of(answer: &ui::SetupAnswer, locked: bool, windows: bool) -> cra
         streamline,
         streamline_license: streamline == Some(true) && answer.streamline_accepted,
         upscaler_edits: edits,
+        d3d12: answer.d3d12_edit,
         ..crate::play::Settings::default()
     }
 }
@@ -727,7 +738,15 @@ mod tests {
         let s = super::settings_of(&answer(&[], &[]), false, true);
         assert_eq!(s.game.as_deref(), Some(std::path::Path::new("/g.nup")));
         assert_eq!((s.upscalers, s.licenses, s.streamline, s.streamline_license), (None, None, None, false));
-        assert!(s.upscaler_edits.is_empty());
+        assert!(s.upscaler_edits.is_empty() && s.d3d12.is_none());
+        // (Direct3D 12: written only when changed there, in a launcher's installation too: its modules are the version's,
+        // the renderer is the profile's)
+        let mut a = answer(&[], &[]);
+        a.d3d12_edit = Some(true);
+        assert_eq!(
+            (super::settings_of(&a, false, true).d3d12, super::settings_of(&a, true, true).d3d12),
+            (Some(true), Some(true))
+        );
         // (DLSS turned on in its dialog, FSR 4 on already and untouched: DLSS's edit and NVIDIA's licence alone)
         let s = super::settings_of(&answer(&[("dlss", true)], &["dlss"]), false, true);
         assert_eq!(s.upscaler_edits, [(Upscaler::Dlss, true)]);

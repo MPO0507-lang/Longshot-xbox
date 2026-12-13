@@ -35,9 +35,8 @@ signatures for the stamp; and that the store's switches are read where it opens.
 
     python -I -B gpu/d3d12/tests/test_d3d12_pipeline_store.py --dx-headers <DirectX-Headers/include> [--cxx clang++]
 
-The headers are Microsoft's DirectX-Headers, which come with the build tools and are not in the repository (the CPM
-packages' directx-headers, or LONGSHOT_DIRECTX_HEADERS): tests/run_all.py's {directx_headers}, which skips this check
-where they are not.
+The headers are Microsoft's DirectX-Headers, the repository's (third_party/directx-headers) or LONGSHOT_DIRECTX_HEADERS':
+tests/py/test_d3d12.py's {directx_headers}.
 """
 import argparse
 import os

@@ -294,6 +294,17 @@ fn finished_files(
     if let Some(vk) = &built.renderer {
         files.push((vk.clone(), game_dir.join(vk.file_name().unwrap_or_default())));
     }
+    if let Some(d3d12) = &built.d3d12 {
+        files.push((d3d12.clone(), game_dir.join(build_compile::D3D12_MODULE)));
+        // (Mesa's compiler beside it, crate::runtimes: its licences)
+        let part = "mesa-spirv-to-dxil";
+        for file in ["LICENSE", "PROVENANCE.md"] {
+            files.push((
+                p.root.join("third_party").join(part).join(file),
+                p.out.join("data/licenses").join(part).join(file),
+            ));
+        }
+    }
     // (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe, else no controller works. DLSS 5's forwarder
     // beside the renderer, which loads it from its own folder: a Windows build with NVIDIA's NGX SDK makes it)
     let beside: &[&str] =
@@ -384,8 +395,11 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
     let out = layout::game_folder(&o.out);
     let program = crate::play::game_program(&out);
     let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&out)).unwrap_or(CompileShaders::Most);
-    let shaders_cached =
-        shaders && !shaders::would_prepare(program.parent().unwrap_or(&out), o.profile.as_deref(), windows, level, env);
+    // (the back end changed: the other one's shaders are still to prepare, shaders.rs has_d3d12)
+    let same = shaders::has_d3d12(&program) == (o.d3d12 && windows);
+    let shaders_cached = shaders
+        && same
+        && !shaders::would_prepare(program.parent().unwrap_or(&out), o.profile.as_deref(), windows, level, env);
     let cpu = (24.0 / jobs.max(1) as f64).powf(0.85);
     let prior = times::last(&work.times(), if o.update { "update" } else { "build" });
     let time = |stage, default| {
@@ -420,7 +434,8 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
     if shaders {
         // The saved shader time can be only the tail of work done during compile, or a cached read.
         // Use the cold baseline until this run can measure its own preparation rate.
-        plan.push((Stage::Shaders, 311.0));
+        // (Direct3D 12's: an hour on an Intel Arc A750 the first time)
+        plan.push((Stage::Shaders, if o.d3d12 && windows { 3500.0 } else { 311.0 }));
     }
     if launching {
         // A managed launch also loads cached pipelines before presenting its first frame.
@@ -534,6 +549,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         env_settings.ngx_sdk.as_deref(),
         env_settings.sl_sdk.is_some(),
         o.streamline,
+        o.d3d12,
         o.cache_only,
         &layout::cache_root(crate::env_os),
         &p.out,
@@ -550,6 +566,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.work.finish(), r)?;
     r.progress(0.3);
     let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
+    // (the Direct3D 12 back end, for a build asked for it: with the files it needs had, crate::runtimes; one not asked
+    // for it makes none, whatever a developer's LONGSHOT_D3D12 says, as its files would not be beside it)
+    compile_opts.settings.d3d12 = fetched.builds_d3d12();
+    if let Some(sdk) = &fetched.xefg_sdk {
+        compile_opts.settings.xefg_sdk = Some(sdk.clone());
+    }
     // (the builder's stamp, which the game says in its hello: the builder that starts it refuses another's)
     compile_opts.settings.build_stamp = o.stamp.as_ref().map(|s| s.builder.clone());
     let windows = compile_opts.settings.windows;
@@ -573,7 +595,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         .filter(|_| windows == cfg!(windows))
         .and_then(|_| crate::tools::stamps(&p.root).ok())
         .and_then(|(_, translator)| shaders::cache_for(&layout::cache_root(crate::env_os), &translator, env));
-    if shared.as_deref().is_some_and(|cache| !shaders::has_prepared_outputs(cache)) {
+    if shared.as_deref().is_some_and(|cache| !shaders::has_prepared_outputs(cache)) && !fetched.builds_d3d12() {
         r.shaders_cached(false);
     }
     let early = shaders::Early::new(
@@ -751,6 +773,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // goes, so the game never loads a runtime this build was not made with; kept, the player's stays with the rest)
     if !runtimes::streamline_stays(fetched.streamline) {
         remove.extend(runtimes::streamline_files(&p.out));
+    }
+    // (the Direct3D 12 back end and its files, those this build has none of: the choice turned off, a file not had)
+    if windows {
+        remove.extend(runtimes::d3d12_files(&p.out).into_iter().filter(|d| !files.iter().any(|f| f.1 == *d)));
     }
     // Only the manifest can authorize removing a loose file from a previous build.
     for (_, dst) in &files {
@@ -931,6 +957,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.mods =
         Some(game_files::code_mods::stamp(o.profile.as_deref(), Some(&crate::play::mod_store()), &patches.switches));
     record.streamline = fetched.streamline.map(str::to_string);
+    record.d3d12 = fetched.d3d12.map(str::to_string);
     record.write(&p.out)?;
     clock.done("finish");
     let total = clock.t0.elapsed().as_secs_f64();
@@ -1030,6 +1057,7 @@ pub fn update_options(out: &Path) -> Result<BuildOptions> {
     let rec = Record::read(&out)?;
     let mut o = BuildOptions::new(rec.game, &out);
     o.upscalers = rec.upscalers;
+    o.d3d12 = rec.d3d12.is_some();
     o.update = true;
     Ok(o)
 }

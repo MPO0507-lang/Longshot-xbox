@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
 ROOT = Path(__file__).resolve().parents[3]
 D3D12 = ROOT / "gpu" / "d3d12"
 

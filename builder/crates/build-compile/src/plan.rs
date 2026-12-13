@@ -912,11 +912,13 @@ pub fn in_both_back_ends(u: &Unit, root: &Path) -> bool {
     u.module == Module::Renderer && SHARED_TRANSLATOR.iter().any(|d| u.source.starts_with(vk.join(d)))
 }
 
-/// The Direct3D 12 back end's own files: `gpu/d3d12/*.cpp` (its tests are in folders of their own) and the CPU texture
-/// decoders (gpu/vk/texdecode), compiled for it apart: the renderer's are built with the renderer's profile.
+/// The Direct3D 12 back end's own files: `gpu/d3d12/*.cpp` (its tests are in folders of their own), and two of gpu/vk's
+/// compiled for it apart, as the renderer's are built with the renderer's profile: the CPU texture decoders (texdecode) and
+/// the version's one file.
 pub fn d3d12_sources(gpu: &Path) -> Vec<PathBuf> {
     let mut out = sorted_files(&gpu.join("d3d12"), |f| f.ends_with(".cpp"));
     out.extend(sorted_files(&gpu.join("vk/texdecode"), |f| f.ends_with(".cpp")));
+    out.push(gpu.join("vk/vk_version.cpp"));
     out
 }
 
@@ -968,7 +970,9 @@ fn plan_d3d12(i: &Inputs, p: &mut Plan) {
         if D3D12_STAMP_READERS.contains(&name.as_str()) {
             flags.push(stamp.clone());
         }
-        if src.starts_with(&vk) {
+        if name == "vk_version.cpp" {
+            flags.push(i.version.clone());
+        } else if src.starts_with(&vk) {
             flags.extend(tc.third_party_cpu.iter().cloned());
         }
         p.units.push(Unit {
@@ -1115,6 +1119,29 @@ mod tests {
         assert_eq!(u[0].1, Listed { sha1: "s2".into(), bytes: 10, cost: 5 });
         std::fs::write(d.join("units.txt"), "../x.ll 1 1 k s 1\n").unwrap();
         assert!(lifted_units(&d).is_err());
+    }
+
+    #[test]
+    fn the_direct3d_12_module_is_windows_s_alone_and_has_its_own_files_and_the_texture_decoders() {
+        let st = |on: bool, windows: bool| {
+            let get = |k: &str| (k == "LONGSHOT_D3D12" && on).then(|| "1".to_string());
+            let mut st = crate::options::Settings::from_lookup(get);
+            st.windows = windows;
+            st
+        };
+        assert!(builds_d3d12(&st(true, true), true));
+        assert!(!builds_d3d12(&st(false, true), true), "not asked for");
+        assert!(!builds_d3d12(&st(true, false), true) && !builds_d3d12(&st(true, true), false));
+        // (the checkout's own: each file once, its tests not among them, nothing the renderer compiles for both)
+        let gpu = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu");
+        let list = d3d12_sources(&gpu);
+        let has = |f: &str| list.iter().any(|p| p.ends_with(f));
+        assert!(has("d3d12/d3d_api.cpp") && has("texdecode/astc.cpp") && has("texdecode/block_linear.cpp"));
+        assert!(has("vk/vk_version.cpp"), "d3d_startup.cpp asks for mkwvk_version");
+        assert!(!list.iter().any(|p| p.starts_with(gpu.join("d3d12/tests")) || p.starts_with(gpu.join("vk/eden"))));
+        let names: std::collections::BTreeSet<String> = list.iter().map(|p| file_name(p)).collect();
+        assert_eq!(names.len(), list.len(), "one object each");
+        assert!(D3D12_STAMP_READERS.iter().all(|f| names.contains(*f)));
     }
 
     #[test]

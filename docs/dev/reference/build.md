@@ -63,9 +63,10 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 
 | Option | What it does |
 |---|---|
-| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--language`, `--accept-licenses`, `--prepare-shaders`, `--streamline`, and `--upscaler` for standalone builds) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods, the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
+| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--language`, `--accept-licenses`, `--prepare-shaders`, `--streamline`, `--d3d12`, and `--upscaler` for standalone builds) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods, the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
 | `--prepare-shaders on\|off` | (`build`) The profile's `prepare_shaders`: `off` leaves the shader preparation to the game's first start |
 | `--streamline on\|off` | (`build`) The profile's `streamline`: `on`, its Windows builds with `dlss` take NVIDIA Streamline's runtime once the profile holds the receipt of NVIDIA's licenses for it ([the upscalers' runtimes](#the-upscalers-runtimes)) |
+| `--d3d12 on\|off` | (`build`) The profile's `d3d12`: `on`, its Windows builds have the Direct3D 12 renderer and the game plays on it ([the Direct3D 12 renderer](#the-direct3d-12-renderer)) |
 | `--send-build-statistics` | (`build`, play) The player's yes, which a launcher passes: each build's end sent, with no log |
 | `--work <dir>` | (`dev`) The work folder. Default: one per game folder in the per-user cache ([where things are](#where-things-are)) |
 | `--store <dir>` | (`dev`) The stores' folder (the object store and the lifts' store), shared by every work folder. Default: `LONGSHOT_STORE`, else the cache's `store/` |
@@ -176,7 +177,9 @@ with its fonts):
   Intel XeSS on Windows; Streamline's Frame Generation with DLSS on Windows). Each module is enabled in its dialog, which shows what it accepts first (the
   vendor's licence, `build_driver::runtimes::Vendor::notice`); the choices go into the profile as `build --profile`'s
   `--game`, `--upscaler`, `--accept-licenses` and `--streamline` would write them, Streamline's licence receipt with
-  them (`longshot-builder/src/after.rs`, `setup`).
+  them (`longshot-builder/src/after.rs`, `setup`). On Windows the setup also chooses the renderer: Vulkan, the default, or
+  Direct3D 12, which says what its build does besides and leaves NVIDIA DLSS and AMD FSR 4 to Vulkan
+  ([the Direct3D 12 renderer](#the-direct3d-12-renderer)).
 - **A build's progress**, once it has gone on for a moment: a first build (the profile's game folder not built yet,
   `build` of a new folder, or after the setup) on the same window's progress page, as the launcher's (a ring and a row a
   stage, each done stage's time, "About 4m 10s remaining" from `build_progress`'s seconds: `longshot-builder/src/progress.rs`,
@@ -325,6 +328,7 @@ and keeps every other key as it was written, in its place:
 | `language` | The game's language (`--language`'s codes); none: the system's |
 | `prepare_shaders` | `false`: the shader preparation left to the game's first start. Default `true`, and written only when `false` |
 | `streamline` | `true`: the player chose NVIDIA Streamline (`--streamline on`). Default `false`, and written only when `true` |
+| `d3d12` | `true`: the game plays on [Direct3D 12](#the-direct3d-12-renderer) (Windows; `--d3d12 on`). Default `false`, Vulkan, and written only when `true` |
 | `licenses` | The vendors' licenses the player accepted, each for the pin of the files it covers: `{"nvidia": "<pin>"}` (`--accept-licenses` on `build --profile` writes it). A rebuild downloads a vendor's files only when the profile accepted them at the builder's pin: a pin that moves asks again, and without it the upscaler is left out of the update (`upscaler_dropped`) |
 
 A new profile the builder writes is `{"v":1,"name":"Default","game":...}`. A `v` above 1 is refused
@@ -352,12 +356,12 @@ command first, the builder plays:
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
    time; the key of the profile's copy (by its canonical path), upscalers and language, and of Streamline's runtime
-   when the profile takes it; the copy's size and time; the code mods' stamp when the Mod API gives one), and it
+   and Direct3D 12 when the profile takes them; the copy's size and time; the code mods' stamp when the Mod API gives one), and it
    is compared with now, then the shaders' key with this PC's drivers and GPUs (`shaders::would_prepare`, no Vulkan
    call; with `prepare_shaders` off, never a reason). A few stats and small reads (the fast check's line on stderr
    gives its time from the program's start).
 3. `build_driver::play::ensure_built` acts only when the check says so (not built, built for no profile, another
-   builder, the profile's copy, upscalers, language or Streamline choice changed, the copy itself changed, Streamline's
+   builder, the profile's copy, upscalers, language, Streamline or Direct3D 12 choice changed, the copy itself changed, Streamline's
    runtime left out of the last build and its retry due): a rebuild; for the shaders to prepare again alone ("shaders
    only"), for a launcher's play (`--output json`) the shader preparation alone (`BuildOptions::shaders_only`), not a
    build, and for any other play nothing: the game starts and prepares them behind its own loading screen. A
@@ -533,9 +537,9 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 | `version` | `tag` (the release carried, `null` for a developer's build), `channel`, `source` (the sources' hash), `stamp` (the builder stamp play's fast check compares) |
 | `protocol` | `2` (`PROTOCOL`, `longshot-builder/src/info.rs`): the command line and events' version; a launcher refuses a builder of another protocol, in one place |
 | `program`, `platform` | this program, and `linux-x64` or `windows-x64` |
-| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `from_source`, `info`, `verify`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget)), `streamline` (`build --streamline on\|off` writes the profile's choice, and a build of a profile that takes it puts Streamline's runtime in its game folder, [the upscalers' runtimes](#the-upscalers-runtimes)), `dev_runtime` ([`dev runtime`](#a-runtime-for-development-dev-runtime))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
+| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `from_source`, `info`, `verify`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget)), `streamline` (`build --streamline on\|off` writes the profile's choice, and a build of a profile that takes it puts Streamline's runtime in its game folder, [the upscalers' runtimes](#the-upscalers-runtimes)), `d3d12` (`build --d3d12 on\|off`, [the Direct3D 12 renderer](#the-direct3d-12-renderer)), `dev_runtime` ([`dev runtime`](#a-runtime-for-development-dev-runtime))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
 | `profile` | `dir`, `exists`, `readable`, the keys the builder knows (`name`, `color`, `version`, `game`, `last_played`, `copy_of`, `start_slot` as a number, `upscalers`) and `keys`, every key in the file |
-| `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer, as play's: with the installed version's upscalers, and for a launcher's id its installation's cache), `stale` (why not, in its words), the record's `builder`, `stamp`, `game`, `upscalers`, `left_out` (upscalers asked for that the build left out for files it could not download: a launcher offers to add them by hand; while one is, `up_to_date`'s check reads the upscalers' cached files whole, about 100 MB for DLSS), `archives` (an object: for each upscaler left out, by its name, the vendor's ZIP at this builder's pins, the one `runtimes import` checks against, what a launcher links; chosen by the record, so a Linux builder's cross-build for Windows names FSR 4's and XeSS's too. `{}`: no links, nothing left out or no build. A protocol-2 builder from before it leaves the key out: a launcher then has no link to give) and `streamline` (`placed`, `kept`, `skipped`, `deferred`, or null: [the upscalers' runtimes](#the-upscalers-runtimes)) |
+| `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer, as play's: with the installed version's upscalers, and for a launcher's id its installation's cache), `stale` (why not, in its words), the record's `builder`, `stamp`, `game`, `upscalers`, `left_out` (upscalers asked for that the build left out for files it could not download: a launcher offers to add them by hand; while one is, `up_to_date`'s check reads the upscalers' cached files whole, about 100 MB for DLSS), `archives` (an object: for each upscaler left out, by its name, the vendor's ZIP at this builder's pins, the one `runtimes import` checks against, what a launcher links; chosen by the record, so a Linux builder's cross-build for Windows names FSR 4's and XeSS's too. `{}`: no links, nothing left out or no build. A protocol-2 builder from before it leaves the key out: a launcher then has no link to give) `streamline` (`placed`, `kept`, `skipped`, `deferred`, or null: [the upscalers' runtimes](#the-upscalers-runtimes)) and `d3d12` (`placed`, `no_frame_generation`, `skipped`, or null: [the Direct3D 12 renderer](#the-direct3d-12-renderer)) |
 | `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
 | `game` | the profile's copy, resolved (`path`), and whether it is there (`exists`) |
 | `upscalers` | the effective build choices from the installed version or standalone profile |
@@ -1135,6 +1139,28 @@ launcher's id or a folder.
 | `xess` | Intel, XeSS 2.0.2.68 | Windows only: `libxess.dll` and Intel's licence and notices beside the game (XeSS is in every Windows build) |
 
 A vendor DLL in the game folder that is not the pinned one (the player's own, newer) is left alone.
+
+## The Direct3D 12 renderer
+
+A Windows build of a profile with `"d3d12": true` (`build --profile <id | dir> --d3d12 on`, or the setup window's choice)
+also makes the [Direct3D 12 back end](../../d3d12.md) and plays on it. It is experimental; Vulkan is the default. The
+choice is in the profile's key only when it is on, so no other profile is built again for it. With it the build:
+
+- downloads mesa-dist-win's archive of Mesa 26.2.6 (56 MB, from GitHub, its SHA-256 checked), takes
+  `spirv_to_dxil.dll` out of it (checked too) into `<cache>/runtimes/` and deletes the archive: its SPIR-V to DXIL compiler, MIT
+  ([the pins and licences](../../../third_party/mesa-spirv-to-dxil/PROVENANCE.md));
+- with `xess` built in, downloads Intel's XeSS Frame Generation and XeLL (`libxess_fg.dll`, `libxell.dll`, and the headers the compile
+  reads) from XeSS's pinned commit, under the licence accepted for XeSS;
+- compiles `gpu/d3d12` with the renderer and links it as `longshot_d3d12.dll`, from the same objects of the shader
+  recompiler (`LONGSHOT_D3D12=1` and `LONGSHOT_XEFG_SDK=<dir>` are the developer's switches for `dev` builds);
+- puts them beside `longshot-game.exe`, the licences in `data/licenses/`;
+- prepares that back end's shaders in place of the Vulkan ones ([how](shader-preparation.md)): up to an hour the first time.
+
+Play then starts the game with `RX_D3D12=1`, unless `RX_D3D12` or `HOS_D3D12` is set; a back end that does not start
+leaves the game on Vulkan. The record says what came of it (`longshot_build.json`'s `d3d12`, absent when not asked):
+`placed`; `no_frame_generation` (Intel's files could not be had, `xefg_skipped`); `skipped` (Mesa's could not be had,
+`d3d12_skipped`: the game is built and plays on Vulkan). After the last two a Rebuild tries again; a play does not.
+Turned off, the next build takes the DLLs out and prepares the Vulkan shaders.
 
 ## The compiler memory gate
 
