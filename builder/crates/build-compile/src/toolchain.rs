@@ -125,6 +125,7 @@ fn darwin_sdk(s: &Settings) -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
+/// `path`, or the player told how to get it.
 pub fn need(path: PathBuf, s: &Settings) -> Result<PathBuf> {
     if path.is_file() {
         return Ok(path);

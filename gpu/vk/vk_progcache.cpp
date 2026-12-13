@@ -18,7 +18,6 @@
 // (note_key_holds). So no format bump drops the pipeline side
 #ifndef _WIN32
 #include <fcntl.h>
-#include "thread_stack.h"
 #include <sys/file.h>
 #include <dlfcn.h>
 #else
@@ -61,6 +60,7 @@
 #include "vk_programs.h"
 #include "fan_key.h"   // (FanKey: the stamp's word on MoltenVK)
 #include "vk_rt.h"   // (gi_patch_fragment)
+#include "thread_stack.h"   // (thread_stack::thread: the loaders' threads, a big stack on macOS)
 
 namespace mkwvk {
 
