@@ -311,6 +311,7 @@ static void frame() {   // (every packed call at least once)
     {   // (longshot, MeshBatch: its segments' secondary command buffers, the array on the stack)
         VkCommandBuffer segs[2] = {H<VkCommandBuffer>(0x700), H<VkCommandBuffer>(0x701)};
         vkCmdExecuteCommands(cmd, 2, segs);
+        vkCmdBindIndexBuffer2KHR(cmd, H<VkBuffer>(0x9F01), 256, 4096, VK_INDEX_TYPE_UINT16);   // (longshot: a bound index range)
         if (g_mutate) poison(segs, 2);
     }
 }
