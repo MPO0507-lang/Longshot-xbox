@@ -31,6 +31,19 @@ replace = [["|| !proc) return ~0ull;", "|| !proc) return 0;"]]
 source = "gpu/vk/vk_replay.cpp"
 block = "struct ReplayPin {"
 
+# (RX_VK_ORDER_PIN=1: the order thread kept on the replay's core, its ReplayPins then making no affinity call)
+[rc_replay_pin_keep]
+source = "gpu/vk/vk_replay.cpp"
+block = "bool replay_pin_keep() {"
+
+[[rc_replay_pin_keep.mutant]]
+name = "the kept pin not held as the outermost"
+replace = [["    replay_pin_depth = 1;", ""]]
+
+[[rc_replay_pin_keep.mutant]]
+name = "a refused mask taken as kept"
+replace = [["if (!m || !SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)m)) return false;", "if (!m) return false;\n    SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)m);"]]
+
 [rc_rt_place]
 source = "gpu/vk/vk_replay.cpp"
 between = ["/// (longshot) RX_VK_RT_HOME=1's guard (rt_pin::Guard)", "void replay_thread_main() {"]

@@ -1,5 +1,5 @@
 # The host's threads (tests/README.md): the core kept for the replay, and the POSIX shim's thread records.
-ls_test(reserved_core SOURCES reserved_core.cpp CUTS rc_hos_region rc_replay_pin rc_rt_place rc_place FLAGS -O1 -w)
+ls_test(reserved_core SOURCES reserved_core.cpp CUTS rc_hos_region rc_replay_pin rc_replay_pin_keep rc_rt_place rc_place FLAGS -O1 -w)
 ls_test(thread_records SOURCES thread_records.cpp thread_records_posix.c CUTS rc_posix rc_replay_pin_mask rc_replay_pin rc_guest_bytes
         INCLUDES "${REPO}/host/posix" DEFINES _GNU_SOURCE FLAGS -O1 -w NEEDS linux TIMEOUT 120)
 # (batch 29-30: a small explicit stack grows past glibc's static TLS block)

@@ -69,7 +69,9 @@ BOOL GetLogicalProcessorInformation(SYSTEM_LOGICAL_PROCESSOR_INFORMATION* info, 
     *len = need;
     return 1;
 }
+static int aff_calls;   // (SetThreadAffinityMask's calls, refused ones too)
 DWORD_PTR SetThreadAffinityMask(HANDLE, DWORD_PTR mask) {   // (Windows: within the process's mask, or refused)
+    aff_calls++;
     const uint64_t proc = M.proc ? M.proc : all_cpus();
     if (!mask || (mask & ~proc)) return last_error = ERROR_INVALID_PARAMETER, 0;
     const uint64_t prev = M.thread;
@@ -125,6 +127,7 @@ thread_local int replay_pin_depth = 0;
 thread_local DWORD_PTR replay_pin_prev = 0;
 #include "cut/rc_replay_pin.inc"
 ;
+#include "cut/rc_replay_pin_keep.inc"
 namespace rt_pin = ::mkwvk::rt_pin;
 #include "cut/rc_rt_place.inc"
 static void place() {
@@ -307,4 +310,34 @@ TEST_CASE("the replay thread's log says where it really runs") {
     { vk::ReplayPin c; CHECK(M.thread == 0x0C00); }
     CHECK(M.thread == 0x0FFF);
     CHECK(vk::count("NOT kept") == 0);
+}
+
+TEST_CASE("RX_VK_ORDER_PIN: the order thread kept on the replay's core, its replays making no affinity call") {
+    eight_smt();   // refused (outside the process's mask): not kept, ReplayPin as before
+    M.proc = M.thread = 0x0FFF;
+    vk::lines.clear(), vk::reserved_now = 0xC000;
+    CHECK(!vk::replay_pin_keep());
+    CHECK(vk::replay_pin_depth == 0);
+    CHECK(M.thread == 0x0FFF);
+    vk::reserved_now = 0;   // no reserved core: nothing to keep, no call
+    aff_calls = 0;
+    CHECK(!vk::replay_pin_keep());
+    CHECK(aff_calls == 0);
+    vk::reserved_now = 0x0C00;   // kept: one call, then none for any replay, and still there after them
+    CHECK(vk::replay_pin_keep());
+    CHECK(aff_calls == 1);
+    CHECK(M.thread == 0x0C00);
+    for (int i = 0; i < 3; i++) {
+        vk::ReplayPin a;
+        { vk::ReplayPin nested; }
+        CHECK(M.thread == 0x0C00);
+    }
+    CHECK(aff_calls == 1);
+    CHECK(M.thread == 0x0C00);
+    CHECK(!vk::replay_pin_keep());   // (held already: not again)
+    CHECK(aff_calls == 1);
+    vk::replay_pin_depth = 0, M.thread = 0x0FFF;   // (as it was, for the cases after)
+    { vk::ReplayPin b; CHECK(M.thread == 0x0C00); }   // without it: there and back, two calls
+    CHECK(M.thread == 0x0FFF);
+    CHECK(aff_calls == 3);
 }
