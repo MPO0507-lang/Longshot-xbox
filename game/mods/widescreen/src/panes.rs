@@ -1143,6 +1143,38 @@ mod tests {
     }
 
     #[test]
+    fn both_pause_guide_windows_follow_back_even_when_the_footer_spans_the_canvas() {
+        const OVERLAY: u64 = 0x4000;
+        const PROMPT: u64 = 0x2_0000;
+        const WINDOWS: [u64; 2] = [0x2_00b0, 0x2_0160];
+        let mut ui = Ui::new();
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, OVERLAY, ("MenuOverlay_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(PROMPT, OVERLAY, ("MenuOverlay_00", "Pa_Guide_00"), [1780.0, -1018.0, 200.0, 120.0]);
+        for (pane, name) in WINDOWS.into_iter().zip(["W_GuideBg_00", "W_GuideBg_01"]) {
+            mem.add(pane, OVERLAY, ("MenuOverlay_00", name), [2110.0, -1099.0, 4700.0, 160.0]);
+            mem.panes.get_mut(&pane).unwrap().flags = (1 << 22) | (8 << 11); // bottom right
+        }
+        for extended in [false, true, false] {
+            for _ in 0..3 {
+                wheel_tick(&mut ui, &mem, extended);
+                ui.placed(&mut mem, ROOT, 0, Scope::default());
+                mem.set_x(PROMPT, 1780.0);
+                ui.placed(&mut mem, PROMPT, ROOT, Scope::default());
+                for pane in WINDOWS {
+                    mem.set_x(pane, 2110.0);
+                    ui.placed(&mut mem, pane, ROOT, Scope::default());
+                }
+            }
+            assert_eq!(mem.x(PROMPT), 1780.0 + ui.shape().mex);
+            for pane in WINDOWS {
+                assert_eq!(mem.x(pane) - mem.x(PROMPT), 330.0);
+                assert_eq!(mem.w(pane), 4700.0);
+            }
+        }
+    }
+
+    #[test]
     fn extended_spreads_the_menus_tabs_and_signs_about_the_middle_and_draws_each_highlight_as_much_wider() {
         // (MenuOverlay_00, the pause menu's header: its first tab at -690 with its highlight in the tab's own layout,
         // its second at 0 for the panel's middle tab, and the L sign at -990, as a run's panes showed them)
