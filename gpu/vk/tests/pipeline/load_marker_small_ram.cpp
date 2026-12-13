@@ -39,7 +39,13 @@ static uint64_t g_private_mb = 0;
 // Linux's free RAM can collapse even before the process's own growth reaches its budget.
 static uint64_t g_available_mb = UINT64_MAX;
 static int64_t g_clock_ns = 0;
-uint64_t probe_load_ram_mb() { return g_available_mb; }
+static std::atomic<unsigned> g_probe_count{0};
+static bool g_slow_probe = false;
+uint64_t probe_load_ram_mb() {
+    ++g_probe_count;
+    if (g_slow_probe) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return g_available_mb;
+}
 int64_t now_ns() { return g_clock_ns; }
 struct NewNothrow { ~NewNothrow() {} };
 
@@ -239,7 +245,7 @@ static int fixture_main(int argc, char** argv) {
     NEED(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 7000, "the brake's cost not what it took");
     // Another process, the desktop, or the driver's allocations can exhaust available RAM
     // while the game's private growth is still inside the nominal startup budget.
-    NEED(!start_with("lacked", 32768, nullptr), "32 GB: the preload marker not followed");
+    NEED(!start_with("lacked", 32768, nullptr, 12000), "32 GB: the preload marker not followed");
     g_private_mb = 10000;
     g_available_mb = 20000;
     programs_start_measure(true);
@@ -247,11 +253,31 @@ static int fixture_main(int argc, char** argv) {
     g_private_mb = 18000;  // 8 GB growth < 17 GB budget
     g_available_mb = 3072;
     g_clock_ns += 250000000;
+    g_probe_count = 0;
+    g_slow_probe = true;
+    // Cache reading calls the stop callback concurrently, up to 16 readers.
+    std::atomic<unsigned> ready{0};
+    std::atomic<bool> go{false};
+    std::vector<std::thread> readers;
+    for (unsigned i = 0; i < 16; ++i) readers.emplace_back([&] {
+        ++ready;
+        while (!go.load()) std::this_thread::yield();
+        (void)programs_start_over();
+    });
+    while (ready.load() != 16) std::this_thread::yield();
+    go = true;
+    for (auto& reader : readers) reader.join();
+    g_slow_probe = false;
+    NEED(g_probe_count == 1, "concurrent cache readers must make one RAM probe");
     NEED(programs_start_over(), "Linux startup kept preloading under low system RAM");
     g_available_mb = 16000;
     NEED(programs_start_over(), "the pressure brake did not stay latched");
     programs_start_brake();
-    NEED(start_with("lacked", 32768, nullptr, (long)cost_now()), "a pressure-braked start was retried");
+    NEED(cost_now() == 12000, "temporary pressure overwrote the last measured startup cost");
+    NEED(start_with("lacked", 32768, "create", (long)cost_now()), "explicit create was not respected");
+    NEED(start_with("lacked", 32768, nullptr, (long)cost_now()), "next automatic startup did not skip preload");
+    NEED(!start_with("lacked", 32768, nullptr, (long)cost_now()), "later healthy startup still cannot reconsider preload");
+    programs_start_closed();
     g_available_mb = UINT64_MAX;
     // a start that reaches the title writes what its loads took (at least 1 MB)
     NEED(!start_with("waits", 65536, nullptr), "the waits' marker not followed on 64 GB");
