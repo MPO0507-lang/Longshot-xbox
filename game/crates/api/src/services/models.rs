@@ -1,7 +1,8 @@
 //! `longshot/gfx`'s `model`: a mod's glTF models, read off the game's thread for the world layer to draw
-//! (`gfx.world.model`, [`super::gfx`]; the spec's 10.1). And `gameModel`: one of the game's own models (by an actor's
-//! name, through its ModelInfo, or a model's), read from the player's RomFS by [`content::assets::game_model::read`]
-//! into the same form, held in memory only.
+//! (`gfx.world.model`, [`super::gfx`]; the spec's 10.1). And, with `game:` before the name (`model("game:Octorok")`),
+//! one of the game's own models (by an actor's name, through its ModelInfo, or a model's), read from the player's
+//! RomFS by [`content::assets::game_model::read`] into the same form, held in memory only. A mod's path never has a
+//! `:` ([`super::files::path_ok`] refuses one), so the prefix cannot name a file of the mod's.
 //!
 //! `model(path)` checks the path (as `longshot/files` does), makes the mod a [`Model`](crate::bindings::HandleType)
 //! handle at once and hands the read to the models' reader thread: the file and the files it names (its `.bin`,
@@ -97,7 +98,39 @@ const GAME_FILE_BYTES: usize = 256 << 20;
 /// A game texture's bytes at most, decoded.
 const GAME_TEXTURE_BYTES: usize = 64 << 20;
 
-/// Whether a name is one `gameModel` takes: an actor's or a model's (letters, digits, `_`, `-`, one `.` at most).
+/// What `model(path)` names: one of the game's models (`game:<name>`), or a glTF file of the mod's folder.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Game(String),
+    File(String),
+}
+
+/// The prefix that names one of the game's models in `model(path)`.
+const GAME_PREFIX: &str = "game:";
+
+/// What `model(path)` reads, checked: `game:` and a name [`game_name_ok`] takes, or a mod's path to a `.glb` or
+/// `.gltf`.
+fn asked(path: &str) -> Result<Asked, ApiError> {
+    if let Some(name) = path.strip_prefix(GAME_PREFIX) {
+        if !game_name_ok(name) {
+            return Err(ApiError::argument(format!(
+                "{path:.200}: game: and an actor's or a model's name (letters, digits, _ and -, and one . between a \
+                 model's project and its fmdb)"
+            )));
+        }
+        return Ok(Asked::Game(name.to_owned()));
+    }
+    let rel = super::files::path_ok(path, false)?;
+    if !is_model(&rel) {
+        return Err(ApiError::argument(format!(
+            "{rel:.200}: a model is a glTF file, .glb or .gltf (or game: and one of the game's)"
+        )));
+    }
+    Ok(Asked::File(rel))
+}
+
+/// Whether a name is one `model("game:<name>")` takes: an actor's or a model's (letters, digits, `_`, `-`, one `.` at
+/// most).
 fn game_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -192,7 +225,7 @@ fn run(disk: &dyn Disk, ledger: &Ledger, j: Job) {
         let _ = j.read.set(None);
         j.promise.reject(e);
     };
-    let got: Result<(gltf::Model, String, Vec<String>, &'static str), ApiError> = match &j.source {
+    let got: Result<(gltf::Model, String, Vec<String>), ApiError> = match &j.source {
         Source::File { root, rel } => {
             let limits = gltf::Limits::default();
             match disk.read_inside(root, rel, limits.file_bytes) {
@@ -207,16 +240,16 @@ fn run(disk: &dyn Disk, ledger: &Ledger, j: Job) {
                         disk.read_inside(root, &r, left).map_err(|e| e.to_string())
                     };
                     gltf::read(&data, &mut external, &limits)
-                        .map(|m| (m, rel.clone(), Vec::new(), "model"))
+                        .map(|m| (m, rel.clone(), Vec::new()))
                         .map_err(|e| ApiError::argument(format!("longshot/gfx model(): {rel}: {e}")))
                 }
             }
         }
         Source::Game { name } => read_game(name)
-            .map(|(m, rel, notes)| (m, format!("{name} ({rel})"), notes, "gameModel"))
-            .map_err(|e| ApiError::new(e.class, format!("longshot/gfx gameModel(): {name}: {}", e.message))),
+            .map(|(m, rel, notes)| (m, format!("{GAME_PREFIX}{name} ({rel})"), notes))
+            .map_err(|e| ApiError::new(e.class, format!("longshot/gfx model(): {GAME_PREFIX}{name}: {}", e.message))),
     };
-    let (model, label, notes, api) = match got {
+    let (model, label, notes) = match got {
         Ok(x) => x,
         Err(e) => return fail(j, e),
     };
@@ -226,7 +259,7 @@ fn run(disk: &dyn Disk, ledger: &Ledger, j: Job) {
         let h = l.entry(j.owner.clone()).or_default();
         if h.bytes + bytes > MODELS_BYTES {
             let why = format!(
-                "longshot/gfx {api}(): {label}: {bytes} bytes once read, and the mod's models hold {} of the \
+                "longshot/gfx model(): {label}: {bytes} bytes once read, and the mod's models hold {} of the \
                  {MODELS_BYTES} they may: release one first",
                 h.bytes
             );
@@ -255,10 +288,7 @@ fn run(disk: &dyn Disk, ledger: &Ledger, j: Job) {
     let mesh = Arc::new(WorldMesh { id, model, charge: Some(charge) });
     // (held before the Promise settles: the script sees the handle only with its model there)
     let _ = j.read.set(Some(mesh));
-    match j.source {
-        Source::File { .. } => resolve::gfx_model(j.promise, j.handle),
-        Source::Game { .. } => resolve::gfx_game_model(j.promise, j.handle),
-    }
+    resolve::gfx_model(j.promise, j.handle);
 }
 
 impl Services {
@@ -294,25 +324,19 @@ impl Services {
         }
     }
 
-    /// `gfx.model`: the read handed to the reader thread, the handle made now and settled with the model.
+    /// `gfx.model`: the read (a mod's glTF, or with `game:` one of the game's models) handed to the reader thread, the
+    /// handle made now and settled with the model.
     pub(crate) fn model_load(&self, cx: &CallCx<'_>, path: &str, promise: Promise) -> ApiResult<()> {
-        let rel = super::files::path_ok(path, false)?;
-        if !is_model(&rel) {
-            return Err(ApiError::argument(format!("{rel:.200}: a model is a glTF file, .glb or .gltf")));
+        match asked(path)? {
+            Asked::Game(name) => {
+                let shown = format!("the game's {name}");
+                self.load(cx, Source::Game { name }, shown, promise)
+            }
+            Asked::File(rel) => {
+                let root = self.mod_root(cx.mod_id).ok_or_else(|| ApiError::context("the mod has no folder"))?;
+                self.load(cx, Source::File { root, rel: rel.clone() }, rel, promise)
+            }
         }
-        let root = self.mod_root(cx.mod_id).ok_or_else(|| ApiError::context("the mod has no folder"))?;
-        self.load(cx, Source::File { root, rel: rel.clone() }, rel, promise)
-    }
-
-    /// `gfx.gameModel`: as `gfx.model`, the read one of the game's models.
-    pub(crate) fn game_model_load(&self, cx: &CallCx<'_>, name: &str, promise: Promise) -> ApiResult<()> {
-        if !game_name_ok(name) {
-            return Err(ApiError::argument(format!(
-                "{name:.200}: an actor's or a model's name (letters, digits, _ and -, and one . between a model's \
-                 project and its fmdb)"
-            )));
-        }
-        self.load(cx, Source::Game { name: name.to_owned() }, format!("the game's {name}"), promise)
     }
 
     /// A read handed to the reader thread (made at the first), the handle made now and settled with the model.
@@ -442,6 +466,27 @@ mod tests {
         }
         for bad in ["", ".", "a.", ".a", "a.b.c", "Model/x", "../x", "a b", "a\\b", &"x".repeat(129)] {
             assert!(!game_name_ok(bad), "{bad}");
+        }
+    }
+
+    /// `model(path)`: `game:` and a name is one of the game's models; `game:` with none, or with a name that is no
+    /// actor's or model's, is ArgumentError at the call; any other path is the mod's glTF, checked as before.
+    #[test]
+    fn a_model_is_the_games_after_game_and_else_the_mods_gltf() {
+        assert_eq!(asked("game:Octorok"), Ok(Asked::Game("Octorok".into())));
+        assert_eq!(asked("game:Big.Part"), Ok(Asked::Game("Big.Part".into())));
+        assert_eq!(asked("game:Npc_Kokiri_MC_001"), Ok(Asked::Game("Npc_Kokiri_MC_001".into())));
+        for bad in ["game:", "game:a.b.c", "game:../x", "game:Model/x", "game:a b", "game:game:x", "game:.x"] {
+            let e = asked(bad).unwrap_err();
+            assert_eq!(e.class, ErrorClass::Argument, "{bad}");
+            assert!(e.message.contains("game:"), "{bad}: {}", e.message);
+        }
+        assert_eq!(asked(&format!("game:{}", "x".repeat(129))).unwrap_err().class, ErrorClass::Argument);
+        // (no prefix: the mod's glTF, its path checked as `longshot/files` checks one)
+        assert_eq!(asked("models/hat.glb"), Ok(Asked::File("models/hat.glb".into())));
+        assert_eq!(asked("Octorok.gltf"), Ok(Asked::File("Octorok.gltf".into())));
+        for bad in ["Octorok", "models/hat.obj", "../hat.glb", "Game:Octorok", "c:/hat.glb"] {
+            assert_eq!(asked(bad).unwrap_err().class, ErrorClass::Argument, "{bad}");
         }
     }
 

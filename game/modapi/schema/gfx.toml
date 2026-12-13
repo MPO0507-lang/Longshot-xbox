@@ -10,7 +10,8 @@ since = "0.1"
 doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders the renderer runs as a pass over the \
 picture at a point the mod names (`effect`), or as a chain of passes over the finished picture at present \
 (`outputEffect`). A shader sees the picture and its params, nothing else, and nothing reads its output back; and the \
-mod's own glTF models (`model`), which its world layer (`gfx.world`) draws inside the scene with its shapes."""
+mod's own glTF models and the game's (`model`, `model("game:<name>")`), which its world layer (`gfx.world`) draws \
+inside the scene with its shapes."""
 ts_types = """
 /** What one of an output effect's passes samples at a binding (`OutputPass.inputs`). */
 export interface OutputInput {
@@ -144,32 +145,29 @@ name = "model"
 since = "0.1"
 permission = "gfx.world"
 contexts = ["mod"]
-doc = """Reads one of the mod's glTF 2.0 models, a `.glb` or a `.gltf` (with its `.bin` and images beside it, in the mod's \
-folder), off the game's thread, for `gfx.world.model` to draw. What is drawn is its default scene's triangles with each \
-node's transform, in each material's base colour (its colour and its PNG texture; alpha opaque, masked or blended); \
-skins, animations, morph targets, the other PBR inputs, vertex colours and JPEG textures are not read (a JPEG is \
-refused: save PNG). A file that requires an extension, or is not glTF, is refused with ArgumentError saying why; a \
-missing one is NotFoundError. Limits: 200,000 triangles and 16 textures of at most 2048 pixels a side a model, its \
-files 64 MB; the mod's models together hold at most 64 MB once read, and 4 load at once (LimitError)."""
-params = [{ name = "path", type = "string", doc = "The model, relative to the mod's folder with `/` between folders: `models/hat.glb`." }]
-returns = { type = "Model", async = true, doc = "The model, read." }
-throws = ["NotFoundError", "LimitError"]
+features = ["gfx.model.game"]
+doc = """A model, read off the game's thread for `gfx.world.model` to draw: one of the mod's glTF files, or, with \
+`game:`, one of the game's own. Both settle with the same `Model` and share the mod's limits: its models together hold \
+at most 64 MB once read, and 4 load at once (LimitError).
 
-[[function]]
-name = "gameModel"
-since = "0.1"
-permission = "gfx.world"
-contexts = ["mod"]
-doc = """One of the game's own models, read off the game's thread for `gfx.world.model` to draw as it draws a mod's: by \
-an actor's name (`Npc_Kokiri_MC_001`: the model its ModelInfo names) or a model's (`Octorok`, the file \
-`Model/Octorok.Octorok.bfres.zs`, or `<project>.<fmdb>`), as `content.modelOf` takes them. What is drawn is each \
+**A mod's glTF** (`models/hat.glb`): a `.glb` or a `.gltf` (with its `.bin` and images beside it, in the mod's folder). \
+What is drawn is its default scene's triangles with each node's transform, in each material's base colour (its colour \
+and its PNG texture; alpha opaque, masked or blended); skins, animations, morph targets, the other PBR inputs, vertex \
+colours and JPEG textures are not read (a JPEG is refused: save PNG). A file that requires an extension, or is not \
+glTF, is refused with ArgumentError saying why; a missing one is NotFoundError. Limits: 200,000 triangles and 16 \
+textures of at most 2048 pixels a side a model, its files 64 MB.
+
+**The game's** (`game:<name>`, feature `gfx.model.game`): a BFRES model of the player's game, by an actor's name \
+(`game:Npc_Kokiri_MC_001`: the model its ModelInfo names) or a model's (`game:Octorok`, the file \
+`Model/Octorok.Octorok.bfres.zs`, or `game:<project>.<fmdb>`), as `content.modelOf` takes them. The name is letters, \
+digits, `_` and `-`, with one `.` at most, 128 bytes at most: another, or none, is ArgumentError. What is drawn is each \
 shape's triangles at rest (its skeleton's bind pose: a character stands as it was modelled, its arms out), at the \
 finest level of detail within 200,000 triangles, each in its material's base colour texture at the first of its mips \
-no side of which is over 512 pixels (alpha cut at a half where it has any), lit as a mod's model is; the game's own \
-shading, the animations and packed-meshlet shapes are not (a model of only those is refused with ArgumentError). \
-Nothing of it is written anywhere: it is held for the mod while a handle or a shape holds it. A name the game has no \
-actor or model of is NotFoundError; the mod's models together hold at most 64 MB once read, and 4 load at once \
-(LimitError)."""
-params = [{ name = "name", type = "string", doc = "An actor's name (`Enemy_Octorok`), or a model's project (and `.<fmdb>`)." }]
+no side of which is over 512 pixels (alpha cut at a half where it has any), at most 64 textures a model (the rest \
+grey), lit as a mod's model is. The game's own shading, its animations and packed-meshlet shapes are not drawn: a \
+model of only those, or one the game keeps as `.bfres.mc`, is refused with ArgumentError. A name the game has no actor \
+or model of is NotFoundError. Nothing of it is written anywhere: it is held for the mod while a handle or a shape \
+holds it."""
+params = [{ name = "path", type = "string", doc = "The mod's model, relative to its folder with `/` between folders (`models/hat.glb`); or `game:` and the name of one of the game's (`game:Octorok`, `game:Enemy_Octorok`)." }]
 returns = { type = "Model", async = true, doc = "The model, read." }
 throws = ["NotFoundError", "LimitError"]

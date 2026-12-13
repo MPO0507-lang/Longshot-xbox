@@ -66,7 +66,8 @@ const spinner = gfx.world.model(hat, { x: 10, y: 2, z: -4 }, { yaw: 45, color: "
 spinner.setRotation({ yaw: 90, pitch: 0, roll: 0 });
 ```
 
-`gfx.model(path)` reads the file and the files it names (they must be beside it, inside the mod's folder) and settles
+`gfx.model(path)` reads the file and the files it names (they must be beside it, inside the mod's folder; with `game:`
+before a name it reads one of the game's own instead, [below](#the-games-own-models)) and settles
 with a **`Model`** once it is read and checked, or is rejected saying why: `ArgumentError` for a file that is not glTF,
 that requires an extension, or that breaks a limit inside it; `NotFoundError` for a missing one. `model.info()` gives its
 triangles, vertices, textures, bytes and bounds; `model.release()` lets it go (the shapes drawing it keep it).
@@ -105,18 +106,22 @@ What is drawn of the file:
 
 ### The game's own models
 
-`gfx.gameModel(name)` reads one of **the game's** models, as `gfx.model` reads a mod's file, and settles with the same
-`Model`: drawn with `gfx.world.model`, released, counted and charged as a mod's are. It is for a preview of something
+`gfx.model("game:<name>")` reads one of **the game's** models in place of a mod's file, and settles with the same
+`Model`: drawn with `gfx.world.model`, released, counted and charged as a mod's are. A path of the mod's never has a
+`:`, so `game:` never names a file of the mod's; a build that reads the game's models has the feature
+`gfx.model.game` (`has("gfx.model.game")`, or a manifest's `requires`). It is for a preview of something
 the mod is about to place or spawn (a map editor's piece in front of the camera, a ghost where a chest will go) without
 spawning the actor itself, so nothing of it moves, thinks, collides or is hurt.
 
 ```js
-const ghost = await gfx.gameModel("Npc_Kokiri_MC_001");          // an actor: the model its ModelInfo names
+const ghost = await gfx.model("game:Npc_Kokiri_MC_001");         // an actor: the model its ModelInfo names
 using shown = gfx.world.model(ghost, at, { yaw: 30, color: "#ffffffc0", occlude: "none" });
-const rock = await gfx.gameModel("Octorok");                      // a model by its project (and ".<fmdb>")
+const rock = await gfx.model("game:Octorok");                     // a model by its project (and ".<fmdb>")
 ```
 
-The name is an actor's or a model's, as `content.modelOf` takes it: the model file is `Model/<project>.<fmdb>.bfres.zs`.
+The name after `game:` is an actor's or a model's, as `content.modelOf` takes it: the model file is
+`Model/<project>.<fmdb>.bfres.zs`. It is letters, digits, `_` and `-`, with one `.` at most, 128 bytes at most;
+`game:` with no name, or with another, is an `ArgumentError` at the call.
 Nothing is copied out of the game: it is read from the game's files into memory and held while a handle or a shape
 holds it, as a mod's model is.
 
@@ -129,8 +134,9 @@ What is drawn:
 - Each part in its material's **base colour** texture, at the first of its mips no side of which is over 512 pixels,
   cut at half alpha where it has any; at most 64 textures a model (the rest untextured, grey). The game's own shading,
   normal maps and other textures are not drawn: it is lit as a mod's model is, by one light from above.
-- The same limits as a mod's models: 64 MB a mod once read, 4 being read at once (`LimitError`). A name the game has no
-  actor or model of is a `NotFoundError`.
+- The same limits as a mod's models, shared with them: 64 MB a mod once read, 4 being read at once (`LimitError`).
+  A name the game has no actor or model of is a `NotFoundError`. The glTF rules above (16 textures of 2048 pixels,
+  PNG only, `extensionsRequired`) are a mod's file's, not these.
 
 ## Style
 

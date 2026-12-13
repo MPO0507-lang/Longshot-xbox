@@ -156,7 +156,7 @@ fn drawn_for(name: &str, drawn: Drawn) -> bool {
     match name {
         "permissions.request" => drawn.prompts,
         "gfx.effect" | "gfx.outputEffect" => drawn.effects,
-        "gfx.model" | "gfx.gameModel" | "gfx.world.model" => drawn.world && drawn.models,
+        "gfx.model" | "gfx.model.game" | "gfx.world.model" => drawn.world && drawn.models,
         _ if name == "gfx.world" || name.starts_with("gfx.world.") => drawn.world,
         _ if name == "gfx.programs" || name.starts_with("gfx.programs.") => drawn.programs,
         _ => true,
@@ -650,12 +650,12 @@ mod tests {
     }
 
     /// A renderer that draws the world layer's shapes but not its models has `gfx.world` and not `gfx.model`,
-    /// `gfx.gameModel` or `gfx.world.model`; one that draws both has all four.
+    /// `gfx.model.game` (the game's own models) or `gfx.world.model`; one that draws both has them all.
     #[test]
     fn models_are_there_only_where_the_renderer_draws_them() {
         let names = |drawn: Drawn| {
             let p = present(false, drawn);
-            ["gfx.world", "gfx.world.line", "gfx.model", "gfx.gameModel", "gfx.world.model"]
+            ["gfx.world", "gfx.world.line", "gfx.model", "gfx.model.game", "gfx.world.model"]
                 .map(|n| p.iter().any(|x| x == n))
         };
         assert_eq!(names(Drawn { world: true, ..Drawn::default() }), [true, true, false, false, false]);
