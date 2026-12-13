@@ -139,7 +139,8 @@ std::condition_variable_any watch_cv;            // (replay_mu) a queue parked: 
 int64_t stop_sends, stop_drawn;                  // (replay_mu) open lists sent as a queue stopped at a wait, and their draws
 bool signal_left;   // (replay_mu) a CPU signal left the replay it lets go on to the watcher (RX_D3D12_SIGNAL_THREAD): not done yet
 int64_t signals_left, signals_caught;   // (replay_mu) such signals, and those whose replay a game's thread did first (catch_up)
-// A texture or sampler registration made while a CPU signal's replay is left to the watcher: made once that replay is done
+// A texture or sampler registration made while a submit is replayed, or while a CPU signal's replay is left to the watcher:
+// made once that replay is done (HoldRegistrations, catch_up)
 struct Held {
     int id;
     bool sampler, has_view;
@@ -803,8 +804,34 @@ void send_at_stop() {
     cmd_flush();
 }
 
+// doc: docs/d3d12.md#6-sync
+// (replay_mu) the registrations kept are made, in the order they came
+void registrations_make() {
+    std::lock_guard<std::mutex> g(held_mu);
+    for (const Held& h : held) {
+        if (h.sampler) register_sampler(h.id, &h.p);
+        else register_texture(h.id, &h.t, h.has_view ? &h.v : nullptr);
+    }
+    held.clear();
+    holding = false;
+}
+// (replay_mu) While it lives, the registrations the game's other threads make wait: a submit's draws look its textures up as
+// they were when its replay began, not as the next frame's are being registered (the Vulkan back end's render thread makes them
+// between submits too, register_texture_queued). Inside catch_up's, which holds them since the signal, nothing
+struct HoldRegistrations {
+    bool mine;
+    HoldRegistrations() {
+        std::lock_guard<std::mutex> g(held_mu);
+        mine = !std::exchange(holding, true);
+    }
+    ~HoldRegistrations() {
+        if (mine) registrations_make();
+    }
+};
+
 bool run(Queue& q, bool force) {
     ReplayPin pin;
+    HoldRegistrations hold;
     struct Timed {
         int64_t t0 = work_clock(), c0 = diag_clock();
         RunDetail d;
@@ -929,13 +956,7 @@ void catch_up(bool watcher = false) {
     signal_left = false;
     if (!watcher) signals_caught++;
     if (parked_count > 0) settle();
-    std::lock_guard<std::mutex> g(held_mu);
-    for (const Held& h : held) {
-        if (h.sampler) register_sampler(h.id, &h.p);
-        else register_texture(h.id, &h.t, h.has_view ? &h.v : nullptr);
-    }
-    held.clear();
-    holding = false;
+    registrations_make();
 }
 
 // (replay_mu) every parked queue on, as the Vulkan back end's drain: those whose waits hold first; when all of them wait, the
@@ -1419,8 +1440,8 @@ void event_signal(uint64_t gpu, uint32_t value) {
 }
 
 // doc: docs/d3d12.md#6-sync
-// The game's texture and sampler registrations: made at once, or, while a CPU signal's replay is left to the watcher
-// (RX_D3D12_SIGNAL_THREAD), kept until it is done (catch_up). A kept one is copied now, checked as register_texture checks it
+// The game's texture and sampler registrations: made at once, or, while a submit is replayed (HoldRegistrations) or a CPU
+// signal's replay is left to the watcher (RX_D3D12_SIGNAL_THREAD), kept until it is done (catch_up). A kept one is copied now, checked as register_texture checks it
 void texture_registration(int id, const nvn_tex* t, const nvn_view* v) {
     std::lock_guard<std::mutex> g(held_mu);
     if (!holding) return register_texture(id, t, v);

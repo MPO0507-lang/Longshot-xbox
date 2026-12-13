@@ -76,6 +76,8 @@ struct ReplayPin { ~ReplayPin() {} };
 struct Attachment {};
 struct State {};
 void memory_collect_written() {}
+void register_texture(int, const nvn_tex*, const nvn_view*) {}
+void register_sampler(int, const nvn_samp_par*) {}
 
 %(globals)s
 %(queues)s
@@ -160,7 +162,8 @@ def main():
         "stopped_update": block(src, "void stopped_update() {"),
         "retired_ready": block(src, "void retired_ready(Retire* r, uint64_t gpu) {"),
         "send_at_stop": block(src, "void send_at_stop() {"),
-        "run_fn": block(src, "bool run(Queue& q, bool force) {"),
+        "run_fn": block(src, "void registrations_make() {") + block(src, "struct HoldRegistrations {") + ";\n" +
+        block(src, "bool run(Queue& q, bool force) {"),
     }
     with tempfile.TemporaryDirectory(prefix="d3d12-run-batch-") as tmp:
         cpp = Path(tmp) / "test.cpp"

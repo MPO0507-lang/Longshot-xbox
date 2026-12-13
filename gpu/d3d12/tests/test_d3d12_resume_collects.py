@@ -129,7 +129,11 @@ int64_t drawn_unsent() { return 1; }
 
 %(reads)s
 
-void op(Queue&, Pending&, const nvn_op_hdr* h) { seen.push_back({h->op, collected, cpu_writes, (int)registered.size()}); }
+std::function<void(uint32_t)> during;   // (what another of the game's threads does while a record is replayed)
+void op(Queue&, Pending&, const nvn_op_hdr* h) {
+    if (during) during(h->op);
+    seen.push_back({h->op, collected, cpu_writes, (int)registered.size()});
+}
 bool overdue_now = false;   // (the queue stopped too long: the watcher's settle sends it on past its wait)
 bool overdue(Queue&, int64_t) { return overdue_now; }
 
@@ -298,6 +302,26 @@ void two_signals() {
     expect(signals_left == 2 && signals_caught == 1, how, "both signals left, the first replayed by the second's thread");
 }
 
+// The game registers the next frame's textures on another thread while a submit is replayed: the submit's draws look them up as
+// they were when its replay began, and they are made once it ends; so for the replay a signal left to the watcher
+void registered_while_replaying() {
+    const char* how = "registrations made while a submit is replayed";
+    begin();
+    during = [](uint32_t op) {
+        if (op == kBefore) texture_registration(7, &tex, nullptr), sampler_registration(8, &samp);
+    };
+    Recording frame;
+    frame.add(kBefore);
+    frame.add(kAfter);
+    const uint64_t h = frame.handle();
+    submit(&h, 1, kQueue);
+    expect(recorded(kAfter) && recorded(kAfter)->registered == 0, how, "its later draws see the textures registered while it is replayed");
+    expect(registered == std::vector<int>({7, -8}), how, "they are made once it ends, in the order they came");
+    during = nullptr;
+    texture_registration(9, &tex, nullptr);
+    expect(registered.size() == 3, how, "with none replayed, a registration is made at once");
+}
+
 // A queue's fence value asked (fence_of, the game's FenceSync) while the replay's lock is held, as the watcher holds it while it
 // replays what a CPU signal left it: answered at once, with the queue's last submit's value
 void fence_while_replaying() {
@@ -349,6 +373,7 @@ int main() {
                "the signal's work is replayed at the present, gone on by its signal, not forced");
     }, true);
     two_signals();
+    registered_while_replaying();
     fence_while_replaying();
     if (!fails) printf("ok: the work after a wait is recorded with what the CPU wrote while its queue was stopped\n");
     fflush(stdout);
@@ -404,12 +429,15 @@ def main():
         "uint32_t event_value(uint64_t gpu) {",
         "bool wait_holds(const nvn_p_wait_event& w) {"))
     # (the replay's place, which replay sets around each op: gpu/d3d12/tests/test_d3d12_translate_ahead.py)
+    hold = block(src, "struct HoldRegistrations {")
     queues = between(src, "struct ReplayAt {", "\n// A submit replayed from where it stopped") + "\n".join(
         block(src, marker) for marker in (
         "bool replay(Queue& q, Pending& p, bool force) {",
         "void retired_ready(Retire* r, uint64_t gpu) {",
         "void stopped_update() {",
         "void send_at_stop() {",
+        "void registrations_make() {",
+        "struct HoldRegistrations {",
         "bool run(Queue& q, bool force) {",
         "bool step(Queue& q, bool force) {",
         "void settle() {",
@@ -423,6 +451,7 @@ def main():
         "void texture_registration(int id, const nvn_tex* t, const nvn_view* v) {",
         "void sampler_registration(int id, const nvn_samp_par* p) {",
         "uint64_t fence_of(uint64_t queue) {"))
+    queues = queues.replace(hold, hold + ";")   # (a struct's block ends before its semicolon)
     code = HARNESS % {"globals": globals_, "reads": reads, "queues": queues}
     static = ["-static"] if os.name == "nt" else ["-pthread"]   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)
     with tempfile.TemporaryDirectory(prefix="d3d12-resume-") as temporary:
