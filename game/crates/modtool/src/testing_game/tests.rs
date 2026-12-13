@@ -1242,8 +1242,13 @@ import log from "longshot/log";
 let n = 0;
 let shownAt = -1;
 let closedAt = -1;
+let seen;
 update.on(() => {
   const mode = state().mode;
+  // (each change in what messageShown answers: false in the pause menu, at the title and with the pauses unread)
+  const shown = messageShown();
+  if (n > 0 && shown !== seen) log.info(`seen ${mode} ${shown}`);
+  seen = shown;
   if (mode === "title") {
     if (n > 0) log.info(`title ${closeMessage()} ${messageShown()}`);
     return;
@@ -1275,7 +1280,8 @@ update.on(() => {
     await game.frames(2);
     game.showText("Hey!");
     await game.frames(3);
-    // (the pause menu held, the mode still play: refused, the box stays up)
+    // (the pause menu held, the mode still play: the box is not looked for, so it is not seen and stays up; it is seen
+    // and closed once the pause ends)
     game.setGamePaused(true);
     game.showText("Paused");
     await game.frames(3);
@@ -1284,24 +1290,22 @@ update.on(() => {
     game.setState({ mode: "movie" });
     game.showText("Listen!");
     await game.frames(3);
-    // (a box up at the title: refused, and it stays up)
+    // (a box up at the title: not looked for, refused, and it stays up)
     game.toTitle();
     game.showText("Title");
     await game.frames(2);
-    // (the game's pauses not read (this build names no pause): refused, the box stays up)
+    // (the game's pauses not read (this build names no pause): not looked for, never seen, and it stays up)
     game.enterMap("test-field");
     game.allowPause(false);
     game.showText("Unread");
     await game.frames(3);
-    const said = game.logs.map((l) => l.text).filter((t) => /^(title|none|up|later|next) /.test(t));
+    const said = game.logs.map((l) => l.text).filter((t) => /^(seen|title|none|up|later|next) /.test(t));
     assert.deepEqual(said, [
       "none false false",
-      "up play true true", "later true false", "next false",
-      "up play false true", "later true false", "next true",
-      "up play true true", "later true false", "next false",
-      "up movie true true", "later true false", "next false",
-      "title false true", "title false true",
-      "up play false true", "later true false", "next true",
+      "seen play true", "up play true true", "later true false", "seen play false", "next false",
+      "seen play true", "up play true true", "later true false", "seen play false", "next false",
+      "seen movie true", "up movie true true", "later true false", "seen movie false", "next false",
+      "title false false", "title false false",
     ]);
   },
 };"#,

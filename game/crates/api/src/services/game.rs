@@ -595,7 +595,7 @@ impl GameApi for Services {
             return Ok(false);
         }
         // (accepted now, made after the frame's listeners, as a write is: a later listener still sees the box up)
-        let accepted = self.message_close_allowed()
+        let accepted = self.message_box_allowed()
             && game_core::call::message::shown(&mut game_core::call::OwnThread).unwrap_or(false);
         if accepted {
             *self.message_close.borrow_mut() = Some((cx.mod_id.clone(), options.instant.unwrap_or(false)));
@@ -606,7 +606,8 @@ impl GameApi for Services {
     fn message_shown(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
         cx.main()?;
         message_outside_hooks("messageShown")?;
-        Ok(game_core::call::message::shown(&mut game_core::call::OwnThread).unwrap_or(false))
+        Ok(self.message_box_allowed()
+            && game_core::call::message::shown(&mut game_core::call::OwnThread).unwrap_or(false))
     }
 }
 
@@ -623,9 +624,14 @@ fn message_outside_hooks(what: &str) -> ApiResult<()> {
 }
 
 impl Services {
-    /// Whether a message box may be closed now: in play or during an event (a conversation's or a cutscene's box is
-    /// the one a mod most often closes), and only when the game's pauses are read and none is the pause menu's.
-    fn message_close_allowed(&self) -> bool {
+    /// Whether the message box may be looked for (`messageShown`, `closeMessage` and its step) now: in play or during
+    /// an event (a conversation's or a cutscene's box is the one a mod most often closes), and only when the game's
+    /// pauses are read and none is the pause menu's. The look-up calls the UI's own code on the UI manager's table and
+    /// the box's layout ([`game_core::call::message`]), from the acquire phase on the game's main thread, between two
+    /// of its frames. Outside play and events the UI's screens may be being made or torn down (the pause menu's screen
+    /// is made with the menu and destroyed after it, on a thread the site table does not promise is the main one: the
+    /// `pauseButtons` sites are workers'), so the look-up is made only where the box's screen stands.
+    fn message_box_allowed(&self) -> bool {
         matches!(self.game_mode(), GameMode::Play | GameMode::Movie)
             && game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES == 0)
     }
@@ -634,7 +640,7 @@ impl Services {
     /// still runs, the game still allows it and the box is still up.
     pub(crate) fn message_close_step(&mut self) {
         let Some((id, instant)) = self.message_close.get_mut().take() else { return };
-        if !self.runs(&id) || !self.message_close_allowed() {
+        if !self.runs(&id) || !self.message_box_allowed() {
             return;
         }
         if let Err(e) = game_core::call::message::close(&mut game_core::call::OwnThread, instant) {
