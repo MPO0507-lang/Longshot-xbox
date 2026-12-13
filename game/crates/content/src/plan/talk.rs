@@ -819,6 +819,24 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_is_counted_at_the_games_60_frames_a_second() {
+        // (a wait of 2 lasted about 1 s in the game at 60 frames a second: the event's Frames are the game's frames)
+        let (mut c, name) = talker();
+        let def = format!(r#"{{"id": "Chat", "actor": "{name}", {NODES}}}"#);
+        c.declare("talk", def.as_bytes()).unwrap();
+        let f = flow(&c, talk_of(&c, &name).unwrap());
+        let frames: Vec<&Value> = f
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Action { params: Some(p), .. } => p.iter().find(|(k, _)| k == "Frames").map(|(_, v)| v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames, [&Value::Int(30)], "the node \"pause\" waits 0.5 s");
+    }
+
+    #[test]
     fn what_a_talk_refuses() {
         let (mut c, name) = talker();
         let cases = [
