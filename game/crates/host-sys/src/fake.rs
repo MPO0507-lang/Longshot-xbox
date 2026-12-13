@@ -73,6 +73,8 @@ struct Host {
     input_events: Vec<InputEvent>,
     movie: MovieState,
     movie_menus: Vec<(u64, crate::movie::MenuChoice)>,
+    movie_route_ids: Vec<u16>,
+    movie_taken: Vec<MovieTaken>,
     mouse: MouseState,
     control_on: bool,
     ab: HashMap<String, i32>,
@@ -425,7 +427,13 @@ pub struct MovieState {
     pub clock: Option<f64>,
     /// The menu choices a playing recording gives, by screen, in order.
     pub menus: Vec<(u64, crate::movie::MenuChoice)>,
+    /// What a playing recording gives at the next `movie::action_arrival`, once: its action and the arrival recorded
+    /// with it (the live action dropped). `None`: the live action, no arrival.
+    pub give: Option<(i32, Option<crate::movie::RecordedEntrance>)>,
 }
+
+/// An action `movie::action_taken_at` was told the game took, with its arrival's map, start and route id.
+pub type MovieTaken = (i32, Option<(String, String, Option<u16>)>);
 
 /// Sets the input recording's state.
 pub fn set_movie(state: MovieState) {
@@ -434,6 +442,35 @@ pub fn set_movie(state: MovieState) {
 
 pub(crate) fn movie_state() -> MovieState {
     with(|h| h.movie.clone())
+}
+
+pub(crate) fn movie_action_arrival(
+    live: i32,
+    route_ids: &[u16],
+) -> (i32, bool, Option<crate::movie::RecordedEntrance>) {
+    with(|h| {
+        h.movie_route_ids = route_ids.to_vec();
+        match h.movie.give.take() {
+            Some((a, recorded)) => (a, live != 0, recorded),
+            None => (live, false, None),
+        }
+    })
+}
+
+pub(crate) fn movie_action_taken(taken: MovieTaken) {
+    with(|h| h.movie_taken.push(taken));
+}
+
+/// The route entrance ids the last `movie::action_arrival` was given.
+#[must_use]
+pub fn movie_route_ids() -> Vec<u16> {
+    with(|h| h.movie_route_ids.clone())
+}
+
+/// The actions `movie::action_taken_at` was told of, oldest first.
+#[must_use]
+pub fn movie_taken() -> Vec<MovieTaken> {
+    with(|h| h.movie_taken.clone())
 }
 
 pub(crate) fn movie_menu(screen: u64, choice: crate::movie::MenuChoice) {

@@ -641,6 +641,11 @@ update.on(() => {
       .then((v) => log.info(`event ${v.done} ${v.map} ${v.why.includes("not supported")}`));
     try { world.travel("NoSuchMap_p3t", { event: "x" }); } catch (e) { log.info(`bad map ${e.name}`); }
     try { world.travel("Kokiri Forest", { entrance: "A", event: "x" }); } catch (e) { log.info(`by name ${e.name}`); }
+    // (an entrance's name: 1 to 127 letters, digits, _ - or .)
+    for (const bad of ["", "a b", "x".repeat(128), "Find\"Cucco"]) {
+      try { world.travel("KokiriForest_Child", { entrance: bad }); } catch (e) { log.info(`name ${bad.length} ${e.name}`); }
+    }
+    try { world.travel("KokiriForest_Child", { entrance: "x".repeat(127) }); log.info("127 asked"); } catch (e) { log.info(`127 ${e.name}`); }
   }
 });"#,
     );
@@ -649,7 +654,8 @@ update.on(() => {
         r#"export default {
   "travel": async (game, assert) => {
     await game.frames(3);
-    assert.deepEqual(game.logs.map((l) => l.text), ["bad map UnknownNameError", "by name ArgumentError", "event false null true"]);
+    assert.deepEqual(game.logs.map((l) => l.text), ["bad map UnknownNameError", "by name ArgumentError", "name 0 ArgumentError", "name 3 ArgumentError",
+      "name 128 ArgumentError", "name 10 ArgumentError", "127 asked", "event false null true"]);
   },
 };"#,
     );

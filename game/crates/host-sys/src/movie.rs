@@ -66,8 +66,7 @@ pub fn action_arrival(live: i32, route_ids: &[u16]) -> (i32, bool, Option<Record
     }
     #[cfg(feature = "fake")]
     {
-        let _ = route_ids;
-        (live, false, None)
+        crate::fake::movie_action_arrival(live, route_ids)
     }
 }
 
@@ -98,7 +97,7 @@ pub fn action_taken_at(action: i32, arrival: Option<TakenEntrance<'_>>) {
         }
     }
     #[cfg(feature = "fake")]
-    let _ = (action, arrival);
+    crate::fake::movie_action_taken((action, arrival.map(|t| (t.map.to_owned(), t.start.to_owned(), t.route_id))));
 }
 
 /// A playback teleport's own arrival, as the recording held it.

@@ -354,7 +354,7 @@ TEST_CASE("the glue, a process a scenario") {
         CHECK(r.log("arrives at an entrance the route cannot hold (not in game-core's "
                     "travel.rs ROUTE_ENTRANCES): written as entrance 0, which its check and its playback refuse"));
         p = run({{"HOS_INPUT_PLAY", lost}, {"ACTIONAT", "50"}}, 170);
-        CHECK((p.k["ENTRANCE"].empty() && p.log("is a teleport to entrance 0, one the route could not hold")));
+        CHECK((p.k["ENTRANCE"].empty() && p.log("is a teleport to entrance 0, one the file could not hold")));
         // (a full recording's name of other marks: the same)
         r = run({{"HOS_INPUT_RECORD", odd}, {"ACTIONAT", "50"}, {"ACTIONENT", "HyruleField_Child:Find\"Cucco:1"}});
         CHECK(of(lines(odd), "action") == std::vector<Obj>{{{"f", "29"}, {"cmd", "action"}, {"a", "1001"}, {"e", "0"}}});

@@ -317,8 +317,9 @@ static int movie_load(const char *path) {   /* (into S.tape) */
         if (movie_parse_line(&S.tape, line) < 0) {
             long long zero;
             if (movie_json_at(line, "cmd") && movie_int_exact(line, "e", 0, 0, &zero))
-                hos_log("input: playback: line %u of %s is a teleport to entrance 0, one the route could not hold (add it "
-                        "to game-core's travel.rs ROUTE_ENTRANCES and record it again): no playback", n, path);
+                hos_log("input: playback: line %u of %s is a teleport to entrance 0, one the file could not hold (a route's "
+                        "entrance not in game-core's travel.rs ROUTE_ENTRANCES: add it and record again; or a name of other "
+                        "marks than letters, digits, _ - .): no playback", n, path);
             else
                 hos_log("input: playback: line %u of %s is not %s or %s: no playback", n, path, MOVIE_FORMAT,
                         MOVIE_FORMAT_ENTRANCE);
@@ -641,7 +642,9 @@ int hos_input_movie_begin(MoviePad *given) {
         }
         if (!S.over) S.reads++;
     }
-    if (movie_mode == MOVIE_PLAY && S.started && S.over) movie_finish("over");   /* (the end: the replay's file closed) */
+    /* (the end: the replay's file closed; held while an action given with its own arrival waits for Link's update to
+       say whether it was taken, which ends it then, so a refused last teleport cannot end the playback clean) */
+    if (movie_mode == MOVIE_PLAY && S.started && S.over && !S.arrival_given) movie_finish("over");
     ReleaseSRWLockExclusive(&movie_lock);
     return r;
 }
@@ -865,7 +868,9 @@ void hos_input_movie_menu_done(int met) {
    between two calls would lose the arrival and leave the teleport to the default arrival). Recording or nothing
    played: live, no arrival. Playing: the recording's for this frame, and the live one not taken (*dropped 1: the
    caller answers the bridge). *kind: 1 with map and at its map and start position (a full recording's), 2 with *e its
-   route entrance id (a route's); 0 none. map, at, e and kind may be NULL (no arrival wanted) */
+   route entrance id (a route's); 0 none. A caller without map, at, e or kind (NULL, or no room) cannot take an
+   arrival: an action recorded with one is not given to it, and the replay diverges, as for an entrance this build
+   lacks */
 int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_cap, char *at, int at_cap, int *e, int *kind,
                                    const uint16_t *ids, int nids) {
     *dropped = 0;
@@ -885,19 +890,25 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
         }
         const MovieAction *a = S.held ? NULL : movie_tape_action(&S.tape, movie_hook_frame());
         if (a) {
-            int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = has != 2;
-            for (int i = 0; !known && ids && i < nids; i++) known = ids[i] == a->e;
+            const int can = kind && e && map && at && map_cap > 0 && at_cap > 0;
+            int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = !has || (can && has == 1);
+            for (int i = 0; !known && can && ids && i < nids; i++) known = ids[i] == a->e;
             if (known) r = a->a, S.actions_given++, __atomic_store_n(&S.arrival_given, has ? a->a : 0, __ATOMIC_RELAXED);
             else {
-                /* (a route's entrance this build's table lacks: not given, and the replay diverged here, under the
-                   lock that gave it, so no end of the playback comes between and it never ends clean) */
-                has = 3, S.actions_unresolved++;
+                /* (a route's entrance this build's table lacks, or an arrival this caller cannot take: not given, and
+                   the replay diverged here, under the lock that gave it, so no end of the playback comes between and it
+                   never ends clean) */
                 char text[160];
-                snprintf(text, sizeof text, "its action %d could not be taken (route entrance %u, which this build's table lacks)",
-                         a->a, (unsigned)a->e);
+                if (can)
+                    snprintf(text, sizeof text, "its action %d could not be taken (route entrance %u, which this build's table lacks)",
+                             a->a, (unsigned)a->e);
+                else
+                    snprintf(text, sizeof text, "its action %d could not be taken (its own arrival, which this caller cannot take)",
+                             a->a);
+                has = 3, S.actions_unresolved++;
                 movie_diverge(movie_hook_frame(), text);
             }
-            if (kind && e && map && at && map_cap > 0 && at_cap > 0) {
+            if (can) {
                 *kind = has;
                 if (has == 1) snprintf(map, (size_t)map_cap, "%s", a->map), snprintf(at, (size_t)at_cap, "%s", a->at);
                 if (has >= 2) *e = a->e;
@@ -920,10 +931,14 @@ void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int
         AcquireSRWLockExclusive(&movie_lock);
         const int given = S.arrival_given;
         S.arrival_given = 0;
-        if (given && a != given && movie_on()) {
-            char text[96];
-            snprintf(text, sizeof text, "its action %d, with its own arrival, was refused here", given);
-            movie_diverge(movie_hook_frame(), text);
+        /* (the playback may be over since it gave the action, its end held for this answer: then it ends here) */
+        if (given && movie_mode == MOVIE_PLAY && S.started) {
+            if (a != given) {
+                char text[96];
+                snprintf(text, sizeof text, "its action %d, with its own arrival, was refused here", given);
+                movie_diverge(movie_hook_frame(), text);
+            }
+            if (S.over) movie_finish("over");
         }
         ReleaseSRWLockExclusive(&movie_lock);
     }
@@ -941,9 +956,10 @@ void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int
         if (own && !S.format3 && S.file) {
             /* (the first action with its own arrival: the header's "ls-input-recording/2" made /3 in place, so a build
                that reads format 2 alone refuses the file rather than play the teleport to its default arrival) */
-            const long end = ftell(S.file);
-            if (end < 0 || fseek(S.file, (long)MOVIE_FORMAT_DIGIT_AT, SEEK_SET) || fputc(MOVIE_FORMAT_ENTRANCE[sizeof MOVIE_FORMAT_ENTRANCE - 2], S.file) == EOF ||
-                fseek(S.file, end, SEEK_SET) || fflush(S.file)) {
+            fpos_t end;   /* (fgetpos: past 2 GiB too, where ftell's long fails on Windows) */
+            if (fgetpos(S.file, &end) || fseek(S.file, (long)MOVIE_FORMAT_DIGIT_AT, SEEK_SET) ||
+                fputc(MOVIE_FORMAT_ENTRANCE[sizeof MOVIE_FORMAT_ENTRANCE - 2], S.file) == EOF || fsetpos(S.file, &end) ||
+                fflush(S.file)) {
                 hos_log("input: the recording %s could not be made format 3 for its teleport's arrival: it stops here", S.rec_path);
                 fclose(S.file);
                 S.file = NULL;

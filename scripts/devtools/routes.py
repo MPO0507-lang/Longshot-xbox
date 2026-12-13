@@ -119,6 +119,9 @@ def check_lines(lines, saves=SAVES, entrances=None):
     entrances = route_entrances() if entrances is None else entrances
     if not lines:
         return ["empty"]
+    if "\\" in lines[0]:
+        # (as every line: no header field holds an escape, and the game's reader refuses a key with one)
+        return ["line 1: an escape, which no route header holds"]
     try:
         head = strict_json(lines[0])
     except ValueError as e:
