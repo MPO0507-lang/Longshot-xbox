@@ -566,7 +566,8 @@ fn the_poe_collector_quest_marks_all_ten_sales_not_one() {
     let (step, points) = ("Step_SubEvent_GhostShop", "GhostShop_CouponNum");
     // the game reaches Complete only at 1000 points (ten Big Poes sold), never at one sale's 100
     for from in [0, 100, 500] {
-        let v = marked("quest.market.the_poe_collector", &[(points, from)]).unwrap();
+        let start = if from == 0 { "NotReady" } else { "Playing" };
+        let v = marked("quest.market.the_poe_collector", &[(points, from), (step, value(start).unwrap())]).unwrap();
         assert_eq!(v[&value(points).unwrap()], 1000, "from {from} points");
         assert_eq!(v[&value(step).unwrap()], value("Complete").unwrap());
     }
