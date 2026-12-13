@@ -730,9 +730,9 @@ fn pause_widgets_and_their_hits_follow_the_fitted_body_without_easing() {
         host.rect = [left, 100.0, left + 900.0, 700.0];
         host.density = density;
         let frame = u.tick(&input).expect("the page follows the new fit on its first frame");
-        let border = 3.0 * density;
-        assert_eq!(frame.list.quads[0].border, [border; 4]);
-        let inner = [left + border, 100.0 + border, left + 900.0 - border, 700.0 - border];
+        let inset = 3.0 * density;
+        assert_eq!(frame.list.quads[0].border, [0.0; 4]);
+        let inner = [left + inset, 100.0 + inset, left + 900.0 - inset, 700.0 - inset];
         assert_eq!(u.core.output().hits, [inner]);
         let x = inner[0] + 20.0 * density;
         let y = inner[1] + 20.0 * density;
@@ -1181,7 +1181,7 @@ fn the_pause_footer_wraps_above_back_and_renders_after_the_body() {
     assert_eq!(back_quad.border_color, action_quad.border_color);
     let hits = u.core.output().hits;
     let body_bottom = u.core.pause_body.unwrap().inner(u.core.scale)[3];
-    assert_eq!(hits[0][3], body_bottom, "the body reaches the inside edge of its border");
+    assert_eq!(hits[0][3], body_bottom, "the body reaches its content inset");
     let wrapped = hits[1..].iter().position(|r| r[1] < 670.0).unwrap();
     assert!(wrapped > 4, "short actions can share the bottom row with Back");
     assert_eq!(hits[1][2], 762.0, "a gap before native Back");
@@ -1224,7 +1224,9 @@ fn a_pause_page_repaints_each_opacity_change_without_a_widget_update() {
         let frame = u.tick(&input).expect("a new frame for the native fade");
         let background = frame.list.quads.last().expect("the page's widget");
         if alpha > 0.0 {
-            assert_eq!(frame.list.quads[0].border_color[3], alpha, "the shared frame fades with the page");
+            let pane = &frame.list.quads[0];
+            assert_eq!(pane.color, crate::style::rgba8(16, 14, 13, 102).map(|c| c * alpha));
+            assert_eq!(pane.border, [0.0; 4]);
         }
         assert_eq!(background.color[3], alpha);
     }
@@ -1250,11 +1252,13 @@ fn an_unmounted_pause_body_has_the_shared_frame() {
     let chrome = &frame.list.quads[0];
     assert_eq!(chrome.rect, [100.0, 100.0, 900.0, 650.0]);
     assert_eq!(chrome.color, crate::style::rgba8(16, 14, 13, 102));
-    assert_eq!(chrome.border_color, crate::style::rgba8(234, 201, 139, 255));
+    assert_eq!(chrome.border_color, [0.0; 4]);
+    assert_eq!(chrome.border, [0.0; 4]);
     assert_eq!(u.core.output().focus, None);
     input.host.as_mut().unwrap().density = 0.75;
     let resized = u.tick(&input).expect("a density change also repaints an empty page");
-    assert_eq!(resized.list.quads[0].border, [2.25; 4]);
+    assert_eq!(resized.list.quads[0].border, [0.0; 4]);
+    assert_eq!(u.core.pause_body.unwrap().inner(1.0), [102.25, 102.25, 897.75, 647.75]);
     assert_eq!(resized.list.quads[0].rect, chrome.rect);
     input.host = None;
     let closed = u.tick(&input).expect("closing redraws the frame");

@@ -87,7 +87,7 @@ requires = ["game.pauseMenu.addPage", "game.pauseMenu.addFooterButton"]
 ```
 
 In `src/main.tsx`, register the tab once when the mod starts, outside component rendering.
-`createPausePage` alone gives you the dark translucent pane, gold border and native **Back** prompt
+`createPausePage` alone gives you the dark translucent pane and native **Back** prompt
 shown by the [blank Test page](examples/pause-page/src/main.tsx). This example adds a visit counter.
 
 ```tsx
@@ -201,13 +201,15 @@ priority over picking up a row. Ctrl+Space reserves Space until release, even if
 A fully covered or disabled control cannot start a move. Covering or disabling it during a move
 cancels the move without firing `onReorder`.
 On a text-only page with an overflowing scroll pane, Up and Down scroll the text. Once at the
-bottom, Down moves to the footer. Clicking a tab jumps directly to it, even several pages away.
+bottom, Down moves to the footer. On Windows, clicking a tab jumps directly to it, even several pages away.
 The game draws one body at a time and plays the usual exit and entry animations, fades and sounds.
 
 With just the stock tabs visible, the game keeps the original spacing and highlights. Showing a mod page gives
 every tab a highlight fitted to its caption. The strip reserves room for the hearts and pins L/R at
 the edges. On overflow, the strip centres the selection and fades partial labels towards the prompts.
-Scrolling over the overflowing strip reveals more tabs without switching pages. Updating a caption
+On Windows, scrolling over the overflowing strip reveals more tabs without switching pages.
+On Linux, use the shoulder buttons to navigate the strip. Wheel input over a mod page's body
+is handled separately. Updating a caption
 with `setLabel()` keeps the strip centred on the tab you scrolled to while the labels refit.
 
 ### Filling the body
@@ -220,7 +222,7 @@ Open [a separate surface](#opening-a-window-or-an-overlay) for a window or overl
 
 The template's main pane spans the fitted pause menu, from below the native tab strip
 to the bottom footer row. Use the same widget sizes at every aspect ratio. The template
-fits a 1920 × 1080 reference layout inside the game picture and scales the border,
+fits a 1920 × 1080 reference layout inside the game picture and scales the content inset,
 controls and pointer targets together. A 160-unit button is 100 pixels wide on a
 1200 × 900 picture. Extended ultrawide menus provide more horizontal space at the
 same scale. Use relative sizing for content that should grow with the pane. Leave screen offsets,
@@ -262,7 +264,7 @@ Use the kit's `PauseMenu` to keep the footer and body together. This standalone 
 the game's Back prompt. Reading an entry updates the count and reveals Reset.
 
 ```tsx
-import { createPausePage, Text, useState } from "longshot/ui";
+import { Box, createPausePage, Text, useState } from "longshot/ui";
 import { PauseMenu } from "longshot/ui/kit";
 
 const page = createPausePage({ id: "journal", label: "Journal" }, { after: "equipment" });
@@ -274,7 +276,9 @@ function Journal() {
       { label: "Read", button: "x", enabled: read < 3, onPress: () => setRead(n => n + 1) },
       { label: "Reset", visible: read > 0, onPress: () => setRead(0) },
     ]}>
-      <Text>{read} of 3 entries read</Text>
+      <Box style={{ size: { width: "100%", height: "100%" }, alignItems: "center", justifyContent: "center" }}>
+        <Text style={{ fontSize: 32, color: "#fff2ce" }}>{read} of 3 entries read</Text>
+      </Box>
     </PauseMenu>
   );
 }

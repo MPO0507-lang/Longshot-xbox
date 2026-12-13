@@ -2820,7 +2820,7 @@ impl Core {
 
     fn push_pause_chrome(&self, frame: &mut Frame) {
         let Some(body) = self.pause_body else { return };
-        let list = body.paint(self.scale, self.hosted_alpha);
+        let list = body.paint(self.hosted_alpha);
         let first = u32::try_from(frame.list.batches.len()).unwrap_or(u32::MAX);
         frame.push_list_in(&list, Some(crate::draw::intersect(body.rect, body.viewport)));
         let count = u32::try_from(frame.list.batches.len()).unwrap_or(u32::MAX) - first;

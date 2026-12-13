@@ -31,7 +31,7 @@ contexts = ["mod"]
 doc = """Register a tab as the mod starts. Keep this handle when the menu closes. Use `isActive()`, \
 `onEnter.on(listener)` and `onExit.on(listener)` to track the visible body. Change the caption with \
 `setLabel(text)` and hide or restore the tab with `setVisible(visible)`. \
-Each page starts with a dark translucent body, a gold border and the \
+Each page starts with a dark translucent body and the \
 native Back prompt. To fill the body, use `mount(content, { surface: "pause", id })` from `longshot/ui` once \
 with the same mod and page id. The game fits the page to the current picture, scales and clips widgets and input \
 together, and supplies tab navigation, sounds, transitions and stock 3D preview fades. \

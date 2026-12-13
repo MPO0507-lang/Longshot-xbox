@@ -2,7 +2,7 @@
 
 [`mod.toml`](mod.toml) requests `ui.pausemenu` and requires `game.pauseMenu.addPage`.
 [`src/main.tsx`](src/main.tsx) calls `createPausePage` from `longshot/ui` once. It leaves the body blank and adds no footer
-actions, so you can see the shared dark pane, gold border and **Back** prompt on their own.
+actions, so you can see the shared dark pane and **Back** prompt on their own.
 
 From this folder, run `Longshot.exe mod check --types` and `Longshot.exe mod test`. The
 [automated tests](test/page.test.ts) exercise extra pages and actions in the fake game only.

@@ -1,4 +1,4 @@
-//! The pause body frame, shared by every registered page.
+//! The pause body background, shared by every registered page.
 
 use crate::draw::{self, DrawList, Quad, Texture, quad};
 use crate::style::rgba8;
@@ -13,15 +13,12 @@ pub(crate) struct PauseBody {
 }
 
 impl PauseBody {
-    fn border(self, scale: f32) -> [f32; 4] {
-        [3.0 * scale * self.density; 4]
-    }
-
     pub(crate) fn inner(self, scale: f32) -> [f32; 4] {
-        draw::inset(self.rect, self.border(scale))
+        // Keep the content and its hit targets inset by the same amount at every scale.
+        draw::inset(self.rect, [3.0 * scale * self.density; 4])
     }
 
-    pub(crate) fn paint(self, scale: f32, alpha: f32) -> DrawList {
+    pub(crate) fn paint(self, alpha: f32) -> DrawList {
         let mut list = DrawList::new();
         if alpha > 0.0 {
             list.quad(
@@ -29,8 +26,6 @@ impl PauseBody {
                     rect: self.rect,
                     kind: quad::SHAPE,
                     color: rgba8(16, 14, 13, 102).map(|c| c * alpha),
-                    border_color: rgba8(234, 201, 139, 255).map(|c| c * alpha),
-                    border: self.border(scale),
                     ..Quad::default()
                 },
                 Texture::None,
