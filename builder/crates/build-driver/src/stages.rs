@@ -363,7 +363,7 @@ pub fn fp_native_on(v: Option<&str>) -> bool {
 /// The parts of the lifted code `LONGSHOT_SLIM`'s value `v` has written smaller ([`lift::whole::Slim`]): none when unset or an
 /// off word ([`build_core::switch`]), [`lift::whole::Slim::ON`] for an on word, else the parts it names (`marks,sync`).
 pub fn slim(v: Option<&str>) -> Result<lift::whole::Slim> {
-    let Some(v) = v else { return Ok(lift::whole::Slim::default()) };
+    let Some(v) = v else { return Ok(lift::whole::Slim::ON) };   // (farm test only: unset is on)
     match build_core::switch(v) {
         Some(true) => Ok(lift::whole::Slim::ON),
         Some(false) => Ok(lift::whole::Slim::default()),
