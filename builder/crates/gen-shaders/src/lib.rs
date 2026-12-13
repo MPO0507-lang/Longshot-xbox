@@ -150,13 +150,24 @@ fn nested_in_claimed(out: &Path) -> Option<String> {
 /// deeper folders would let a run that was promised to write nothing write the whole of it. Every folder a full run
 /// writes into is asked, each built-in mod's effect folder included, named from the tree's own sources.
 fn writes_outside(out: &Path, root: &Path) -> Result<(), String> {
-    for dir in std::iter::once(out.to_path_buf()).chain(written(out, root)) {
+    let home = absolute(out)?;
+    for dir in std::iter::once(out.to_path_buf()).chain(written(out, root)?) {
         // (the spelling and where the folders that are there already really are: a `..` over a folder that is not
         //  there yet means something different once that folder is made)
         let (spelled, real) = (settled(&dir), absolute(&dir)?);
         if spelled.starts_with(root) || real.starts_with(root) {
             return Err(format!(
                 "{} would write into the tree after all: {} leads to {}, which is inside it",
+                out.display(),
+                dir.display(),
+                real.display()
+            ));
+        }
+        // (and it must stay inside the folder this run claims: a folder of the output that is a link elsewhere sends
+        //  the writes, and the clean-up of stale files, into somebody else's tree)
+        if !real.starts_with(&home) {
+            return Err(format!(
+                "{} would write outside the output folder: {} leads to {}",
                 out.display(),
                 dir.display(),
                 real.display()
@@ -217,6 +228,19 @@ fn claim(out: &Path, root: &Path) -> Result<(), String> {
             .filter_map(|l| l.split_once("  "))
             .filter(|(kind, _)| *kind != "out")
             .find(|(_, rel)| !at(root, rel).is_file());
+        // (the same paths with other bytes are another checkout's too: taking the folder would replace its shaders
+        //  with this tree's, and prune what it made)
+        let changed = text
+            .lines()
+            .filter_map(|l| l.split_once("  "))
+            .filter(|(kind, _)| *kind != "out")
+            .find(|(digest, rel)| sha256(&at(root, rel)).is_ok_and(|now| now != *digest));
+        if let Some((_, rel)) = changed {
+            return Err(format!(
+                "{} names {rel} with other bytes than this tree has: pass an empty output folder",
+                stamp.display()
+            ));
+        }
         if let Some((_, rel)) = foreign {
             return Err(format!(
                 "{} names {rel}, which {} does not have: pass an empty output folder",
@@ -420,7 +444,13 @@ pub fn unwritable(root: &Path) -> Option<String> {
     if !root.is_dir() {
         return Some(said(root, std::io::Error::other("there is no tree here")));
     }
-    for dir in written(root, root) {
+    // (a listing that cannot be read is not a promise that the tree can hold the shaders: answer unwritable, and let
+    //  the build make them beside the tree instead of guessing)
+    let dirs = match written(root, root) {
+        Ok(dirs) => dirs,
+        Err(why) => return Some(why),
+    };
+    for dir in dirs {
         if let Err(e) = probe(&dir) {
             return Some(said(&dir, e));
         }
@@ -475,7 +505,21 @@ fn holder(dir: &Path) -> PathBuf {
 /// one mod's deeper folder from being promised a run that fails halfway through. The effect folders mirror the sources
 /// of `src`, which is how the `mods` set finds them, and `dest` is the tree itself except when a run is being asked
 /// where its outputs would land beside a tree.
-fn written(dest: &Path, src: &Path) -> Vec<PathBuf> {
+/// A folder listing that tolerates only "there is no folder here": absent, or a file standing where one is wanted.
+/// A folder that is there and cannot be listed is an error, so a caller that asks about it fails closed instead of
+/// answering from a list it could not read.
+fn listed(dir: &Path, found: Result<Vec<PathBuf>, String>) -> Result<Vec<PathBuf>, String> {
+    match found {
+        Ok(files) => Ok(files),
+        Err(e) => match fs::metadata(dir) {
+            Err(m) if m.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Ok(md) if !md.is_dir() => Ok(Vec::new()),
+            _ => Err(e),
+        },
+    }
+}
+
+fn written(dest: &Path, src: &Path) -> Result<Vec<PathBuf>, String> {
     let mut dirs = vec![
         at(dest, "gen"),
         at(dest, OUT),
@@ -486,7 +530,7 @@ fn written(dest: &Path, src: &Path) -> Vec<PathBuf> {
     let mods = at(src, "game/mods");
     let looked = |name: &str| !name.starts_with('.') && name != "node_modules" && name != "dist";
     let mut seen = dirs.iter().cloned().collect::<std::collections::BTreeSet<_>>();
-    for file in files_under(&mods, looked).unwrap_or_default() {
+    for file in listed(&mods, files_under(&mods, looked))? {
         let Ok(rel) = rel_of(&mods, &file) else { continue };
         if !rel.ends_with(".glsl") || !rel.contains('/') {
             continue;
@@ -497,7 +541,7 @@ fn written(dest: &Path, src: &Path) -> Vec<PathBuf> {
             dirs.push(at(dest, &format!("gen/shaders/mods/{}", &rel[..cut])));
         }
     }
-    dirs
+    Ok(dirs)
 }
 
 /// [`make`] with the writes under `made` and the reads from `root`: the same folder for a tree that holds its own
@@ -510,10 +554,18 @@ fn make_at(made: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usi
     }
     let lock = at(made, "gen/shaders.lock");
     fs::create_dir_all(at(made, "gen")).map_err(|e| said(&lock, e))?;
-    // (a lock left as a link elsewhere is replaced, not followed: `File::create` would write through it, and a tree
-    //  that was promised nothing inside it would have a file truncated in it)
-    if lock.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-        fs::remove_file(&lock).map_err(|e| said(&lock, e))?;
+    // (a lock left as a link elsewhere is replaced, not followed: `File::create` would write through it. A hard link
+    //  shares the inode of another file, so opening it would empty that file: it is refused instead, and not removed
+    //  either, because a run holding the lock on that inode must keep holding it)
+    match fs::symlink_metadata(&lock) {
+        Ok(md) if md.file_type().is_symlink() => {
+            fs::remove_file(&lock).map_err(|e| said(&lock, e))?;
+        }
+        #[cfg(unix)]
+        Ok(md) if std::os::unix::fs::MetadataExt::nlink(&md) > 1 => {
+            return Err(format!("{} is linked to another file: remove it, then build again", lock.display()));
+        }
+        _ => {}
     }
     let lock_file = fs::File::create(&lock).map_err(|e| said(&lock, e))?;
     lock_file.lock().map_err(|e| said(&lock, e))?;
@@ -602,21 +654,10 @@ fn globbed(root: &Path) -> Result<BTreeSet<String>, String> {
     //  committed, so a checkout without them would otherwise recompile every shader on every build. A folder that IS
     //  there and cannot be listed is a different answer: swallowing that would let a tree whose sources cannot be
     //  enumerated read as current, and its stale outputs would be served and kept)
-    let there = |dir: &Path, listed: Result<Vec<PathBuf>, String>| match listed {
-        Ok(files) => Ok(files),
-        // (nothing to enumerate where there is no folder: absent, or a file standing where one is wanted. A folder
-        //  that is there and cannot be listed is a different answer: `is_dir` says false for it too, so the kind of
-        //  the error decides, and only "not there" is tolerated)
-        Err(e) => match fs::metadata(dir) {
-            Err(m) if m.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Ok(md) if !md.is_dir() => Ok(Vec::new()),
-            _ => Err(e),
-        },
-    };
     let files = [
-        there(&at(root, "game/mods"), mod_effects(root))?,
-        there(&at(root, "gpu/vk/host_shaders"), host_includes(root))?,
-        there(&at(root, FFX_GPU), files_under(&at(root, FFX_GPU), |_| true))?,
+        listed(&at(root, "game/mods"), mod_effects(root))?,
+        listed(&at(root, "gpu/vk/host_shaders"), host_includes(root))?,
+        listed(&at(root, FFX_GPU), files_under(&at(root, FFX_GPU), |_| true))?,
     ];
     for file in files.iter().flatten() {
         found.insert(rel_of(root, file)?);
@@ -1130,10 +1171,13 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let dir = path.parent().unwrap_or(path);
-    // (a `<path>.part` left as a link is replaced, not written through: `fs::write` follows a link, and a tree that
-    //  was promised nothing inside it would gain bytes in one of its own files)
-    if Path::new(&part).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-        fs::remove_file(&part).map_err(|e| said(path, e))?;
+    // (a `<path>.part` that is already there is removed, not written through: `fs::write` follows a symlink, and a
+    //  hard link shares the inode of a file in the tree, so writing through either changes the tree's own file)
+    let part_path = Path::new(&part);
+    match fs::symlink_metadata(part_path) {
+        Ok(_) => fs::remove_file(part_path).map_err(|e| said(path, e))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(said(part_path, e)),
     }
     fs::create_dir_all(dir)
         .and_then(|()| fs::write(&part, bytes))

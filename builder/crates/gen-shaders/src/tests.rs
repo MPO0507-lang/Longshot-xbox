@@ -615,6 +615,79 @@ fn trees_whose_names_differ_only_in_a_trailing_space_keep_their_own_claims() {
     assert_eq!(fs::read(at(&out, OWNER)).unwrap(), claim_bytes(&absolute(&a).unwrap()).as_slice());
 }
 
+/// A hard link shares the inode of the file it points at, so writing through a part file in the output folder changes
+/// the tree's own file. The part file is removed before it is written, not opened.
+#[cfg(unix)]
+#[test]
+fn a_part_file_hard_linked_into_the_tree_is_replaced_not_written_through() {
+    let s = Scratch::new().unwrap();
+    let a = s.0.join("tree");
+    let glslang = made_up_tree(&a, "9.9.9");
+    let out = s.0.join("out");
+    assert_eq!(make_into(&out, &a, &glslang, &Set::ALL), Ok(2), "the folder is claimed first");
+    let sentinel = a.join("sentinel.txt");
+    fs::write(&sentinel, b"do not touch me").unwrap();
+    fs::hard_link(&sentinel, at(&out, "gen/shaders/STAMP.part")).unwrap();
+    write(&a, "game/mods/m/effects/e.glsl", "e changed");
+    assert_eq!(make_into(&out, &a, &glslang, &Set::ALL), Ok(2), "the stamp is written again");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"do not touch me", "the tree's own file keeps its bytes");
+}
+
+/// A lock hard-linked to a file in the tree is refused, not opened: `File::create` truncates the inode they share. It
+/// is not removed either, because a run holding the lock on that inode must keep holding it.
+#[cfg(unix)]
+#[test]
+fn a_lock_hard_linked_into_the_tree_is_refused() {
+    let s = Scratch::new().unwrap();
+    let a = s.0.join("tree");
+    let glslang = made_up_tree(&a, "9.9.9");
+    let out = s.0.join("out");
+    let sentinel = a.join("sentinel.txt");
+    fs::write(&sentinel, b"do not touch me").unwrap();
+    fs::create_dir_all(at(&out, "gen")).unwrap();
+    fs::hard_link(&sentinel, at(&out, "gen/shaders.lock")).unwrap();
+    let e = make_into(&out, &a, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains("linked to another file"), "{e}");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"do not touch me", "and the tree's file is not emptied");
+}
+
+/// A folder of the output folder that is a link elsewhere sends the writes, and the clean-up of stale files, into
+/// somebody else's tree. Every folder asked must stay inside the folder this run claims.
+#[cfg(unix)]
+#[test]
+fn a_folder_of_the_output_that_links_elsewhere_is_refused() {
+    let s = Scratch::new().unwrap();
+    let a = s.0.join("tree");
+    let glslang = made_up_tree(&a, "9.9.9");
+    let out = s.0.join("out");
+    let foreign = s.0.join("foreign");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("sentinel.txt"), b"do not touch me").unwrap();
+    fs::create_dir_all(at(&out, "gpu/vk")).unwrap();
+    std::os::unix::fs::symlink(&foreign, at(&out, "gpu/vk/shaders")).unwrap();
+    let e = make_into(&out, &a, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains("outside the output folder"), "{e}");
+    assert_eq!(fs::read(foreign.join("sentinel.txt")).unwrap(), b"do not touch me");
+}
+
+/// An unclaimed stamp whose paths all exist here, but whose bytes are other bytes, belongs to another checkout with
+/// the same layout. Taking the folder would replace its shaders and prune what it made.
+#[cfg(unix)]
+#[test]
+fn an_unclaimed_stamp_with_other_bytes_is_not_taken_over() {
+    let s = Scratch::new().unwrap();
+    let a = s.0.join("tree-a");
+    let b = s.0.join("tree-b");
+    let glslang = made_up_tree(&a, "9.9.9");
+    made_up_tree(&b, "9.9.9");
+    write(&b, "game/mods/m/effects/e.glsl", "other bytes");
+    let out = s.0.join("out");
+    assert_eq!(make_into(&out, &a, &glslang, &Set::ALL), Ok(2), "a makes the folder first");
+    fs::remove_file(at(&out, OWNER)).unwrap();
+    let e = make_into(&out, &b, &glslang, &Set::ALL).unwrap_err();
+    assert!(e.contains("other bytes"), "{e}");
+}
+
 /// A folder that is there but cannot be listed is not an absent folder: the tree must not answer current from a stamp
 /// it cannot check against the sources. A link to itself gives ELOOP, which root cannot ignore either.
 #[cfg(unix)]
