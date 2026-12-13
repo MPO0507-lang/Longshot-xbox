@@ -2,8 +2,8 @@
 # CI's tools, installed as root on Ubuntu 24.04, in parts: what the CI images hold (scripts/linux/checks.Dockerfile;
 # docs/dev/reference/ci.md, The CI images). Two images, each a list of parts (IMAGES below):
 #
-#   checks   the compilers and Rust: the game-free checks, the Rust workspace, the host's C for Windows (ci.yml's tests, rust,
-#            host-windows), and a local `tests/run_all.py --container`
+#   checks   the compilers and Rust: the game-free checks, the Rust workspace, the host's C for Windows (ci.yml's quick,
+#            build, rust, windows-compile, renderer, tests), and a local `mise run test -- --container`
 #   lite     lint and the website (ci.yml's lint, website): Python, pre-commit and its hooks, Node, the linters
 #
 # One list, three users: the Dockerfile runs it, a stage a part; MagicBeanAdmin/Release's longshot-ci-image.yml runs it
@@ -20,7 +20,7 @@
 # Every download is pinned: the apt packages come from the distribution's signed lists, the rest is checked by its
 # SHA-256 (mise.lock's for Node, actionlint, ShellCheck and gitleaks; mise.toml's Rust through scripts/ci_rust.sh's
 # pinned rustup). Each part removes its own caches (apt's lists, docs, pip's) as it goes.
-# tests/test_checks_container.py checks the pins against mise.toml and mise.lock. No game data is involved.
+# tests/py/test_checks_container.py checks the pins against mise.toml and mise.lock. No game data is involved.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -38,13 +38,13 @@ LONGSHOT_SPIRV_HEADERS=/opt/spirv-headers/include
 EOF
 }
 # (prepended to PATH, in this order)
-PATHS=(/opt/python/bin /opt/cargo/bin /opt/node/bin /opt/glslang/bin)
+PATHS=(/opt/python/bin /opt/cargo/bin /opt/node/bin)
 
 paths() {
   case $1 in
     system|system-lite) echo "./usr ./etc ./var/lib" ;;   # (but /usr/local/bin: tools)
     python) echo ./opt/python ;;
-    headers) echo "./opt/glslang ./opt/spirv-headers ./opt/vulkan-headers" ;;
+    headers) echo "./opt/spirv-headers ./opt/vulkan-headers" ;;
     node) echo ./opt/node ;;
     tools) echo ./usr/local/bin ;;
     rust) echo "./opt/rustup ./opt/cargo" ;;
@@ -115,9 +115,10 @@ BASE=(python3 python3-venv git ca-certificates curl xz-utils zstd unzip file mak
 part_system() {
   no_docs
   # g++ clang lld spirv-tools ccache libdav1d-dev: the game-free checks' compilers and libraries; libclang-rt-18-dev:
-  # clang's sanitizer runtimes (tests/test_obj_cache_size.py's -fsanitize=address); llvm for llvm-mc (the a64
-  # decoder's test, tests/test_lifter.py); cmake for the SPIR-V fixtures
-  apt_install "${BASE[@]}" g++ clang lld llvm libclang-rt-18-dev spirv-tools ccache libdav1d-dev cmake pkg-config zip
+  # clang's sanitizer runtimes (host/tests/sync's obj_cache, obj_table and obj_guest_id: -fsanitize=address,undefined);
+  # llvm for llvm-mc (the a64 decoder's test, builder/crates/a64/tests/llvm_mc.rs); cmake and ninja build the C/C++
+  # checks (tests/CMakeLists.txt); libvulkan-dev the Vulkan loader present_aspect_vulkan links (--strict needs it)
+  apt_install "${BASE[@]}" g++ clang lld llvm libclang-rt-18-dev spirv-tools ccache libdav1d-dev libvulkan-dev cmake ninja-build pkg-config zip
   command -v llvm-mc > /dev/null || ln -sf "$(find /usr/lib -path '/usr/lib/llvm-*/bin/llvm-mc' | sort -V | tail -1)" /usr/bin/llvm-mc
   git config --system --add safe.directory '*'
 }
@@ -134,13 +135,6 @@ part_python() {   # (Ubuntu's 3.12, with the tests' packages and pre-commit: mis
   rm -rf /root/.cache
 }
 part_headers() {
-  # glslang 16.6.0: the checked-in shader headers are generated with it (a distribution's older one can lower discard
-  # differently even for unchanged GLSL)
-  mkdir -p /opt/glslang
-  fetch https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-linux-x86_64-release.tar.gz \
-    2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce /opt/glslang.tar.gz
-  tar -xzf /opt/glslang.tar.gz -C /opt/glslang
-  rm /opt/glslang.tar.gz
   # (the game-free checks' and the SPIR-V fixtures')
   scripts/fetch_commit.sh https://github.com/KhronosGroup/SPIRV-Headers 04f10f650d514df88b76d25e83db360142c7b174 /opt/spirv-headers
   scripts/fetch_commit.sh https://github.com/KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b /opt/vulkan-headers
@@ -166,8 +160,12 @@ part_tools() {   # (mise.toml's actionlint, ShellCheck and gitleaks)
   tar -xzf /opt/gitleaks.tar.gz -C /usr/local/bin gitleaks
   rm /opt/actionlint.tar.gz /opt/shellcheck.tar.xz /opt/gitleaks.tar.gz
 }
-part_rust() {   # (mise.toml's, minimal profile, with rustfmt and clippy alone: scripts/ci_rust.sh)
+part_rust() {   # (mise.toml's, minimal profile, with rustfmt and clippy alone: scripts/ci_rust.sh; and mise.toml's cargo-nextest)
   GITHUB_PATH='' BASH_ENV='' scripts/ci_rust.sh rustfmt,clippy
+  read -r url sha < <(lock github:nextest-rs/nextest)
+  fetch "$url" "$sha" /opt/nextest.tar.gz
+  tar -xzf /opt/nextest.tar.gz -C /opt/cargo/bin cargo-nextest
+  rm /opt/nextest.tar.gz
   rm -rf /opt/rustup/downloads/* /opt/rustup/tmp/* /opt/cargo/registry
   # (a local run is the caller's user: cargo's registry is written under it)
   chmod -R a+rwX /opt/cargo

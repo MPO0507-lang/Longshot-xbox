@@ -30,9 +30,9 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
     python -I scripts/fetch.py streamline [--accept-nvidia-license] [--game <game folder>] [--build-only] [<sdk folder>]
         NVIDIA Streamline's SDK (2.14.16), for a Windows build with NVIDIA DLSS Frame Generation through Streamline
         (LONGSHOT_SL_SDK, gpu/vk/vk_dlssg.cpp), into <sdk folder> (default sdk/sl in the development folder): the licenses,
-        the headers and the runtime the game loads from beside longshot.exe. Its binaries are only in its release's zip,
+        the headers and the runtime the game loads from beside longshot-game.exe. Its binaries are only in its release's zip,
         not in its repository: scripts/sl_sdk.py, which this runs, has the release, its tables and the options' detail.
-        Then build with LONGSHOT_SL_SDK=<sdk folder>.
+        Then build with LONGSHOT_SL_SDK=<sdk folder> to compile with its headers in place of third_party/streamline's.
     fsr and xess --game: the files copied into <game folder> too, where the game looks after RX_VK_FSR_DIR / RX_VK_XESS_DIR
         and beside the executable (longshot-builder's --upscaler fsr4 / xess do the same for the folder they build). A
         player's own DLL there that is not the pinned one is left alone.
@@ -40,7 +40,7 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
 The vendors' files are theirs, under their own licenses, fetched beside them. AMD's and Intel's ask for no acceptance step;
 one is asked all the same, as for NVIDIA's: one rule for all three, and nobody gets the files without having seen the terms.
 Players' builds fetch the same files themselves: longshot-builder (builder/crates/build-driver/src/runtimes.rs, --upscaler and
---accept-licenses), with the same pins, which tests/test_ngx_sdk.py keeps the same as these. This is the developers' and
+--accept-licenses), with the same pins, which tests/py/test_ngx_sdk.py keeps the same as these. This is the developers' and
 CI's way to the files (an SDK folder for LONGSHOT_NGX_SDK, CI's DLSS link check). The tests load it as a module.
 """
 import argparse

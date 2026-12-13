@@ -24,7 +24,9 @@
 #include "vk_draw.h"   // (descriptors_disturbed)
 #include "vk_fsr3.h"
 #include "vk_fsr3fi.h"
-#include "vk_menu.h"
+#include "settings/options.h"
+#include "vk_temporal.h"   // (temporal_camera_cut)
+#include "jitter_tie_bias.h"   // (scene_key: the jittered scene depth for vk_draw.cpp tie_bias_wanted)
 #include "vk_texture.h"
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
@@ -61,6 +63,8 @@ struct Camera {
 struct State {
     std::mutex mu;
     Camera cam;               // (this frame's, since the last prepare)
+    uint64_t cam_takes = 0, tie_seen = 0;   // (cameras taken; the take the tie key was last published for)
+    std::atomic<uint64_t> jittered_scene{0};   // (jitter_tie::scene_key of this frame's jittered scene depth, 0 none: read without mu)
     Image color, depth, motion;
     VkDescriptorSetLayout set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -73,7 +77,7 @@ struct State {
     float last_jitter[2]{};
     uint64_t last_frame = 0;  // (the frame prepare last ran, 0: none)
     VkFormat last_format = VK_FORMAT_UNDEFINED;
-    bool last_psycho = false;
+    bool last_rgba = false;
     std::chrono::steady_clock::time_point last_time{};
     Frame frame;              // (the last one prepared: take())
     bool have_frame = false;
@@ -227,9 +231,8 @@ bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0; }
 
 bool scene_format(VkFormat format) {
     if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) return true;
-    static const bool enabled = upscaler_rows::psychov35_compatibility(env_switch("RX_VK_PSYCHOV35_DLSS"));
     // (frame interpolation at any multiplier and at Auto: frames_wanted says whether Frame generation is on and asks for it)
-    return enabled && format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_tonemap_on() && fsr3fi::frames_wanted() != 0;
+    return format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f() && fsr3fi::frames_wanted() != 0;
 }
 
 bool colour_pair(VkFormat input, VkFormat output) {
@@ -258,6 +261,23 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     k.jitter[0] = -c[0x78 / 4], k.jitter[1] = -c[0x88 / 4];
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.valid = true;
+    s.cam_takes++;   // (longshot: the tie bias's publish asks whether this draw took it, note_tie_scene)
+}
+
+void note_tie_scene(const Texture* depth, uint32_t level, uint32_t layer, float wide) {
+    const MkwVkJitter j = jitter_sample();   // (its own lock, not mu)
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    if (s.cam_takes == s.tie_seen) return;   // (this draw did not take the scene camera: the key stays as the draw that did left it)
+    s.tie_seen = s.cam_takes;
+    const uint64_t now = texture_frame_no();
+    const bool ours = depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == now && level == 0 && layer == 0 &&
+                      jitter_tie::engine_jitter(s.cam.projection, s.cam.jitter, wide, j.width, j.height, j.phases);
+    s.jittered_scene.store(ours ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
+}
+
+bool scene_depth_jittered(const Texture* depth) {
+    return depth && st().jittered_scene.load(std::memory_order_acquire) == jitter_tie::scene_key(texture_frame_no(), depth->id);
 }
 
 bool is_scene(const Texture* in) {
@@ -299,9 +319,9 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
         !make_image(cmd, s.motion, VK_FORMAT_R16G16_SFLOAT, rw, rh))
         return fail("its images were not made");
 
-    const bool psycho = scene_tonemap_on();
+    const bool rgba_scene = scene_rgba16f();
     bool reset = !s.last_frame || now - s.last_frame > 2 || s.frame.width != rw || s.frame.height != rh ||
-                 s.last_format != in->format || s.last_psycho != psycho;
+                 s.last_format != in->format || s.last_rgba != rgba_scene;
     struct {
         float reproject[16];
         float jitter[2];
@@ -314,7 +334,9 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
     float previous[16];
     std::memcpy(previous, s.last_vp, sizeof previous);
     dlss_math::unjitter(previous, s.last_jitter);
-    const bool motion = !reset && dlss_math::reprojection(cam.current, previous, pc.reproject);
+    // (nor across a camera cut: the chain's test, so frame interpolation starts again with every other user of the motion)
+    const bool motion = !reset && dlss_math::reprojection(cam.current, previous, pc.reproject) &&
+                        !temporal_camera_cut(pc.reproject, projection);
     if (!motion) reset = true;   // (without a valid reprojection, prior history has no mapping to this camera)
     pc.jitter[0] = cam.jitter[0], pc.jitter[1] = cam.jitter[1];
     pc.size[0] = (int32_t)rw, pc.size[1] = (int32_t)rh;
@@ -355,7 +377,7 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
     s.frame = f, s.have_frame = true;
     s.last_time = t;
     s.last_frame = now;
-    s.last_format = in->format, s.last_psycho = psycho;
+    s.last_format = in->format, s.last_rgba = rgba_scene;
     std::memcpy(s.last_vp, cam.current, sizeof s.last_vp);
     s.last_jitter[0] = cam.jitter[0], s.last_jitter[1] = cam.jitter[1];
     if (s.reason) logf("vk: fsr3 inputs: made again (frame %llu)", (unsigned long long)now);

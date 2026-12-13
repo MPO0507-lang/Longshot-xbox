@@ -1,5 +1,5 @@
 /* Calling the game's functions (host/game_call.c): game_call, the one way host code and the game's own (game/) call
-   guest code. The game's flags and the points of its frame where host code runs are the game's (game/flags.h,
+   guest code. The game's flags and the points of its frame where host code runs are the game's (game_core::flags,
    game/phases.h). */
 #ifndef LONGSHOT_GAME_CALL_H
 #define LONGSHOT_GAME_CALL_H
@@ -13,8 +13,8 @@ int game_has(uint64_t fn);
 /* Calls the game's function at fn, the one way host code does: up to 8 integer arguments (x0..), its x0 into *ret (when
    ret is not NULL). sp: the stack pointer it runs with (aligned down to 16), so that the caller can put what the function
    reads through pointers in guest memory below its own stack first; 0: the context's own. Every register of the context
-   is put back afterwards (LR is 0 during the call: called from the host). c: the calling guest thread's context; NULL:
-   the calling thread's own (hos_ctx).
+   is put back afterwards (LR is 0 during the call: called from the host). c: the calling guest thread's own context (the
+   one the lifted code gave the host function making the call, or hos_ctx's outside one); NULL is refused.
 
    Only a guest thread can call (the function runs on its guest stack, with its thread-local storage); another thread is
    refused. A guest thread that gave its virtual core up (it is inside a block: a frame phase's callback, a wait) takes
@@ -38,16 +38,26 @@ int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args,
 
 /* What game_call_more adds to a call, for a call made as the game's own code makes it: x8 (AAPCS64's indirect result: the
    address the callee writes a returned record to) and LR as the caller gives them, in place of the context's x8 and LR 0;
-   and s0 and s1 as the callee left them (a float result, a position). */
+   and s0 and s1 as the callee left them (a float result, a position). A mod's call (hooks.call) also gives float
+   arguments in v0.. and reads the float results of up to v3. */
 typedef struct {
     int set_x8;
     uint64_t x8;
     int set_lr;
     uint64_t lr;
     float *s0, *s1;   /* (not NULL: the callee's s0, s1, the low 32 bits of v0, v1) */
+    int nvargs;               /* v0.. set from vargs[0..nvargs), each its low 64 bits, the upper half zeroed; 0 to 8 */
+    const uint64_t *vargs;
+    uint64_t *vret;           /* not NULL: the low 64 bits of the callee's v0, v1, v2 and v3 */
 } GameCallMore;
 
 /* game_call with *more (NULL: game_call itself): the same refusals, core rule and context put back */
 int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret, const GameCallMore *more);
+
+/* (the game's Rust, guest::GuestCtx::run) Runs the game's function at fn on c as the lifted call would: the registers as
+   they are (the arguments, x8 and LR as the caller set them) and left as the function leaves them, nothing put back; a
+   site's callback that stands in for a call the lift makes (a replaced bl, a blr). The same refusals as game_call (no
+   context, another thread's, or no guest thread) and the same virtual-core rule. 1 when it ran; 0 when it did not. */
+int game_run(Ctx *c, uint64_t fn);
 
 #endif

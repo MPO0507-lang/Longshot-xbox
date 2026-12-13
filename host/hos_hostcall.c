@@ -12,6 +12,15 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 
+/* rt/a64.h: an import stub's (gen/imports.c), an import of the game no HLE implements: the first call of each logged,
+   0 returned. The runtime's own, as the OS layer's other hooks are: a game module (RX_GAME_MODULE) has no weak
+   default of it (rt/a64_rt.c) and imports this one from the executable. */
+void a64_unimplemented(Ctx *A64_NOESC c, const char *sym, int *seen) {
+    if (!__atomic_exchange_n(seen, 1, __ATOMIC_RELAXED))
+        hos_log("[a64] unimplemented import %s (lr %#llx)", sym, (unsigned long long)c->x[30]);
+    c->x[0] = 0;
+}
+
 #define HOS_HOSTCALL_BASE 0x06000000ULL
 #define HOS_HOSTCALL_MAX 8192
 
@@ -75,7 +84,7 @@ void hos_setjmp_return(Ctx *c, uint64_t target);   /* hos_setjmp.c: a longjmp's 
 int a64_call_miss(Ctx *c, uint64_t target) {
     hos_setjmp_return(c, target);   /* (longshot; does not return when it is one) */
     if (!target) {
-        /* (longshot) a callback table entry zeroed at run time: OoT's UpdateTextBoxTextureThread reaches its text release trampoline
+        /* (longshot) a callback table entry zeroed at run time: the game's UpdateTextBoxTextureThread reaches its text release trampoline
            with a null function pointer at the same cutscene point every session. 0 is never a real function; returning 1 turns the
            tail call into a plain return. chrispository, Longshot PR 55 */
         static volatile LONG logged;
@@ -180,17 +189,32 @@ void hos_hle_stats_start(void) {
 }
 
 /* HOS_HOSTCALL_STATS=1: at exit, how often each host call ran (the NVN surface a game really uses). */
-void hos_hostcall_stats(void) {
-    if (!env_on("HOS_HOSTCALL_STATS")) return;
-    fprintf(stderr, "[hos] host calls:\n");
-    for (LONG i = 0; i < ncalls; i++) fprintf(stderr, "  %10ld  %s\n", calls[i].calls, calls[i].name);
+static void hostcall_stats(void (*line)(const char *, ...)) {
+    line("[hos] host calls:\n");
+    for (LONG i = 0; i < ncalls; i++) line("  %10ld  %s\n", calls[i].calls, calls[i].name);
     LONG end = ring_pos, start = end > RING ? end - RING : 0;
-    fprintf(stderr, "[hos] last %ld host calls (oldest first): thread, call(x0, x1, x2, x3) lr\n", end - start);
+    line("[hos] last %ld host calls (oldest first): thread, call(x0, x1, x2, x3) lr\n", end - start);
     for (LONG k = start; k < end; k++) {
         Recent *r = &ring[k & (RING - 1)];
-        fprintf(stderr, "  %6u %s(%#llx, %#llx, %#llx, %#llx) lr %#llx\n", r->thread, calls[r->call].name,
-                (unsigned long long)r->x[0], (unsigned long long)r->x[1], (unsigned long long)r->x[2],
-                (unsigned long long)r->x[3], (unsigned long long)r->lr);
+        line("  %6u %s(%#llx, %#llx, %#llx, %#llx) lr %#llx\n", r->thread, calls[r->call].name,
+             (unsigned long long)r->x[0], (unsigned long long)r->x[1], (unsigned long long)r->x[2],
+             (unsigned long long)r->x[3], (unsigned long long)r->lr);
     }
+}
+
+static void hostcall_stats_stderr(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
+void hos_hostcall_stats(void) {
+    if (!env_on("HOS_HOSTCALL_STATS")) return;
+    hostcall_stats(hostcall_stats_stderr);
     fflush(stderr);
+}
+
+void hos_hostcall_crash_stats(void) {
+    if (env_on("HOS_HOSTCALL_STATS")) hostcall_stats(hos_log_crash_printf);
 }

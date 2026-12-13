@@ -1,6 +1,8 @@
 /* Guest memory map: the system region (our own objects), the heap, address regions.
    The whole 4 GB window is committed up front (hos_main.c), so "mapping" here is only bookkeeping and zeroing. */
 #include "hos.h"
+#include "options_path.h"   /* (hos_options_run_set: the run's Output resolution) */
+#include "game_settings.h"   /* (HOS_SETTING_START: system/memory-settings:memory_mb) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -33,6 +35,53 @@ static uint64_t output_boot_addr, output_boot_bytes;
 static int output_boot_enabled;
 static unsigned output_page_changes;
 static int64_t pages_count_locked(uint64_t addr, uint64_t size, int map);
+/* (longshot, #3496) The pages the game has given back (FreeMemoryPages, a freed address region, svc UnmapPhysicalMemory, a smaller
+   heap) until it maps them again (AllocateMemoryPages, a new region, svc MapPhysicalMemory, a larger heap). A page given back may
+   still read: Linux keeps the window mapped and zeroes it, and pages under a Vulkan import stay committed, zeroed, on either
+   system. So a read that succeeds is no proof the game still keeps bytes there: hos_pages_given_back answers for a range (the
+   renderer's copy of a released program's code, nvn_native.c nvn_gpu_snapshot). Marked before the pages are zeroed or handed to
+   the system, so a copy that ends after that sees the mark. Given back: the pages wholly in the range (a free and a smaller heap
+   let go of those alone); mapped again: every page the range touches. A bit a 4 KB page, kept a GB of the window at a time (a GB
+   with none given back has no leaf). A leaf that cannot be made loses no mark: every range answers given back from then on */
+static uint64_t *given_bits[(HOS_GUEST_SPACE + (1ULL << 30) - 1) >> 30];
+static int given_lost;
+static void given_back_locked(uint64_t a, uint64_t n, int back) {
+    if (!n) return;
+    const uint64_t end = back ? (a + n) >> 12 : (a + n + 0xFFF) >> 12;
+    for (uint64_t p = back ? (a + 0xFFF) >> 12 : a >> 12; p < end && p < (HOS_GUEST_SPACE >> 12); p++) {
+        uint64_t **leaf = &given_bits[p >> 18];
+        if (!*leaf) {
+            if (!back) {   /* (none given back in this GB: on to the next) */
+                p |= (1ULL << 18) - 1;
+                continue;
+            }
+            if (!(*leaf = (uint64_t *)calloc(1ULL << 12, sizeof(uint64_t)))) {
+                given_lost = 1;
+                continue;
+            }
+        }
+        const uint64_t bit = 1ULL << (p & 63);
+        if (back) (*leaf)[(p >> 6) & 0xFFF] |= bit;
+        else (*leaf)[(p >> 6) & 0xFFF] &= ~bit;
+    }
+}
+void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back) {
+    LOCK();
+    given_back_locked(a, n, back);
+    UNLOCK();
+}
+int hos_pages_given_back(uint64_t a, uint64_t n) {
+    if (!n) return 0;
+    LOCK();
+    int any = given_lost;
+    for (uint64_t p = a >> 12; !any && p < (a + n + 0xFFF) >> 12 && p < (HOS_GUEST_SPACE >> 12); p++) {
+        const uint64_t *leaf = given_bits[p >> 18];
+        if (!leaf) p |= (1ULL << 18) - 1;
+        else any = (leaf[(p >> 6) & 0xFFF] >> (p & 63)) & 1;
+    }
+    UNLOCK();
+    return any;
+}
 #define OUTPUT_BOOT_BYTES 0x790000ULL  /* 7.5 MiB of textures plus descriptors, rounded to 64 KiB */
 
 /* Address regions are handed out top-down from HOS_SPACE_END; the heap grows up from HOS_HEAP_BASE. A region being freed
@@ -49,7 +98,7 @@ static uint64_t low_hole[2][2];
 void hos_mem_init(uint64_t image_end) {
 #ifdef _WIN32
     uint32_t hos_output_size(int height);
-    output_boot_enabled = !env_on("HOS_HEADLESS") && !getenv("HOS_OUTPUT_RES") &&
+    output_boot_enabled = !env_on("HOS_HEADLESS") && !hos_options_run_set("output_res") &&
                           !strcmp(hos_main_build_id, "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348") &&
                           hos_output_size(0) == 1280 && hos_output_size(1) == 720;
 #endif
@@ -57,19 +106,19 @@ void hos_mem_init(uint64_t image_end) {
     hos_commit(HOS_SYSTEM_BASE, HOS_SYSTEM_END - HOS_SYSTEM_BASE);
     low_hole[0][0] = 0x00100000ULL, low_hole[0][1] = HOS_SYSTEM_BASE;
     low_hole[1][0] = (image_end + 0xFFFFFULL) & ~0xFFFFFULL, low_hole[1][1] = HOS_HEAP_BASE;
-    /* Retail Switch gives an application 3285 MB. HOS_MEMORY_MB overrides it: TOTK sizes its heap from this
-       (heap = total - used - 1080 MB), which is the lever for fitting the web build into wasm32. */
-    const char *mb = getenv("HOS_MEMORY_MB");
+    /* Retail Switch gives an application 3285 MB. system/memory-settings:memory_mb (HOS_MEMORY_MB's; 0 Auto) overrides it:
+       TOTK sizes its heap from this (heap = total - used - 1080 MB), which is the lever for fitting the web build into wasm32. */
+    const uint64_t mb = (uint64_t)HOS_SETTING_START(memory_mb, 0);
 #ifdef A64_MEM_ZERO
     /* (web: TOTK keeps 1080 MB of the total for address regions (its resource memory grows into them) and its heap
        must stay 2104 MB (a 1902 MB heap: an indirect call into nothing 4 s in), so the window must hold heap +
        regions; the holes below the heap help) */
-    hos_total_memory = (mb ? strtoull(mb, NULL, 0) : 3285ULL) << 20;
+    hos_total_memory = (mb ? mb : 3285ULL) << 20;
     hos_log("memory: %llu MB for the game (window %llu MB)", (unsigned long long)(hos_total_memory >> 20),
             (unsigned long long)(HOS_SPACE_END >> 20));
 #else
     /* mkw-recomp: a Switch 2 application gets 9809 MB (Eglantine's KSystemControl, 12 GB arrangement) */
-    hos_total_memory = (mb ? strtoull(mb, NULL, 0) : 9809ULL) << 20;
+    hos_total_memory = (mb ? mb : 9809ULL) << 20;
 #endif
 }
 
@@ -217,6 +266,7 @@ static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int
         regions[at].addr = found;
         regions[at].size = size;
         regions[at].freeing = 0;   /* (the slot still holds the entry moved up from it, which may be being freed) */
+        given_back_locked(found, size, 0);
         nregions++;
         if (found < region_floor && found >= HOS_HEAP_BASE) region_floor = found;   /* (not the holes below) */
     }
@@ -332,6 +382,7 @@ void hos_region_free(uint64_t addr) {
         if (regions[i].addr == addr && !regions[i].freeing) {
             regions[i].freeing = 1;
             pages_mark_used_locked(regions[i].addr, regions[i].size);
+            given_back_locked(regions[i].addr, regions[i].size, 1);
             size = regions[i].size;
             found = 1;
             break;
@@ -367,7 +418,7 @@ void hos_region_free(uint64_t addr) {
 }
 
 /* (hookshot) whether [addr, addr + n) is guest memory the game was given: the image, the heap so far, or one address region
-   (game/cheats.c checks its reads and writes with it) */
+   (nvn_native.c checks a detached owner with it) */
 int hos_mem_mapped(uint64_t addr, uint64_t n) {
     if (addr + n < addr) return 0;
     if (addr >= hos_image_base && addr + n <= hos_image_end) return 1;
@@ -389,8 +440,17 @@ void hos_mark_written(const void *p, size_t n) {
 #if defined(__APPLE__)
     if (n > HOS_GUEST_SPACE - a) n = (size_t)(HOS_GUEST_SPACE - a);
 #endif
-    for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
-        __atomic_store_n(&a64_dirty[q], 1, __ATOMIC_RELEASE);
+    uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
+    if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
+    /* (group by group, each group of the range from its first page's to its last's: the marks of the pages its window
+       holds, up to the next group's first page, then its summary byte, rt/a64.h A64_DIRTY_SUM, before any later page's
+       mark. A walk that takes the byte then sees no mark of this range that the window does not read: host/rx_backend.c
+       collect_sum. A range that ends on a group's first page sets that group's byte too, as A64_MARK does) */
+    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; g <= last >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++) {
+        const uintptr_t next = (g + 1) << A64_DIRTY_SUM_SHIFT, end = next < last ? next : last;
+        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+    }
 }
 #endif
 
@@ -415,6 +475,8 @@ HLE(_ZN2nn2os17SetMemoryHeapSizeEm) {
         RET(0xCA01);   /* svc::ResultOutOfMemory */
         return;
     }
+    if (size < hos_heap_size) hos_pages_mark_given_back(HOS_HEAP_BASE + size, hos_heap_size - size, 1);   /* (longshot) */
+    else if (size > hos_heap_size) hos_pages_mark_given_back(HOS_HEAP_BASE + hos_heap_size, size - hos_heap_size, 0);
     if (size < hos_heap_size) {
         memset(GP(HOS_HEAP_BASE + size), 0, hos_heap_size - size);
         HOS_WRITTEN(GP(HOS_HEAP_BASE + size), hos_heap_size - size);
@@ -427,7 +489,7 @@ HLE(_ZN2nn2os17SetMemoryHeapSizeEm) {
         hos_log("heap: %llu MB prefaulted in %.0f ms", (unsigned long long)((size - hos_heap_size) >> 20), (hos_now_ns() - t0) / 1e6);
     }
     /* (longshot) Windows: the heap is left reserved and committed as it is touched (mkw_glue.c commit_on_touch), not all at
-       once. OoT asks for ~6.9 GB and touches a fraction of it; committed, all of it counted against RAM plus the page file
+       once. The game asks for ~6.9 GB and touches a fraction of it; committed, all of it counted against RAM plus the page file
        (a 12 GB commit charge at the title screen against a 5 GB working set), and players hit "out of memory" with GBs of
        RAM free. Host calls that hand guest memory to the kernel (nn_fs.c ReadFile/WriteFile) commit their range first.
        HOS_HEAP_COMMIT=1: all of it committed here, as before. Linux's window is MAP_NORESERVE already */
@@ -478,7 +540,7 @@ HLE(_ZN2nn2os17FreeAddressRegionEm) {
 
 /* (longshot, 11-13) The pages the game holds through AllocateMemoryPages, counted. On the console they come out of the same
    memory as the heap: the application's total (hos_total_memory, 9809 MB) less the heap is all it can map, and past that
-   AllocateMemoryPages fails. Here it never did, and OoT held 8.4 GB of mapped pages beside a 6.9 GB heap (13 GB of guest
+   AllocateMemoryPages fails. Here it never did, and the game held 8.4 GB of mapped pages beside a 6.9 GB heap (13 GB of guest
    memory resident, a working set of 19.6 GB, against the console's 12 GB in all). One bit a 4 KB page of the guest window,
    so that pages mapped twice or freed twice count once. HOS_PAGES_LIMIT=1: past the console's total (heap + pages),
    AllocateMemoryPages fails as it would there; unset, only counted and logged.
@@ -566,6 +628,7 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
             return;
         }
         mapped_bytes += (uint64_t)pages_count_locked(a, n, 1);
+        given_back_locked(a, n, 0);
         pages_report_locked();
         UNLOCK();
     }
@@ -637,6 +700,7 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
     }
     LOCK();   /* (longshot: no longer counted against the console's total, AllocateMemoryPages above) */
     mapped_bytes -= (uint64_t)pages_count_locked(ARG(0), ARG(1), 0);
+    given_back_locked(ARG(0), ARG(1), 1);
     pages_report_locked();
     UNLOCK();
 #if defined(__APPLE__)
@@ -679,7 +743,7 @@ HLE(_ZN2nn2os15QueryMemoryInfoEPNS0_10MemoryInfoE) {
     HOS_TRACE_CALL("QueryMemoryInfo");
     G64(info + 0x00) = hos_total_memory;                       /* total available */
     /* total used: program + system, and (longshot, 11-13) the heap and the pages the game has mapped, as Horizon counts it.
-       OoT's resource memory (0x8080f010) takes total - used as what it may still map, before each AllocateMemoryPages: with
+       the game's resource memory (0x8080f010) takes total - used as what it may still map, before each AllocateMemoryPages: with
        program + system alone it read ~9.6 GB free whatever it held, and mapped 7.9 GB of pages beside its 6.9 GB heap in 15
        minutes of play (2.9 GB is all the console leaves it), never giving any back. HOS_MEMINFO_OLD=1: program + system, as before */
     G64(info + 0x08) = hos_used_memory(hos_program_size + (16ULL << 20));

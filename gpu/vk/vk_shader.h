@@ -15,6 +15,7 @@
 #include "vk_internal.h"
 #include "vk_state.h"
 #include "texel_codec.h"
+#include "program_hooks.h"   // (longshot: program_hooks::Curve)
 
 namespace mkwvk {
 
@@ -121,7 +122,12 @@ struct Program {
     // takes the 2 bytes of padding that were before fallback_topology: sizeof(Program), and the translator stamp's ABI word, unchanged)
     uint16_t presence_words = 0;
     bool mesh = false;              // task / mesh stages (VK_EXT_mesh_shader)
-    bool scene_tonemap = false;     // (longshot) its scene tone map is PsychoV35 (vk_shader.cpp scene_tonemap_for; in its key)
+    std::shared_ptr<const program_hooks::Curve> curve;   // (longshot) a mod's CURVE hook it takes (vk_shader.cpp curve_for; in its key)
+    // its fragment module has global illumination's term (vk_rt.h gi_patch_fragment): its layout has a set 1
+    bool rt_gi = false;
+    uint8_t rt_refl = 0;   // (the descriptor set of the traced reflection lookup, 0 none; not written to the program cache)
+    // (its lit variants once made, by rows wanted (vk_rt_lit.cpp): a draw finds one without the variants' lock and table)
+    std::atomic<Program*> rt_lit[4]{};
     // (longshot) the GPU has no mesh shaders: the task and mesh stages are compute pipelines, and a generated vertex
     // stage reads the records they write. Its stages are (task,) mesh, vertex, fragment.
     bool fallback = false;
@@ -183,8 +189,10 @@ uint64_t program_cache_stamp();   // (what the kept programs and pipelines are g
 bool pipelines_stamp_ok(uint64_t stamp);   // (a pipeline-side file of this translator, any program cache format up to this one)
 /// (longshot) RX_VK_MESH_FB_LAYOUT, read once (mesh_mode.h mesh_rule::fb_layout): the compute fallback's record layout
 uint32_t mesh_fallback_layout();
+/// (computes: and every kept compute program. stop: asked before each record is read; once it says so, the records not read yet
+/// go back in the list, read when first drawn)
 size_t program_cache_load_some(const std::unordered_set<uint64_t>& wanted, const std::function<void(Program&)>& fn,
-                               bool computes = true, bool fallbacks = false);   // (computes: and every kept compute program)
+                               bool computes = true, bool fallbacks = false, const std::function<bool()>& stop = {});
 /// The precompile of every shader of the game (longshot_shaders.bin, from builder/crates/build-assets/src/census.rs): how many programs it names, 0: none
 size_t seed_open();
 std::string seed_path();   // (longshot_shaders.bin, beside the game)
@@ -237,6 +245,16 @@ void program_cache_note_built(const Program& p);
 /// (longshot) p's graphics modules were let go (program_cache_drop_modules) and not made again yet: no pipeline is built from it
 /// until program_cache_complete_graphics has made them
 bool program_modules_dropped(const Program& p);
+/// (longshot) The programs of keys read in whole before play for a preparation step's own work, and used by nothing since (the
+/// state lists', once their pipelines are noted: vk_draw.cpp state_list_prepare): let go, modules and layouts, their records
+/// back in the program cache's list, so the game's create calls load them as at any later start. A mesh fallback or compute
+/// program, and one whose record the list cannot name again, stays in memory (kept). code_bytes: the SPIR-V of the modules let
+/// go, where their records say it
+struct ProgramsGivenBack {
+    size_t programs = 0, modules = 0, kept = 0;
+    uint64_t code_bytes = 0;
+};
+ProgramsGivenBack program_cache_give_back(const std::unordered_set<uint64_t>& keys);
 /// (longshot) Every kept graphics and mesh program's key, in the file's order, no record read; *loaded: the variants in memory already
 std::vector<uint64_t> program_cache_keys(std::vector<Program*>* loaded);
 const Program* program_find(uint64_t key, uint64_t variant);
@@ -275,6 +293,23 @@ double shader_translate_ms();
 /// the jobs' behind the game included)
 double shader_translate_wait_ms();
 void program_released(const nvn_prog* p);
+/// (longshot) HOS_NVN_PROG_KEEP: at a program's release, on the game's thread, its stages' bytes if a recording may have bound
+/// it (MkwVkHost::nvn_program_bound), read by MkwVkHost::nvn_gpu_snapshot, for the draws after the release (codes_of, cs_layout);
+/// kept: a new entry (unread: its stages that did not read, which have no code); program_kept_drop, at a present, lets them go,
+/// and their code by serial, once no live recording and no queue's state binds them (bound: a queue's state has it bound)
+struct ProgramKept {
+    bool kept = false;
+    uint32_t unread = 0;
+    size_t bytes = 0, now = 0;   // (now: the programs kept)
+};
+ProgramKept program_keep(const nvn_prog* p);
+struct KeptDropped {
+    size_t programs = 0, bytes = 0, now = 0;
+};
+KeptDropped program_kept_drop(bool (*bound)(uint64_t serial));
+/// a kept program's control section (kControlSize bytes into ctl) of its stage of that type (5: compute): 1; 0 kept without
+/// one; -1 not kept (the program's memory, then)
+int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl);
 /// (longshot) A guest program as the game makes it (nvnProgramSetShaders), before any draw (vk_programs.cpp): its stages' code keys
 /// as Program::codes has them (vertex or mesh, fragment, task, the header-only stage; a compute program's stage in codes[0]),
 /// read from the game's memory now and hashed, nothing lowered. ok: it has a stage a draw or dispatch can use

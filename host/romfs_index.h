@@ -8,7 +8,7 @@
    Windows an overlapped ReadFile that waits for its own), so any number of threads read at once with no lock. Paths
    are the RomFS's, '/' or '\' between their parts (runs of them one), case as the game spells them.
 
-   Plain C with no host dependency, so tests/romfs_test.c builds it alone. */
+   Plain C with no host dependency, so builder/crates/game-files/testdata/romfs_test.c builds it alone. */
 #ifndef HOS_ROMFS_INDEX_H
 #define HOS_ROMFS_INDEX_H
 #include <stddef.h>
@@ -55,6 +55,9 @@ int hos_romfs_index_case(const HosRomfsIndex *ix, const char *rel, char *out, si
 /* the .nup's path (UTF-8), the files */
 const char *hos_romfs_index_nup(const HosRomfsIndex *ix);
 uint32_t hos_romfs_index_count(const HosRomfsIndex *ix);
+/* (host/sandbox_linux.c, sandbox_windows.c: before the index is opened) the .nup's path the index at index_path names, read
+   from its header alone (nothing checked but the header's own form): 1 with it in out (UTF-8), 0 none */
+int hos_romfs_index_nup_of(const char *index_path, char *out, size_t cap);
 
 /* ---- the files of the OS, opened read-only and read at an offset (romfs.c reads a romfs folder with them too) */
 #ifdef _WIN32

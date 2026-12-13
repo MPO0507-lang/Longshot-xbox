@@ -1,7 +1,7 @@
 # actionlint's settings for the workflows here (ci.yml, "Workflow lint"): it knows GitHub, not Forgejo.
+# (the runners' labels: docs/dev/reference/ci.md, Runners)
 self-hosted-runner:
-  # (docs/dev/reference/ci.md: quick is the label of the short jobs' runner)
-  labels: [quick]
+  labels: [ci]
 paths:
   .forgejo/workflows/*.yml:
     ignore:

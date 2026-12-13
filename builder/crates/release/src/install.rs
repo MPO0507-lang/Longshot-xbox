@@ -10,7 +10,7 @@
 //!    every intermediate file and the result checked against its release's manifest (size, SHA-256), each step
 //!    deleted once used; any failure of a delta or a chain falls back to the full file;
 //! 5. made a windowed program on Windows ([`crate::swap::set_subsystem`]), executable on Linux, then put in place
-//!    atomically as `<out>/Longshot.exe` or `<out>/Longshot.x86_64`, with [`RECORD`] beside it.
+//!    atomically as `<out>/Longshot.exe` or `<out>/Longshot`, with [`RECORD`] beside it.
 //!
 //! [`RECORD`] says which release the folder's program is, and its full file's SHA-256 (the one released, before it was
 //! made windowed): what the next fetch's `--from` takes it as, with no hashing.
@@ -201,7 +201,7 @@ fn released_sha(path: &Path) -> Option<String> {
 }
 
 /// The bases the folders `from` keep: each one's program, by its record (no hashing), else its `Longshot.exe` or
-/// `Longshot.x86_64` hashed (a version folder from before records, a standalone copy).
+/// `Longshot` (an older one's `Longshot.x86_64`) hashed (a version folder from before records, a standalone copy).
 #[must_use]
 pub fn bases(from: &[PathBuf], platform: &str) -> Vec<Base> {
     let mut out = Vec::new();
@@ -218,7 +218,10 @@ pub fn bases(from: &[PathBuf], platform: &str) -> Vec<Base> {
             out.push(Base { version: Some(tag), sha256: sha, path });
             continue;
         }
-        let path = if dir.is_file() { dir.clone() } else { dir.join(crate::program_name(platform)) };
+        let mut path = if dir.is_file() { dir.clone() } else { dir.join(crate::program_name(platform)) };
+        if !dir.is_file() && !path.is_file() && platform != "windows-x64" {
+            path = dir.join(crate::OLD_LINUX_NAME); // (a version folder from before the program was `Longshot`)
+        }
         if let Some(sha) = path.is_file().then(|| released_sha(&path)).flatten() {
             out.push(Base { version: None, sha256: sha, path });
         }
@@ -286,6 +289,24 @@ fn download_checked(
     sha256: &str,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(), FetchError> {
+    let checked = download_once(forge, url, to, size, sha256, progress);
+    // (a mirror copy that is stale or damaged, its download whole: the forge's, checked the same way)
+    match (checked, crate::forge::forge_of(url)) {
+        (Err(e), Some(forge_url)) if e.code == "download_failed" => {
+            download_once(forge, &forge_url, to, size, sha256, progress)
+        }
+        (got, _) => got,
+    }
+}
+
+fn download_once(
+    forge: &Forge<'_>,
+    url: &str,
+    to: &Path,
+    size: u64,
+    sha256: &str,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(), FetchError> {
     forge.net().download(url, to, size, progress).map_err(|e| {
         if e.cancelled {
             FetchError::cancelled()
@@ -320,6 +341,7 @@ pub fn fetch(
     let list = forge.list()?;
     let listed = find_release(forge, &list, &req.want)?;
     let tag = listed.tag.clone();
+    forge.still_published(&tag)?;
     let release = forge.verified(&listed)?;
     (tell.progress)(Progress { step: "manifest", hop: 0, hops: 0, bytes: 0, total: 0 });
     let manifest = manifest_of(forge, &release, p)?.ok_or_else(|| {

@@ -1,5 +1,5 @@
-// The Quality preset "Auto (this PC)": the settings a PC starts with, from what it reports about itself (vk_menu.cpp,
-// menu_auto_for_gpu). tests/test_auto_settings.py
+// The Quality preset "Auto (this PC)": the settings a PC starts with, from what it reports about itself (vk_auto.cpp,
+// auto_for_gpu). gpu/vk/tests/settings/auto_settings.cpp
 //
 // One rule table, no list of GPU models: the facts a card reports reliably (its video memory, integrated or not, mesh shaders,
 // NVIDIA RTX or AMD RDNA 4 for the upscalers) and the screen's size. How fast the card is, which a model list would only guess,
@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "gpu_clock.h"   // (DeckVariant: which Deck the reported name is, the one place those names live)
+
 namespace auto_settings {
 
 enum Vendor : int { OTHER = 0, NVIDIA = 1, AMD = 2, INTEL = 3 };
@@ -17,6 +19,13 @@ struct Hardware {
     int vendor = OTHER;
     bool integrated = false;
     bool handheld = false;      // (a Steam Deck or another handheld PC: its own small screen and a shared memory budget)
+    gpu_clock::DeckVariant deck = gpu_clock::kNotDeck;
+                                // (which Steam Deck the PC is, as gpu_clock.h deck_variant weighed it: from the model the
+                                // machine names for itself (the LCD's Jupiter, the OLED's Galileo, host/deck_identity.h)
+                                // or, where that is not to be read, from the name its graphics chip reports (the LCD's
+                                // Custom GPU 0405, the OLED's 0932). kNotDeck for any other PC, handheld or not, and
+                                // compared against kNotDeck, never as a bool. The two Decks report the same memory and
+                                // the same screen, so only this answer tells them apart)
     bool mesh_native = true;    // (the card has mesh shaders, by its feature query; false: the fallback, the mesh programs as compute)
     bool mesh_as_compute = false;   // (this run runs them as compute all the same: RX_VK_MESH_SHADERS=compute, or Linux AMD's
                                     // Automatic. The card's tier is its own: not for the choice nor the fingerprint)
@@ -41,15 +50,20 @@ struct Choice {
     int tier = 0;               // (the preset whose scaling holds: 1 Minimum ... 5 Ultra; VRAM budgets: texture_budget.h)
     int upscaler = 0;
     int resolution = 0;         // (0: the tier's own, as the preset sets it)
+    gpu_clock::DeckVariant deck = gpu_clock::kNotDeck;
+                                // (gpu_clock.h's DeckVariant: kDeckLcd / kDeckOled, kNotDeck for any other PC. Its picture
+                                // holds at the panel's own size: its measured verdict is never made into a step in play
+                                // (publish_load below, vk_auto.cpp auto_tune_measure))
     char why[480] = {};
 };
 
 // (upscaler_rows.h's, kept here so the rules compile on their own; the test checks they agree)
 enum { GAME = 0, DLSS = 1, FSR4 = 4 };
-enum { RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORMANCE = 6 };
+// (RES_FULL is the Render resolution's 100%: the picture at the Output resolution's own size)
+enum { RES_FULL = 1, RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORMANCE = 6 };
 
-// The Render resolution each preset sets (vk_menu.cpp apply_preset; tests/test_auto_settings.py checks they agree): the tier's
-// own, with the game's own upscaler
+// The Render resolution each preset sets (longshot-game engine_rules PRESETS; gpu/vk/tests/settings/auto_settings.cpp checks they agree):
+// the tier's own, with the game's own upscaler
 constexpr int kTierResolution[] = {0, 4, 2, 1, 1, 1};
 
 // The memory tier: the presets' own steps (Minimum 4 GB, Low 6, Balanced 8, High 12, Ultra 16+). High from 11.5 GB: chosen when
@@ -111,23 +125,44 @@ inline Choice choose(const Hardware& h) {
         c.resolution = RES_ULTRA_PERFORMANCE;
         add(c, "4 threads or fewer: the game's own at 33%");
     }
+    // (the Steam Deck, LCD and OLED alike: the row at 100% of its Output resolution, which is what Deck players pick by
+    // hand. Minimum's 50% is 640x400 on the Deck's 1280x800 screen, which Deck players read as a blurry game and work
+    // around by picking 100% themselves, and asking which settings to use (issue #1377). What 100% lands on is the Output
+    // resolution's business, not this row's: output.rs default_size gives a Deck its screen's own size whenever that has
+    // fewer pixels than the game's 2560x1440, and settings_now.rs output_fact leaves a handheld start's Output resolution
+    // the host's, so at its own screen 100% is the panel's 1280x800 - both panels are 1280x800 (Valve's spec for the LCD
+    // and the OLED), so the one row covers both variants. Started docked to a bigger display, hos_output_default gives the
+    // game's own docked start size instead (2560x1440, or a saved output_res), and 100% is that size: the row is a share of
+    // the Output resolution, never a cap on a monitor the player chose.
+    // Measured on both rows on an LCD Deck at nightly-1354 in the scene that runs worst on it here (Kokiri Forest's turn
+    // and move cell): 44 fps at 50% against 35 at 100%, about 18% of the frame, no frame over 60 ms in either arm, and the
+    // sharper picture is what the Deck's players ask for (pull request #3502; the OLED is asked for). Only the Deck, by
+    // its model or its reported name: another handheld keeps Minimum's own, which has not been measured here)
+    if (h.deck != gpu_clock::kNotDeck) {
+        c.deck = h.deck;
+        c.resolution = RES_FULL;   // (the menu's 100%: upscaler_rows.h percent(1), which its own arm below pins)
+        add(c, h.deck == gpu_clock::kDeckOled
+                   ? "Steam Deck OLED: 100% of its Output resolution, its panel's 1280x800 at its own screen"
+                   : "Steam Deck LCD: 100% of its Output resolution, its panel's 1280x800 at its own screen");
+    }
     return c;
 }
 
-// The Render resolution for the upscaler that runs (the engine, upscaler_rows.h engine), unsnapped; 0: as it is. The build having
-// DLSS or FSR 4 does not say this PC runs it (an old driver, no NGX libraries): when the game's own runs instead, it draws
-// at DLSS's share, under what the tier sets for it, so it goes back to the tier's own; and to the choice's when the chosen one
-// runs again. Only between those two: a step the tuning made is left alone. chosen: the choice's Render resolution as the menu
-// set it (snapped to its upscaler)
-inline int resolution_for(const Choice& c, int engine, int resolution, int chosen) {
-    if (c.tier < 1 || c.upscaler == GAME || !c.resolution) return 0;
-    const int own = kTierResolution[c.tier];
-    if (engine != c.upscaler && resolution == chosen && own != chosen) return own;
-    if (engine == c.upscaler && resolution == own && own != chosen) return c.resolution;
-    return 0;
-}
-
-// The fingerprint the options file keeps (auto_for=): the choice is made again when the hardware it was made for changes
+// The hardware's fingerprint (LsCapabilities.auto_fingerprint): the game chooses again when its auto_for setting is another
+// (longshot-game settings_now start_facts). What is in it, and what that costs a Deck:
+// - the card's reported ids and its bucketed video memory, the screen's size, and whether the build has DLSS or FSR 4 and the
+//   card has mesh shaders. A driver update that reports different ids, or a Deck docked to another display before it
+//   launches, changes it, and the game runs Auto's choice again for that screen. That is main's rule, unchanged here. The
+//   re-choice is not free on any PC: it re-applies the preset's rows and clears the tuning's history (settings_now.rs
+//   start_facts and its auto_steps/auto_tuned clearing), so a Deck that had stepped its row by the old rule gets the row
+//   this rule picks. What this change makes harmless is the outcome, not the cost: the row is the menu's 100% whatever the
+//   screen is (choose below, and the docked arms in gpu/vk/tests/settings/auto_settings.cpp).
+// - not which Deck it is, not even being a Deck: a Deck that already has settings for its hardware is not made to choose
+//   again by this change. So a Deck that picked Auto before it existed keeps the row it was given until its hardware
+//   changes or its player sets the Quality preset row to another preset and back to Auto, which chooses again. A player who
+//   changed the Render resolution by hand is on Custom by then and keeps their own (settings_now.rs), which is the group
+//   that already fixed this for themselves (pull request #3502, and the owner's call of 2026-12-08 that the re-pick is the
+//   way to reach the rest)
 inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t device_id) {
     uint64_t f = 1469598103934665603ull;
     const uint64_t parts[] = {vendor_id, device_id, h.vram_mb >> 8, (uint64_t)h.screen_w, (uint64_t)h.screen_h,
@@ -136,30 +171,24 @@ inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t devi
     return f;
 }
 
-// The measured tuning in play: the render resolution moved toward what this PC holds at its frame rate cap. Each window is the
-// replay's 120 presents (vk_replay.cpp): the GPU's time a frame, the draws a frame and the frame rate. Only windows of play count
-// (150 draws a frame or more, as the control bridge's "play"; menus and loading screens draw fewer). After kWindows of them,
-// their middle values decide, lowering the picture only where frames are missed and raising it only with room to spare:
-// - frames missed (under 95% of the cap) and the GPU over 90% of the cap's frame time: one step smaller (lighter). A PC that
-//   holds its cap keeps its picture however busy the GPU is
-// - frames missed with the GPU under 90% of the cap's frame time and idle for a quarter of the frame shown or more: the CPU
-//   holds it (the game's threads, the replay), and a smaller picture would not help: done for this run, nothing changed. Not
-//   for good (the menu writes no auto_tuned): early in play pipelines may still be compiling and textures streaming in
-// - the cap held and the GPU under 50% of its frame time: one step larger, past what the profile chose (the memory tier sets
-//   the budgets, not how fast the GPU is) up to the best mode that still upscales (best_step: Quality, or the game's own at
-//   100%), never native (DLAA, FSR 4's native AA), whose larger images 8 GB cards ran out of memory with
-// - else: done
-// At most kMaxSteps changes in all; a step down is never followed by a step up (no seesaw). Then done until the hardware changes.
-// steps and went_down are kept in the options file (auto_steps=), so both hold across restarts too
+// Measured in play, for the game's tuning (longshot-game engine_rules auto_tune, which steps the Render resolution): each
+// window is the replay's 120 presents (vk_replay.cpp): the GPU's time a frame, the draws a frame and the frame rate. Only
+// windows of play count (150 draws a frame or more, as the control bridge's "play"; menus and loading screens draw fewer).
+// After kWindows of them, their middle values say (LsRendererStatus.auto_load, game/settings_caps.h LS_LOAD_*):
+// - frames missed (under 95% of the cap) and the GPU over 90% of the cap's frame time: OVER, a smaller picture would help,
+//   where it would reach the cap: the frame shown less the GPU's time, plus that time at the smallest picture two steps down
+//   (lightest_share: its pixels' share of now's, as engine_rules auto_tune steps), within the cap's frame time again. A
+//   165 Hz screen with no cap (an RTX 3060 laptop at 75 fps, the GPU at 9.4 ms of 13.3) went 75% -> 67% -> 50% for 88 fps,
+//   far from 165
+// - else, frames missed with the GPU idle for a quarter of the frame shown or more: CPU, the game's threads or the replay
+//   hold it, and a smaller picture would not help (that laptop)
+// - the cap held and the GPU under 50% of its frame time: ROOM
+// - else: HELD (the GPU busy the whole frame where no smaller picture reaches the cap among them)
 constexpr int kWindows = 8;
-constexpr int kMaxSteps = 2;
-enum Verdict : int { WAIT = 0, KEEP = 1, CPU_BOUND = 2, LIGHTER = 3, HEAVIER = 4 };
+enum Load : int { LOAD_NONE = 0, LOAD_OVER = 1, LOAD_CPU = 2, LOAD_ROOM = 3, LOAD_HELD = 4 };
 struct Tuning {
     float gpu_ms[kWindows] = {}, fps[kWindows] = {};
-    int n = 0;          // (play windows gathered since the last change)
-    int steps = 0;
-    bool went_down = false;
-    bool done = false;
+    int n = 0;          // (play windows gathered since the last verdict, or since the picture changed)
     float gpu_mid = 0, fps_mid = 0;   // (the middle values the last verdict was made on: for the log)
 };
 inline float middle(float* v, int n) {   // (the median; sorts v)
@@ -167,23 +196,30 @@ inline float middle(float* v, int n) {   // (the median; sorts v)
         for (int j = i; j > 0 && v[j] < v[j - 1]; j--) { const float t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
     return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
 }
-// The largest Render resolution the tuning raises to for an upscaler (upscaler_rows.h's): Quality (67%) for DLSS, FSR 3.1 and
-// FSR 4, 100% for the game's own and Off
-inline int best_step(int upscaler) { return upscaler == 1 || upscaler == 3 || upscaler == 4 ? RES_QUALITY : 1; }
-// One window: WAIT while gathering, else the verdict. cap_fps: the cap the game runs to (the display's refresh when uncapped);
-// can_lighter, can_heavier: whether the render resolution has a step that way (heavier: not past best_step)
-inline Verdict tune(Tuning& t, float gpu_ms, float draws, float fps, float cap_fps, bool can_lighter, bool can_heavier) {
-    if (t.done || draws < 150 || !(gpu_ms > 0) || !(fps > 0) || !(cap_fps > 0)) return WAIT;
+// One window: LOAD_NONE while gathering, else what the windows say. cap_fps: the cap the game runs to (the display's refresh
+// when uncapped)
+inline Load measure(Tuning& t, float gpu_ms, float draws, float fps, float cap_fps, float lightest_share) {
+    if (draws < 150 || !(gpu_ms > 0) || !(fps > 0) || !(cap_fps > 0)) return LOAD_NONE;
     t.gpu_ms[t.n] = gpu_ms, t.fps[t.n] = fps;
-    if (++t.n < kWindows) return WAIT;
+    if (++t.n < kWindows) return LOAD_NONE;
     const float g = middle(t.gpu_ms, t.n), f = middle(t.fps, t.n), budget = 1000.0f / cap_fps;
     t.n = 0, t.gpu_mid = g, t.fps_mid = f;
     const bool missed = f < cap_fps * 0.95f;
-    if (missed && g > 0.9f * budget && can_lighter && t.steps < kMaxSteps) return t.steps++, t.went_down = true, LIGHTER;
-    if (missed && g < 0.9f * budget && g < 0.75f * (1000.0f / f)) return t.done = true, CPU_BOUND;
-    if (!missed && g < 0.5f * budget && can_heavier && !t.went_down && t.steps < kMaxSteps) return t.steps++, HEAVIER;
-    t.done = true;
-    return KEEP;
+    const float frame = 1000.0f / f, rest = frame > g ? frame - g : 0.0f;
+    if (missed && g > 0.9f * budget && rest + g * lightest_share <= budget / 0.95f) return LOAD_OVER;
+    if (missed && g < 0.75f * frame) return LOAD_CPU;
+    if (!missed && g < 0.5f * budget) return LOAD_ROOM;
+    return LOAD_HELD;
+}
+
+// Whether this run's measured verdict becomes a fact the game can step on (LsRendererStatus.auto_load, which
+// longshot-game settings_now takes as engine_rules auto_tune: a step lighter or heavier). LOAD_NONE never does anywhere:
+// it means the windows are still gathering. A Steam Deck's picture is its own panel's, and from there the ladder has one
+// way to go, back to Minimum's blur (auto_settings.h choose's Deck rule, pull request #1377), so on a Deck the verdict is
+// measured and logged for the bug report and never published. A player who wants the smaller picture sets the row
+// themselves, which leaves Auto for Custom, and the step is theirs (gpu/vk/tests/settings/auto_settings.cpp runs these arms)
+inline bool publish_load(gpu_clock::DeckVariant deck, Load load) {
+    return load != LOAD_NONE && deck == gpu_clock::kNotDeck;
 }
 
 } // namespace auto_settings

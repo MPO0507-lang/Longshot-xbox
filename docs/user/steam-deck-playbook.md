@@ -1,101 +1,47 @@
 # Playing on the Steam Deck
 
 Longshot runs natively on the Steam Deck LCD and OLED (both use the same RDNA2 graphics; the OLED's memory is faster).
-This page is the Deck's own install guide: where to build, how to put the game in your Steam library and play it from
-Game Mode, what the game already sets up for the Deck by itself, and what to expect. The general install guide for
+This page is the Deck's own install guide: how to build on the Deck, how to put the game in your Steam library and play
+it from Game Mode, what the game already sets up for the Deck by itself, and what to expect. The general install guide for
 any PC is [getting started](getting-started.md).
 
 **We do not host, store, or distribute game files, ROMs, game dumps, or decryption keys.**
 
 ## What you need
 
-- The launcher's Linux AppImage: [Download for Linux](https://longshot.magicbean.dev/download/launcher/linux). The
-  launcher needs no installing; its own Deck notes are in its [README](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/src/branch/main/README.md).
+- The launcher's Linux AppImage, from [the install page](https://longshot.magicbean.dev/install/).
 - Your own copy of the game, at the supported version ([requirements](requirements.md)).
-- Room: about 5 GB free for the build, part of it kept for quick updates ([requirements](requirements.md)), then a few GB for the game and its shader cache,
-  besides your copy of the game, which the game reads its files from: keep it where it was when you built. An SD card works for the
-  finished game, but stutter when you arrive in an area is worse there: keep the game on the internal drive if you can.
-- Somewhere to build: the Deck itself, or any other x86-64 Linux PC
-  ([the same requirements](requirements.md)). A Windows PC builds the game for Windows, not for the Deck, so it can't
-  take this route.
+- Room: 10 GB free for the build ([requirements](requirements.md)), besides your copy of the game, which the game reads
+  its files from: keep it where it was when you built. An SD card works for the finished game, but stutter when you
+  arrive in an area is worse there: keep the game on the internal drive if you can.
 
-## Build on the Deck: no other PC needed
+## Build on the Deck
 
 1. Switch to Desktop mode: in Game Mode press the **Steam** button, then **Power > Switch to Desktop**. To come back,
    the desktop's **Return to Gaming Mode** icon.
 2. Download the launcher's `.AppImage`. Before opening it, enable **Allow executing file as program** in its
-   Properties, or run `chmod +x LongshotLauncher-*-x86_64.AppImage` in a terminal.
-3. Open the launcher. Its welcome page names the version it will build, with a **Change** link beside that name:
-   press **Build** for the version shown, or **Change** first if you want a different channel. Either way the
-   launcher then walks you through turning your own copy of the game into a PC game, a few pages at a time. It
-   waits for its build tools to download and asks for your game file: press **Next** once both are ready, leave the
-   settings page as it stands (its defaults suit a Deck), and press the last button, **Build** with the version on
-   it. The compile starts.
-4. Leave it running, plugged in, with the display timeout off: the Deck's CPU takes well over the ~3 minutes a
-   12-core desktop needs, so budget an evening. The launcher finishes by itself; you don't sit and watch it, and it
-   says what it did, or what went wrong, when it's done.
+   Properties, or run `chmod +x LongshotLauncher-*.AppImage` in a terminal.
+3. Open the launcher and follow [the install guide](getting-started.md): its first start (at the end of step 2), then
+   [step 3](getting-started.md#3-build-and-play). Its defaults suit a Deck.
+4. Leave the build running, plugged in, with the display timeout off: the Deck's CPU takes much longer than a desktop's.
+   The launcher finishes by itself, and says what it did, or what went wrong, when it's done.
 
-## Or build on a Linux PC and copy the game over
-
-Build on any x86-64 Linux desktop or laptop exactly as the [install guide](getting-started.md) says. Then, from the
-Deck's Desktop mode, copy the **whole game folder**, everything in it, to the Deck's internal storage: with the file
-manager, or over the network. Copy it whole rather than picking files out of it; the game, its caches and its shader
-list belong together.
-
-The game reads its files from your `.nup`, by the path it had on the PC that built it. Copy the `.nup` to the Deck as
-well, to the same path (the same folder under the same user name), or the game says it can't find it. If the
-launcher on the Deck finds the `.nup` gone, it offers **Pick the .nup again** and builds the folder again from it, which
-on the Deck takes the evening a build there takes.
-
-The game's code is compiled to fit the CPU of the PC that built it, and a newer PC may use instructions the Deck's
-CPU doesn't have: a game copied from that PC can close as soon as it starts. Whether your PC is safe is hard to
-check, so the safe route is to build it for a level the Deck's CPU is certain to run: from a terminal, the builder's
-own command line ([what that is](advanced.md#the-builder-from-the-command-line), where the builder comes from), with
-`RX_MARCH=x86-64-v3` in front of it:
-
-```sh
-RX_MARCH=x86-64-v3 ./longshot-builder-<version>-linux-x64 build --game ~/your-game.nup --out ~/Games/Longshot
-```
-
-
-`x86-64-v3` is the level the Deck's CPU runs. A plain launcher build on a PC no newer than the Deck's CPU usually
-copies over fine too; the line above takes the guesswork out.
-
-Two things the copy doesn't carry, so don't expect them to:
-
-- **Saves.** By default the game keeps them in `~/.local/share/longshot`, not in the game folder
-  ([where the files go](updates-and-saves.md#where-the-files-go)), so the Deck makes its own. To bring a save across,
-  copy it with [the saves guide](saves.md).
-- **Finished shader work.** The shader caches in the folder are made for the GPU they were built on, and the rest of
-  that work lives in a folder outside the game, so a copy to a Deck re-prepares for the Deck's GPU on its first
-  start. It takes a few minutes, and the progress is on screen.
+Build on the Deck itself: the game is compiled for the CPU of the PC that builds it, so a game built on a newer PC may
+not start on the Deck. Saves you have elsewhere can come across with [the saves guide](updates-and-saves.md#moving-saves).
 
 ## Put the game in Steam and play from Game Mode
 
 The launcher's **Play** starts the game in Desktop mode, where Steam's Desktop layout can send key presses as well as
-controller input, causing one action to trigger two things at once. To play with the Deck's controls, add the game to
-Steam in Desktop mode and start it from Game Mode:
+controller input, causing one action to trigger two things at once. Play from Game Mode instead:
 
-1. In Steam's window, open the **Games** menu (the menu bar at the top) and choose **Add a Non-Steam Game to My
-   Library...**, near the bottom of that menu. In the window that opens, press **Browse**, find the launcher's
-   `.AppImage`, and add it.
-2. Open the new entry's **Properties**. On the **Shortcut** tab, in the **Launch options** box, add:
+1. In Desktop mode, open the launcher's **Versions** page and press **Add to Steam** on the version you play (it is
+   also in each version's menu). The launcher adds a tile to your Steam library that starts that version with your
+   profile; **Remove from Steam** takes it away.
+2. Restart Steam if it was running: it shows a new tile only after its next start.
+3. Return to Game Mode and start Longshot from your library, with your other games.
 
-   ```text
-   --play "<the game folder>"
-   ```
-
-   Keep any existing text on the line; the box may start blank. The game folder is where the build put the game:
-   under the launcher's builds
-   folder (its **Settings** page shows where), or, for the copy route, the folder you copied to the Deck. With no
-   folder named, `--play` starts the launcher's default build. Note that the launcher names each build's folder after
-   its version, so after an update that renames the folder, point this line at the new path.
-
-3. Return to Game Mode. The entry sits in your library with your other games; start it there.
-
-A Longshot set up without the launcher (RecompLauncher's, or a release's `Longshot.x86_64` in a folder of your own) is
-added the same way: in step 1, browse to its `Longshot.x86_64` instead of the launcher, and in step 2 leave the launch
-options blank (or put `--profile "<folder>"` there to play another profile).
+A Longshot set up without the launcher can be added by hand: in Steam's **Games** menu choose **Add a Non-Steam Game
+to My Library...** and browse to its `Longshot`.
 
 Starting through Steam is how the Deck expects a game to run: Steam gives the game its controller settings, and the
 game leaves the Deck's own per-game performance controls (the Quick Access menu's performance page) to Steam - it
@@ -103,11 +49,37 @@ knows a clock the player set is the player's, not its own to override.
 
 ## The game already knows it's on a Deck
 
-On a Deck the game sets itself up: the **Auto (this PC)** quality preset picks the Minimum picture and the game's own
-upscaler; Output resolution starts at the screen's own size, 1280x800 on a Deck; the frame-rate cap stays at 60; and
-two settings measured on Decks ship on there: the game holds the Deck's GPU at its peak clock while it runs and gives
-the clock back when it closes (measured +8 to 20% frame rate on the LCD, more on the OLED, no settings, nothing to
-install), and small GPU results are read
+On a Deck the game sets itself up: the **Auto (this PC)** quality preset, when it chooses (a new install, a profile back at
+its first-start state, or the preset picked again), picks Minimum's memory trimming and the game's own upscaler, and sets the **Render
+resolution** to 100% instead of Minimum's 50%, which on a Deck is 640x400 and is what Deck players report as blurry. That
+50% is the preset's floor, not a guess about your Deck: on an integrated GPU or an old card a frame usually pays for its
+pixels, half of each side is a quarter of them, and Auto starts low on a PC it has never seen and raises the row once it has
+measured the machine in play. Neither half of that reasoning fits a Deck, which has one known graphics chip, one fixed
+1280x800 panel and 16 GB of memory, so the row starts at the panel instead and the raising is not needed. At
+the Deck's own screen the Output resolution is the panel, so that 100% is 1280x800 on the LCD and the OLED alike. Started
+docked, the Output resolution starts at the smaller of the display's size and the game's docked start size of 2560x1440: dock
+to a 1080p TV and it starts at 1920x1080, and an Output resolution you saved there stays, including back at the Deck's own
+screen. 100% is a share of whatever that size turns out to be: this row is never a cap on the display you chose, which makes
+a big TV the place where this row is worth setting by hand. That row **holds**, because the preset's in-play
+stepping of the Render resolution does not run on a Deck (from the size Auto gave it there is one way for it to go, and
+that way is back to the blur). Measured on an LCD Deck in Kokiri Forest's turn and move cell, the scene that runs worst on
+that Deck, 100% costs about 18% of the frame rate against 50% (44 fps against 35, clocks pinned, no frame over 60 ms in
+either arm), so a player who wants the frames more than the sharpness can set the row by hand; the game then leaves it
+where they put it. The Output resolution starts at your own screen's size, 1280x800 on a Deck at its screen; the
+frame-rate cap is its own row, 60 by default, and
+two settings measured on Decks ship on there. On SteamOS the game holds the Deck's GPU a step below its peak clock
+while the CPU is the limit, which leaves the CPU more of the Deck's power. That clock rule asks the graphics driver what the
+render node is (its name, `Custom GPU 0405` or `0932`) rather than the model name the machine carries, which on SteamOS is
+the Deck's APU either way; a Deck recognised for its picture by its model alone is a Deck whose driver has renamed the APU,
+and it gets the same picture and the same clock rule to earn. Where the GPU is what holds the game back
+(roughly, the game waiting for it through more than a tenth of each second for a few seconds), it raises the GPU to the
+peak, and keeps it there at least 30 seconds before it tries the lower step again; the exact rule is the renderer's
+(`gpu/vk/gpu_clock.h`, `Adapt`). With Threaded rendering set to On (the developer mod's Debug tab; the Deck's Auto
+keeps the recorder thread alone) it holds the peak throughout instead, as before this rule. The peak gave +8 to 20%
+frame rate on the LCD against the Deck's own clocks, more on the OLED. The rule as a whole gave about 5% better 1% lows
+than the peak held throughout, measured on the OLED only (15 W, no frame-rate cap); on the LCD it is not measured yet.
+It gives the clock back when it closes (no settings, nothing to install). Under Windows on a Deck the game leaves the
+GPU's clock to the driver. And small GPU results are read
 a frame late where the game's own console behaviour means it can't be relying on them being finished yet (about +20%
 more in busy outdoor views). Leave these alone:
 

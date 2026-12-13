@@ -1,18 +1,20 @@
-"""Game-free: the host's C (host/, game/, host/posix/ or the Windows files) compiled for a system with the exact
-commands a player's build gives it, so the other system's branches of host code are compiled on every change. CI runs it
-for Windows with llvm-mingw on its Linux runner (.forgejo/workflows/ci.yml, host-windows); nothing is linked and no game
-file is read. Python's standard library only.
+"""Game-free: the host's C (host/, game/, host/posix/ or the Windows files), and with --dirs the renderer's (gpu/),
+compiled for a system with the exact commands a player's build gives it, so the other system's branches are compiled on
+every change. CI runs it for Windows with llvm-mingw on its Linux runner (.forgejo/workflows/ci.yml, windows-compile,
+with --dirs host,game,gpu); nothing is linked and no game file is read. The tree's generated shaders must be there
+(scripts/ci_shaders.sh): the plan checks gen/shaders/STAMP. Python's standard library only.
 
-    RX_TARGET=windows LONGSHOT_MINGW=<llvm-mingw> RX_CPM=<CPM cache> \\
-        python -I scripts/check_host_compile.py --work <scratch folder> [--cargo cargo] [--jobs N]
+    RX_TARGET=windows LONGSHOT_MINGW=<llvm-mingw> LONGSHOT_HEADERS=<folder> LONGSHOT_FFMPEG=<folder> \\
+        python -I scripts/check_host_compile.py --work <scratch folder> [--cargo cargo] [--jobs N] [--dirs host,game,gpu]
 
-The commands are build-compile's (its `plan` example, `--mode dry-run --commands`: every unit, its flags, nothing
-compiled), in a work folder whose gen/ holds only the lift's runtime headers: builder/rt/ and an a64_config.h with the lift's
-switches at placeholder values (lift::whole::files config_h's form; their values change no branch the compiler checks).
+The commands are build-compile's (its `plan` example, `--mode dry-run --json`: every unit, its source and its
+command's arguments one by one, so a checkout path with spaces stays one argument; nothing compiled), in a work folder whose gen/ holds only the lift's runtime, builder/rt/ (its a64_config.h the lift ABI's fixed
+choices, as every lift writes it).
 Each host unit is then compiled with -fsyntax-only, as many at once as --jobs.
 """
 import argparse
 import concurrent.futures
+import json
 import os
 import shutil
 import subprocess
@@ -21,19 +23,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
 from helpers import ROOT  # noqa: E402
 
-CONFIG_H = """/* check_host_compile.py: placeholder values of the lift's choices (lift::whole::files config_h) */
-#ifndef A64_CONFIG_H
-#define A64_CONFIG_H
-#define A64_HOST_BASE 0x100000000ULL
-#define A64_DIRTY_PAGES 0x20000000000ULL
-#define A64_WRITE_TRACK 1
-#define A64_MARK_BITMAP 1
-#define A64_POLLING 1
-#endif
-"""
-# (a unit's line in the plan's output, then its command on the next, indented)
-FATES = ("compile ", "stored ", "up to date ")
-
 
 def synthetic_gen(work):
     rt = os.path.join(work, "gen", "rt")
@@ -41,33 +30,23 @@ def synthetic_gen(work):
     os.makedirs(rt)
     for f in os.listdir(os.path.join(ROOT, "builder", "rt")):
         shutil.copy2(os.path.join(ROOT, "builder", "rt", f), rt)
-    with open(os.path.join(rt, "a64_config.h"), "w", encoding="utf-8") as f:
-        f.write(CONFIG_H)
 
 
-def rejoin(words):
-    """The plan prints a command's arguments joined by spaces, unquoted: an argument with spaces in it (the version's
-    define, -DLONGSHOT_VERSION="v3.1 (source ...)") is joined again, its double quotes balanced"""
+DIRS = ("host", "game")
+
+
+def host_commands(plan_json, dirs=DIRS, root=ROOT):
+    """[(source, argv)] of the plan's units (its --json lines) whose source is in one of dirs under root (by default
+    the host's C and the game's, game/: its C and C++; gpu/ adds the renderer's own files, not its third-party parts)"""
     out = []
-    for w in words:
-        if out and out[-1].count('"') % 2:
-            out[-1] += " " + w
-        else:
-            out.append(w)
-    return out
-
-
-def host_commands(plan_text):
-    """[(source, command)] of the plan's units whose source is the host's C or the game's (game/: its C and C++)"""
-    out, lines = [], plan_text.splitlines()
-    dirs = tuple(os.path.join(ROOT, d) + os.sep for d in ("host", "game"))
-    for i, line in enumerate(lines):
-        if not line.startswith(FATES) or i + 1 >= len(lines) or not lines[i + 1].startswith("    "):
+    dirs = tuple(os.path.join(root, d) + os.sep for d in dirs)
+    for line in plan_json.splitlines():
+        if not line.strip():
             continue
-        cmd = rejoin(lines[i + 1].split())
-        src = next((a for a in cmd if a.endswith((".c", ".cpp")) and not a.startswith("-")), None)
-        if src and os.path.normpath(src).startswith(dirs):
-            out.append((src, cmd))
+        unit = json.loads(line)
+        src = unit["source"]
+        if src.endswith((".c", ".cpp")) and os.path.normpath(src).startswith(dirs):
+            out.append((src, list(unit["argv"])))
     return out
 
 
@@ -89,20 +68,23 @@ def main(argv=None):
     p.add_argument("--work", required=True, help="a scratch folder (its gen/ and build/ are made again)")
     p.add_argument("--cargo", default="cargo")
     p.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    p.add_argument("--dirs", default=",".join(DIRS),
+                   help="the top folders whose units are compiled, comma-separated (default host,game; CI: host,game,gpu)")
     p.add_argument("--launcher", help="a program each compile runs under, e.g. ccache (CI: ccache, with CCACHE_BASEDIR "
                                       "the checkout and --work in it, so the commands are the same every run)")
     a = p.parse_args(argv)
     work = os.path.abspath(a.work)
     synthetic_gen(work)
     plan = subprocess.run([a.cargo, "run", "--quiet", "--locked", "-p", "build-compile", "--example", "plan", "--",
-                           "--work", work, "--root", ROOT, "--mode", "dry-run", "--commands"],
+                           "--work", work, "--root", ROOT, "--mode", "dry-run", "--json"],
                           cwd=os.path.join(ROOT, "builder"), stdout=subprocess.PIPE, text=True)
     if plan.returncode:
         print("check_host_compile: the plan failed (above)", file=sys.stderr)
         return 1
-    units = host_commands(plan.stdout)
+    dirs = tuple(d.strip().strip("/") for d in a.dirs.split(",") if d.strip())
+    units = host_commands(plan.stdout, dirs)
     if not units:
-        print("check_host_compile: the plan names no host unit", file=sys.stderr)
+        print("check_host_compile: the plan names no unit in %s" % ", ".join(dirs), file=sys.stderr)
         return 1
 
     def one(unit):
@@ -116,7 +98,7 @@ def main(argv=None):
             if rc:
                 failed += 1
                 print("FAILED %s\n%s" % (os.path.relpath(src, ROOT), said.strip()[-4000:]), flush=True)
-    print("check_host_compile: %d host units, %d failed" % (len(units), failed))
+    print("check_host_compile: %d units of %s, %d failed" % (len(units), ", ".join(dirs), failed))
     return 1 if failed else 0
 
 

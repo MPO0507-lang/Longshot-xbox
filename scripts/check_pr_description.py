@@ -4,7 +4,7 @@ requests").
 It fails when:
 
   - a section (Summary, Testing, Measurements, Risks, Checklist) is missing, empty, or still holds a <...> stand-in;
-  - Testing has no Tested, or no Still to test ("None", or items that each say who runs them: "@Beanstalk ..." for
+  - Testing has no Affects (a pull request from #3844 on; an earlier one is warned), Tested, or Still to test ("None", or items that each say who runs them: "@Beanstalk ..." for
     the Test Farm, or "by hand");
   - Measurements is neither one line saying why there is nothing to measure (not allowed for a perf change) nor a
     Verdict line and a table whose columns name their commits ("Before: main @ <hash>", "After: this PR @ <hash>"; a
@@ -40,12 +40,18 @@ NEEDS_MEASUREMENTS = "needs measurements"   # (the label of a PR sent back to WI
 TYPES = ("feat", "fix", "perf", "refactor", "docs", "test", "ci", "build", "chore", "revert")
 TITLE = re.compile(r"^(%s)(\([\w./-]+\))?!?: \S" % "|".join(TYPES))
 # The files the game runs, by path prefix: forge.py pr create wants --tested-in-game for a branch that changes one
-GAME_PATHS = ("gpu/", "host/", "game/", "longshot-rs/", "builder/", "assets/", "third_party/")   # (builder/: the builder lifts the game's code)
+# The mods the modding docs carry: code a game runs (the examples, the mod template `mod init` writes), not docs
+MOD_CODE = ("docs/modding/examples/", "docs/modding/template/")
+# (builder/: the builder lifts the game's code)
+GAME_PATHS = ("gpu/", "host/", "game/", "longshot-rs/", "builder/", "assets/", "third_party/") + MOD_CODE
 
 REQUIRED = ("Summary", "Testing", "Measurements", "Risks")
-TESTED, STILL = "Tested", "Still to test"
-TESTING_PARTS = (TESTED, STILL)
-STATUS = TESTING_PARTS   # (status(): what pr status shows on its first line)
+AFFECTS, TESTED, STILL = "Affects", "Tested", "Still to test"
+TESTING_PARTS = (AFFECTS, TESTED, STILL)
+STATUS = (TESTED, STILL)   # (status(): what pr status shows on its first line)
+# Affects (what the change can behave differently on) is required from this pull request on; one opened before it is
+# warned, and gets the line when its description is next edited
+AFFECTS_FROM = 3844
 # The checklist: every PR ticks EVERYONE to leave WIP, APPLIES keeps the boxes that apply, MERGE is the merge gate
 EVERYONE, APPLIES, MERGE = "Ready for review", "When it applies", "Ready to merge"
 # The earlier template's names, which open pull requests still use: read as the new ones
@@ -201,7 +207,7 @@ def title_type(title):
 
 def testing_problems(text):
     found, out = testing_parts(text), []
-    for name in TESTING_PARTS:
+    for name in (TESTED, STILL):
         if not found.get(name, "").strip():
             out.append("## Testing has no '%s:'%s" % (name, " (write None when Tested covers it)"
                                                        if name == STILL else ""))
@@ -291,7 +297,16 @@ def checklist_problems(body, template):
 
 HOST_CODE = re.compile(r"^(?!tests/|third_party/).*\.(c|cc|cpp|h|hpp)$")
 SHADER = re.compile(r"\.(comp|glsl|vert|frag|mesh|task|geom|tesc|tese)$")
-DOCS = re.compile(r"^(docs/.*|README\.md|CONTRIBUTING\.md|AGENTS\.md)$")
+# (docs: docs/ but the mods it carries (MOD_CODE), whose .md files are docs still)
+DOCS = re.compile(r"^((?!docs/modding/(examples|template)/)docs/.*|docs/modding/(examples|template)/.*\.md|README\.md"
+                  r"|CONTRIBUTING\.md|AGENTS\.md)$")
+
+
+def is_code(path):
+    """Whether path is code (a switch it adds counts, a test may read it): not under tests/, not docs (docs/ but its
+    mods, MOD_CODE), not a .md file"""
+    return not path.startswith("tests/") and not path.endswith(".md") and (
+        not path.startswith("docs/") or path.startswith(MOD_CODE))
 # (the When it applies box, by its first words as key() reads them; why; what in the diff suggests it)
 HINTS = (
     ("a switch added or", "it adds %s", lambda files, switches, read: ", ".join(switches)),
@@ -315,7 +330,7 @@ def diff_changes(diff):
             files.add(path)
         elif line.startswith("--- "):
             continue
-        elif path and not path.startswith(("docs/", "tests/")) and not path.endswith(".md"):
+        elif path and is_code(path):
             if line.startswith("+"):
                 added.update(SWITCH.findall(line))
             elif line.startswith("-"):
@@ -324,16 +339,16 @@ def diff_changes(diff):
 
 
 def read_by_tests(files):
-    """The changed source files a check under tests/ names (the tests cut functions out of the source)"""
+    """The changed source files a check cuts or reads (the cuts.toml files beside the checks, tests/README.md)"""
     try:
-        texts = [p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "tests").glob("test_*.py")]
+        texts = [p.read_text(encoding="utf-8", errors="replace")
+                 for top in ("gpu", "host", "game", "builder") for p in (ROOT / top).rglob("cuts.toml")]
     except OSError:
         return set()
     def named(f, t):
         name = f.rsplit("/", 1)[-1]
         return f in t or '"%s"' % name in t or "'%s'" % name in t
-    return {f for f in files if not f.startswith(("tests/", "docs/")) and not f.endswith(".md")
-            and any(named(f, t) for t in texts)}
+    return {f for f in files if is_code(f) and any(named(f, t) for t in texts)}
 
 
 def suggested_boxes(diff, template=None):
@@ -373,9 +388,14 @@ def without_reproduce(body):
 
 # --- the whole description --------------------------------------------------------------------------------------
 
-def review(body, diff=None, merge_base=None, template=None, title=None):
+def affects_missing(text):
+    return not testing_parts(text).get(AFFECTS, "").strip()
+
+
+def review(body, diff=None, merge_base=None, template=None, title=None, number=None):
     """(problems, warnings): it passes when there are no problems. diff (the PR's unified diff) adds the switch and box
-    hints, merge_base (the commit the PR is on) the rebase warning, title (the PR's) the perf rule."""
+    hints, merge_base (the commit the PR is on) the rebase warning, title (the PR's) the perf rule, number (the PR's)
+    whether a missing Affects fails or is warned."""
     template = template_text(template)
     stand_ins = set(STAND_IN.findall(without_comments(template)))
     body = without_comments((body or "").replace("\r\n", "\n"))
@@ -393,6 +413,10 @@ def review(body, diff=None, merge_base=None, template=None, title=None):
             out.append("## %s is empty" % name)
         elif name == "Testing":
             out += testing_problems(text)
+            if affects_missing(text):
+                missing = ("## Testing has no 'Affects:' (nothing the game runs, any platform, or what behaves "
+                           "differently)")
+                (warn if number is not None and number < AFFECTS_FROM else out).append(missing)
         elif name == "Measurements":   # (its text before any ### part, which the earlier template had)
             out += measurement_problems(re.split(r"^### ", text, maxsplit=1, flags=re.M)[0], title_type(title))
     out += checklist_problems(body, template)
@@ -450,7 +474,7 @@ def main(argv=None):
             diff = fetch(a.server, a.repo, a.pr, ".diff")
         except OSError as e:
             print("::warning::could not read the diff (%s): no switch or box hints" % e)
-    found, warnings = review(body, diff=diff, merge_base=merge_base, title=title)
+    found, warnings = review(body, diff=diff, merge_base=merge_base, title=title, number=a.pr)
     if wip:
         print("::notice::Work in progress: the description is checked once it is marked ready%s"
               % (" (%d to fix by then)" % len(found) if found else ""))

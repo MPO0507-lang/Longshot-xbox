@@ -43,7 +43,7 @@ struct Frame {
 bool wanted();
 
 /// Matching scene/network formats for the independent input path. RGBA16F is limited to
-/// opt-in Native PsychoV35 frame interpolation; it does not enable the legacy upscaler.
+/// frame interpolation of the RGBA16F scene (settings/options.h scene_rgba16f); it does not enable the legacy upscaler.
 bool scene_format(VkFormat format);
 bool colour_pair(VkFormat input, VkFormat output);
 
@@ -55,6 +55,13 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
 /// The texture is this frame's scene colour (the size of the scene's camera this frame): for a network of the gameplay
 /// upscale's shape that is not one of the known ones, as vk_temporal.cpp's temporal_upscale tells them apart
 bool is_scene(const Texture* in);
+
+/// (longshot) The depth is this frame's scene depth as these inputs took it, and that camera carries a jitter (FSR 3.1 on
+/// its own, RX_VK_FSR3_CHAIN=0: vk_draw.cpp tie_bias_wanted)
+bool scene_depth_jittered(const Texture* depth);
+/// (longshot) After note_scene_draw, by the same draw: publishes what scene_depth_jittered answers (vk_temporal.h
+/// temporal_note_tie_scene)
+void note_tie_scene(const Texture* depth, uint32_t level, uint32_t layer, float wide);
 
 /// At the gameplay upscale's dispatch: its input as the network samples it (in, in_view), this frame's camera and depth into
 /// FSR's inputs (shaders/fsr3_prep.comp). False when they cannot be made (no camera this frame, another size, ...): the
@@ -77,7 +84,7 @@ uint64_t motions_taken();
 void upscaled(uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh);
 
 /// The scene's width (axis 0) or height (1) for the host's camera jitter while FSR 3.1's upscaler draws, 0 otherwise or
-/// with RX_VK_FSR_JITTER=0; axis 2: the jitter sequence's length (dlss_jitter_phases). vk_replay.cpp's rx_option gives
+/// with RX_VK_FSR_JITTER=0; axis 2: the jitter sequence's length (dlss_jitter_phases). vk_replay.cpp's renderer_status gives
 /// the host this or vk_temporal.cpp's temporal_jitter_size, whichever upscaler draws
 uint32_t jitter_size(int axis);
 MkwVkJitter jitter_sample();

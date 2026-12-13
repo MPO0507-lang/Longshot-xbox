@@ -7,7 +7,7 @@
 
    Guest address map (mkw-recomp: the 64-bit window of a 39-bit process, reserved whole and committed as used):
      0x01000000 - 0x07000000      system region: our own guest objects (main stack, TLS blocks, thread regions)
-     0x80000000 - image end       rtld, main, subsdk0, subsdk1, sdk in Eden's layout (hos_image_base, the lift's)
+     0x80000000 - image end       rtld, main, subsdk*, sdk, then a mod's modules (hos_image_base). svcQueryMemory reports each module's segments
      0x1000000000 - ...           heap (SetMemoryHeapSize), up from 64 GB
      ... - 0x8000000000           address regions (AllocateAddressRegion), down from 512 GB */
 #ifndef HOS_H
@@ -23,13 +23,13 @@ typedef struct HleCount { const char *name; volatile long calls, listed; long be
 extern int hos_hle_stats;
 void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #define HLE(sym) \
-    static void hle_##sym(Ctx *c); \
+    static void hle_##sym(Ctx *c __attribute__((unused))); \
     void imp_##sym(Ctx *c) { \
-        static HleCount h = {#sym}; \
+        static HleCount h = {.name = #sym}; \
         if (hos_hle_stats) hos_hle_counted(&h, hle_##sym, c); \
         else hle_##sym(c); \
     } \
-    static void hle_##sym(Ctx *c)
+    static void hle_##sym(Ctx *c __attribute__((unused)))
 /* HOS_GAME_VERSION: the game update the address hooks below are for, from the build (build.py reads the main
    module's build id). An update moves the game's functions, so a hook compiles the address of the version it is
    for and the other version's hooks are left out (ENTRY_HOOKs: the address is not in the lift; SPLICE_AFTERs:
@@ -64,9 +64,29 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #define HOS_SYSTEM_END 0x07000000ULL
 #define HOS_HEAP_BASE 0x1000000000ULL
 #define HOS_GUEST_SPACE (1ULL << 39)
-extern const uint64_t hos_image_base, hos_image_end;   /* (gen/image.c) */
-extern const uint64_t hos_program_id;                  /* (gen/image.c: main.npdm's) */
-extern const char hos_main_build_id[];                 /* (gen/image.c: main's NSO build id, hex) */
+/* The game module (host/game_module.c): its table read once, first thing in main, and the image's constants copied
+   from it (gen/image.c's, the lift's), so nothing of the runtime names a symbol of the module */
+#define HOS_STR_(x) #x
+#define HOS_STR(x) HOS_STR_(x)
+#define HOS_BUILD_ID_MAX 72
+int hos_game_module_load(char *why, size_t n);       /* 1, else 0 and why */
+int hos_game_module_apart(void);                     /* the module was loaded from a file, not linked in */
+const char *hos_game_module_path(void);              /* that file's path (UTF-8), else NULL */
+void hos_game_icall(Ctx *c, uint64_t target);        /* the module's a64_icall: a call through a register */
+/* (these name the module's own types: declared with the lift runtime's a64.h, which has them. A test harness's
+   stand-in a64.h, Ctx and A64_PTR alone (host/tests/fs/save_commit.cpp), leaves them out) */
+#ifdef A64_MODULE_ABI
+const char *hos_game_module_check(const A64Module *m);   /* why a table cannot be used, or NULL */
+const A64Image *hos_game_image(void);                /* the image's boot constants */
+A64Fn hos_game_lookup(uint64_t addr);                /* the module's a64_lookup: the function at a guest address */
+#endif
+extern uint64_t hos_image_base, hos_image_end;       /* (the image's span) */
+/* (each module's segments, gen/image.c's, copied at load: svcQueryMemory. count 0: the whole image is one region) */
+extern int hos_region_count;
+extern const uint64_t *hos_region_addr, *hos_region_size;
+extern const unsigned char *hos_region_perm;
+extern uint64_t hos_program_id;                      /* (main.npdm's) */
+extern char hos_main_build_id[HOS_BUILD_ID_MAX];     /* (main's NSO build id, hex) */
 /* (oot-recomp) MKW's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its idle loop in
    hos_thread.c) run only when the lifted main is Mario Kart World's: any other game has other code there */
 int hos_game_is_mkw(void);
@@ -95,7 +115,26 @@ uint64_t hos_posix_guest_backing_generation(uint64_t lo, uint64_t hi);
 int hos_posix_guest_discard(void *p, size_t n);
 void hos_posix_guest_watch_mark(void);
 #endif
-#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+#if defined(A64_WRITE_TRACK) && defined(A64_GAME_MODULE) && !defined(__EMSCRIPTEN__)
+/* (host C inside the game module, host/nn_libc.c's hooks with RX_GAME_MODULE=1: the module's own page marks set
+   inline, as hos_mem.c's hos_mark_written sets them, not one import's call away) */
+static inline void hos_mark_written_here(const void *p, size_t n) {
+    const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
+    if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
+    uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
+    if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
+    /* (group by group, each group of the range from its first page's to its last's: the marks of the pages its window
+       holds, up to the next group's first page, then its summary byte, rt/a64.h A64_DIRTY_SUM, before any later page's
+       mark. A walk that takes the byte then sees no mark of this range that the window does not read: host/rx_backend.c
+       collect_sum. A range that ends on a group's first page sets that group's byte too, as A64_MARK does) */
+    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; g <= last >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++) {
+        const uintptr_t next = (g + 1) << A64_DIRTY_SUM_SHIFT, end = next < last ? next : last;
+        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+    }
+}
+#define HOS_WRITTEN(p, n) hos_mark_written_here((p), (n))
+#elif defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 void hos_mark_written(const void *p, size_t n);   /* (hos_mem.c: guest memory written by host code, native soft watch) */
 #define HOS_WRITTEN(p, n) hos_mark_written((p), (n))
 #elif defined(A64_WRITE_TRACK)
@@ -122,7 +161,7 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
    the page changed again. Any thread may call them at any time: the mark is a lock-free store, as the lifted code's
    own after each of its stores, and one made while a capture is being taken stays set for the next capture. Why they
    exist: memory the renderer had imported was zeroed at a free with no mark, and the renderer's copies of it (mirror,
-   capture, write-back shadow) kept the old bytes. tests/test_host_guest_writes.py stops a new memset or memcpy into
+   capture, write-back shadow) kept the old bytes. host/tests/memory/guest_writes.cpp stops a new memset or memcpy into
    guest memory that is neither one of these nor followed by a mark, unless it is on its list with the reason.
    The caller has checked the range (hos_guest_range). */
 static inline void hos_guest_fill(uint64_t a, int value, uint64_t n) {
@@ -144,6 +183,14 @@ extern int hos_trace;
 void hos_log(const char *fmt, ...);
 void hos_log_at(int level, const char *fmt, ...);
 void hos_log_flush(void);
+/* (prepare best-effort stderr for report_crash before installing the crash filter) */
+void hos_log_crash_init(void);
+/* (if begin grants priority to this report, end drains the queue on the same deadline) */
+int hos_log_crash_begin(void);
+void hos_log_crash_end(void);
+void hos_log_crash_printf(const char *fmt, ...);
+/* (the last flush: the queue takes no line after it; Linux's ExitProcess, host/posix) */
+void hos_log_close(void);
 /* (longshot) the slow-frame recorder (host/slow_frames.c, HOS_SLOW_FRAMES): its path (NULL: off), the sampler's interval, a
    present (rx_nvn_present), a sample and a sweep's end (the all-thread samplers) */
 const char *hos_slow_frames_path(void);
@@ -165,11 +212,12 @@ static inline int hos_ab_value(const char *name, int normal) {
     return side < 0 ? normal : hos_ab_value_at(name, normal, side);
 }
 int hos_ab_frame(int64_t from_ns, int64_t to_ns);
+int hos_ab_names(const char *name, int *value);   /* (this run's A/B, its plan taken, names the switch; *value: its value) */
 void hos_ab_start(void);     /* (hos_main.c, before the game's threads) */
 void hos_ab_present(void);   /* (rx_nvn_present: the host's per-side sums) */
 void hos_ab_end(void);       /* (hos_close_finish: their line in the log) */
-/* (longshot) the profiling mode (host/profiling.c, HOS_PROFILE=1): its folder (NULL: off), its switches set (after
-   longshot_env.txt), its threads started (hos_prof_start), a timed event into its events.txt, and a sampler's line written
+/* (longshot) the profiling mode (host/profiling.c, HOS_PROFILE=1): its folder (NULL: off), its switches set (over
+   none the environment set), its threads started (hos_prof_start), a timed event into its events.txt, and a sampler's line written
    (packed with HOS_SAMPLE_PACKED) */
 const char *hos_profiling_dir(void);
 void hos_profiling_env(void);
@@ -185,6 +233,8 @@ void hos_fatal(Ctx *c, const char *fmt, ...);
 uint64_t hos_sys_alloc(uint64_t size, uint64_t align);     /* zeroed, from the system region, never freed */
 uint64_t hos_region_alloc(uint64_t size, uint64_t align);  /* address space above the heap */
 void hos_region_free(uint64_t addr);
+void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back);   /* (longshot, hos_mem.c) the game gave the pages back (1), mapped them (0) */
+int hos_pages_given_back(uint64_t a, uint64_t n);   /* (hos_mem.c) 1: a page of [a, a + n) given back and not mapped again */
 int hos_regions(uint64_t (*out)[2], int cap);   /* the regions: {start, end}, at most cap; how many */
 void hos_mem_init(uint64_t image_end);
 int hos_output_page_change_begin(uint64_t addr, uint64_t size);
@@ -210,6 +260,8 @@ void hos_thread_set_name(HosThread *t, const char *name);
 void hos_thread_pin(void *h, const char *name);   /* HOS_PIN: host CPU affinity by thread name */
 int hos_game_cores(void);   /* totk_cores.c: HOS_GAME_CORES, or 0 */
 const char *hos_thread_name(HosThread *t);
+void hos_thread_name_copy(HosThread *t, char *out, size_t cap);
+int hos_thread_name_live(const HosThread *t, char *out, size_t cap);   /* (longshot: t any value; 1 and its name when it is a live thread) */
 int hos_thread_serial(const HosThread *t);   /* one of the frame's serial threads (game thread, Presentation Thread) */
 int64_t hos_spin_ns(void);   /* the calling thread's spin before a wait sleeps, ns (HOS_SPIN_US, HOS_SPIN_OTHER_US) */
 void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask);
@@ -217,6 +269,11 @@ uint64_t hos_thread_mask(HosThread *t);
 int hos_thread_priority(HosThread *t, int set, int value);
 int hos_thread_core(HosThread *t);
 int hos_cores(void);
+/* a guest nn::os mutex (its guest address) locked and unlocked by host code as the game's LockMutex and UnlockMutex do
+   (nn_os_sync.c; recursive for the calling guest thread; lr the guest return address, for HOS_MUTEX_WATCH): the lock
+   answers 1 when its first attempt found the mutex owned by another thread */
+int hos_guest_mutex_lock(uint64_t guest, uint64_t lr);
+void hos_guest_mutex_unlock(uint64_t guest, uint64_t lr);
 /* virtual cores (hos_thread.c, HOS_VCORES=1): a guest thread gives its core up for a block (hos_vcore_away: 1 if it
    held one, or ran without one since an escape) and takes one again after it (hos_vcore_back); checkpoints hand it to a
    better waiter that asked */
@@ -237,6 +294,7 @@ void hos_vcore_yield(void);
 int hos_cv_sleep(void *cv, void *srw_lock, unsigned ms);   /* SleepConditionVariableSRW (exclusive) for guest threads */
 void hos_thread_boost(int level);
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size);
+void hos_ctx_stack(Ctx *c, uint64_t *addr, uint64_t *size);   /* the guest stack c runs on (an nn::os fiber's own) */
 uint64_t *hos_tls_slots(HosThread *t);                     /* nn::os TLS slot values */
 #define HOS_TLS_SLOTS 32
 Ctx *hos_boot_main_thread(uint64_t stack_size);           /* the calling host thread becomes the guest main thread */
@@ -262,8 +320,20 @@ int movie_reader_frame(MovieReader *r, uint8_t *dst, int64_t *time_us);
 void movie_reader_close(MovieReader *r);
 uint32_t movie_reader_codec(MovieReader *r);   /* the stream's FourCC: 'VP90', 'VP80', 'H264', ... */
 
+/* ---- (longshot) for the game side (game/crates/host-sys) where the host had no function of its own */
+double hos_input_movie_clock(void);   /* (input_movie.c) the game clock in 60ths while a recording runs, else -1 */
+int hos_mouse_left_held(void);        /* (display.c) the left mouse button held now */
+void hos_note_slept(int64_t ns);      /* (hos_thread.c) a guest sleep the host did not make, for the FPS counter's Breakdown */
+/* (hos_thread.c) a wait on a 32-bit word of host memory (the job barriers' slots, game/crates/game-core's fixes::barrier; a guest
+   word's is game_host.h's hos_guest_wait32): 1 when this system has one (WaitOnAddress); until the word is not expected, a
+   wake or ms; and every waiter on a word woken */
+int hos_wait_bound(void);
+void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms);
+void hos_wake_all(volatile uint32_t *word);
+
 /* ---- time */
 uint64_t hos_ticks(void);
 void hos_sleep_ns(int64_t ns);
+void hos_sleep_thread_cleanup(void);   /* (close this thread's high-resolution sleep timer, if it made one) */
 int64_t hos_now_ns(void);
 #endif

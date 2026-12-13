@@ -20,6 +20,9 @@
 //!   sources/<hash>/                a release's carried tree, unpacked (crate::sources), its tools linked in
 //!   tools/<name>-<hash>/           each carried tool once, for every release that carries it
 //!   runtimes/                      the upscalers' vendor files, by their SHA-256 (crate::runtimes)
+//!   mods/                          the mod store (game/crates/mod-store): sources' mods, fetched again when cleared
+//!     blobs/<h[..2]>/<sha256>        each file once, by its SHA-256 (the blobstore crate)
+//!     versions/<id>/<version>.json   one record per installed version: its files' paths and blobs, source, hash
 //! ```
 //!
 //! The stores live outside the builder's install folder and every work folder, so a new builder release finds them
@@ -78,7 +81,7 @@ pub(crate) fn cache_root_for<S: Into<std::ffi::OsString>>(windows: bool, get: im
 /// `\\server\share\...` for `\\?\UNC\server\share\...`; and paths requiring verbatim semantics as given. clang finds no header beside a source
 /// nor in an include folder spelt `\\?\...`, so a cache given so (a launcher's chosen folder, canonicalized) failed every
 /// compile of the sources unpacked in it.
-fn plain(p: PathBuf) -> PathBuf {
+pub(crate) fn plain(p: PathBuf) -> PathBuf {
     let Some(s) = p.to_str() else { return p };
     let Some(rest) = s.strip_prefix(r"\\?\") else { return p };
     let candidate = if let Some(unc) = rest.strip_prefix(r"UNC\") {
@@ -123,20 +126,14 @@ fn existing_or<const N: usize>(older: [PathBuf; N], fresh: PathBuf) -> PathBuf {
 pub fn portable_launcher_folders(version: &Path) -> Option<(&Path, PathBuf)> {
     let versions = version.parent().filter(|p| p.file_name().is_some_and(|name| name == "versions"))?;
     let data = versions.parent()?;
-    let regular = |p: PathBuf| p.symlink_metadata().is_ok_and(|m| m.is_file());
-    if data.file_name().is_some_and(|name| name == "data") {
-        let container = data.parent()?;
-        if container.file_name().is_some_and(|name| name == "Longshot") && regular(container.join(".portable")) {
-            return Some((data, container.join("cache/longshot-builder")));
-        }
+    if !build_core::portable::marked(data) {
+        return None;
     }
-    let name = data.file_name()?;
-    let marked = (name == "Longshot" && regular(data.join(".portable")))
-        || (cfg!(windows) && name == "LongshotLauncher-data" && regular(data.parent()?.join("portable")))
-        || (cfg!(target_os = "linux")
-            && data.extension().is_some_and(|ext| ext == "home")
-            && regular(data.with_extension("")));
-    marked.then(|| (data, data.join("work/longshot-builder")))
+    let cache = match data.parent() {
+        Some(container) if data.file_name().is_some_and(|name| name == "data") => container.join("cache"),
+        _ => data.join("work"),
+    };
+    Some((data, cache.join("longshot-builder")))
 }
 
 /// A folder holding existing user state, including one we lack permission to inspect.
@@ -344,6 +341,14 @@ pub fn is_tree(dir: &Path) -> bool {
     ["host", "game", "gpu/vk", "third_party", "assets"].iter().all(|d| dir.join(d).is_dir())
 }
 
+/// The first folder above the program `exe` (through its links: fs::canonicalize) that is the builder's tree, spelt
+/// plain on Windows: canonicalize gives `\\?\X:\...`, and clang finds no header beside a source of a tree spelt so.
+fn tree_above(exe: &Path) -> Option<PathBuf> {
+    let exe = std::fs::canonicalize(exe).ok()?;
+    let found = exe.ancestors().skip(1).find(|d| is_tree(d))?.to_path_buf();
+    Some(if cfg!(windows) { plain(found) } else { found })
+}
+
 /// The builder's tree: `given`, else `LONGSHOT_ROOT`, else the sources the program carries, unpacked into the cache
 /// (a release's: crate::sources), else the first folder at or above the program's own that is one (a checkout's
 /// program is under `target/<profile>/`).
@@ -363,13 +368,11 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
             ),
         ));
     }
-    let carried = crate::sources::embedded();
-    if !carried.is_empty() {
-        return Ok(crate::sources::unpack(carried, &cache_root(crate::env_os))?.dir);
+    if !crate::sources::embedded().is_empty() {
+        return Ok(crate::sources::unpack_embedded(&cache_root(crate::env_os))?.dir);
     }
-    let exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());
-    if let Some(found) = exe.as_deref().and_then(|e| e.ancestors().skip(1).find(|d| is_tree(d))) {
-        return Ok(found.to_path_buf());
+    if let Some(found) = std::env::current_exe().ok().and_then(|e| tree_above(&e)) {
+        return Ok(found);
     }
     Err(Error::player(
         "tools_incomplete",
@@ -516,6 +519,52 @@ mod tests {
                 })
             );
         }
+    }
+
+    fn tree_fixture(dir: &Path) -> PathBuf {
+        for d in ["host", "game", "gpu/vk", "third_party", "assets", "target/release"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let exe = dir.join("target/release/longshot-builder.exe");
+        std::fs::write(&exe, b"").unwrap();
+        exe
+    }
+
+    #[test]
+    fn the_tree_above_the_program_is_taken_in_its_plain_spelling() {
+        // (the checkout and CARGO_TARGET_DIR can be too deep for a plain Windows path)
+        #[cfg(windows)]
+        let dir = std::env::temp_dir().join(format!("ls-tree-{}", std::process::id()));
+        #[cfg(not(windows))]
+        let dir = crate::scratch("tree-above");
+        let exe = tree_fixture(&dir);
+        let found = tree_above(&exe).expect("the tree above the program");
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(std::fs::canonicalize(&found).unwrap(), canonical);
+        #[cfg(windows)]
+        {
+            // (a custom temporary directory can also be too deep)
+            let tail = canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+            let plain_len = match tail.strip_prefix(r"UNC\") {
+                Some(unc) => 2 + unc.encode_utf16().count(),
+                None => tail.encode_utf16().count(),
+            };
+            assert_eq!(found.to_string_lossy().starts_with(r"\\?\"), plain_len >= 260, "{}", found.display());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_long_tree_above_the_program_keeps_its_verbatim_spelling() {
+        let dir = crate::scratch("long-tree-above");
+        let tree = dir.join("a".repeat(130)).join("b".repeat(130));
+        let exe = tree_fixture(&tree);
+        let found = tree_above(&exe).expect("the long tree above the program");
+        let canonical = std::fs::canonicalize(&tree).unwrap();
+        assert!(found.to_string_lossy().starts_with(r"\\?\"), "{}", found.display());
+        assert_eq!(found.as_os_str(), canonical.as_os_str());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

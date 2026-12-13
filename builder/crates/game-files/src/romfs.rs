@@ -788,8 +788,6 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// host/romfs_index.c, built with the C compiler on the PATH (`cc`, or `CC`), reads the same bytes as the folder an
-    /// extraction makes, from four threads (tests/romfs_index_test.c). Left out where there is no compiler.
     /// `sources` (from the repository) built into `exe` with `-Werror`, with the vendored zstd decoder as it is (no
     /// assembly): whether it built.
     #[cfg(unix)]
@@ -841,7 +839,7 @@ mod tests {
     }
 
     /// host/zs.c streams a .zs file the .nup wraps in a frame of its own without decoding it whole
-    /// (tests/zs_test.c). Left out where there is no compiler.
+    /// (builder/crates/game-files/testdata/zs_test.c). Left out where there is no compiler.
     #[cfg(unix)]
     #[test]
     fn the_host_streams_a_wrapped_zs() {
@@ -863,7 +861,7 @@ mod tests {
             &repo,
             &d,
             &exe,
-            &["tests/zs_test.c", "host/romfs.c", "host/romfs_index.c", "host/prompts_base.c"],
+            &["builder/crates/game-files/testdata/zs_test.c", "host/romfs.c", "host/romfs_index.c"],
             &["-DHOS_ZS_ALONE"]
         ));
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
@@ -916,7 +914,7 @@ mod tests {
                 &repo,
                 &d,
                 &exe,
-                &["tests/romfs_test.c", "host/zs.c", "host/romfs.c", "host/romfs_index.c", "host/prompts_base.c"],
+                &["builder/crates/game-files/testdata/romfs_test.c", "host/zs.c", "host/romfs.c", "host/romfs_index.c"],
                 &["-DHOS_ZS_ALONE"]
             ),
             "the C reader builds"
@@ -941,6 +939,33 @@ mod tests {
             std::fs::write(&bad, bytes).unwrap();
             let run = std::process::Command::new(&exe).arg("bad").arg(&bad).output().unwrap();
             assert!(run.status.success(), "{name}: {}", String::from_utf8_lossy(&run.stdout));
+        }
+        // the .nup there but not readable (a sandbox's grant that failed): nup_denied, not nup_moved; gone: nup_moved
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let run_with = || {
+                std::process::Command::new(&exe)
+                    .arg(game.join(INDEX_FILE))
+                    .arg(reference.join("romfs"))
+                    .arg(d.join("list.txt"))
+                    .output()
+                    .unwrap()
+            };
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&p).is_err() {
+                // (root reads it anyway: nothing to check there)
+                let run = run_with();
+                let err = String::from_utf8_lossy(&run.stderr);
+                assert!(!run.status.success() && err.contains("nup_denied:") && !err.contains("nup_moved:"), "{err}");
+            }
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let kept = d.join("kept.nup");
+            std::fs::rename(&p, &kept).unwrap();
+            let run = run_with();
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert!(!run.status.success() && err.contains("nup_moved:") && err.contains("which is not there"), "{err}");
+            std::fs::rename(&kept, &p).unwrap();
         }
         // another .nup where the index's was: refused with its code
         let mut other = sample();

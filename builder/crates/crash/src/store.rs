@@ -1,5 +1,4 @@
-//! The files: the game's records in `bug-reports/pending/` (hos_crash_record.c writes them; a run's marker left in
-//! `bug-reports/running/` becomes an unclean record here, as the game's own start would make it), which were shown
+//! The files: the records in `bug-reports/pending/` (the builder writes them, crate::record), which were shown
 //! (`bug-reports/shown.txt`), which were sent (`bug-reports/sent/`), and the run's log.
 
 use crate::facts::{LogFacts, record_value};
@@ -20,8 +19,12 @@ pub struct Paths {
     pub reports: PathBuf,
     /// The run's log (`logs/longshot_log.txt`), None when it logged to no file.
     pub log: Option<PathBuf>,
-    /// The run's `longshot_options.ini`, None for the game folder's.
+    /// The run's settings file (a profile's `settings/settings.toml`), None for the game folder's.
     pub options: Option<PathBuf>,
+    /// The settings file may still be written for the run that ended: leave it as it is.
+    pub keep_settings: bool,
+    /// The builder started this run with frame generation set for it alone (its switches or arguments).
+    pub framegen_for_run: bool,
     /// `longshot_crash.ini` (`send=1`: reports sent with no window), written by the launcher.
     pub crash_ini: PathBuf,
     /// What the diagnostics bundle adds to the logs: the build's record, the profile's profile.json, the update's log
@@ -30,6 +33,11 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Where the last change to the settings file is kept for a record shown at a later start.
+    pub(crate) fn notice(&self) -> PathBuf {
+        self.reports.join("turned-off.txt")
+    }
+
     /// The game's own places in `game`: `bug-reports/`, `logs/longshot_log.txt`, `longshot_crash.ini`, the options file
     /// the game folder's.
     pub fn of_game(game: &Path) -> Paths {
@@ -38,6 +46,8 @@ impl Paths {
             reports: build_core::game_layout::diagnostics(game).join("bug-reports"),
             log: Some(build_core::game_layout::diagnostics(game).join("logs").join("longshot_log.txt")),
             options: None,
+            keep_settings: false,
+            framegen_for_run: false,
             crash_ini: build_core::game_layout::config(game).join("longshot_crash.ini"),
             extra: Vec::new(),
         }
@@ -79,14 +89,12 @@ impl Paths {
         self.reports.join("shown.txt")
     }
 
-    /// The run's options file: the one given, else the game folder's.
+    /// The run's options file: the one given, else the game folder's (`settings/settings.toml`, `config/` organized:
+    /// build_core::settings_folder's choice without a profile).
     pub fn options_file(&self) -> PathBuf {
         self.options.clone().unwrap_or_else(|| {
-            if build_core::game_layout::organized(&self.game) {
-                self.game.join("config/settings.ini")
-            } else {
-                self.game.join("longshot_options.ini")
-            }
+            let organized = build_core::game_layout::organized(&self.game);
+            build_core::settings_folder::game_folder_dir(&self.game, organized).join("settings.toml")
         })
     }
 
@@ -101,6 +109,24 @@ impl Paths {
 }
 
 /// A file's first `max` bytes as text (lossy), None when it cannot be read.
+/// A settings file's text as `key=value` lines: `settings.toml`'s `key = value` (a text's quotes taken off; the tables'
+/// headers and the comments left out), an older `longshot_options.ini`'s as they are.
+#[must_use]
+pub(crate) fn settings_lines(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.split('\n') {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let (k, v) = (k.trim().trim_matches('"'), v.trim());
+        let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    out
+}
+
 pub(crate) fn read_text(path: &Path, max: u64) -> Option<String> {
     let mut b = Vec::new();
     fs::File::open(path).ok()?.take(max).read_to_end(&mut b).ok()?;
@@ -136,68 +162,10 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-// ---- a run's marker (hos_crash_record.c's Session, as the game writes it) ----
-
-/// The marker's layout: magic[24], pid, epoch, monotonic_ms (u64), record_complete (u32), run_id[33], version[129],
-/// log_path[4096], padded to 8: what hos_crash_record.c's `Session` is on x86-64, Linux and Windows alike.
-const SESSION: usize = 4312;
-const AT_PID: usize = 24;
-const AT_EPOCH: usize = 32;
-const AT_COMPLETE: usize = 48;
-const AT_RUN: usize = 52;
-const AT_VERSION: usize = 85;
-const AT_LOG: usize = 214;
-
-struct Session {
-    pid: u64,
-    epoch: u64,
-    complete: bool,
-    run_id: String,
-    version: String,
-    log_path: String,
-}
-
-fn c_string(b: &[u8]) -> Option<String> {
-    let n = b.iter().position(|&c| c == 0)?;
-    Some(String::from_utf8_lossy(&b[..n]).into_owned())
-}
-
-fn valid_run_id(id: &str) -> bool {
-    id == "unknown" || (id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
-}
-
-fn session_of(b: &[u8]) -> Option<Session> {
-    if b.len() < SESSION || &b[..19] != b"Longshot running 1\0" {
-        return None;
-    }
-    let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default());
-    let run_id = c_string(&b[AT_RUN..AT_VERSION])?;
-    if !valid_run_id(&run_id) {
-        return None;
-    }
-    Some(Session {
-        pid: u64_at(AT_PID),
-        epoch: u64_at(AT_EPOCH),
-        complete: u32::from_le_bytes(b[AT_COMPLETE..AT_COMPLETE + 4].try_into().unwrap_or_default()) != 0,
-        run_id,
-        version: c_string(&b[AT_VERSION..AT_LOG])?,
-        log_path: c_string(&b[AT_LOG..AT_LOG + 4096])?,
-    })
-}
-
-/// What a run's marker says, while or after it runs: its run id and its log (None when there is no marker of that
-/// process, or it is not one of ours).
-pub fn marker(paths: &Paths, pid: u32) -> Option<(String, Option<PathBuf>)> {
-    let mut b = Vec::new();
-    fs::File::open(paths.reports.join("running").join(format!("{pid}.running"))).ok()?.read_to_end(&mut b).ok()?;
-    let s = session_of(&b)?;
-    Some((s.run_id, (!s.log_path.is_empty()).then(|| PathBuf::from(s.log_path))))
-}
-
-/// The log's tail facts an unclean record holds (hos_crash_record.c's log_facts): its size, time, and whether its last
-/// 4 KB say FATAL, CRASH or device lost.
-fn log_facts_lines(log: &Path) -> Vec<String> {
-    let Ok(mut f) = fs::File::open(log) else { return Vec::new() };
+/// The log's tail facts an unclean record holds: its size, time, and whether its last 4 KB say FATAL, CRASH or device
+/// lost.
+pub(crate) fn log_facts_lines(log: &Path) -> Vec<String> {
+    let Ok(mut f) = build_core::game_log::open_plain(log) else { return Vec::new() };
     let Ok(meta) = f.metadata() else { return Vec::new() };
     if !meta.is_file() {
         return Vec::new();
@@ -223,40 +191,6 @@ fn log_facts_lines(log: &Path) -> Vec<String> {
     ]
 }
 
-/// An unclean record of a run whose marker was left (hos_crash_record.c's format_record with no crash).
-fn unclean_record(s: &Session, quit: bool, now: i64, who: &Who) -> String {
-    let label = |v: &str| {
-        let c = crate::facts::cut(&who.redact(v), 159).to_string();
-        if c.is_empty() { "unknown".to_string() } else { c }
-    };
-    let base = s.log_path.rsplit(['/', '\\']).next().unwrap_or("");
-    let mut lines = vec![
-        "Longshot unclean record 1".to_string(),
-        format!("version: {}", label(&s.version)),
-        format!("run_id: {}", s.run_id),
-        format!("when: {}", names::utc(now)),
-        "uptime_s: unknown".into(),
-        "reason: ended without a clean exit".into(),
-        "thread: unknown".into(),
-        "module_offset: unknown".into(),
-        "last_present_age_ms: unknown".into(),
-        format!("log: {}", if s.log_path.is_empty() { "unknown".into() } else { label(base) }),
-        format!("pid: {}", s.pid),
-        format!("started: {}", names::utc(s.epoch as i64)),
-        "crash_handler: not observed".into(),
-        "termination_note: ended from outside or lost power, not necessarily a crash".into(),
-    ];
-    if quit {
-        lines.push("quit_asked: yes".into());
-    }
-    if !s.log_path.is_empty() {
-        lines.extend(log_facts_lines(Path::new(&s.log_path)));
-    }
-    lines.push("dump: off".into());
-    lines.push("record_complete: yes".into());
-    lines.join("\n") + "\n"
-}
-
 /// `source` published in pending as `<kind>-<UTC>.txt` (`-<pid>-<n>` before .txt when that is taken): never over an
 /// older record. Its name.
 fn publish(pending: &Path, source: &Path, kind: &str, now: i64, pid: u64) -> Option<String> {
@@ -278,55 +212,64 @@ fn publish(pending: &Path, source: &Path, kind: &str, now: i64, pid: u64) -> Opt
     None
 }
 
-/// The game's process `pid` has ended: its marker, if it left one (no crash handler ran: killed, out of memory, a
-/// power loss), made into its record as the game's next start would, and its record's name. A marker another process
-/// still holds is left (Windows lets go of it a moment after the process ends: tried for up to 3 s). `oom`: the
-/// out-of-memory killer took it (`oom_kill: yes` in the unclean record).
-pub fn recover(paths: &Paths, pid: u32, oom: bool, who: &Who) -> Option<String> {
-    let running = paths.reports.join("running");
-    let path = running.join(format!("{pid}.running"));
-    let mut tries = 0;
-    let mut f = loop {
-        let f = fs::OpenOptions::new().read(true).write(true).open(&path).ok()?;
-        match f.try_lock() {
-            Ok(()) => break f,
-            Err(_) if tries < 30 => {
-                tries += 1;
-                drop(f);
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Err(_) => return None,
-        }
-    };
-    let mut b = Vec::new();
-    f.read_to_end(&mut b).ok()?;
-    let s = session_of(&b)?;
-    let quit = b.get(SESSION..SESSION + 5) == Some(b"quit\n");
-    let staging = running.join(format!("{pid}.record"));
-    if !staging.exists() && s.complete {
-        // (published already: no unclean end to invent)
-        drop(f);
-        let _ = fs::remove_file(&path);
+/// A record of the game's process `pid` written into pending (`kind`: `crash` or `unclean`) as `<kind>-<UTC>.txt`, never
+/// over another, its minidump (Windows, `local-only/<pid>.dmp`) named after it, and the oldest records past the
+/// newest [`PENDING_KEEP`] removed: its name.
+pub fn write_record(paths: &Paths, kind: &str, text: &str, pid: u32) -> Option<String> {
+    let pending = paths.pending();
+    fs::create_dir_all(&pending).ok()?;
+    let staging = pending.join(format!(".{pid}.{}.tmp", std::process::id()));
+    let written = (|| -> std::io::Result<()> {
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
         return None;
     }
-    let saved = read_text(&staging, 24_575).unwrap_or_default();
-    let complete = saved.len() > 30
-        && saved.starts_with("Longshot crash record 1\n")
-        && saved.contains("\nrecord_complete: yes\n");
-    let now = now();
-    if !complete {
-        let mut text = unclean_record(&s, quit, now, who);
-        if oom {
-            text = text.replace("record_complete: yes\n", "oom_kill: yes\nrecord_complete: yes\n");
-        }
-        let mut out = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&staging).ok()?;
-        out.write_all(text.as_bytes()).ok()?;
-        out.sync_all().ok()?;
+    let name = publish(&pending, &staging, kind, now(), u64::from(pid));
+    if name.is_none() {
+        let _ = fs::remove_file(&staging);
     }
-    let name = publish(&paths.pending(), &staging, if complete { "crash" } else { "unclean" }, now, s.pid)?;
-    drop(f);
-    let _ = fs::remove_file(&path);
+    let name = name?;
+    name_dump(paths, pid, &name);
+    prune_pending(paths);
     Some(name)
+}
+
+/// The crash and unclean records pending kept, at most (the newest by their names' times).
+pub const PENDING_KEEP: usize = 15;
+
+/// The crash and unclean records past the newest [`PENDING_KEEP`] removed (each a plain file, never a link followed).
+pub fn prune_pending(paths: &Paths) {
+    let pending = paths.pending();
+    let mut r: Vec<(String, String)> = names(&pending)
+        .into_iter()
+        .filter_map(|n| names::record_name(&n).map(|(_, w)| (w.to_string(), n.clone())))
+        .collect();
+    r.sort();
+    let extra = r.len().saturating_sub(PENDING_KEEP);
+    for (_, n) in &r[..extra] {
+        let p = pending.join(n);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+/// The minidump the builder took of the game's process `pid` while it crashed (`local-only/<pid>.dmp` and its
+/// `.outcome.txt`, build_core::sandbox_windows::dump), named after its record now published (`<record stem>.dmp`), as the
+/// game named its own. Local only: never sent.
+pub fn name_dump(paths: &Paths, pid: u32, record: &str) {
+    let dir = paths.reports.join("local-only");
+    let stem = record.strip_suffix(".txt").unwrap_or(record);
+    for ending in [".dmp", ".outcome.txt"] {
+        let from = dir.join(format!("{pid}{ending}"));
+        if from.exists() {
+            let _ = fs::rename(&from, dir.join(format!("{stem}{ending}")));
+        }
+    }
 }
 
 /// The newest record in pending of the game's process `pid` started at or after `since` (seconds since 1970), a crash
@@ -386,17 +329,25 @@ pub fn ledger_add(paths: &Paths, name: Option<&str>, all: bool) -> bool {
 /// The newest record nobody showed (no builder watched its run, or no window could open): its name; None when there
 /// is none, or when there is no ledger yet (then every record pending is listed as shown: not news).
 pub fn unshown(paths: &Paths, now: i64) -> Option<String> {
+    let pending = paths.pending();
+    let changed = read_text(&paths.notice(), 300 << 10).and_then(|t| t.lines().next().map(str::to_owned));
     let Some(shown) = read_text(&paths.ledger(), 64 << 10) else {
         ledger_add(paths, None, true);
-        return None;
+        // (nothing pending is news, except an end the settings were changed for: left out of the ledger until it has
+        // been shown, so a window that cannot open tries again)
+        let news = changed.filter(|n| pending.join(n).is_file() && names::show_at_start(n, "", now, true))?;
+        let listed = read_text(&paths.ledger(), 64 << 10)?;
+        let others: String = listed.lines().filter(|l| *l != news).map(|l| format!("{l}\n")).collect();
+        replace_text(&paths.ledger(), &others);
+        return Some(news);
     };
-    let pending = paths.pending();
     names(&pending)
         .into_iter()
         .filter(|n| {
             let oom = names::record_name(n).is_some_and(|(k, _)| k == 2)
                 && read_text(&pending.join(n), 64 << 10).is_some_and(|t| crate::facts::Record::parse(&t).oom);
-            names::show_at_start(n, &shown, now, oom)
+            // (one the settings were changed for is told as an out-of-memory end is)
+            names::show_at_start(n, &shown, now, oom || changed.as_deref() == Some(n.as_str()))
         })
         .max()
 }
@@ -444,7 +395,7 @@ pub fn recent(paths: &Paths, now: i64) -> usize {
 
 /// The last lines of the log the report keeps.
 pub const LOG_LINES: usize = 200;
-/// The report's tail before the crash.
+/// The report's pre-crash context.
 pub const TAIL_LINES: usize = 150;
 /// The crash's lines at most.
 pub const CRASH_LINES: usize = 80;
@@ -459,10 +410,12 @@ pub struct RunLog {
     pub facts: LogFacts,
     /// Its last [`LOG_LINES`] lines, redacted.
     pub lines: Vec<String>,
+    from: u64, // (the selected run's banner in an appended log)
 }
 
 fn log_lines(path: &Path) -> Option<impl Iterator<Item = (u64, String)>> {
-    let f = fs::File::open(path).ok()?;
+    // (a log of the game folder's, which the game writes: never through a link it left there)
+    let f = build_core::game_log::open_plain(path).ok()?;
     let mut r = std::io::BufReader::new(f.take(LOG_MAX));
     let mut at = 0u64;
     Some(std::iter::from_fn(move || {
@@ -517,7 +470,7 @@ impl RunLog {
     }
 
     fn read(path: &Path, from: u64, who: &Who) -> RunLog {
-        let mut r = RunLog { path: Some(path.to_path_buf()), ..RunLog::default() };
+        let mut r = RunLog { path: Some(path.to_path_buf()), from, ..RunLog::default() };
         let mut ring = std::collections::VecDeque::with_capacity(LOG_LINES);
         for (at, line) in log_lines(path).into_iter().flatten() {
             let clean = who.redact(&line);
@@ -538,23 +491,34 @@ impl RunLog {
         self.path.is_some()
     }
 
-    /// The crash's lines as the report holds them ([`crate::clean::report_line`]: at most [`CRASH_LINES`]) and the
-    /// [`TAIL_LINES`] lines before its first; None when the log has no crash.
+    /// The crash's lines as the report holds them ([`crate::clean::report_line`]: at most [`CRASH_LINES`]) and up to
+    /// [`TAIL_LINES`] lines of lead-up, including queued lines the host drains after the report. None without a crash.
     pub fn crash_lines(&self) -> Option<(Vec<String>, Vec<String>)> {
         let mut tail = std::collections::VecDeque::with_capacity(TAIL_LINES);
         let mut crash = Vec::new();
         let mut found = false;
-        for (_, line) in log_lines(self.path.as_deref()?)? {
+        for (at, line) in log_lines(self.path.as_deref()?)? {
+            if at < self.from {
+                continue;
+            }
             let line = line.trim_end_matches(['\n', '\r']);
             let line = &line[..line.find(['\r', '\n']).unwrap_or(line.len())];
-            if !found && crate::clean::starts(line) {
+            if found && line.starts_with("[hos host] run_id: ") {
+                break;
+            }
+            // (host/hos_thread.c marks each drained line, even when the batch cannot finish)
+            let pre_crash = line.strip_prefix("[longshot pre-crash] ");
+            if pre_crash.is_none() && !found && crate::clean::starts(line) {
                 found = true;
             }
-            if !found {
+            if let Some(context) = pre_crash.or((!found).then_some(line)) {
+                if pre_crash.is_some() && crate::clean::memory_row(context) {
+                    continue;
+                }
                 if tail.len() == TAIL_LINES {
                     tail.pop_front();
                 }
-                tail.push_back(line.to_string());
+                tail.push_back(context.to_string());
             } else if crash.len() < CRASH_LINES
                 && let Some(l) = crate::clean::report_line(line)
             {

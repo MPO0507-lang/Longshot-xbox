@@ -8,8 +8,16 @@ content is the same as recorded a time older than any build (2000-01-01), and le
 compiles again exactly the crates whose files changed. By content, never by commit dates: a commit merged with an older
 date than the cached build must still be compiled.
 
-  record <target dir>    tracked files' SHA-256, to <target dir>/source-hashes.json
-  apply  <target dir>    unchanged files dated 2000-01-01
+The generated shaders (scripts/ci_shaders.sh, the gen-shaders crate) are not tracked, and each run writes them anew:
+gen/shaders/ and each output its STAMP names (`out  <path>`). Build scripts watch them (game/crates/api's), so they are
+recorded and dated the same way, or api and every crate above it, the builder too, would compile again on each run.
+
+  record <target dir>          tracked and generated files' SHA-256, to <target dir>/source-hashes.json
+  apply  <target dir> [...]    unchanged files dated 2000-01-01
+
+A job that restores two caches built at different commits (CI's build job: the dev builds' target/ and the release
+builder's target/release) applies both at once: a file is dated back only when it is the same as every record found,
+since a file dated back for one build that is changed for the other would leave that build stale.
 
 Python's standard library and git only.
 """
@@ -31,6 +39,26 @@ def tracked() -> list[str]:
     return [str(p) for p in paths if p.is_file() and not p.is_symlink()]
 
 
+GENERATED = pathlib.Path("gen/shaders")
+
+
+def generated() -> list[str]:
+    """gen-shaders' outputs, where it ran: gen/shaders/ and the outputs its STAMP lists"""
+    paths = {p for p in GENERATED.rglob("*") if p.is_file() and not p.is_symlink()} if GENERATED.is_dir() else set()
+    stamp = GENERATED / "STAMP"
+    if stamp.is_file():
+        for line in stamp.read_text(encoding="utf-8").splitlines():
+            if line.startswith("out  "):
+                p = pathlib.Path(line[5:])
+                if p.is_file() and not p.is_symlink():
+                    paths.add(p)
+    return [str(p) for p in sorted(paths)]
+
+
+def files() -> list[str]:
+    return sorted(set(tracked()) | set(generated()))
+
+
 def digest(path: str) -> str:
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 
@@ -38,18 +66,23 @@ def digest(path: str) -> str:
 def main(argv: list[str]) -> int:
     match argv:
         case ["record", target]:
-            hashes = {p: digest(p) for p in tracked()}
+            hashes = {p: digest(p) for p in files()}
             pathlib.Path(target, NAME).write_text(json.dumps(hashes, sort_keys=True), encoding="utf-8")
             print(f"{len(hashes)} files' SHA-256 recorded")
-        case ["apply", target]:
-            try:
-                recorded = json.loads(pathlib.Path(target, NAME).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+        case ["apply", *targets] if targets:
+            records = []
+            for target in targets:
+                try:
+                    records.append(json.loads(pathlib.Path(target, NAME).read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    print(f"no recorded files in {target}: nothing in it is taken as built")
+            if not records:
                 print("no recorded files in the restored target folder: every file is new")
                 return 0
             same = changed = 0
-            for p in tracked():
-                if recorded.get(p) == digest(p):
+            for p in files():
+                d = digest(p)
+                if all(r.get(p) == d for r in records):
                     os.utime(p, (OLD, OLD))
                     same += 1
                 else:

@@ -10,6 +10,9 @@
 namespace mkwvk {
 /// Something other than the draw path pushed or bound descriptors in the recording (its next push is whole)
 void descriptors_disturbed();
+/// Something other than the draw path bound its own pipeline, layout and descriptors in the recording (a screen effect):
+/// what this thread remembers as bound is forgotten, so the next draw binds and pushes all of its own again
+void draw_state_disturbed();
 
 /// A graphics pipeline as longshot_pipelines.bin keeps it (the precompile's notes): what built it
 struct PipeNote {
@@ -71,6 +74,8 @@ void draw_flush_recording(int slot);
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n);
 /// The open render pass ends (before transfers, clears, barriers and the recording's end)
 void end_pass(VkCommandBuffer cmd);
+/// (RX_VK_CLEAR_LOAD_OP) Clears waiting for a pass go out now, in one of their own; an open pass stays open
+void flush_pending_clears(VkCommandBuffer cmd);
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
 /// (longshot) the occlusion queries draw() left unbegun since the last call, by why: the draw returned before drawing, its
 /// vertex input was not all bound, a mesh fallback's task batches (vk_replay.cpp's RX_VK_OCC_LOG line)
@@ -79,7 +84,7 @@ void occ_draw_counts(uint64_t out[3]);
 void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask);
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,
                          uint32_t stencil_mask);
-void clear_stats(int64_t* clears, int64_t* masked);
+void clear_stats(int64_t* clears, int64_t* masked, int64_t* load_op = nullptr);
 /// (longshot, RX_VK_MESH_CONV: mesh_conv.h) Whether this recording converts the indirect mesh draws after each barrier of the
 /// game's at once (2, with mesh shaders); its value; the batch's conversion right after such a barrier, of the draws scanned
 /// after it (none: the last batch let go); and the counts since the last call (vk_draw.cpp mesh_conv_stats)
@@ -155,6 +160,7 @@ void draw_index8_report(const char* when);
 /// buffers, textures or samplers past a Metal function's tables, and set_for_lengths for their storage buffer lengths (device_policy.h;
 /// vk_draw.cpp layout_pushes)
 void draw_layouts_report();
+void pipe_fast_close();   // (longshot, RX_VK_PIPE_FAST: summary/check counts at shutdown)
 int64_t draw_desc_reused();
 /// (Descriptor reuse) Of those, the reuses the global registrations' generation check would have rebuilt for
 int64_t draw_slotgen_saves();
@@ -165,6 +171,12 @@ void pass_traces_log(uint64_t frame_lo, uint64_t frame_hi);   // (RX_VK_PASS_TRA
 uint64_t linux_pressure_shortfall(uint64_t* seq = nullptr);
 /// Changes with every uniform update the stream makes (vk_replay.cpp): descriptors bound before may be stale
 uint64_t ub_generation();
+// (vk_draw.cpp, RX_VK_FALLBACK_OVERLAP: the mesh fallback's draws waiting in a batch, for the replay's loop. fallback_overlap.h)
+bool fallback_batch_pending();
+bool fallback_batch_able();
+bool fallback_batch_room(bool indirect);
+uint32_t fallback_batch_capacity();
+void fallback_batch_flush(VkCommandBuffer cmd);
 /// A background thread (shader translation, pipeline builds) reads guest memory from the captures only, never the stream's
 /// uniform updates: that list is the replay's, which grows and is pruned while such a thread runs
 void ub_thread_off();
@@ -173,13 +185,13 @@ void pipeline_cache_save(bool force);
 /// (longshot) the serial builds' thread between two builds: a save put off for builds under way, run there (vk_jobs.cpp)
 void pipeline_cache_between_builds();
 /// (longshot) the Debug tab's Descriptor reuse and Sampler cache rows as the menu has them: they apply in play
-void menu_debug_rows(int descriptor_reuse, int sampler_cache);
+void debug_rows_apply(int descriptor_reuse, int sampler_cache);
 void pipeline_cache_save_play();   // what play made since the last save, into a play file now
 // (the window closed: what play made since the last save, a few ms; the start's cache is not written there, as before)
 void pipeline_cache_close();
 void pipeline_cache_play();   // (the start-up done: what play makes goes into play files of its own)
-/// (longshot) longshot_pipeline_states.bin's bytes now, no record half written (the menu's Save my pipeline list); *present: it is there
-std::string state_list_snapshot(bool* present);
+/// (longshot) longshot_pipeline_states.bin written out, no record half written, and its path (Save my pipeline list)
+std::string state_list_flush();
 
 /// The stream's uniform updates (UPDATE_UB, vk_replay.cpp) that overlap [addr, addr + n) and may not be in guest
 /// memory yet when the GPU reads it: a copy of the range with them applied, at the offset alloc(n, align) returns in

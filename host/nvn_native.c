@@ -20,9 +20,12 @@
    same functions as the proc table (nvn2_dispatch, from gen/nvn2_exports.c). */
 #include "hos.h"
 #include "shadow_slot.h"   /* (the storage a character's shadow map reserves) */
+#include <stdatomic.h>
 #include "scene_format.h"   /* (the scene's light in RGBA16F with PsychoV35) */
 #include "../gpu/render/rx_nvn.h"
-#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_RENDER_THREAD: the present poll, nvnEventGetValue) */
+#include "../gpu/vk/vk_api.h"
+#include "../game/game.h"   /* (game_prompts_pool, game_prompts_pool_gone: the Button prompts system mod's events) */
+#include "game_settings.h"   /* (HOS_SETTING_START: system/host-settings' nvn_rec_shift, shadow_bucket) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,6 +168,34 @@ int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
     }
     return 1;
 }
+/* (longshot, HOS_NVN_PROG_KEEP: a released program's stages, MkwVkHost's) nvn_gpu_read for a copy kept past the game's next
+   write: a virtual pool's mapping held still through the whole copy (vmap_lock shared: a remap waits, so a run's length and its
+   pages are one mapping's), and each piece read by hos_mem_copy_out, which neither faults nor commits a page (Windows: a page the
+   game gave back and the host decommitted fails the read). A page the game gave back may still read: Linux keeps the window
+   mapped and zeroes it, and pages under a Vulkan import stay committed, zeroed, on either system. So a piece with a page the game
+   gave back and has not mapped again (hos_pages_given_back, hos_mem.c), before its copy or once it is done, is not taken either:
+   its bytes are not the program's. 1 with every byte copied, 0 not */
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);   /* (game_guest.c) */
+int nvn_gpu_snapshot(uint64_t gpu, void *dst, uint64_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    int ok = 1;
+    AcquireSRWLockShared(&vmap_lock);
+    while (ok && n) {
+        uint64_t g = 0, k = n;
+        if (gpu < VBASE) g = gpu >= HOS_SYSTEM_BASE ? gpu : 0;   /* (as nvn_gpu_guest; hos_mem_copy_out checks the window's end) */
+        else {
+            const struct nvn_vmap *m = vmaps;   /* (not vmap_find: it takes the lock again) */
+            while (m && !(gpu >= m->gpu && gpu < m->gpu + m->size)) m = m->next;
+            const uint64_t i = m ? (gpu - m->gpu) / VPAGE : 0, in = m ? (gpu - m->gpu) % VPAGE : 0;
+            if (m && m->page[i]) g = m->page[i] + in, k = (uint64_t)m->run[i] * VPAGE - in;
+            if (k > n) k = n;
+        }
+        ok = g && !hos_pages_given_back(g, k) && hos_mem_copy_out(g, d, k) && !hos_pages_given_back(g, k);
+        d += k, gpu += k, n -= k;
+    }
+    ReleaseSRWLockShared(&vmap_lock);
+    return ok;
+}
 int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
     const uint8_t *s = (const uint8_t *)src;
     while (n) {
@@ -179,7 +210,7 @@ int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
 }
 
 /* ---- device ---- */
-static volatile LONG depth_minus_w = 1;   /* (OoT's mode from the start: the shaders prepared before the game made its device were
+static volatile LONG depth_minus_w = 1;   /* (the game's mode from the start: the shaders prepared before the game made its device were
                                             translated without the depth conversion, and the menu's text and logo fell outside the depth range
                                             on a first start. d3zessete, Longshot PR 54) */
 int nvn_depth_minus_w(void) { return depth_minus_w != 0; }
@@ -212,7 +243,7 @@ NV(nvnDeviceGetProcAddress) {
     char name[256];
     RET(U64(1) ? nvn_native_proc(guest_name(U64(1), name, sizeof name)) : 0);
 }
-/* (longshot) API version 231.40: OoT (SDK 22.2.8) skips its graphics setup unless the minor is >= 40 (main
+/* (longshot) API version 231.40: the game (SDK 22.2.8) skips its graphics setup unless the minor is >= 40 (main
    0x8348c11c); MKW's driver said 39, which MKW accepts too. */
 /* The Switch 2 NVN2 driver's device limits: its nvnDeviceGetInteger (sdk+0x65b680) run for every id under
    Unicorn with a zeroed device. The few it reads from device state (0 there) keep NVN1's value (TOTKPort). */
@@ -343,8 +374,7 @@ NV(nvnMemoryPoolInitialize) {
     if (u_ == &detached_descriptor_only) { RET(1); return; }
     hos_gpu_track(o->gpu, o->size, 1);   /* (the CPU's writes to it reach the renderer through write watch) */
     rx_nvn_pool_created(o->gpu, o->size);
-    void hos_prompts_pool(uint64_t mem, uint64_t size);   /* (longshot, prompts.c: the button prompts' textures, changed in place) */
-    hos_prompts_pool(o->mem, o->size);
+    game_prompts_pool(o->mem, o->size);   /* (longshot: the button prompts' textures, changed in place: system/prompts) */
     OLOG("pool %#llx size %#llx flags %#x", (unsigned long long)o->gpu, (unsigned long long)o->size, o->flags);
     RET(1);
 }
@@ -361,6 +391,14 @@ static int no_pool(Ctx *c, const char *what) {
 NV(nvnMemoryPoolFinalize) {
     if (no_pool(c, "finalize")) return;
     nvn_pool *o = (nvn_pool *)P(0);
+    /* (longshot) a pool object finalized already: the host counts pools by range (nvdrv.c), so untracking it again
+       would take another live pool of the same range out of the renderer's pool table */
+    if (o->magic != NVN_MAGIC('P', 'O', 'O', 'L')) {
+        static volatile LONG told;
+        if (InterlockedIncrement(&told) <= 4)
+            hos_log("nvn: finalize of a memory pool not live (lr %#llx): ignored", (unsigned long long)c->x[30]);
+        return;
+    }
     struct nvn_vmap *vm = pool_vmap(o);
     if (vm) {   /* (its GPU range is not reused) */
         int mapped = 0;   /* (pages still mapped: what the GPU drew there goes into their memory first) */
@@ -382,8 +420,7 @@ NV(nvnMemoryPoolFinalize) {
         ReleaseSRWLockExclusive(&vmap_lock);
     } else if (o->mem) {
         hos_gpu_track(o->gpu, o->size, 0);
-        void hos_prompts_pool_gone(uint64_t mem);   /* (longshot, prompts.c: the prompts' textures no longer written there) */
-        hos_prompts_pool_gone(o->mem);
+        game_prompts_pool_gone(o->mem);   /* (longshot: the prompts' textures no longer written there: system/prompts) */
     }
     o->magic = 0;
 }
@@ -414,7 +451,8 @@ NV(nvnMemoryPoolInvalidateMappedRange) {   /* the CPU is about to read what the 
     HT_ZONE_TEXTF(tz, "%llu bytes, lr %#llx", (unsigned long long)U64(2), (unsigned long long)c->x[30]);
 #endif
     const nvn_pool *o = (const nvn_pool *)P(0);
-    if ((int64_t)U64(1) >= 0) rx_nvn_invalidate(o->gpu + U64(1), U64(2));
+    if (U64(2) && (int64_t)U64(1) >= 0 && !(o->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && o->mem)
+        rx_nvn_invalidate(o->gpu + U64(1), U64(2));
 }
 NV(nvnMemoryPoolSetDebugLabel) {}
 /* NVNmappingRequest (0x28 bytes): physical pool (guest pointer), physical offset, virtual offset, size, storage class */
@@ -525,12 +563,24 @@ static uint64_t scratch_map(uint64_t size, uint64_t lr) {
     ReleaseSRWLockExclusive(&lock);
     return r;
 }
+/* (longshot) nvnBufferMap answering 0: the game may write at it unchecked (thread PlacementMgr crashed writing at guest
+   0xa0, Kakariko and Castle Town). Which 0 it was (no buffer, or a pool with no storage: virtual, finalized or
+   reused), and who asked, the first 4 times: a warning, so it stands out above a crash that follows. */
+static void map_null(const Ctx *c, const char *why, const nvn_buffer *o, const nvn_pool *pool) {
+    static volatile LONG told;
+    if (InterlockedIncrement(&told) > 4) return;
+    hos_log_at(HOS_LOG_WARN,
+               "nvn: nvnBufferMap of %s (lr %#llx, buffer %#llx magic %#x, pool %#llx magic %#x flags %#x size %#llx): 0",
+               why, (unsigned long long)c->x[30], (unsigned long long)c->x[0], o ? o->magic : 0u,
+               (unsigned long long)h2g(pool), pool ? pool->magic : 0u, pool ? pool->flags : 0u,
+               (unsigned long long)(pool ? pool->size : 0));
+}
 NV(nvnBufferMap) {
+    if (!c->x[0]) { map_null(c, "no buffer", NULL, NULL); RET(0); return; }   /* (before P(0): see no_pool) */
     const nvn_buffer *o = (const nvn_buffer *)P(0);
-    if (!o) { RET(0); return; }
     if (!o->pool) { RET(scratch_map(o->size ? o->size : 0x1000, c->x[30])); return; }
     const nvn_pool *pool = POOL(o->pool);
-    if (!pool->mem) { RET(0); return; }
+    if (!pool->mem) { map_null(c, "a pool with no storage", o, pool); RET(0); return; }
     RET(pool->mem + (uint64_t)o->off);
 }
 NV(nvnBufferGetAddress) {
@@ -547,7 +597,11 @@ NV(nvnBufferInvalidateMappedRange) {
     HT_ZONE_TEXTF(tz, "%llu bytes, lr %#llx", (unsigned long long)U64(2), (unsigned long long)c->x[30]);
 #endif
     const nvn_buffer *o = (const nvn_buffer *)P(0);
-    if (o->pool) rx_nvn_invalidate(POOL(o->pool)->gpu + (uint64_t)o->off + U64(1), U64(2));
+    if (o->pool && U64(2) && (int64_t)U64(1) >= 0) {
+        const nvn_pool *p = POOL(o->pool);
+        if (!(p->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && p->mem)
+            rx_nvn_invalidate(p->gpu + (uint64_t)o->off + U64(1), U64(2));
+    }
 }
 NV(nvnBufferSetDebugLabel) {}
 
@@ -685,9 +739,8 @@ static int no_builder(Ctx *c, const char *what) {
 static int shadow_slot_layout(const nvn_texdesc *d, nvn_texlayout *out) {
     static int step = -1;
     if (step < 0) {
-        const char *e = getenv("HOS_SHADOW_BUCKET");
-        step = e ? atoi(e) : HOS_SHADOW_SLOT_STEP;
-        if (step < 0) step = 0;
+        const int set = HOS_SETTING_START(shadow_bucket, 0);   /* (system/host-settings, HOS_SHADOW_BUCKET's: 0 Auto, n + 1 n) */
+        step = set > 0 ? set - 1 : HOS_SHADOW_SLOT_STEP;
     }
     const uint32_t side = hos_shadow_slot_side(d->target == NVN_TEXTURE_TARGET_2D, d->format, d->levels, d->depth, d->width,
                                                d->height, (uint32_t)step);
@@ -696,6 +749,22 @@ static int shadow_slot_layout(const nvn_texdesc *d, nvn_texlayout *out) {
     slot.width = slot.height = side;
     nvn_tex_layout(&slot, out);
     return 1;
+}
+/* (longshot) shadow.characterSide: the game is about to store a character's shadow map side (w8, at its shadow object's
+   +0x5e8: f_8049dd00), which its render target, viewport and matrices are made from. Rounded up to a multiple of 64 by
+   shadow_slot.h hos_shadow_side_round (HOS_SHADOW_SIDE=0: the game's own), so the map keeps one size over many frames. The
+   switch is read on the first call (atomic: job threads may make the first maps at once) */
+int hos_site_shadow_character_side(Ctx *c) {
+    static _Atomic int on = -1;
+    int v = atomic_load_explicit(&on, memory_order_relaxed);
+    if (v < 0) {
+        v = env_on_or("HOS_SHADOW_SIDE", 1);
+        int unset = -1;
+        if (atomic_compare_exchange_strong(&on, &unset, v) && v)
+            hos_log("nvn: a character's shadow map side is rounded up to a multiple of %d (HOS_SHADOW_SIDE)", HOS_SHADOW_SIDE_STEP);
+    }
+    if (v) c->x[8] = hos_shadow_side_round((uint32_t)c->x[8]);
+    return 0;
 }
 NV(nvnTextureBuilderGetStorageSize) {
     if (no_builder(c, "storage size")) { RET(0); return; }
@@ -1233,30 +1302,61 @@ static int sync_log(void) {   /* (the first 30000 calls; HOS_NVN_SYNC_LOG=<n>: f
    flashed as walls for a frame, we thought; measured, holding made them far more frequent (61 vs 0-9 in a 60 s drive):
    MKW writes some of a frame's data in place right after its submit, as the console's GPU has read it by then. Off by
    default; HOS_NVN_HOLD=1: held. */
-typedef struct { int n; uint64_t h[64]; } held_submit;
+typedef struct { int n; uint64_t h[64]; int made[64]; } held_submit;   /* (made: as submit_handle set it) */
 static held_submit held[256];
-static volatile LONG nheld;
-static CRITICAL_SECTION held_cs;
-static int held_ready, hold_on = -1;
-static void held_init(void) {
-    if (!held_ready) { InitializeCriticalSection(&held_cs); held_ready = 1; }
-    if (hold_on < 0) hold_on = env_on("HOS_NVN_HOLD");   /* (off: see below) */
+static volatile LONG nheld;   /* (written under held_lock; read without it atomically: held_flush, held_count) */
+static SRWLOCK held_lock = SRWLOCK_INIT;   /* (made statically: two queues' first submits or flushes may come at once) */
+static int hold_seen = -1;
+static int hold_on(void) {   /* (two threads may read the switch at once: the same value) */
+    int v = __atomic_load_n(&hold_seen, __ATOMIC_RELAXED);
+    if (v < 0) __atomic_store_n(&hold_seen, v = env_on("HOS_NVN_HOLD"), __ATOMIC_RELAXED);
+    return v;
+}
+static void copies_after(const uint64_t *h, const int *made, int n, uint64_t after);
+#define HELD_RING 64
+static volatile uint64_t held_flush_after[HELD_RING];   /* (rx_nvn_pushed() after a flush's pushes, by its number % HELD_RING) */
+static volatile uint64_t held_gen;   /* (the flushes done; a held submission's mark is HELD_MARK | the number of its flush) */
+#define HELD_MARK (1ull << 63)
+#define SUBMIT_MARK (1ull << 62)   /* (a submission's token on a recording it holds: SUBMIT_MARK | its number) */
+/* Where a recording's mark says its last submission is: rx_nvn_pushed() after its push, or once its flush went, that flush's
+   pushes; ~0 while that is not known yet (held and not flushed, or a submission holds it between its resolve and its mark) */
+static uint64_t mark_position(uint64_t q) {
+    if (q & HELD_MARK) {
+        const uint64_t g = q & ~HELD_MARK, done = __atomic_load_n(&held_gen, __ATOMIC_ACQUIRE);
+        /* (a flush older than the ring: the oldest kept, later. A slot only grows: a newer flush's, read meanwhile, is later
+           too) */
+        const uint64_t at = done - g > HELD_RING ? done - HELD_RING : g;
+        return g < done ? __atomic_load_n(&held_flush_after[at % HELD_RING], __ATOMIC_ACQUIRE) : ~0ull;
+    }
+    return q & SUBMIT_MARK ? ~0ull : q;
+}
+/* (under held_lock) what is held goes to the replay; the copies it names are let go once the replay passes the last of it, pushed
+   now (a submission the replay counts is never later: another thread's push, a present, may have come in between). The game's
+   recordings are not written here: the game may have released one since its submit. Their mark names this flush, read
+   against held_gen and held_flush_after (submit_handle) */
+static void held_go(void) {
+    for (LONG i = 0; i < nheld; i++) rx_nvn_submit(held[i].h, held[i].n);
+    const uint64_t after = rx_nvn_pushed();
+    const LONG n = nheld;
+    __atomic_store_n(&held_flush_after[held_gen % HELD_RING], after, __ATOMIC_RELEASE);
+    __atomic_store_n(&held_gen, held_gen + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&nheld, 0, __ATOMIC_RELEASE);
+    /* (the copies after nheld goes: a fence taken meanwhile counts pushed and nheld, and copy_lock may wait. held[] is the
+       caller's, under held_lock) */
+    for (LONG i = 0; i < n; i++) copies_after(held[i].h, held[i].made, held[i].n, after);
 }
 static void held_flush(void) {
-    held_init();
-    if (!nheld) return;
+    if (!__atomic_load_n(&nheld, __ATOMIC_ACQUIRE)) return;
 #ifdef TRACY_ENABLE
     HT_SCOPE("nvn held_flush");
 #endif
-    EnterCriticalSection(&held_cs);
-    for (LONG i = 0; i < nheld; i++) rx_nvn_submit(held[i].h, held[i].n);
-    nheld = 0;
-    LeaveCriticalSection(&held_cs);
+    AcquireSRWLockExclusive(&held_lock);
+    held_go();
+    ReleaseSRWLockExclusive(&held_lock);
 }
-static uint64_t held_count(void) { return (uint64_t)nheld; }
+static uint64_t held_count(void) { return (uint64_t)__atomic_load_n(&nheld, __ATOMIC_ACQUIRE); }
 
 NV(nvnQueueFenceSync) {
-    held_init();
     nvn_sync *s = (nvn_sync *)P(1); s->fenced = 1;
     /* (longshot) the queue's own work: with nothing held, its last submission (a wait for it no longer waits for another
        queue's work stopped at an event wait) */
@@ -1313,40 +1413,76 @@ NV(nvnEventInitialize) {
     RET(1);
 }
 NV(nvnEventFinalize) { ((nvn_event *)P(0))->magic = 0; }
-/* (longshot) an NVN event's value from the host (hos_thread.c's present poll): 0 when it is no event */
-int hos_nvn_event_value(uint64_t guest_event, uint32_t *v) {
-    const nvn_event *e = (const nvn_event *)hos_guest_range(guest_event, sizeof(nvn_event));
-    if (!guest_event || !e || e->magic != NVN_MAGIC('E', 'V', 'N', 'T')) return 0;
-    *v = 0;
-    nvn_gpu_read(e->gpu, v, 4);
-    return 1;
-}
+/* (longshot) the game's present reads its frame's event here (present.eventPoll, present.eventPollLoop: the sites' handler
+   below), every other caller as the GPU wrote it */
 NV(nvnEventGetValue) {
-    {   /* (longshot, experiment) HOS_PRESENT_NOWAIT=1: OoT's present poll (hos_thread.c present_poll) sees its frame's
-           event signalled at once: the replay reads memory as submitted, so the game may go on to the next frame
-           while this one is replayed, as far as the window's textures and the replay's queue let it */
-        /* (longshot) RX_VK_ASYNC=1 (any value but 0), the render thread (gpu/vk/vk_replay.cpp async_on): the same, as its
-           rule. The event is signalled by the GPU at the end of the frame's work, so the poll held the game until the replay
-           it had just handed over was recorded and run (20 of a 37 ms frame asleep here). Answered at once, the
-           presenting thread goes on to its present, where the render thread holds it while the present before is not
-           replayed (RX_VK_PRESENTS_AHEAD), and holds the present itself until the main thread's signal for the frame
-           (rx_release_due). HOS_PRESENT_NOWAIT=0 with the render thread (a test): polled */
-        /* (longshot) whether the render thread runs is the renderer's to say, once (HOS_OPT_RENDER_THREAD: vk_replay.cpp
-           async_on), not RX_VK_ASYNC read here: the Insert menu's Threaded rendering turns it on too, with the switch
-           unset, and the poll must then be answered exactly as with RX_VK_ASYNC=1. Kept once the renderer has answered
-           (-1: none loaded yet, or one without the option: polled, and asked again) */
-        int rx_option(int id, int otherwise);   /* (rx_backend.c: the renderer's answer, `otherwise` with none) */
-        static int nowait = -1;
-        int now = nowait;
-        if (now < 0) {
-            const char *e = getenv("HOS_PRESENT_NOWAIT");
-            now = e ? !env_value_off(e) : rx_option(HOS_OPT_RENDER_THREAD, -1);
-            if (now >= 0) nowait = now = now != 0;
-        }
-        if (now > 0 && (c->x[30] == 0x805904a0 || c->x[30] == 0x80590530)) { RET(1); return; }
-    }
     uint32_t v = 0; nvn_gpu_read(((const nvn_event *)P(0))->gpu, &v, 4); RET(v);
     if (sync_log()) hos_log("nvn: EventGetValue %p = %u (lr %#llx)", P(0), v, (unsigned long long)c->x[30]);
+}
+/* (longshot) Whether the game's present poll is answered 1 at once (1), read from the GPU (0), or not known yet (-1): the
+   switch HOS_PRESENT_NOWAIT when set (env, any value but an off one), else the renderer's answer for its render thread
+   (option: LsRendererStatus.render_thread, -1 while no renderer has answered). */
+int nvn_present_nowait(const char *env, int option) {
+    if (env) return !env_value_off(env);
+    return option < 0 ? -1 : option != 0;
+}
+/* (longshot) present.eventPoll and present.eventPollLoop (replace of the game's present's two `blr x8` to nvnEventGetValue,
+   x0 the frame's event): with the render thread, the poll sees its frame's event signalled at once (HOS_PRESENT_NOWAIT=1
+   too). The event is signalled by the GPU at the end of the frame's work, so the poll held the game until the replay it
+   had just handed over was recorded and run (20 of a 37 ms frame asleep here). Answered at once, the presenting thread
+   goes on to its present, where the render thread holds it while the present before is not replayed
+   (RX_VK_PRESENTS_AHEAD), and holds the present itself until the main thread's signal for the frame (rx_release_due);
+   the replay reads memory as submitted. Whether the render thread runs is the renderer's to say, once
+   (LsRendererStatus.render_thread: vk_replay.cpp async_on), so the Insert menu's Threaded rendering turns it on as RX_VK_ASYNC=1
+   does. Kept once the renderer has answered; HOS_PRESENT_NOWAIT=0 with the render thread (a test): polled. Otherwise
+   the call is made as the game made it. */
+int hos_site_present_event_poll(Ctx *A64_NOESC c) {
+    static int nowait = -1;
+    int now = nowait;
+    if (now < 0) {
+        const char *e = getenv("HOS_PRESENT_NOWAIT");
+        const LsRendererStatus *rx_status(void);   /* (rx_backend.c: the renderer's status, NULL with none) */
+        const LsRendererStatus *st = e ? NULL : rx_status();
+        now = nvn_present_nowait(e, e ? 0 : st ? (st->render_thread & 1) : -1);
+        if (now >= 0) nowait = now;
+    }
+    if (now > 0) {
+        RET(1);
+        return 0;
+    }
+    hos_game_icall(c, c->x[8]);
+    return 0;
+}
+/* (longshot) frame.limiterWait (replace of the game's frame limiter's `blr x8` to nvnSyncWait, once a frame, x0 the frame before's
+   sync): with the Skip Upscaler Wait row on (HOS_FRAME_SKIP_TAIL) that frame counts as done once the GPU has finished it up
+   to its gameplay upscale; the renderer says where that does not hold, the row off included (gpu/vk/vk_replay.cpp
+   skip_tail_wait: -1), and then the call is made as the game made it. */
+int hos_site_frame_limiter_wait(Ctx *A64_NOESC c) {
+    const nvn_sync *s = c->x[0] ? (const nvn_sync *)P(0) : NULL;
+    if (s && s->fenced) {
+        if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (as nvnSyncWait: a wait flushes what it waits for) */
+        if (!rx_nvn_wait(s->fence, 0)) {
+            const int r0 = rx_nvn_skip_tail_wait(s->fence, 0);
+            if (r0 == 1) { RET(NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED); return 0; }
+            if (r0 == 0) {
+                const int away = hos_vcore_away();
+                const int64_t t0 = hos_now_ns();
+                const int r = rx_nvn_skip_tail_wait(s->fence, U64(1));
+                if (away) hos_vcore_back();
+                if (r >= 0) {
+                    wait_note(r ? 0 : 1, t0);
+                    RET(r ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
+                    return 0;
+                }
+                /* (the wait as before after a part of it spent: the game's call gets what is left of its timeout, an
+                   endless one, as the frame limiter's, stays endless) */
+                const uint64_t t = U64(1), spent = (uint64_t)(hos_now_ns() - t0);
+                if (t != UINT64_MAX) c->x[1] = t > spent ? t - spent : 0;
+            }
+        }
+    }
+    hos_game_icall(c, c->x[8]);
+    return 0;
 }
 NV(nvnEventSignal) {
     const nvn_event *e = (const nvn_event *)P(0);
@@ -1459,7 +1595,8 @@ static void pool_put(void *b, unsigned cls) {
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
    in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t *progs; uint32_t nprogs, cap_progs; SRWLOCK plock; } cmd_rec;   /* (progs, plock: rec_prog) */
+#define PSEEN 64   /* (rec_prog's filter: PSEEN words before progs, in its allocation; none while nothing is listed) */
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
@@ -1496,12 +1633,15 @@ static cmd_rec *cmd_host(nvn_cmd *o) {
     return cmd_adopt(o);
 }
 static volatile LONG64 seg_bytes, seg_count;   /* (the command buffers' segments, for the recordings' log line) */
+static void rec_progs_let_go(cmd_rec *r);
 static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffer back */
     cmd_rec *r = cmd_slot(o->slot);
     if (!r || r->owner != h2g(o)) {
         o->slot = 0;
         return;
     }
+    rec_progs_let_go(r);
+    if (r->progs) free(r->progs - PSEEN);
     if (r->seg) {
         InterlockedAdd64(&seg_bytes, -(LONG64)(r->end - r->seg));
         InterlockedDecrement64(&seg_count);
@@ -1588,7 +1728,7 @@ NV(nvnCommandBufferAddCommandMemory) {
 /* live copies by the 64 KiB block of their control memory position: AddControlMemory releases a range's copies without
    looking at the others (a scan of every copy at each call was ~4% of TOTK's frame threads: ~22000 live copies). By
    4 KiB page a 2 MiB range walked ~500 buckets under the exclusive lock the recording threads also take
-   (totk-pc-recomp dc69797: 1.4.3 field walk 72-77 -> 78-80 fps with 64 KiB blocks). HOS_NVN_REC_SHIFT=12: by page. */
+   (totk-pc-recomp dc69797: 1.4.3 field walk 72-77 -> 78-80 fps with 64 KiB blocks). HOS_NVN_REC_SHIFT=12 (system/host-settings:nvn_rec_shift): by page. */
 typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; int marked; } rec_node;
 #define REC_BUCKETS 65536u
 static rec_node **rec_buckets;
@@ -1599,11 +1739,154 @@ static unsigned rec_bucket(uint64_t ctl) { return (unsigned)(((ctl >> rec_shift)
 static SRWLOCK copy_lock = SRWLOCK_INIT;
 static volatile LONG64 copy_bytes;
 #define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
-typedef struct { uint64_t magic, bytes, cls; } copy_prefix;   /* (cls: its pool class) */
+/* (cls: its pool class; queued: the latest submission that replays it itself, which the replay must pass, 0 before its first;
+   held (HOS_NVN_HOLD), HELD_MARK | the number of the flush that pushes it; from a submission's resolve to its mark, its token
+   (SUBMIT_MARK | n): submit_handle, submitted) */
+typedef struct { uint64_t magic, bytes; uint32_t cls, nprogs; uint64_t queued; } copy_prefix;   /* (nprogs: flatten's) */
+/* (HOS_NVN_PROG_KEEP) the serials of the programs a copy binds, nprogs of them, after its records (flatten) */
+static const uint64_t *copy_progs(const copy_prefix *p) { return (const uint64_t *)((const uint8_t *)p + p->bytes); }
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
-typedef struct { copy_prefix *p; uint64_t after; } dead_copy;
+typedef struct { copy_prefix *p; uint64_t after; int own; } dead_copy;   /* (own: a copy submit_handle made, no game handle) */
 static dead_copy *dead;
 static size_t ndead, cap_dead;
+/* (longshot) HOS_NVN_PROG_KEEP: the program serials the live recordings bind. A program the game releases (nvnProgramSetShaders,
+   nvnProgramFinalize) while a recording binds it has its code kept by the renderer, read at the release (nvn_program_bound,
+   MkwVkHost's): that recording, replayed after the release, draws with the program's code as it was, not with what the game
+   has written in that memory since. A recording's serials: listed on its command buffer while it records (rec_prog; recording_lists
+   looks there), counted when they become its copy's at its end (recording_copy; after its records, flatten), let go with
+   the copy once the replay passed it (free_dead_copies; counted down after copy_lock, copy_unlock_let_go). Counted by serial
+   exactly (prog_tab), so no other serial's recordings keep a program's code. Each slot of serial % PROG_SLOTS also holds the
+   highest serial a recording bound in it (prog_seen): a released serial at or below it may have been bound once, all its
+   recordings let go since, and still be bound in a queue's state, which the renderer knows (nvn_program_bound 1); a serial above
+   it never was. Serials (every NVN object's) are made in order, so two share a slot only 65536 serials apart; a shared slot only
+   answers 1 for a serial no recording bound, whose code the next present lets go unless a queue's state binds it.
+   HOS_NVN_PROG_KEEP=0 (or HOS_NVN_PROG_COPY=0): none counted, no code kept, as before */
+#define PROG_SLOTS 65536u
+static uint64_t prog_seen[PROG_SLOTS];
+static int64_t prog_moved;   /* (inline_recording's moves of counted serials into a list: nvn_program_bound looks again) */
+/* the live recordings' count of each serial they bind: open addressing (serial 0: empty), at most half full, an entry out once
+   its count is down (the entries after it moved back: no tombstones). prog_lock: a leaf, nothing is taken under it */
+typedef struct { uint64_t serial; int32_t n; } prog_ref;
+static prog_ref *prog_tab;
+static size_t prog_cap, prog_used;
+static SRWLOCK prog_lock = SRWLOCK_INIT;
+static size_t prog_home(uint64_t s) { return (size_t)((s * 0x9E3779B97F4A7C15ull) >> 32) & (prog_cap - 1); }
+static prog_ref *prog_at(uint64_t s) {   /* (prog_lock held) */
+    if (prog_cap)
+        for (size_t i = prog_home(s);; i = (i + 1) & (prog_cap - 1)) {
+            if (prog_tab[i].serial == s) return &prog_tab[i];
+            if (!prog_tab[i].serial) break;
+        }
+    return NULL;
+}
+static void prog_add_locked(uint64_t s, int32_t d) {
+    prog_ref *e = prog_at(s);
+    if (!e) {
+        if (d <= 0) return;
+        if ((prog_used + 1) * 2 > prog_cap) {
+            prog_ref *old = prog_tab;
+            const size_t had = prog_cap;
+            prog_cap = had ? had * 2 : 1024;
+            prog_tab = (prog_ref *)hos_xrealloc(NULL, prog_cap * sizeof *prog_tab, "native NVN: programs' counts");
+            memset(prog_tab, 0, prog_cap * sizeof *prog_tab);
+            for (size_t j = 0; j < had; j++) {
+                if (!old[j].serial) continue;
+                size_t i = prog_home(old[j].serial);
+                while (prog_tab[i].serial) i = (i + 1) & (prog_cap - 1);
+                prog_tab[i] = old[j];
+            }
+            free(old);
+        }
+        size_t i = prog_home(s);
+        while (prog_tab[i].serial) i = (i + 1) & (prog_cap - 1);
+        prog_tab[i].serial = s, prog_tab[i].n = 0, prog_used++;
+        e = &prog_tab[i];
+    }
+    if ((e->n += d) > 0) return;
+    size_t i = (size_t)(e - prog_tab), j = i;
+    for (;;) {
+        j = (j + 1) & (prog_cap - 1);
+        if (!prog_tab[j].serial) break;
+        const size_t h = prog_home(prog_tab[j].serial);
+        if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue;   /* (j's home is past the gap: it stays) */
+        prog_tab[i] = prog_tab[j], i = j;
+    }
+    prog_tab[i].serial = 0, prog_tab[i].n = 0, prog_used--;
+}
+/* (a recording still being made that lists the serial: its command buffer's list, read under the slot's plock, the slots under
+   cmd_lock, so none is reset meanwhile. The binds take no lock another thread takes: a list is counted at its recording's
+   end, and a release or a present looks here) */
+static int recording_lists(uint64_t serial) {
+    int found = 0;
+    AcquireSRWLockShared(&cmd_lock);
+    for (uint32_t s = 1; s < cmd_next && !found; s++) {
+        cmd_rec *r = cmd_slot(s);
+        if (!r) continue;
+        AcquireSRWLockShared(&r->plock);
+        for (uint32_t i = 0; i < r->nprogs && !found; i++) found = r->progs[i] == serial;
+        ReleaseSRWLockShared(&r->plock);
+    }
+    ReleaseSRWLockShared(&cmd_lock);
+    return found;
+}
+int nvn_program_bound(uint64_t serial) {   /* (MkwVkHost's: 2 a live recording binds it, 1 a recording may have bound it once, 0 none did) */
+    if (!serial) return 0;
+    /* (the lists before the counts: recording_copy counts a list before it empties it. The other way, a called recording's
+       counted serials listed on its caller after the lists were looked at, its count gone before the counts are: looked at
+       again when one moved meanwhile, and after 8 looks answered as bound, which keeps the code a present longer) */
+    for (int tries = 1;; tries++) {
+        const int64_t moved = __atomic_load_n(&prog_moved, __ATOMIC_ACQUIRE);
+        if (recording_lists(serial)) return 2;
+        AcquireSRWLockShared(&prog_lock);
+        const prog_ref *e = prog_at(serial);
+        const int live = e && e->n > 0;
+        ReleaseSRWLockShared(&prog_lock);
+        if (live) return 2;
+        if (__atomic_load_n(&prog_moved, __ATOMIC_ACQUIRE) == moved) break;
+        if (tries == 8) return 2;
+    }
+    return __atomic_load_n(&prog_seen[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) >= serial;
+}
+static void progs_count(const uint64_t *s, size_t n, int32_t d) {
+    if (!n) return;
+    AcquireSRWLockExclusive(&prog_lock);
+    for (size_t i = 0; i < n; i++)
+        if (s[i]) prog_add_locked(s[i], d);
+    ReleaseSRWLockExclusive(&prog_lock);
+}
+/* (a bind recorded: its serial listed on the recording, once but for the filter's collisions. The filter: the serials in the
+   list, one per word, cleared with it, as an empty word says nothing is listed; PSEEN words before the list, in its
+   allocation, made at the first bind listed: with HOS_NVN_PROG_KEEP=0 a slot has neither. plock: recording_lists reads
+   the list; only this thread writes it, so no other thread's lock is taken here. Counted at the recording's end: counted at each bind, 12 of a
+   recording's 14 binds took prog_lock exclusively on the recording threads, 0.84 ms at p99 in the Market) */
+static void rec_prog(cmd_rec *r, uint64_t serial) {
+    const unsigned h = (unsigned)((serial * 0x9E3779B97F4A7C15ull) >> 58);
+    if (r->progs && (r->progs - PSEEN)[h] == serial) return;
+    uint64_t *grown = NULL, *old = NULL;
+    uint32_t cap = r->cap_progs;
+    if (r->nprogs == cap) {   /* (made outside plock: recording_lists waits for no allocation) */
+        cap = cap ? cap * 2 : 16;
+        grown = (uint64_t *)hos_xrealloc(NULL, (PSEEN + cap) * sizeof *grown, "native NVN: recordings' programs") + PSEEN;
+        if (r->progs) memcpy(grown - PSEEN, r->progs - PSEEN, (PSEEN + r->nprogs) * sizeof *grown);
+        else memset(grown - PSEEN, 0, PSEEN * sizeof *grown);
+    }
+    AcquireSRWLockExclusive(&r->plock);
+    if (grown) old = r->progs, r->progs = grown, r->cap_progs = cap;
+    r->progs[r->nprogs++] = serial;
+    ReleaseSRWLockExclusive(&r->plock);
+    if (old) free(old - PSEEN);
+    (r->progs - PSEEN)[h] = serial;
+    uint64_t *seen = &prog_seen[serial % PROG_SLOTS], had = __atomic_load_n(seen, __ATOMIC_RELAXED);
+    while (had < serial && !__atomic_compare_exchange_n(seen, &had, serial, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
+static void rec_progs_let_go(cmd_rec *r) {   /* (a recording begun again before its end, or the command buffer's slot back:
+                                                 its list, never counted) */
+    if (!r->nprogs) return;
+    memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: begun again, its binds are listed anew) */
+    AcquireSRWLockExclusive(&r->plock);
+    r->nprogs = 0;
+    ReleaseSRWLockExclusive(&r->plock);
+}
 /* (longshot) The live handles, a host set (open addressing, copy_lock held): a handle the game passes back is a host
    address, so it is used only when it is in the set, never on what the memory at that address holds. */
 static uint64_t *live_handles;
@@ -1672,29 +1955,63 @@ static void live_handle_remove(uint64_t h) {   /* (copy_lock held exclusively; b
 /* (longshot) The least `after` of the dead copies (UINT64_MAX: none): every AddControlMemory went through all of them under the
    exclusive lock, though none could go before the replay passed that one */
 static uint64_t dead_first = UINT64_MAX;
-static void free_dead_copies(void) {   /* (copy_lock held) */
+/* (HOS_NVN_PROG_KEEP: the serials of the copies free_dead_copies let go, listed under copy_lock and counted down once its
+   caller let the lock go, copy_unlock_let_go: counted down under it, the free path held copy_lock 16 us more a walk, every
+   EndRecording waiting behind it. Late, a count only stays up longer: a program released meanwhile keeps its code, as while
+   the copy lived. One list, not a thread's: an exiting thread leaves none behind, and a caller that let the lock go without
+   counting leaves its serials to the next) */
+static uint64_t *let_go;
+static size_t nlet_go, cap_let_go;
+static void copy_unlock_let_go(void) {   /* (copy_lock held: let go, then the let-go copies' serials counted down) */
+    uint64_t few[256], *s = few;
+    const size_t n = nlet_go;
+    if (n > 256) s = let_go, let_go = NULL, cap_let_go = 0;   /* (the list itself, taken) */
+    else if (n) memcpy(few, let_go, n * sizeof *few);
+    nlet_go = 0;
+    ReleaseSRWLockExclusive(&copy_lock);
+    if (n) progs_count(s, n, -1);
+    if (s != few) free(s);
+}
+static uint64_t mark_position(uint64_t q);
+static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: submit_handle's copies alone) */
     const uint64_t done = rx_nvn_replayed();
     if (done < dead_first) return;
     uint64_t first = UINT64_MAX;
     for (size_t i = 0; i < ndead;) {
-        if (dead[i].after <= done) {
-            InterlockedAdd64(&copy_bytes, -(LONG64)dead[i].p->bytes);
+        /* (a game's recording waits for its own mark too: its last submission may be pushed after the release read after, a held
+           one flushed later or one between its resolve and its push; not known yet, it is looked at again at the next walk: it
+           may settle without the replay moving) */
+        const uint64_t mark = dead[i].own ? 0 : mark_position(__atomic_load_n(&dead[i].p->queued, __ATOMIC_ACQUIRE));
+        const uint64_t at = mark > dead[i].after ? mark : dead[i].after;
+        if (at <= done && (dead[i].own || !own_only)) {
+            InterlockedAdd64(&copy_bytes, -(LONG64)(dead[i].p->bytes + dead[i].p->nprogs * 8));
+            if (dead[i].p->nprogs) {   /* (counted down after copy_lock: copy_unlock_let_go) */
+                const size_t k = dead[i].p->nprogs;
+                if (nlet_go + k > cap_let_go) {
+                    cap_let_go = (nlet_go + k) * 2 > 256 ? (nlet_go + k) * 2 : 256;
+                    let_go = (uint64_t *)hos_xrealloc(let_go, cap_let_go * sizeof *let_go, "native NVN: let-go copies' serials");
+                }
+                memcpy(let_go + nlet_go, copy_progs(dead[i].p), k * sizeof *let_go);
+                nlet_go += k;
+            }
             pool_put(dead[i].p, (unsigned)dead[i].p->cls);
             dead[i] = dead[--ndead];
         } else {
-            if (dead[i].after < first) first = dead[i].after;
+            const uint64_t again = at == ~0ull ? done : at;
+            if (again < first) first = again;
             i++;
         }
     }
     dead_first = first;
 }
-static void dead_copy_add(copy_prefix *p, uint64_t after) {   /* (copy_lock held) */
+static void dead_copy_add(copy_prefix *p, uint64_t after, int own) {   /* (copy_lock held) */
     if (ndead == cap_dead) {
         cap_dead = cap_dead ? cap_dead * 2 : 1024;
         dead = (dead_copy *)hos_xrealloc(dead, cap_dead * sizeof *dead, "native NVN: recording copies let go");
     }
     dead[ndead].p = p;
     dead[ndead].after = after;
+    dead[ndead].own = own;
     ndead++;
     if (after < dead_first) dead_first = after;
 }
@@ -1702,7 +2019,7 @@ static void release_copies(uint64_t lo, uint64_t hi) {
     if (hi <= lo || !rec_buckets) return;
     const uint64_t after = rx_nvn_pushed() + held_count();   /* (held submits name them too) */
     AcquireSRWLockExclusive(&copy_lock);
-    free_dead_copies();
+    free_dead_copies(0);
     /* (a range over 4 GiB: every bucket once instead of every block) */
     const uint64_t pages = ((hi - 1) >> rec_shift) - (lo >> rec_shift) + 1;
     const uint64_t steps = pages > REC_BUCKETS ? REC_BUCKETS : pages;
@@ -1717,13 +2034,13 @@ static void release_copies(uint64_t lo, uint64_t hi) {
             copy_prefix *p = (copy_prefix *)n->copy - 1;
             p->magic = 0;   /* (no submit names it any more) */
             live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(p, after);
+            dead_copy_add(p, after, 0);
             *pn = n->next;
             free(n);
             ncopies--;
         }
     }
-    ReleaseSRWLockExclusive(&copy_lock);
+    copy_unlock_let_go();
 }
 /* Copies whose control memory the game reused for other data: the console driver's handle is a descriptor written in
    the 64 bytes of control memory a recording takes; a mark written there in its place (the copy's address, and a magic)
@@ -1741,7 +2058,7 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     static int off = -1;
     if (off < 0) off = env_on("HOS_NVN_NO_SWEEP");
     if (off || !rec_buckets) return 0;
-    free_dead_copies();
+    free_dead_copies(0);
     const uint64_t after = rx_nvn_pushed() + held_count();
     size_t swept = 0;
     static unsigned next_slice;   /* (the next slice's first bucket) */
@@ -1769,7 +2086,7 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
             copy_prefix *pre = (copy_prefix *)n->copy - 1;
             pre->magic = 0;
             live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(pre, after);
+            dead_copy_add(pre, after, 0);
             *pn = n->next;
             free(n);
             ncopies--;
@@ -1801,23 +2118,37 @@ NV(nvnCommandBufferBeginRecording) {
     o->recording = 1;
     cmd_rec *r = cmd_host(o);
     r->cur = r->seg;
+    rec_progs_let_go(r);   /* (a recording begun again before its end: its binds' serials) */
     o->rec_start = o->cmd_used;
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_BEGIN, 8);
     o->hw_used -= 8;   /* BEGIN / END have no hardware equivalent */
     o->hw_start = o->hw_used;
 }
-/* the recording, BEGIN to END, is contiguous in the command buffer's segment: one copy of it */
-static uint8_t *flatten(const uint8_t *p, size_t n) {
+/* the recording, BEGIN to END, is contiguous in the command buffer's segment: one copy of it, and after it the serials of the
+   programs it binds (HOS_NVN_PROG_KEEP; counted by the caller) */
+static uint8_t *flatten(const uint8_t *p, size_t n, const uint64_t *progs, size_t nprogs) {
     unsigned cls;
-    uint8_t *out = (uint8_t *)pool_get(sizeof(copy_prefix) + n, &cls, "native NVN: recording copy");
+    uint8_t *out = (uint8_t *)pool_get(sizeof(copy_prefix) + n + nprogs * 8, &cls, "native NVN: recording copy");
     memcpy(out + sizeof(copy_prefix), p, n);
     copy_prefix *pre = (copy_prefix *)out;
+    pre->nprogs = (uint32_t)nprogs;
+    if (nprogs) memcpy(out + sizeof(copy_prefix) + n, progs, nprogs * 8);   /* (copy_progs; n: whole records, 8-byte aligned) */
     pre->cls = cls;
     pre->magic = COPY_MAGIC;
     pre->bytes = sizeof(copy_prefix) + n;
-    InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
+    pre->queued = 0;
+    InterlockedAdd64(&copy_bytes, (LONG64)(pre->bytes + nprogs * 8));
     return out + sizeof(copy_prefix);
+}
+static uint8_t *recording_copy(cmd_rec *r) {   /* (EndRecording's: its serials, counted now, are the copy's) */
+    progs_count(r->progs, r->nprogs, 1);   /* (before the list empties: the list or the count has each serial throughout) */
+    uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg), r->progs, r->nprogs);
+    if (r->nprogs) memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: the next recording counts its own) */
+    AcquireSRWLockExclusive(&r->plock);
+    r->nprogs = 0;
+    ReleaseSRWLockExclusive(&r->plock);
+    return copy;
 }
 /* (the watches below) the guest's call chain, by frame pointers: "lr < caller < ..." */
 static void guest_chain(Ctx *c, char *b, size_t cap) {
@@ -1849,8 +2180,7 @@ NV(nvnCommandBufferEndRecording) {
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    const cmd_rec *r = cmd_host(o);
-    uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg));
+    uint8_t *copy = recording_copy(cmd_host(o));
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     o->ctl_used += 64;
@@ -1865,8 +2195,8 @@ NV(nvnCommandBufferEndRecording) {
     }
     AcquireSRWLockExclusive(&copy_lock);
     if (!rec_buckets) {
-        const char *e = getenv("HOS_NVN_REC_SHIFT");
-        if (e && atoi(e) >= 12 && atoi(e) <= 24) rec_shift = (unsigned)atoi(e);
+        const int shift = HOS_SETTING_START(nvn_rec_shift, 0);   /* (system/host-settings, HOS_NVN_REC_SHIFT's; 0 Auto: 16) */
+        if (shift >= 12 && shift <= 24) rec_shift = (unsigned)shift;
         rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
     }
     const unsigned b = rec_bucket(n->ctl);
@@ -1879,7 +2209,7 @@ NV(nvnCommandBufferEndRecording) {
     const size_t swept = recording % SWEEP_EVERY == 0 ? sweep_overwritten_copies() : 0;
     const int report = recording % 50000 == 0;
     const size_t live_copies = (report || swept) ? ncopies : 0;
-    ReleaseSRWLockExclusive(&copy_lock);
+    copy_unlock_let_go();   /* (and the sweep's let-go copies counted down) */
     if (report || swept) {
         /* stderr can block for hundreds of milliseconds. Other recorders and guests pinned to
            this thread's virtual core must be able to run while the line is being written. */
@@ -1927,9 +2257,19 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     cmd_rec *r = cmd_host(o);
     cmd_reserve_rec(r, n);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
+    for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);   /* (its program binds are the caller's now) */
+    if (pre->nprogs) __atomic_fetch_add(&prog_moved, 1, __ATOMIC_SEQ_CST);   /* (after they are listed: nvn_program_bound) */
+    size_t hw = n;   /* (longshot) a program bind's record carries the program: charged as its pointer record, as at the bind */
+    for (size_t at = 0; at + 8 <= n;) {
+        nvn_op_hdr hd;
+        memcpy(&hd, r->cur + at, sizeof hd);
+        if (hd.size < 8) break;
+        if (hd.op == NOP_BIND_PROGRAM) hw -= hd.size - (8 + sizeof(nvn_p_bind_program));
+        at += hd.size;
+    }
     r->cur += n;
     o->cmd_used += n;
-    o->hw_used += n;
+    o->hw_used += hw;
     o->last_rec = 0;
 }
 NV(nvnCommandBufferCallCommands) {
@@ -1994,7 +2334,7 @@ NV(nvnCommandBufferWaitSync) {
     if (k <= 40 || k % 5000 == 0) hos_log("nvn: CommandBufferWaitSync #%ld (lr %#llx)", (long)k, (unsigned long long)c->x[30]);
 }
 /* (longshot) nvnCommandBufferPushComputeConstants(cmdbuf, int ?, offset, size, const void* data): compute push
-   constants, which NVN2 compute programs read from their driver bank (c0) after the workgroup counts. OoT pushes a
+   constants, which NVN2 compute programs read from their driver bank (c0) after the workgroup counts. The game pushes a
    colour matrix (0x40 bytes) for the shader that turns its movie's NV12 planes into RGBA. Copied at record time, as
    UpdateUniformBuffer; the replay keeps them in the compute state (vk_bank.cpp serves them). */
 NV(nvnCommandBufferPushComputeConstants) {
@@ -2044,7 +2384,7 @@ NV(nvnCommandBufferReportCounter) {
         r->type |= NVN_COUNTER_WRITTEN;
     }
 }
-/* (longshot) nvnCommandBufferClearBuffer(cmdbuf, BufferAddress dst, size_t size, uint32_t value): OoT's gameplay
+/* (longshot) nvnCommandBufferClearBuffer(cmdbuf, BufferAddress dst, size_t size, uint32_t value): the game's gameplay
    clears small GPU buffers (counters, 8 bytes) with it */
 NV(nvnCommandBufferClearBuffer) {
     nvn_p_clear_buf *r = REC(CB(P(0)), NOP_CLEAR_BUF, nvn_p_clear_buf);
@@ -2185,8 +2525,29 @@ NV(nvnCommandBufferSetRenderEnableConditional) {
     }
 }
 NV(nvnCommandBufferSetRasterizerDiscard) { REC(CB(P(0)), NOP_RASTER_DISCARD, nvn_p_flag)->value = BOOL(1) != 0; }
+/* (longshot) The program as it is at the bind goes into the record, after its pointer: the console driver writes the program's
+   state into the command memory here, so a program the game sets again (nvnProgramSetShaders) or finalizes after the bind leaves
+   the draws recorded before as they were. Read from the object at the replay instead, a submission still queued for the render
+   thread (or held at an event wait) drew with what the game set later. HOS_NVN_PROG_COPY=0: the pointer alone, as before. The
+   bind's size for GetCommandMemoryUsed stays the pointer record's (hw_fix) */
 NV(nvnCommandBufferBindProgram) {
-    nvn_p_bind_program *r = REC(CB(P(0)), NOP_BIND_PROGRAM, nvn_p_bind_program);
+    static int copy_on_seen = -1;   /* (two recording threads may set it at once: the same value) */
+    int copy_on = __atomic_load_n(&copy_on_seen, __ATOMIC_RELAXED);
+    if (copy_on < 0) __atomic_store_n(&copy_on_seen, copy_on = env_on_or("HOS_NVN_PROG_COPY", 1), __ATOMIC_RELAXED);
+    nvn_cmd *o = CB(P(0));
+    if (copy_on && c->x[1]) {
+        nvn_p_bind_program_at *r = REC(o, NOP_BIND_PROGRAM, nvn_p_bind_program_at);
+        r->b.prog = (const nvn_prog *)PN(1, sizeof(nvn_prog));
+        r->b.stages = I(2);
+        memcpy(&r->prog, r->b.prog, sizeof r->prog);
+        hw_fix(o, 8 + sizeof(nvn_p_bind_program));
+        static int keep_seen = -1;   /* (HOS_NVN_PROG_KEEP: the serial counted while the recording lives, rec_prog) */
+        int keep_on = __atomic_load_n(&keep_seen, __ATOMIC_RELAXED);
+        if (keep_on < 0) __atomic_store_n(&keep_seen, keep_on = env_on_or("HOS_NVN_PROG_KEEP", 1), __ATOMIC_RELAXED);
+        if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);
+        return;
+    }
+    nvn_p_bind_program *r = REC(o, NOP_BIND_PROGRAM, nvn_p_bind_program);
     r->prog = (const nvn_prog *)P(1);
     r->stages = I(2);
 }
@@ -2219,14 +2580,30 @@ NV(nvnCommandBufferBindVertexStreamState) {
     memcpy(r->st, PN(2, 8 * (size_t)n), 8 * (size_t)n);
     hw_fix(o, 4 * (16 + (uint64_t)n));
 }
+/* (longshot) a Bind*s call's guest array, n elements of elem bytes at x[i], its count checked already: all of it in the
+   guest window, and guest address 0 only with no element (PN gives NULL for 0, which the watch or the record's copy
+   would read). P checks an array's first byte only: one running off the window's end was read past it */
+static const void *bind_span(Ctx *c, int i, int n, size_t elem) {
+    if (n && !c->x[i]) die("bind of %d array elements at guest address 0", n);
+    return PN(i, elem * (uint64_t)n);
+}
+/* (longshot) BindVertexBuffer(s)' first and count, before anything is read or recorded: first 0 to 16, the count 0 to
+   16 - first, each compared alone (first + n, a sum of two of the game's ints, can overflow) */
+static void vbufs_check(int first, int n) {
+    if (first < 0 || first > 16 || n < 0 || n > 16 - first) die("BindVertexBuffers %d+%d", first, n);
+}
 static void bind_vbufs(nvn_cmd *o, int first, int n, const NVNbufferRange *rg) {
-    if (n < 0 || first < 0 || first + n > 16) die("BindVertexBuffers %d+%d", first, n);
+    vbufs_check(first, n);
     nvn_p_bind_vbuf *r = RECN(o, NOP_BIND_VBUF, nvn_p_bind_vbuf, r, n);
     r->first = first, r->n = n;
-    memcpy(r->r, rg, sizeof *rg * (size_t)n);
+    if (n) memcpy(r->r, rg, sizeof *rg * (size_t)n);   /* (no range: rg may be NULL) */
     hw_fix(o, 24 * (uint64_t)n);
 }
-NV(nvnCommandBufferBindVertexBuffers) { bind_vbufs(CB(P(0)), I(1), I(2), (const NVNbufferRange *)P(3)); }
+NV(nvnCommandBufferBindVertexBuffers) {   /* (first and the count, then the whole array, before a read) */
+    const int first = I(1), n = I(2);
+    vbufs_check(first, n);
+    bind_vbufs(CB(P(0)), first, n, (const NVNbufferRange *)bind_span(c, 3, n, sizeof(NVNbufferRange)));
+}
 NV(nvnCommandBufferBindVertexBuffer) { NVNbufferRange r = {U64(2), U64(3)}; bind_vbufs(CB(P(0)), I(1), 1, &r); }
 static void bind_buf(nvn_cmd *o, uint32_t op, int stage, int index, uint64_t addr, uint64_t size) {
     nvn_p_bind_buf *r = REC(o, op, nvn_p_bind_buf);
@@ -2261,42 +2638,87 @@ static void bind_handles(nvn_cmd *o, uint32_t op, int stage, int first, int n, c
     hw_fix(o, hw ? hw : 16 + 4 * (uint64_t)n);
 }
 /* HOS_NVN_WATCH_TEX=<handle hex> (debugging): who binds that texture handle, as guest call chains (frame pointers),
-   each new chain logged once */
-static void watch_tex(Ctx *c, const uint64_t *h, int n) {
-    static uint64_t want = ~0ull;
-    if (want == ~0ull) want = getenv("HOS_NVN_WATCH_TEX") ? strtoull(getenv("HOS_NVN_WATCH_TEX"), NULL, 16) : 0;
-    if (!want) return;
+   each new chain logged once (64 of them, then one line says new ones no longer are). Every texture bind tests
+   watch_tex_want inline: ~0 until the first bind reads the switch, then the handle, or 0 when it is off (or wider than
+   the 32 bits compared). The walk reads only whole frames inside the guest stack the bind's context runs on
+   (hos_ctx_stack: an nn::os fiber's own, else the recording thread's, as svcQueryMemory bounds it) that are also
+   mapped: a link into the heap, the image or another stack ends it. Threads recording at once: the switch is read once
+   and the chains seen are looked up and added under watch_tex_lock; the lines are logged outside it */
+static uint64_t watch_tex_want = ~0ull;
+static SRWLOCK watch_tex_lock = SRWLOCK_INIT;
+static __attribute__((noinline, cold)) void watch_tex_chains(Ctx *c, const uint64_t *h, int n);
+static inline void watch_tex(Ctx *c, const uint64_t *h, int n) {
+    if (__builtin_expect(__atomic_load_n(&watch_tex_want, __ATOMIC_RELAXED) != 0, 0)) watch_tex_chains(c, h, n);
+}
+static void watch_tex_chains(Ctx *c, const uint64_t *h, int n) {
+    uint64_t want = __atomic_load_n(&watch_tex_want, __ATOMIC_RELAXED);
+    if (want == ~0ull) {
+        AcquireSRWLockExclusive(&watch_tex_lock);
+        want = __atomic_load_n(&watch_tex_want, __ATOMIC_RELAXED);
+        if (want == ~0ull) {
+            const char *s = getenv("HOS_NVN_WATCH_TEX");
+            want = s ? strtoull(s, NULL, 16) : 0;
+            if (want > 0xFFFFFFFFull) want = 0;
+            __atomic_store_n(&watch_tex_want, want, __ATOMIC_RELAXED);
+        }
+        ReleaseSRWLockExclusive(&watch_tex_lock);
+    }
+    if (!want || n < 0 || n > 32) return;   /* (a count out of range: bind_handles stops the game next) */
     for (int i = 0; i < n; i++) {
         if ((h[i] & 0xFFFFFFFFull) != want) continue;
-        uint64_t chain[8] = {c->x[30]}, fp = c->x[29];
-        for (int k = 1; k < 8 && fp && fp < 0x8000000000ull && !(fp & 7); k++) chain[k] = G64(fp + 8), fp = G64(fp);
+        uint64_t chain[8] = {c->x[30]}, fp = c->x[29], stk = 0, stk_n = 0;
+        hos_ctx_stack(c, &stk, &stk_n);   /* (none, with no guest thread: no frame is walked) */
+        for (int k = 1; k < 8 && fp && !(fp & 7) && stk_n >= 16 && fp >= stk && fp - stk <= stk_n - 16 &&
+                        hos_mem_region(fp, 16); k++) {   /* (the whole frame in the stack c runs on, and mapped) */
+            const uint64_t next = G64(fp);
+            chain[k] = G64(fp + 8);
+            if (next <= fp) break;   /* (a caller's frame lies above: any other link ends the walk) */
+            fp = next;
+        }
         static uint64_t seen[64];
-        static int nseen;
+        static int nseen, full;
         uint64_t key = 0;
         for (int k = 0; k < 8; k++) key = key * 0x9E3779B97F4A7C15ull + chain[k];
-        for (int k = 0; k < nseen; k++) if (seen[k] == key) return;
-        if (nseen < 64) seen[nseen++] = key;
-        hos_log("nvn: texture %llx bound from %llx < %llx < %llx < %llx < %llx < %llx < %llx < %llx",
-                (unsigned long long)want, (unsigned long long)chain[0], (unsigned long long)chain[1],
-                (unsigned long long)chain[2], (unsigned long long)chain[3], (unsigned long long)chain[4],
-                (unsigned long long)chain[5], (unsigned long long)chain[6], (unsigned long long)chain[7]);
+        int say = 1;   /* (1 a new chain, 2 the first new one once the table is full, 0 nothing) */
+        AcquireSRWLockExclusive(&watch_tex_lock);
+        for (int k = 0; k < nseen && say; k++) if (seen[k] == key) say = 0;
+        if (say && nseen < 64) seen[nseen++] = key;
+        else if (say) say = full ? 0 : 2, full = 1;
+        ReleaseSRWLockExclusive(&watch_tex_lock);
+        if (say == 2)
+            hos_log("nvn: HOS_NVN_WATCH_TEX: 64 call chains logged, new ones no longer are");
+        else if (say)
+            hos_log("nvn: texture %llx bound from %llx < %llx < %llx < %llx < %llx < %llx < %llx < %llx",
+                    (unsigned long long)want, (unsigned long long)chain[0], (unsigned long long)chain[1],
+                    (unsigned long long)chain[2], (unsigned long long)chain[3], (unsigned long long)chain[4],
+                    (unsigned long long)chain[5], (unsigned long long)chain[6], (unsigned long long)chain[7]);
         return;
     }
 }
+/* (longshot) a Bind*s call's handle array (x3 handles at x4): the count checked first (0 to 32, what bind_handles
+   records), then the array (bind_span), before the watch or the record reads a handle. A count of 0 at guest address 0
+   (PN's NULL) gives none, an empty array that is not NULL: bind_handles' copy of 0 handles is never given NULL */
+static const uint64_t *bind_array(Ctx *c) {
+    static const uint64_t none[1];
+    const int n = I(3);
+    if (n < 0 || n > 32) die("bind of %d handles", n);
+    const uint64_t *h = (const uint64_t *)bind_span(c, 4, n, 8);
+    return h ? h : none;
+}
 NV(nvnCommandBufferBindTexture) { const uint64_t h = U64(3); watch_tex(c, &h, 1); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), 1, &h, 0, 0); }
-NV(nvnCommandBufferBindTextures) { watch_tex(c, (const uint64_t *)P(4), I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 0); }
+NV(nvnCommandBufferBindTextures) { const uint64_t *h = bind_array(c); watch_tex(c, h, I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), h, 0, 0); }
 NV(nvnCommandBufferBindImage) { const uint64_t h = U64(3); bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindImages) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindImages) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 NV(nvnCommandBufferBindSeparateTexture) { const uint64_t h = U64(3); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindSeparateTextures) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateTextures) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 NV(nvnCommandBufferBindSeparateSampler) { const uint64_t h = U64(3); bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindSeparateSamplers) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateSamplers) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 /* NVN 55 *Deferred binds (what the inline fast paths call: always, see nvn_cmd.inline_cur): the console driver only
    records the game's handle array and reads it at submit; the game fills material tables after recording */
-NV(nvnCommandBufferBindTexturesDeferred) { watch_tex(c, (const uint64_t *)P(4), I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 0); }
-NV(nvnCommandBufferBindImagesDeferred) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 16 + 8 * (uint64_t)I(3)); }
-NV(nvnCommandBufferBindSeparateTexturesDeferred) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 16 + 8 * (uint64_t)I(3)); }
-NV(nvnCommandBufferBindSeparateSamplersDeferred) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindTexturesDeferred) { const uint64_t *h = bind_array(c); watch_tex(c, h, I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), h, U64(4), 0); }
+NV(nvnCommandBufferBindImagesDeferred) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), bind_array(c), U64(4), 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateTexturesDeferred) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), bind_array(c), U64(4), 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateSamplersDeferred) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), bind_array(c), U64(4), 16 + 8 * (uint64_t)I(3)); }
 static void stencil(Ctx *c, int which) {
     nvn_p_stencil *r = REC(CB(P(0)), NOP_STENCIL, nvn_p_stencil);
     r->face = I(1), r->which = which;
@@ -2466,7 +2888,7 @@ static void clear_tex(Ctx *c, int is_uint) {
 NV(nvnCommandBufferClearTexture) { clear_tex(c, 0); }
 NV(nvnCommandBufferClearTextureui) { clear_tex(c, 1); }
 NV(nvnCommandBufferSetCopyRowStride) { REC(CB(P(0)), NOP_COPY_STRIDE, nvn_p_copy_stride)->stride = (int64_t)U64(1); }
-/* (longshot) the buffer stride between layers of a 3D / array copy; OoT sets 0 (tightly packed, the default the
+/* (longshot) the buffer stride between layers of a 3D / array copy; the game sets 0 (tightly packed, the default the
    replay assumes). A real stride is logged: the replay would need it. */
 NV(nvnCommandBufferSetCopyImageStride) {
     static int once;
@@ -2612,23 +3034,159 @@ NV(nvnVertexStreamStateSetStride) { ST(nvn_vs_st, P(0))->stride = (uint32_t)U64(
 NV(nvnVertexStreamStateSetDivisor) { ST(nvn_vs_st, P(0))->divisor = U32(1); }
 
 /* ---- submit ---- */
-/* deferred binds read the game's handle arrays now (it fills them for the next frame as soon as the submit returns) */
-static void resolve_deferred(uint8_t *p) {
+/* Deferred binds read the game's arrays at the submit (it fills them for the next frame as soon as the submit returns), into the
+   recording. (longshot) A recording the game submits again while an earlier submission of it may still wait for the replay (the
+   render thread runs behind; a submission stops at an event wait; HOS_NVN_HOLD) is not rewritten when its arrays changed: the
+   earlier submission would replay this one's binds. This submission replays a copy of the recording instead, let go once the
+   replay passes it. So does a submission that meets another of the same recording between its resolve and its mark (two
+   threads: that one may be writing the binds, and its push may come after this one's): a submission resolving a recording in
+   place holds it, its token on the mark, until its own mark. HOS_NVN_DEFER_COPY=0: rewritten in place, as before; the cases
+   are counted and logged either way. Every read and write of a recording's deferred binds here is under resolve_lock: a
+   submission's compare or copy never reads them while another writes them in place. ponytail: one lock for every recording,
+   taken once a handle (uncontended: a few submitting threads); one per recording if they contend. */
+static SRWLOCK resolve_lock = SRWLOCK_INIT;
+static int defer_copy_seen = -1;   /* (two submitting threads may set it at once: the same value) */
+static volatile LONG64 defer_copies;   /* (submissions that met an earlier one of the same recording queued, the arrays changed) */
+static volatile LONG64 submit_tokens;
+/* the arrays as the game holds them now, into the recording at p (write), or only whether one differs from the recording's */
+static int resolve_deferred(uint8_t *p, int write) {
+    int differ = 0;
     for (;;) {
         nvn_op_hdr h;
         memcpy(&h, p, sizeof h);
         if (h.size < 8 || (h.size & 7) || h.op >= NOP_COUNT_) die("corrupt recording at submit (op %u size %u)", h.op, h.size);
-        if (h.op == NOP_END) return;
+        if (h.op == NOP_END) return differ;
+        void *to = NULL;
+        uint64_t src = 0;
+        size_t n = 0;
         if (h.op == NOP_BIND_TEX || h.op == NOP_BIND_IMG || h.op == NOP_BIND_SAMP) {
             nvn_p_bind_handles *b = (nvn_p_bind_handles *)(p + 8);
-            if (b->src && b->n > 0 && b->n <= 32) memcpy(b->h, gw(b->src, 8 * (size_t)b->n), 8 * (size_t)b->n);
+            if (b->src && b->n > 0 && b->n <= 32) to = b->h, src = b->src, n = 8 * (size_t)b->n;
         }
         if (h.op == NOP_BIND_BUFS) {
             nvn_p_bind_bufs *b = (nvn_p_bind_bufs *)(p + 8);
-            if (b->src && b->n > 0 && b->n <= 16) memcpy(b->r, gw(b->src, sizeof(NVNbufferRange) * (size_t)b->n), sizeof(NVNbufferRange) * (size_t)b->n);
+            if (b->src && b->n > 0 && b->n <= 16) to = b->r, src = b->src, n = sizeof(NVNbufferRange) * (size_t)b->n;
+        }
+        if (n) {
+            uint64_t now[32];   /* (32 handles or 16 ranges) */
+            memcpy(now, gw(src, n), n);
+            if (memcmp(to, now, n)) {
+                if (!write) return 1;
+                differ = 1;
+                memcpy(to, now, n);
+            }
         }
         p += h.size;
     }
+}
+/* The handle the submission tok replays: h with its deferred binds read now, held by tok (on its mark) until submitted marks
+   it, or (*made 1) a copy of its recording when an earlier submission of h may still wait for the replay and the arrays changed
+   since, or another submission holds h (*made 2, HOS_NVN_DEFER_COPY=0: h rewritten in place without the token; mark_held
+   marks it only when held). A copy is a handle of the host's alone (not in the live set); copies_after lets it go once the
+   replay passes this submit. (resolve_lock held; the line for the log into why. done: how far the replay is, ~0 not read yet:
+   0 is returned, nothing changed, when it is needed) */
+static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t done, char *why, size_t cap) {
+    uint8_t *p = (uint8_t *)(uintptr_t)h;
+    copy_prefix *pre = (copy_prefix *)p - 1;
+    *made = 0;
+    uint64_t o = __atomic_load_n(&pre->queued, __ATOMIC_ACQUIRE), queued = 0;
+    for (;;) {
+        if (o == tok) return h;   /* (twice in this submission: resolved at its first) */
+        if (o & SUBMIT_MARK) break;   /* (another submission holds it) */
+        queued = mark_position(o);   /* (held: once its flush went, that flush's pushes; else outstanding) */
+        const int same = queued && !resolve_deferred(p, 0);   /* (the arrays as the recording has them: nothing to write) */
+        if (!same && queued) {   /* (the arrays changed since its last submission) */
+            if (done == ~0ull) return 0;
+            if (queued > done) break;   /* (an earlier submission waits) */
+        }
+        if (!__atomic_compare_exchange_n(&pre->queued, &o, tok, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) continue;
+        if (!same) resolve_deferred(p, 1);   /* (never submitted, or the replay has passed it: in place) */
+        return h;
+    }
+    int defer_copy_on = __atomic_load_n(&defer_copy_seen, __ATOMIC_RELAXED);
+    if (defer_copy_on < 0)
+        __atomic_store_n(&defer_copy_seen, defer_copy_on = env_on_or("HOS_NVN_DEFER_COPY", 1), __ATOMIC_RELAXED);
+    const LONG64 k = InterlockedIncrement64(&defer_copies);
+    if (k <= 20 || k % 1000 == 0) {
+        char when[160];
+        if (o & SUBMIT_MARK)
+            snprintf(when, sizeof when, "while another submission of it was between its resolve and its mark");
+        else
+            snprintf(when, sizeof when, "before the replay passed its last submission (%llu, replayed %llu), its deferred binds "
+                     "changed", (unsigned long long)queued, (unsigned long long)done);
+        snprintf(why, cap, "nvn: recording %#llx submitted again %s: %s (%lld so far)", (unsigned long long)h, when, defer_copy_on ?
+                 "this submission replays a copy" : "rewritten in place, HOS_NVN_DEFER_COPY=0: the earlier one replays these binds",
+                 (long long)k);
+    }
+    if (!defer_copy_on) {   /* (no token: mark_held marks its flush when held) */
+        resolve_deferred(p, 1);
+        *made = 2;
+        return h;
+    }
+    /* (the copy binds them too, and may outlive its recording: counted before the copy, from the recording's list while flatten
+       reads the recording, so the count is never down at none between the recording's let-go and the copy's) */
+    progs_count(copy_progs(pre), pre->nprogs, 1);
+    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, copy_progs(pre), pre->nprogs);
+    resolve_deferred(copy, 1);
+    *made = 1;
+    return (uint64_t)(uintptr_t)copy;
+}
+static uint64_t submit_handle(uint64_t h, uint64_t tok, int *made) {
+    char why[320];
+    why[0] = 0;
+    uint64_t r, done = ~0ull;   /* (read outside the lock, and only when needed: rx_nvn_replayed may wait for a present's mutex) */
+    for (;;) {
+        AcquireSRWLockExclusive(&resolve_lock);
+        r = submit_resolve(h, tok, made, done, why, sizeof why);
+        ReleaseSRWLockExclusive(&resolve_lock);
+        if (r) break;
+        done = rx_nvn_replayed();
+    }
+    if (why[0]) hos_log("%s", why);   /* (stderr can block: not under the lock) */
+    return r;
+}
+/* The copies submit_handle made for a submission, on the dead list with the released originals, let go once the replay passes
+   after: at the next submission that makes one (those the replay passed: a game that resubmits with new arrays but records
+   nothing new keeps no more than the replay is behind), and with the originals, at AddControlMemory or the sweep. Only the
+   copies here: the originals go at those (their after and their own mark) */
+static void copies_after(const uint64_t *h, const int *made, int n, uint64_t after) {
+    int any = 0;
+    for (int i = 0; i < n; i++) any |= made[i] == 1;
+    if (!any) return;
+    AcquireSRWLockExclusive(&copy_lock);
+    free_dead_copies(1);
+    for (int i = 0; i < n; i++)
+        if (made[i] == 1) dead_copy_add((copy_prefix *)(uintptr_t)h[i] - 1, after, 1);
+    copy_unlock_let_go();
+}
+/* The mark of each recording the submission tok holds (to: its push, or its flush's), so another submission sees whether the
+   replay passed it. Not a copy's recording: it holds the binds of the last submission that replays it, and once the replay
+   passed that one a submit resolves it in place again (marked by every submission, it would be copied at every submit while
+   one waits). A HOS_NVN_DEFER_COPY=0 one, rewritten in place without the token: held, its flush is marked too (a release may
+   read the pushes before that flush and the held count after it), never over a submission's token (that one marks it itself,
+   later: the held marks are written under held_lock, in flush order); not held, it is pushed already */
+static void mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {
+    for (int i = 0; i < n; i++) {
+        int first = 1;   /* (a recording twice here is marked at its first only: once marked, a release may let it go) */
+        for (int j = 0; j < i; j++) first &= made[j] || own[j] != own[i];
+        if (!first) continue;
+        if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */
+        volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;
+        if (made[i]) {
+            if (!(to & HELD_MARK)) continue;
+            for (uint64_t o = __atomic_load_n(q, __ATOMIC_ACQUIRE); !(o & SUBMIT_MARK) && o != to;)
+                if (__atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) break;
+            continue;
+        }
+        uint64_t o = tok;
+        __atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    }
+}
+/* After the push, inside the game's submit (its recordings are live until it returns): the marks, and the copies, let go once
+   the replay passes after (rx_nvn_pushed() then) */
+static void submitted(const uint64_t *own, const uint64_t *h, const int *made, int n, uint64_t tok, uint64_t after) {
+    mark_held(own, made, n, tok, after);
+    copies_after(h, made, n, after);
 }
 NV(nvnQueueSubmitCommands) {
     { void hos_renderer_wait(void); static volatile LONG up; if (!up) { hos_renderer_wait(); up = 1; } }   /* (display.c) */
@@ -2638,7 +3196,9 @@ NV(nvnQueueSubmitCommands) {
     HT_ZONE(tz, "nvnQueueSubmitCommands");
     HT_ZONE_TEXTF(tz, "queue %p, %d handles, lr %#llx", (void *)q, n, (unsigned long long)c->x[30]);
 #endif
-    uint64_t h[64];
+    uint64_t h[64], own[64];
+    int made[64];
+    const uint64_t tok = SUBMIT_MARK | (uint64_t)InterlockedIncrement64(&submit_tokens);
     if (n < 0 || n > 64) die("submit of %d handles", n);
     memcpy(h, PN(2, 8 * (size_t)n), 8 * (size_t)n);
     q->submits++;
@@ -2651,27 +3211,28 @@ NV(nvnQueueSubmitCommands) {
     }
     for (int i = 0; i < n; i++) {
         check_handle(h[i]);
-        resolve_deferred((uint8_t *)(uintptr_t)h[i]);
+        own[i] = h[i];
+        h[i] = submit_handle(h[i], tok, &made[i]);
     }
-    held_init();
-    if (!hold_on) {
+    if (!hold_on()) {
         /* (the replay runs here, on this thread, for ~9 ms a frame (vk_replay.cpp submit_q, RX_VK_ASYNC off): the virtual
            core is given up for it, as Present and AcquireTexture do, so the game's other threads run on it meanwhile.
            Nothing in the replay runs guest code or needs the core) */
         const int away = hos_vcore_away();
         rx_nvn_submit_q(h, n, (uint64_t)(uintptr_t)q);
         if (away) hos_vcore_back();
+        submitted(own, h, made, n, tok, rx_nvn_pushed());
         return;
     }
-    EnterCriticalSection(&held_cs);
-    if (nheld == (LONG)(sizeof held / sizeof *held)) {   /* (full: what is held goes now) */
-        for (LONG i = 0; i < nheld; i++) rx_nvn_submit(held[i].h, held[i].n);
-        nheld = 0;
-    }
-    held[nheld].n = n;
-    memcpy(held[nheld].h, h, 8 * (size_t)n);
-    nheld++;
-    LeaveCriticalSection(&held_cs);
+    AcquireSRWLockExclusive(&held_lock);
+    if (nheld == (LONG)(sizeof held / sizeof *held)) held_go();   /* (full: what is held goes now) */
+    held_submit *e = &held[nheld];
+    e->n = n;
+    memcpy(e->h, h, 8 * (size_t)n);
+    memcpy(e->made, made, sizeof *made * (size_t)n);
+    mark_held(own, made, n, tok, HELD_MARK | held_gen);   /* (held: the flush pushes it; its copies go then, held_go) */
+    __atomic_store_n(&nheld, nheld + 1, __ATOMIC_RELEASE);
+    ReleaseSRWLockExclusive(&held_lock);
 }
 
 /* ---- window ---- */
@@ -2704,7 +3265,6 @@ NV(nvnWindowBuilderSetNumActiveTextures) { if (I(1) < 2 || I(1) > 4) die("%d act
 NV(nvnWindowBuilderSetPresentInterval) { WB(P(0))->interval = I(1); }
 NV(nvnWindowBuilderGetNativeWindow) { RET(WB(P(0))->native); }
 NV(nvnWindowBuilderGetPresentInterval) { RET((uint32_t)WB(P(0))->interval); }
-static void detached_probe_capture(Ctx *c, const nvn_win *win);
 NV(nvnWindowInitialize) {
     const nvn_win_builder *b = WB(P(1));
     nvn_win *o = (nvn_win *)P(0);
@@ -2718,7 +3278,6 @@ NV(nvnWindowInitialize) {
     const nvn_tex *t0 = win_tex(o, 0);
     hos_log("nvn: window of %d textures (%d active), %dx%d format %#x", o->ntex, o->active, (int)t0->d.width,
             (int)t0->d.height, t0->d.format);
-    detached_probe_capture(c, o);
     RET(1);
 }
 NV(nvnWindowFinalize) {}
@@ -2729,7 +3288,7 @@ NV(nvnWindowGetPresentInterval) { RET((uint32_t)((const nvn_win *)P(0))->interva
 /* the game picks its interval from its frame time; in real-time mode (nn_vi.c) frames are paced by our limiter */
 NV(nvnWindowSetPresentInterval) {
     nvn_win *o = (nvn_win *)P(0);
-    {   /* (OoT changes it several times a second: logged with a backtrace only the first times, it was a syscall-heavy cost) */
+    {   /* (the game changes it several times a second: logged with a backtrace only the first times, it was a syscall-heavy cost) */
         static int told;
         if (o->interval != I(1) && told++ < 6) hos_log("nvn: the game sets present interval %d -> %d", o->interval, I(1)), hos_backtrace();
     }
@@ -2785,6 +3344,7 @@ typedef struct {
 _Static_assert(sizeof(detached_window) <= 4096, "NVN objects precede the page-aligned pool storage");
 
 extern int hos_mem_mapped(uint64_t, uint64_t);
+extern const char *const *hos_locations_resolved(const uint64_t **at);   /* (game_host.h: the named locations) */
 static uint64_t detached_owner, detached_original;
 static DWORD detached_boot_thread;
 static uint64_t detached_boot_addr, detached_boot_bytes;
@@ -2821,10 +3381,22 @@ static _Thread_local unsigned detached_received_instance, detached_last_present_
 static _Thread_local uint64_t detached_last_present_window, detached_last_present_generation;
 static int detached_idle_enabled;
 
-int nvn_detached_observe_present_wait(Ctx *c) {
-    if (!__atomic_load_n(&detached_idle_enabled, __ATOMIC_ACQUIRE) || c->x[30] != 0x834a3084) return 0;
-    HosThread *thread = hos_self();
-    return thread && !strcmp(hos_thread_name(thread), "Presentation Thread");
+/* present.queueWait (before f_834a3060's bl ReceiveLightMessageQueue): the presentation thread's wait on its queue is
+   watched (its receive, which this thread makes next, takes the mark: nvn_detached_take_present_wait) */
+static _Thread_local int detached_queue_wait_next;
+int hos_site_present_queue_wait(Ctx *A64_NOESC c) {
+    (void)c;
+    HosThread *thread;
+    detached_queue_wait_next = __atomic_load_n(&detached_idle_enabled, __ATOMIC_ACQUIRE) && (thread = hos_self()) &&
+                               !strcmp(hos_thread_name(thread), "Presentation Thread");
+    return 0;
+}
+/* (nn_os_sync.c's ReceiveLightMessageQueue) whether this receive is the presentation thread's watched wait: the mark
+   present.queueWait left for it, taken */
+int nvn_detached_take_present_wait(void) {
+    const int watched = detached_queue_wait_next;
+    detached_queue_wait_next = 0;
+    return watched;
 }
 
 void nvn_detached_present_received(SRWLOCK *queue_lock, unsigned instance) {
@@ -2878,6 +3450,21 @@ int hos_defer_native_output_rebuild(Ctx *c) {
     return 1;
 }
 
+/* The game's framework object (its graphics at +0xd8), from its slot, the named location present.framework (0 in a build
+   that names none, and the swap then does nothing) */
+static uint64_t detached_framework(Ctx *c) {
+    static uint64_t slot = 1;   /* (1: not looked up yet) */
+    if (slot == 1) {
+        const uint64_t *at = NULL;
+        const char *const *names = hos_locations_resolved(&at);
+        uint64_t found = 0;
+        for (size_t i = 0; names && at && names[i]; ++i)
+            if (!strcmp(names[i], "present.framework")) found = at[i];
+        slot = found;
+    }
+    return slot && hos_mem_mapped(slot, 8) ? recomp_load64(c, slot) : 0;
+}
+
 static void detached_publish_at_acquire(Ctx *c, int may_restore) {
     const uint64_t candidate_window = h2g(&detached_candidate->window);
     const uint64_t serial = detached_candidate->textures[0].serial;
@@ -2901,8 +3488,8 @@ static void detached_publish_at_acquire(Ctx *c, int may_restore) {
         if (owns_window) {
             recomp_store64(c, detached_owner + 0x70, detached_old_window);
             for (int i = 0; i < 3; ++i) recomp_store64(c, detached_owner + 0x88 + i * 8, detached_old_textures[i]);
-            const uint64_t framework = recomp_load64(c, 0x84ea2de0);
-            if (hos_mem_mapped(framework, 0xe0) && recomp_load64(c, framework + 0xd8) == detached_graphics &&
+            const uint64_t framework = detached_framework(c);
+            if (framework && hos_mem_mapped(framework, 0xe0) && recomp_load64(c, framework + 0xd8) == detached_graphics &&
                 hos_mem_mapped(detached_graphics, 0x54a) && recomp_load8(c, detached_graphics + 0x549) == 1)
                 recomp_store8(c, detached_graphics + 0x549, 0);
         }
@@ -2929,7 +3516,7 @@ static void detached_publish_at_acquire(Ctx *c, int may_restore) {
         detached_old_textures[i] = recomp_load64(c, detached_owner + 0x88 + i * 8);
         if (!detached_old_textures[i] || detached_old_textures[i] != original->tex[i]) return;
     }
-    const uint64_t framework = recomp_load64(c, 0x84ea2de0);
+    const uint64_t framework = detached_framework(c);
     if (!framework || !hos_mem_mapped(framework, 0xe0)) return;
     const uint64_t graphics = recomp_load64(c, framework + 0xd8);
     if (!graphics || !hos_mem_mapped(graphics, 0x54a) || recomp_load8(c, graphics + 0x549) != 0) return;
@@ -2957,9 +3544,11 @@ static void detached_rollback_overdue(void) {
     hos_log("detached activation: native rollback did not land; presenting the preview window untagged");
 }
 
+/* present.preAcquire (before the instruction after f_81207a50's bl WaitEvent, x19 the receiver): the preview window is
+   published at an idle acquisition, or swapped back (the rollback's guest writes above) */
 void nvn_detached_pre_acquire(Ctx *c) {
     if (!__atomic_load_n(&detached_idle_enabled, __ATOMIC_ACQUIRE) || GetCurrentThreadId() != detached_boot_thread ||
-        !detached_candidate || c->x[30] != 0x81207a6c) return;
+        !detached_candidate) return;
     const uint64_t receiver = c->x[19];
     const int same_owner = receiver && hos_mem_mapped(receiver, 0x188) &&
                            recomp_load64(c, receiver + 0x180) == detached_owner;
@@ -3002,10 +3591,8 @@ void nvn_detached_pre_acquire(Ctx *c) {
     if (rollback) detached_rollback_overdue();
 }
 
-static void detached_probe_capture(Ctx *c, const nvn_win *win) {
-    if (c->x[30] != 0x8114e974 ||
-        strcmp(hos_main_build_id, "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348") || win->ntex != 3) return;
-    const uint64_t owner = c->x[19];
+static void detached_probe_capture(Ctx *c, uint64_t owner, const nvn_win *win) {
+    if (win->ntex != 3) return;
     const nvn_tex *t = win_tex(win, 0);
     if (!owner || !hos_mem_mapped(owner, 0xc9) || !t->pool || t->d.width != 1280 || t->d.height != 720 ||
         recomp_load64(c, owner + 0x70) != h2g(win) || recomp_load64(c, owner + 0xc0) != h2g(t->pool)) return;
@@ -3022,6 +3609,22 @@ static void detached_probe_capture(Ctx *c, const nvn_win *win) {
     detached_original = h2g(win);
     __atomic_store_n(&detached_idle_enabled, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&detached_ui_state, OUTPUT_IDLE, __ATOMIC_RELEASE);
+}
+
+/* (longshot) present.preAcquire: the preview's publication and its way back, above */
+int hos_site_present_pre_acquire(Ctx *A64_NOESC c) {
+    nvn_detached_pre_acquire(c);
+    return 0;
+}
+
+/* (longshot) present.windowMade (replace of f_8114e4f0's `blr x8` to nvnWindowInitialize, x0 the window, x19 its owner):
+   the call made, then a window made of three 1280x720 textures records its owner, for the preview's swap */
+int hos_site_present_window_made(Ctx *A64_NOESC c) {
+    const uint64_t window = c->x[0], owner = c->x[19];
+    hos_game_icall(c, c->x[8]);
+    const nvn_win *win = window ? hos_guest_range(window, sizeof *win) : NULL;
+    if ((uint32_t)c->x[0] == 1 && win && win->magic == NVN_MAGIC('W', 'I', 'N', 'D')) detached_probe_capture(c, owner, win);
+    return 0;
 }
 
 static int detached_probe_stage(Ctx *c, const nvn_win *source) {

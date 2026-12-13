@@ -53,6 +53,9 @@ impl NoGpu {
 pub struct LogFacts {
     /// A map line (host/hos_main.c: a save loaded).
     pub map: bool,
+    /// Frame generation was set for the run alone (`--set`, `--settings`, `LONGSHOT_SET`, `RX_VK_FRAMEGEN=0`): the
+    /// settings file's rows are not what it ran with.
+    pub framegen_for_run: bool,
     /// The shaders' preparation began.
     pub preparing: bool,
     /// The shaders' preparation ended.
@@ -99,8 +102,8 @@ pub struct LogFacts {
     pub gpu_report: String,
 }
 
-/// The crash in one line, as the report's summary says it: "0xc0000005 (write) at longshot+0x1a5b9928" from
-/// "CRASH: exception 0xc0000005 (write 0x10, guest 0x...) at /path/to/longshot+0x1a5b9928"; "" when it is not one.
+/// The crash in one line, as the report's summary says it: "0xc0000005 (write) at longshot-game+0x1a5b9928" from
+/// "CRASH: exception 0xc0000005 (write 0x10, guest 0x...) at /path/to/longshot-game+0x1a5b9928"; "" when it is not one.
 pub fn summary(line: &str) -> String {
     let Some(at) = line.find("CRASH: exception 0x") else { return String::new() };
     let code = &line[at + 17..];
@@ -194,6 +197,12 @@ impl LogFacts {
         let after = |s: &str| line.find(s).map(|i| &line[i + s.len()..]);
         if has("] map: ") {
             self.map = true;
+        }
+        if after("] game: settings this run from --set, --settings or LONGSHOT_SET, not saved: ").is_some_and(|keys| {
+            keys.split(", ").any(|k| matches!(k.trim(), "frame_generation" | "frame_generation_multiplier"))
+        }) || after("] vk: switches set (").is_some_and(|s| s.contains("RX_VK_FRAMEGEN=0"))
+        {
+            self.framegen_for_run = true;
         }
         if has("] vk: start-up: the shaders took") {
             self.prepared = true;

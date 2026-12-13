@@ -44,7 +44,7 @@
 // the device's self-test gives the unstaged form's words (vk_coopmat.cpp).
 //
 // On the Steam Deck (RADV), one multiply a lane over a 1280x800 dispatch: 0.469 ms looped, 0.363 ms unrolled with the integer
-// rounding, 0.177 ms unrolled with the conversion (a fully fused conversion, not the same words, 0.153 ms). OoT's gameplay network
+// rounding, 0.177 ms unrolled with the conversion (a fully fused conversion, not the same words, 0.153 ms). The game's gameplay network
 // at Resolution 100% (9dc98871, Kokiri Forest): 8.61 ms a frame looped, 3.82 ms unrolled with the conversion.
 #pragma once
 
@@ -82,7 +82,7 @@ struct SoftwareMmaStagedB {
 inline constexpr uint32_t kSoftwareMmaTileVectors = 16;
 inline constexpr uint32_t kSoftwareMmaTileBytes = kSoftwareMmaTileVectors * 16;
 /// (longshot) B through workgroup memory's indices, written once for the emitter (Ops over SPIR-V ids, DefineSoftwareMma) and for
-/// tests/test_mma_software.py (Ops over plain numbers: every lane must read the words the shuffles hand it). The subgroup's tile
+/// gpu/vk/tests/recompiler/mma_software_model.cpp (Ops over plain numbers: every lane must read the words the shuffles hand it). The subgroup's tile
 /// starts at u32x4 SubgroupId * kSoftwareMmaTileVectors; lane l stores its B word w at u32x4 tile + l / 2, component 2 (l % 2) + w;
 /// it loads its four runs j at u32x4 tile + 4 (l % 4) + j; and B's word from lane 8 (l % 4) + from (from 0-7), half upper, is
 /// component software_tile_component(from, upper) of run software_tile_run(from). Ops: imm, add, and_, shl, shr
@@ -217,7 +217,7 @@ inline Sirit::Id DefineSoftwareMma(Sirit::Module& m, const SoftwareMmaTypes& t, 
         }
         // (the body in a loop that runs once, which the driver is asked not to unroll. Mesa inlines every call, and with the bodies
         // side by side its CSE shares the shuffles of an operand that several multiplies take: fewer of them, but each held until
-        // its last use. OoT's gameplay network then took 256 VGPRs (4 waves a SIMD on the Steam Deck, not 8) and the 3/4 one spilled
+        // its last use. The game's gameplay network then took 256 VGPRs (4 waves a SIMD on the Steam Deck, not 8) and the 3/4 one spilled
         // 181 to scratch; in a loop of their own they keep the loop form's 128. On the Deck, at 1280x800: 3.82 ms a frame in a loop,
         // 4.60 ms without)
         m.OpStore(counter, imm(0));

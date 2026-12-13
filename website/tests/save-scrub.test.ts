@@ -1,5 +1,5 @@
 // The save scrubber (src/lib/save-scrub.ts) against scripts/longshot_saves.py scrub, the script it ports: the same
-// made-up saves (tests/test_longshot_saves.py's caption() and picture_jpeg()) scrubbed by both must come out byte for
+// made-up saves (tests/py/test_longshot_saves.py's caption() and picture_jpeg()) scrubbed by both must come out byte for
 // byte the same, and what the script refuses, the page refuses. Made-up files only, in a temporary folder.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,22 +15,23 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const python = process.platform === 'win32' ? 'python' : 'python3';
 
-// Runs Python with the script and its tests' helpers loaded as `oot` and `t`.
+// Runs Python with the script and its tests' helpers loaded as `saves` and `t`; its output, with Windows' line ends as \n.
 function py(code: string, ...args: string[]): string {
   const prelude = `
 import importlib.util, sys
 from pathlib import Path
 root = Path(sys.argv[1])
+sys.path.insert(0, str(root))   # (tests/py imports tests.py.support)
 def load(name, file):
     spec = importlib.util.spec_from_file_location(name, root / file)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
-t = load("test_longshot_saves", "tests/test_longshot_saves.py")
-oot = t.oot
+t = load("test_longshot_saves", "tests/py/test_longshot_saves.py")
+saves = t.saves
 `;
-  return execFileSync(python, ['-I', '-B', '-c', prelude + code, root, ...args], { encoding: 'utf8' });
+  return execFileSync(python, ['-I', '-B', '-c', prelude + code, root, ...args], { encoding: 'utf8' }).replaceAll('\r\n', '\n');
 }
 
 const dir = await mkdtemp(path.join(tmpdir(), 'save-scrub-test-'));
@@ -45,12 +46,12 @@ src = Path(sys.argv[2]) / "profile"
 (Path(sys.argv[2]) / "bad-key.sav").write_bytes(t.caption(t.picture_jpeg(64, 32), more=[("day", 400)]))
 (Path(sys.argv[2]) / "no-month.sav").write_bytes(t.caption(t.picture_jpeg(64, 32),
     date_at={k: v for k, v in t.DATE_AT.items() if k != "month"}))
-(Path(sys.argv[2]) / "grey-33x17.jpg").write_bytes(oot.grey_jpeg(33, 17))
-(Path(sys.argv[2]) / "grey-543x306.jpg").write_bytes(oot.grey_jpeg(543, 306))
-(Path(sys.argv[2]) / "grey-543x306-l200.jpg").write_bytes(oot.grey_jpeg(543, 306, 200))
+(Path(sys.argv[2]) / "grey-33x17.jpg").write_bytes(saves.grey_jpeg(33, 17))
+(Path(sys.argv[2]) / "grey-543x306.jpg").write_bytes(saves.grey_jpeg(543, 306))
+(Path(sys.argv[2]) / "grey-543x306-l200.jpg").write_bytes(saves.grey_jpeg(543, 306, 200))
 import contextlib, io
 with contextlib.redirect_stdout(io.StringIO()):
-    oot.scrub(str(src), "02", str(Path(sys.argv[2]) / "scrubbed" / "test-save"))
+    saves.scrub(str(src), "02", str(Path(sys.argv[2]) / "scrubbed" / "test-save"))
 `, dir);
 const read = (file: string) => readFile(path.join(dir, file)).then(b => new Uint8Array(b));
 

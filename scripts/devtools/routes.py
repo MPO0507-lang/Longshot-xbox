@@ -10,7 +10,7 @@ A route is recorded by the game itself (host/input_movie.c, HOS_INPUT_ROUTE=1) f
 controller, motion, the mouse camera's turns, the Debug tools' actions and rows, the loads (anchors), Link's positions
 and the camera's angles, as numbers. Nothing in it is read from the game's files or memory words: no guest words (the
 camera's state block, its inputs), no addresses (the menu mouse's screens and buttons), no texts but the format's. That
-is what `check` holds it to, as tests/test_routes.py does in CI, so a route can be committed like a play profile.
+is what `check` holds it to, as tests/py/test_routes.py does in CI, so a route can be committed like a play profile.
 """
 import argparse
 import json
@@ -26,12 +26,12 @@ from . import common
 WHO = "dev.py route"
 ROUTES = os.path.join(common.ROOT, "assets", "routes")
 SAVES = os.path.join(common.ROOT, "assets", "saves")
-FORMAT = "ls-input-recording/1"
+FORMAT = "ls-input-recording/2"
 # (what a route's lines may hold, field by field: host/input_movie.h's lines with HOS_INPUT_ROUTE; nothing else)
 HEADER = {"format", "fps", "start", "source", "from", "build", "fixed_time", "step", "camera_before", "link_before",
           "clock", "map", "age", "profile", "save"}
 # (the header's texts, each to what the game writes there: no room for anything else)
-HEADER_TEXT = {"format": re.compile(r"^ls-input-recording/1$"), "source": re.compile(r"^longshot$"),
+HEADER_TEXT = {"format": re.compile(r"^ls-input-recording/2$"), "source": re.compile(r"^longshot$"),
                "from": re.compile(r"^(play|boot)$"), "build": re.compile(r"^[A-Za-z0-9 ._+()/-]{0,80}$"),   # (build-compile's version describe)
                "fixed_time": re.compile(r"^[0-9]{0,12}$"), "step": re.compile(r"^(per frame|wall clock)$"),
                "map": re.compile(r"^[0-9A-Za-z_-]{0,48}$"), "age": re.compile(r"^(child|adult|)$"),
@@ -43,7 +43,7 @@ LINES = {
     "motion": {"f", "cmd", "n", "dt", "v"},
     "frames": {"f", "cmd", "count", "reads", "read"},
     "view": {"f", "cmd", "n", "i", "yaw", "pitch"},
-    "mark": {"f", "cmd", "n", "i", "pos"},
+    "mark": {"f", "cmd", "n", "i", "pos", "face", "vel"},
     "action": {"f", "cmd", "a"},
     "option": {"f", "cmd", "id", "v"},
     "anchor": {"f", "cmd", "n", "gap"},
@@ -125,7 +125,7 @@ def check_lines(lines, saves=SAVES):
                 continue
             if k in TEXT:
                 ok = isinstance(v, str) and (BUTTONS.match(v) if k == "buttons" else HEX.match(v))
-            elif k in ("v", "pos"):
+            elif k in ("v", "pos", "vel"):
                 ok = isinstance(v, list) and all(number(x) for x in v) if cmd in ("motion", "mark") else number(v)
             else:
                 ok = number(v)
@@ -196,7 +196,7 @@ def cmd_record(a):
     """The game started from the repository save through the queue (shared), recording a route from its load until it is
     closed; the file checked and put in assets/routes/"""
     import longshot_bridge
-    from devtools import ab
+    from devtools import ab, build
     if not SAVE_NAME.match(a.save) or not os.path.isdir(os.path.join(SAVES, a.save)):
         die("no repository save %r in assets/saves/" % a.save)
     if not re.match(r"^[a-z0-9-]+$", a.name):
@@ -204,19 +204,27 @@ def cmd_record(a):
     out = os.path.join(ROUTES, a.name + ".jsonl")
     if os.path.exists(out) and not a.replace:
         die("%s exists: --replace to record it again" % os.path.relpath(out, common.ROOT))
-    rt = os.path.abspath(a.runtime) if a.runtime else ab.default_runtime()
+    rt = os.path.abspath(a.runtime) if a.runtime else build.default_runtime()
     if not os.path.isdir(rt):
         die("no runtime at %s: dev.py rt makes one, or name one with --runtime" % rt)
     d = tempfile.mkdtemp(prefix="route-", dir=common.dev_path("runs"))
     rec = os.path.join(d, a.name + ".jsonl")
     opts = os.path.join(d, "options.ini")
     ab.pin_options(None, opts, False, True)
-    env = {"HOS_INPUT_RECORD": rec, "HOS_INPUT_ROUTE": "1", "HOS_INPUT_SAVE": a.save, "HOS_REALTIME_STEP": "0",
+    # (--here: nothing recorded from the load; the player takes Link where the route starts and presses Debug, Record
+    # input, which in this session records a route to rec (HOS_INPUT_HERE))
+    env = {("HOS_INPUT_HERE" if a.here else "HOS_INPUT_RECORD"): rec, "HOS_INPUT_ROUTE": "1", "HOS_INPUT_SAVE": a.save,
+           "LONGSHOT_SET": "system/gameplay:game_speed=0",
            "HOS_FIXED_TIME": "1767225600", "HOS_FPS_MAX": "60"}
     wrapper = [sys.executable, "-I", os.path.join(common.SCRIPTS, "dev.py"), "queue", "run", "route-" + a.name, "--mode",
                "shared", "--desc", "recording the route %s" % a.name, "--"]
-    print("%s: the game starts from %s; play the route, then close the game (its window, or the menu's Quit)" % (WHO, a.save),
-          flush=True)
+    if a.here:
+        print("%s: the game starts from %s, not recording. Take Link where the route starts (Insert, Debug: Teleport), stand "
+              "still, then Insert, Debug, Record input; play the route; Record input again (or close the game) to stop"
+              % (WHO, a.save), flush=True)
+    else:
+        print("%s: the game starts from %s; play the route, then close the game (its window, or the menu's Quit)" % (WHO, a.save),
+              flush=True)
     session = longshot_bridge.start_session(rt, run=os.path.join(d, "game"),
                                             user=os.path.join(d, "user"), repo_save=a.save, options=opts, env=env,
                                             ready="present", timeout=1800, wrapper=wrapper)
@@ -237,7 +245,9 @@ def add_commands(sub):
                        formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     s = p.add_subparsers(dest="route_cmd", required=True)
     r = s.add_parser("record", help="play a route once from a repository save; it goes to assets/routes/")
-    r.add_argument("--save", required=True, help="the repository save (assets/saves/) it starts from")
+    r.add_argument("--save", default="kokiri-start", help="the repository save (assets/saves/) it starts from (kokiri-start)")
+    r.add_argument("--here", action="store_true", help="record from where Link stands when Debug, Record input is pressed, "
+                   "not from the save's load (a route starting anywhere: teleport there first)")
     r.add_argument("--name", required=True, help="its name: assets/routes/<name>.jsonl")
     r.add_argument("--runtime", metavar="DIR", help="the runtime to play (default rt-<checkout>, else rt-base)")
     r.add_argument("--replace", action="store_true", help="record over a route of that name")

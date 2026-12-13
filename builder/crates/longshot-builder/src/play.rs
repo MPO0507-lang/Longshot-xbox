@@ -1,5 +1,5 @@
 //! Play: the program a player starts. In a version folder (build_driver::play: this program as `Longshot.exe` or
-//! `Longshot.x86_64`, its game folders in `builds/`, the default profile `profile/`), started with no arguments, or as
+//! `Longshot`, its game folders in `builds/`, the default profile `profile/`), started with no arguments, or as
 //! `longshot-builder play`, it brings the game folder up to date when it must and starts the game: one program players
 //! start, which builds the game when it must and then runs it (RecompLauncher's DEVELOPERS.md, "Recomp Standards").
 //! RecompLauncher's release zip carries it so.
@@ -10,16 +10,17 @@
 //!   resolved through `launcher-instance.json` beside this program ([`resolve_profile`]).
 //! - build_driver::play::ensure_built, as `build` runs it: current, the game at once; else a build first (its events
 //!   on stdout as `build`'s are), quietly when it is short, with a box while it goes on when it is not.
-//! - The game asks over its channel (`restart_to_apply`, build_driver::channel: it needs a build, a mod's code) and
-//!   exits normally: an update, then the game again with the same arguments, a few times in a row at most.
+//! - The game asks over its channel to be started again (`restart`, build_driver::channel: the menu's Restart now) and
+//!   exits normally: the game again with the same arguments, through the fast check; built first when it asked for a
+//!   build (a mod's code), a few builds in a row at most.
 //! - No copy in the profile: a message (run Easy Setup, or `build --profile <dir> --game <file>` once), exit status
-//!   [`NOT_BUILT`] (a file picker comes with the builder's own windows).
+//!   [`NOT_BUILT`] (in the builder's windows, its setup asks for the copy and the modules instead: after.rs).
 //!
 //! The game starts in its folder with the game's arguments (every one but this program's own, all after a `--`), with
 //! `LONGSHOT_PROFILE=<the profile>` and `LONGSHOT_BUILDER_CHANNEL` in its environment (its saves folder the
 //! profile's; the profile's folders made and tried for writing first, `profile_unwritable`), and this program waits for it (SIGTERM and SIGINT sent to this program are passed on to it); its exit
 //! status is this program's. A build or an update that fails, or a game that cannot start, is said on stderr and, with
-//! `--output user` (output.rs), in a message box (Windows; zenity or kdialog on Linux, when there), exit status
+//! the builder's windows (output.rs), in a message box (Windows; zenity or kdialog on Linux, when there), exit status
 //! [`FAILED`]:
 //! recomplauncher.json's `exit_codes` explain both, and the update's log is `logs/longshot_update.log` in the game
 //! folder.
@@ -32,6 +33,7 @@ use build_driver::modhook::{self, PlayRequest};
 pub use build_driver::play::NAMES;
 use build_driver::play::is_profile_id;
 use build_driver::play::{self, Host, Played, Profile, RebuildReason};
+pub use release::OLD_LINUX_NAME;
 use std::path::{Path, PathBuf};
 
 mod json_output;
@@ -47,17 +49,21 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 18] = [
+pub const COMMANDS: [&str; 22] = [
+    "game",
+    "sandbox-revoke",
     "build",
     "check",
     "extract-romfs",
     "verify",
+    "steam-art",
     "perf-report",
     "dev",
     "play",
     "doctor",
     "from-source",
     "fetch",
+    "runtimes",
     "info",
     "diagnostics",
     "mod",
@@ -81,7 +87,10 @@ pub fn wanted(exe: &Path, args: &[String]) -> Option<Vec<String>> {
         _ => {}
     }
     let name = exe.file_name()?.to_string_lossy();
-    let named = NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name));
+    let named = NAMES
+        .iter()
+        .chain(&[OLD_LINUX_NAME])
+        .any(|n| *n == name || (n.ends_with(".exe") && n.eq_ignore_ascii_case(&name)));
     (named && !args.first().is_some_and(|a| COMMANDS.contains(&a.as_str()))).then(|| args.to_vec())
 }
 
@@ -199,7 +208,7 @@ pub(crate) fn places(exe: &Path, asked: Option<&Path>) -> (PathBuf, PathBuf) {
     (version, profile)
 }
 
-/// Said to the player: on stderr, and in a message box with `--output user` (output.rs: never for a launcher, a terminal,
+/// Said to the player: on stderr, and in a message box in the builder's windows (output.rs: never for a launcher, a terminal,
 /// a job or RecompLauncher's Big Picture mode, whose `exit_codes` say it there). `wait`: until it is closed; else it
 /// stays while the work goes on.
 pub fn say(text: &str, error: bool, wait: bool) {
@@ -211,7 +220,7 @@ pub fn say(text: &str, error: bool, wait: bool) {
         }
         return;
     }
-    // (--output user: the builder's own error window, its Send report and Save diagnostics)
+    // (the builder's windows: the builder's own error window, its Send report and Save diagnostics)
     if error && wait && crate::after::error_window(text) {
         eprintln!("longshot: {text}");
         return;
@@ -259,7 +268,7 @@ fn quiet(program: &str) -> std::process::Command {
 }
 
 /// The settings `build` writes into a profile before it builds it (its `--game`, `--upscaler`, `--language`,
-/// `--accept-licenses` and `--prepare-shaders`): each given one replaces the profile's.
+/// `--accept-licenses`, `--prepare-shaders` and `--streamline`): each given one replaces the profile's.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     /// The copy.
@@ -272,30 +281,72 @@ pub struct Settings {
     pub licenses: Option<Vec<build_driver::runtimes::Vendor>>,
     /// Whether a build prepares the shaders.
     pub prepare_shaders: Option<bool>,
+    /// Whether the player chose NVIDIA Streamline (its runtime also needs the licenses' receipt, a launcher's or the
+    /// setup window's).
+    pub streamline: Option<bool>,
+    /// The player accepted Streamline's licenses (the setup window): their receipt written for this builder's pin.
+    pub streamline_license: bool,
+    /// Upscalers turned on or off one at a time (the setup window's edits), applied to the profile as it is under its
+    /// lock, after `upscalers`: the others kept as they are.
+    pub upscaler_edits: Vec<(Upscaler, bool)>,
 }
 
+/// What the setup window came to ([`profile_for`]'s `pick`).
+pub enum SetUp {
+    /// The player set it up: the copy, and the modules' settings.
+    Chosen(Settings),
+    /// The player closed it or pressed Cancel: nothing to say, the program ends.
+    Cancelled,
+    /// No window could ask (no desktop, `--output`): the message how to set it up.
+    NoWindow,
+}
+
+/// Exit status of a run whose setup the player closed: nothing failed.
+pub const CANCELLED: i32 = 0;
+
 /// The profile at `dir`'s profile.json for this run: read; written first when `set` gives a setting (the rest kept; a
-/// new one `{"v":1,"name":"Default"}`), or when it names no copy and the player chooses one (`pick`: none yet, the
-/// builder's own windows bring a file picker). The exit status and message it stops with otherwise.
-pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> Option<PathBuf>) -> Result<Profile, (i32, String)> {
-    let (game, upscalers, licenses) = (set.game.as_deref(), set.upscalers.as_deref(), set.licenses.as_deref());
+/// new one `{"v":1,"name":"Default"}`), or when it names no copy and the player sets it up (`pick`: the builder's own
+/// setup window, its copy and its optional modules, each kept under what `set` gives). The exit status and message it
+/// stops with otherwise.
+pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> SetUp) -> Result<Profile, (i32, String)> {
     let failed = |e: build_core::Error| (FAILED, e.to_string());
     let had = Profile::read(dir).map_err(failed)?;
-    let copy = match (game, had.as_ref().and_then(|p| p.game.clone())) {
-        (Some(g), _) => Some(g.to_path_buf()),
+    let mut set = set.clone();
+    let copy = match (set.game.clone(), had.as_ref().and_then(|p| p.game.clone())) {
+        (Some(g), _) => Some(g),
         (None, Some(_)) => None,
-        (None, None) => Some(pick().ok_or_else(|| {
-            (
-                NOT_BUILT,
-                format!(
-                    "Longshot isn't set up yet: the profile {} names no game files. Set it up with your launcher \
-                     (RecompLauncher's Easy Setup), which builds it from your copy of the game, or build it once with \
-                     longshot-builder build --profile <this profile> --game <your .nup file or dump folder>.",
-                    dir.display()
-                ),
-            )
-        })?),
+        (None, None) => {
+            let chosen = match pick() {
+                SetUp::Chosen(c) if c.game.is_some() => Some(c),
+                SetUp::Cancelled => return Err((CANCELLED, String::new())),
+                _ => None,
+            };
+            let chosen = chosen.ok_or_else(|| {
+                (
+                    NOT_BUILT,
+                    format!(
+                        "Longshot isn't set up yet: the profile {} names no game files. Set it up with your launcher \
+                         (RecompLauncher's Easy Setup), which builds it from your copy of the game, or build it once \
+                         with longshot-builder build --profile <this profile> --game <your .nup file or dump folder>.",
+                        dir.display()
+                    ),
+                )
+            })?;
+            set.upscalers = set.upscalers.or(chosen.upscalers);
+            set.licenses = set.licenses.or(chosen.licenses);
+            set.language = set.language.or(chosen.language);
+            set.prepare_shaders = set.prepare_shaders.or(chosen.prepare_shaders);
+            set.streamline = set.streamline.or(chosen.streamline);
+            set.streamline_license |= chosen.streamline_license;
+            set.upscaler_edits.extend(chosen.upscaler_edits);
+            chosen.game
+        }
     };
+    let (upscalers, licenses) = (set.upscalers.as_deref(), set.licenses.as_deref());
+    // (the edit lock for the change, taken after the picker, which can stay open for minutes: the profile is read again
+    // under it, so what the launcher or a mod tool wrote meanwhile is kept; launcher-profile's edit.rs)
+    let _lock = launcher_profile::edit_lock(dir).map_err(|e| (FAILED, e.to_string()))?;
+    let had = Profile::read(dir).map_err(failed)?;
     let mut p = had.clone().unwrap_or_default();
     if let Some(copy) = copy {
         // (checked before it is written: a launcher's or the player's path said plainly)
@@ -312,6 +363,15 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> Option<PathBuf
     if let Some(u) = upscalers {
         p.upscalers = u.to_vec();
     }
+    for (u, on) in &set.upscaler_edits {
+        p.upscalers.retain(|x| x != u);
+        if *on {
+            p.upscalers.push(*u);
+        }
+    }
+    if !set.upscaler_edits.is_empty() {
+        p.upscalers.sort_by_key(|u| [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess].iter().position(|a| a == u));
+    }
     if let Some(l) = licenses {
         p.accept(l);
     }
@@ -321,10 +381,20 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> Option<PathBuf
     if let Some(on) = set.prepare_shaders {
         p.prepare_shaders = on;
     }
+    if let Some(on) = set.streamline {
+        p.streamline = on;
+    }
+    if set.streamline_license {
+        p.accept_streamline();
+    }
     if had.as_ref() != Some(&p) {
         std::fs::create_dir_all(dir).map_err(|e| failed(build_core::Error::io(dir, e)))?;
         p.write(dir).map_err(failed)?;
     }
+    // (its settings' folder made, so a launcher can write its settings there before the game's first start:
+    // RecompLauncher's launcher.ini, launcher_profile::SETTINGS_LAUNCHER, in launcher_profile::SETTINGS_DIR; a folder
+    // that cannot be made is the first start's to make)
+    let _ = std::fs::create_dir_all(dir.join("settings"));
     Ok(p)
 }
 
@@ -333,7 +403,7 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> Option<PathBuf
 pub type RunBuild = fn(&BuildOptions, Format, Option<build_core::report::Observer>, bool) -> Result<(), String>;
 
 /// [`RunBuild`] with options `o` in `format`, shown to a person (progress.rs's [`crate::progress::UserUi`]) when this
-/// run's output is `user`: `text` first (a long build's sentence, when it is one), then each step and how far. The
+/// run shows the builder's windows (output.rs): `text` first (a long build's sentence, when it is one), then each step and how far. The
 /// error's text when it stopped (said by the caller).
 pub fn shown_build(
     o: &BuildOptions,
@@ -341,30 +411,87 @@ pub fn shown_build(
     format: Format,
     text: Option<&str>,
     launching: bool,
+    full: bool,
 ) -> Result<(), String> {
     use std::sync::{Arc, Mutex};
     let windows = crate::output::chosen().windows();
     let ui = Arc::new(Mutex::new(crate::progress::open()));
+    let view = Mutex::new((crate::progress::BuildView::new(full, launching), None::<std::time::Instant>));
     if format != Format::Json
         && let Some(t) = text
     {
-        ui.lock().unwrap_or_else(|p| p.into_inner()).step(t, 0.0);
+        let mut v = view.lock().unwrap_or_else(|p| p.into_inner());
+        v.0.observe(
+            &build_core::report::Event::Stage { stage: build_core::report::Stage::Start, text: t.into() },
+            std::time::Instant::now(),
+        );
+        let shown = v.0.view(std::time::Instant::now());
+        ui.lock().unwrap_or_else(|p| p.into_inner()).show(&shown);
     }
-    let seen = Mutex::new((String::new(), 0.0));
     let shown = ui.clone();
+    // (the upscalers the build left out, said once it is done: after::left_out)
+    let left_out = Arc::new(Mutex::new(Vec::<String>::new()));
+    let noted = left_out.clone();
     let observer: build_core::report::Observer = Arc::new(move |e| {
         crate::after::build_event(e);
-        let mut s = seen.lock().unwrap_or_else(|p| p.into_inner());
-        let (step, fraction) = &mut *s;
-        if windows && crate::progress::shown(e, step, fraction) {
-            shown.lock().unwrap_or_else(|p| p.into_inner()).step(step, *fraction);
+        if let build_core::report::Event::Warning { code: "upscaler_left_out", text } = e {
+            noted.lock().unwrap_or_else(|p| p.into_inner()).push(text.clone());
+        }
+        if !windows {
+            return;
+        }
+        // (the view as the launcher's progress page has it; shown at most four times a second, and at each stage)
+        let now = std::time::Instant::now();
+        let mut v = view.lock().unwrap_or_else(|p| p.into_inner());
+        let (view, last) = &mut *v;
+        let stage = matches!(e, build_core::report::Event::Stage { .. } | build_core::report::Event::Done { .. });
+        if view.observe(e, now) && (stage || last.is_none_or(|l| now.duration_since(l).as_millis() >= 250)) {
+            *last = Some(now);
+            let p = view.view(now);
+            shown.lock().unwrap_or_else(|p| p.into_inner()).show(&p);
         }
     });
     let done = run_build(o, format, Some(observer), launching);
     if done.is_ok() {
         ui.lock().unwrap_or_else(|p| p.into_inner()).done();
+        crate::after::left_out(&left_out.lock().unwrap_or_else(|p| p.into_inner()));
     }
     done
+}
+
+/// What the player is told while the game folder is updated for `why` (`new_release`: built by another release),
+/// or nothing for an update that is quick.
+fn update_text(why: RebuildReason, new_release: bool) -> Option<&'static str> {
+    match why {
+        RebuildReason::NotBuilt | RebuildReason::Game | RebuildReason::Profile => Some(
+            "Longshot is building the game (10 to 20 minutes the first time, less after). It starts by itself \
+             when it's done.",
+        ),
+        _ if new_release => Some(
+            "Longshot is building the game for this release (10 to 20 minutes the first time, less after). It \
+             starts by itself when it's done.",
+        ),
+        RebuildReason::GameRequested | RebuildReason::Mods => Some(
+            "Longshot is building the game again for your changes (a few minutes). It starts by itself when it's \
+             done.",
+        ),
+        // (NVIDIA Streamline's runtime tried again after a build that left it out: its download, said)
+        RebuildReason::Streamline => Some(
+            "Longshot is getting NVIDIA's files for DLSS Frame Generation (a few minutes). The game starts by \
+             itself when it's done.",
+        ),
+        // (an upscaler a build left out, its files on this PC now: built in)
+        RebuildReason::Upscaler => Some(
+            "Longshot is adding the upscaler whose files you added (a few minutes). The game starts by itself when \
+             it's done.",
+        ),
+        // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
+        RebuildReason::Shaders => Some(
+            "Longshot is preparing the shaders for your graphics driver (a few minutes). The game starts by \
+             itself when it's done.",
+        ),
+        RebuildReason::NoStamp | RebuildReason::Builder | RebuildReason::Repair => None,
+    }
 }
 
 /// play.rs's [`Host`]: the update through main.rs's `run_build`, said as it goes; the game started and waited for.
@@ -376,6 +503,14 @@ struct Player<'a> {
     env: &'a [(std::ffi::OsString, std::ffi::OsString)],
     /// The version folder.
     version: &'a Path,
+    /// Pass the foreground grant on to the next start after a window restart.
+    foreground_restart: bool,
+    /// The game log of the last start, when it had one.
+    last_log: Option<PathBuf>,
+    /// `--benchmark`'s switches, until the start that runs it takes them.
+    benchmark: Option<Vec<(&'static str, String)>>,
+    /// That start, once it ended (its result is read from its log).
+    benchmark_ran: Option<crate::benchmark::Ran>,
 }
 
 impl Host for Player<'_> {
@@ -384,41 +519,33 @@ impl Host for Player<'_> {
     }
 
     fn update(&mut self, o: &BuildOptions, why: RebuildReason) -> Result<(), String> {
+        // (a game folder current but for its shaders: the game starts at once and prepares them behind its own loading
+        // screen, as it does after a build that left them to it. A launcher's play (`--output json`) prepares them here,
+        // as its progress page shows)
+        if why == RebuildReason::Shaders && crate::output::chosen() != crate::output::Output::Json {
+            crate::output::log("the shaders are left to the game's start, behind its loading screen");
+            return Ok(());
+        }
         let mut o = o.clone();
         o.log = Some(o.out.join(LOG));
         // (a build that takes long: said, while it goes on. An update by the release that built the folder is quick)
         let built_by = Record::read(&o.out).ok().map(|r| r.builder);
         let new_release = matches!((built_by.as_deref(), self.release), (Some(by), Some(this)) if by != this);
-        let text = match why {
-            RebuildReason::NotBuilt | RebuildReason::Game | RebuildReason::Profile => Some(
-                "Longshot is building the game (10 to 20 minutes the first time, less after). It starts by itself \
-                 when it's done.",
-            ),
-            _ if new_release => Some(
-                "Longshot is building the game for this release (10 to 20 minutes the first time, less after). It \
-                 starts by itself when it's done.",
-            ),
-            RebuildReason::GameRequested | RebuildReason::Mods => Some(
-                "Longshot is building the game again for your changes (a few minutes). It starts by itself when it's \
-                 done.",
-            ),
-            // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
-            RebuildReason::Shaders => Some(
-                "Longshot is preparing the shaders for your graphics driver (a few minutes). The game starts by \
-                 itself when it's done.",
-            ),
-            RebuildReason::NoStamp | RebuildReason::Builder | RebuildReason::Repair => None,
-        };
+        let text = update_text(why, new_release);
         crate::output::log(format!("updating the game folder: {}", why.why()));
         let kind = match why {
             RebuildReason::NotBuilt => crash::build_report::FIRST_BUILD,
-            RebuildReason::Builder | RebuildReason::Shaders | RebuildReason::NoStamp | RebuildReason::Repair => {
-                crash::build_report::UPDATE
-            }
+            RebuildReason::Builder
+            | RebuildReason::Shaders
+            | RebuildReason::NoStamp
+            | RebuildReason::Repair
+            | RebuildReason::Streamline => crash::build_report::UPDATE,
             _ => crash::build_report::REBUILD,
         };
         crate::after::build_began(&o, kind);
-        let done = shown_build(&o, self.run_build, crate::output::chosen().format(), text, true);
+        // (a first build: the builder window's progress page, as the launcher's; a rebuild: the small window's bar)
+        let full = why == RebuildReason::NotBuilt;
+        let done = shown_build(&o, self.run_build, crate::output::chosen().format(), text, true, full);
         crate::after::build_ended(&done, self.release, self.builder);
         done
     }
@@ -428,7 +555,14 @@ impl Host for Player<'_> {
         true
     }
 
-    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<play::Started> {
+    fn start(
+        &mut self,
+        program: &Path,
+        args: &[String],
+        profile: &Path,
+        again: bool,
+    ) -> std::io::Result<play::Started> {
+        let foreground = std::mem::take(&mut self.foreground_restart);
         let mut c = std::process::Command::new(program);
         let format = crate::output::chosen().format();
         let indexed = program.parent().and_then(|folder| {
@@ -447,7 +581,19 @@ impl Host for Player<'_> {
         c.args(args)
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::PROFILE_VAR, profile)
+            // (the mod store: the profile's mods from sources, read through their records; the sandbox reads it)
+            .env(play::MOD_STORE_VAR, play::mod_store())
             .envs(self.env.iter().map(|(k, v)| (k, v)));
+        // (a restart the game asked for: not a Safe start again, nor --set's settings, which were the first start's)
+        if again {
+            for var in play::ONE_OFF_VARS {
+                c.env_remove(var);
+            }
+        }
+        // (the benchmark: --benchmark's at its first start, else the menu's request, at any start: this start alone runs
+        // it; benchmark.rs)
+        let prepare = args.iter().any(|a| a == "--prepare-shaders");
+        let benchmark = crate::benchmark::arm(&mut c, &mut self.benchmark, profile, prepare);
         if managed {
             c.env("LONGSHOT_LAUNCHER_STARTUP", "1");
         } else {
@@ -465,24 +611,67 @@ impl Host for Player<'_> {
         // (the progress window closes as the game starts; the game opens its own)
         crate::after::ui().done();
         let started = crash::store::now();
+        // (the game's log file, the builder's at every start but a --prepare-shaders run: the runs before turned over,
+        // everything the game writes to its stderr copied into it and to the builder's own stderr, each line without
+        // the player's home folder and name: the game logs raw; build_core::game_log)
+        let log_dir = build_core::game_layout::diagnostics(&crate::after::folder_of(program)).join("logs");
+        // (its tail halves in the profile's builder/ folder, which nothing grants the game)
+        let tails = launcher_profile::Layout::new(profile).builder_state().join("logs");
+        let log = (!args.iter().any(|a| a == "--prepare-shaders"))
+            .then(|| build_core::game_log::open(&log_dir, &tails))
+            .flatten();
+        self.last_log = log.as_ref().map(|(path, _)| path.clone());
+        let nowhere = build_core::game_log::nowhere();
+        // (with a log file or without one: every start's stderr goes through the redacting relay)
+        let stderr_tee = redacting_tee(log.map(|(_, file)| file), &tails, nowhere);
+        // (a benchmark start's result and stopped lines, from this child's own stream: the log file it shares with any
+        // other start of the folder (another profile's) may be another run's by the time it is read)
+        let benchmark_lines = stderr_tee.as_ref().filter(|_| benchmark).map(|t| t.keep_lines(crate::benchmark::TAG));
+        // (the crash block: a crashing game writes its numbers there and waits; the builder reads the game from outside
+        // and writes the record after the run, build_core::crash_block, crash::record)
+        let block = build_core::crash_block::Block::new()
+            .map_err(|e| {
+                crate::output::log(format!("the crash block could not be made ({e}): a crash is not recorded"))
+            })
+            .ok();
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
+        // (Linux: the screen saver held off and GameMode told, for the game, which has no session bus of its own)
+        #[cfg(target_os = "linux")]
+        let mut playing = None;
         let reporter = build_core::report::Reporter::stdout(format);
         let json_output = (format == Format::Json).then(|| json_output::Output::attach(&mut c)).transpose()?;
         if managed {
             // A child can report immediately, so establish the startup phase before spawn.
             reporter.send(build_core::report::Event::GameStarting);
         }
-        let status = build_core::run_game_with(&mut c, &mut |pid| {
-            // (started: the builder's copies of the game's ends close first, before the watch starts anything, so the
-            // game's closing is the end of the stream)
-            if let Some(ch) = &mut channel {
-                ch.child = None;
-            }
-            reporter.send(build_core::report::Event::GameStarted);
-            run = Some((pid, crate::after::watch(pid)));
-        });
+        let start = channel.as_ref().map(|ch| ch.passed.start.clone());
+        let status = build_core::run_game_with(
+            &mut c,
+            &mut |pid| {
+                if foreground {
+                    build_core::allow_game_foreground(pid);
+                }
+                // (started: the builder's copies of the game's ends close first, before the watch starts anything, so the
+                // game's closing is the end of the stream)
+                if let Some(ch) = &mut channel {
+                    ch.child = None;
+                    ch.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+                }
+                reporter.send(build_core::report::Event::GameStarted);
+                run = Some((pid, crate::after::watch(pid)));
+                #[cfg(target_os = "linux")]
+                {
+                    playing = build_core::session_bus::Playing::start(pid);
+                }
+            },
+            block.as_ref(),
+            start.as_ref(),
+        );
+        #[cfg(target_os = "linux")]
+        drop(playing);
+        let framegen_for_run = framegen_set_for_run(&c);
         drop(c);
         if let Some(output) = json_output {
             output.finish();
@@ -496,12 +685,25 @@ impl Host for Player<'_> {
                 return Err(e);
             }
         };
-        let restart = channel.is_some_and(GameChannel::end);
+        let (restart, settled) = channel.map_or_else(|| (Default::default(), true), GameChannel::end_settled);
+        self.foreground_restart = restart.foreground;
+        // (the log finished: the crash record and its report read it whole)
+        drop(stderr_tee);
         if let Some((pid, watch)) = run {
-            let paths = crate::after::paths(&crate::after::folder_of(program), profile);
-            crate::after::after_game(&paths, pid, started, status, watch.oom());
+            let mut paths = crate::after::paths(&crate::after::folder_of(program), profile);
+            paths.keep_settings = !settled;
+            paths.framegen_for_run = framegen_for_run;
+            let end = block.as_ref().map(build_core::crash_block::Block::end).unwrap_or_default();
+            crate::after::after_game(&paths, pid, started, status, watch.oom(), end);
         }
-        Ok(play::Started { status: exit_status(status), restart })
+        if benchmark {
+            self.benchmark_ran = Some(crate::benchmark::Ran {
+                log: self.last_log.clone(),
+                lines: benchmark_lines.map(|k| k.text()),
+                status: exit_status(status),
+            });
+        }
+        Ok(play::Started { status: exit_status(status), restart: restart.action })
     }
 
     fn too_many_restarts(&mut self) {
@@ -517,22 +719,16 @@ impl Host for Player<'_> {
     }
 }
 
-/// The one mod format: the mods left in an emulator's layout in profile `profile`'s `mods/`, said at each start until
-/// they are imported (`Longshot.exe mod import`): a `mod_needs_import` warning event (`--output json`,
-/// `recomplauncher`), stderr, and a message box that does not wait with `--output user`. The game and its build leave
-/// them out.
-fn mods_need_import(profile: &Path) {
-    let mods = play::mods(profile);
-    let old = game_files::mod_layout::needing_import(&mods);
-    if old.is_empty() {
-        return;
-    }
-    let text = game_files::mod_layout::import_text(&mods, &old);
-    let format = crate::output::chosen().format();
-    if format != Format::Text {
-        build_core::report::Reporter::stdout(format).warn("mod_needs_import", text.clone());
-    }
-    say(&text, false, false);
+/// The game's standard error relayed through the builder until dropped, each line without the player's home folder and
+/// name (the game logs raw: build_core::game_log::StderrTee, crash::redact), into `file` when there is one: every start
+/// of the game, `play`'s and `longshot-builder game`'s.
+pub(crate) fn redacting_tee(
+    file: Option<std::fs::File>,
+    tails: &Path,
+    nowhere: bool,
+) -> Option<build_core::game_log::StderrTee> {
+    let who = crash::redact::Who::here();
+    build_core::game_log::StderrTee::new(file, tails, nowhere, Box::new(move |l| who.redact_bytes(l)))
 }
 
 /// The command line and the game's extra environment of `req` ([`PlayRequest`]): the profile, the game's arguments after
@@ -560,7 +756,7 @@ pub fn request(req: PlayRequest) -> Result<(Vec<String>, modhook::Env), String> 
 pub fn confirm(c: &modhook::Confirmation) -> bool {
     let output = crate::output::chosen();
     let why = if !output.windows() {
-        "a window is needed to ask the player (--output user)".to_string()
+        "a window is needed to ask the player (no --output, a desktop there)".to_string()
     } else {
         let facts: Vec<(&str, &str)> = c.facts.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let lines = [c.body.as_str()];
@@ -577,65 +773,168 @@ pub fn confirm(c: &modhook::Confirmation) -> bool {
     false
 }
 
-/// The channel to the game being started, until it ends ([`Player::open_channel`]).
-struct GameChannel {
+/// Whether the game `cmd` starts has frame generation set for this run alone, so that the settings file's rows are not
+/// what it ran with: `RX_VK_FRAMEGEN=0` or `LONGSHOT_SET` in its environment, `--set` or a `--settings` file among its
+/// arguments. Known from what the builder starts, whenever the game then stops.
+fn framegen_set_for_run(cmd: &std::process::Command) -> bool {
+    // (the entries read as the game reads them)
+    let sets = |v: &str| {
+        api::settings::run_entries::parse(v).0.keys().any(|(id, key)| {
+            id == "system/graphics" && matches!(key.as_str(), "frame_generation" | "frame_generation_multiplier")
+        })
+    };
+    let env = build_core::game_env::effective(cmd).into_iter().any(|(name, value)| {
+        (build_core::game_env::same_name(&name, "RX_VK_FRAMEGEN") && value.trim() == "0")
+            || (build_core::game_env::same_name(&name, "LONGSHOT_SET") && sets(&value))
+    });
+    if env {
+        return true;
+    }
+    let cwd = build_core::game_env::cwd_of(cmd);
+    // (a plain file only: a pipe would hold the builder after the game has ended)
+    let file = |path: &str| {
+        let path = cwd.join(path);
+        std::fs::metadata(&path).is_ok_and(|m| m.is_file())
+            && std::fs::read_to_string(&path).is_ok_and(|t| crash::names_frame_generation(&t))
+    };
+    let mut args = cmd.get_args().filter_map(std::ffi::OsStr::to_str);
+    while let Some(a) = args.next() {
+        let found = match a.split_once('=') {
+            Some(("--set", v)) => sets(v),
+            Some(("--settings", v)) => file(v),
+            _ if a == "--set" => args.next().is_some_and(sets),
+            _ if a == "--settings" => args.next().is_some_and(file),
+            _ => false,
+        };
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+/// How long the serving thread's end is waited for, and how much longer while a write may still be going.
+const SERVED_SOON: std::time::Duration = std::time::Duration::from_millis(500);
+const SERVED_LATE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether the serving thread said its end within `soon`, or `late` after it.
+fn wait_served<T>(served: &std::sync::mpsc::Receiver<T>, soon: std::time::Duration, late: std::time::Duration) -> bool {
+    served.recv_timeout(soon).or_else(|_| served.recv_timeout(late)).is_ok()
+}
+
+/// The channel to the game being started, until it ends ([`open_channel`]).
+pub(crate) struct GameChannel {
     /// The game's ends, until it is started.
-    child: Option<build_core::channel::ChildEnd>,
+    pub(crate) child: Option<build_core::channel::ChildEnd>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Set by the serving thread at `restart_to_apply` (read here, not from its end, which may not come).
-    restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set by the serving thread at `restart` (read here, not from its end, which may not come).
+    restart: build_driver::channel::RestartAsk,
     served: std::sync::mpsc::Receiver<build_driver::channel::Served>,
+    /// The game's process id, set once it is started (the broker's `save_download` on Windows).
+    pub(crate) passed: build_core::channel::Passed,
 }
 
 impl GameChannel {
-    /// The game ended: nothing more is served. Whether it asked to be built again (`restart_to_apply`).
-    fn end(self) -> bool {
+    /// The game ended: nothing more is served. What it asked of its next start (`restart`).
+    pub(crate) fn end(self) -> build_driver::channel::RestartRequest {
+        self.end_settled().0
+    }
+
+    /// [`GameChannel::end`], and whether the serving thread ended: it writes the settings the game last gave as it does,
+    /// so only then is the settings file the builder's alone.
+    fn end_settled(self) -> (build_driver::channel::RestartRequest, bool) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(self.child);
         // (the thread ends with the game's end of the pipe, which closed with it; one that something else holds open is
         // left, not waited for long. The restart is the shared flag's either way)
-        let _ = self.served.recv_timeout(std::time::Duration::from_millis(500));
-        let restart = self.restart.load(std::sync::atomic::Ordering::SeqCst);
-        if restart {
-            crate::output::log("the game asked to be built again");
+        let settled = wait_served(&self.served, SERVED_SOON, SERVED_LATE);
+        let restart = self.restart.get();
+        match restart.action {
+            build_driver::channel::Restart::Build => crate::output::log("the game asked to be built again"),
+            build_driver::channel::Restart::Start => crate::output::log("the game asked to be started again"),
+            build_driver::channel::Restart::No => {}
         }
-        restart
+        (restart, settled)
     }
 }
 
 impl Player<'_> {
-    /// A channel for the game `cmd` starts, served on a thread: its ends in `cmd`'s environment ([`build_core::channel`]).
-    /// None when the pipes can't be made (the game plays without it).
+    /// [`open_channel`] for the game this play starts: only this builder's game's `hello` taken.
     fn open_channel(&self, cmd: &mut std::process::Command, profile: &Path) -> Option<GameChannel> {
-        use std::sync::{Arc, atomic::AtomicBool};
-        let (server, child) = match build_core::channel::open() {
-            Ok(p) => p,
-            Err(e) => {
-                crate::output::log(format!("no channel to the game: {e}"));
-                return None;
-            }
-        };
-        child.prepare(cmd);
-        let output = crate::output::chosen();
-        let cfg = build_driver::channel::Config {
-            profile: profile.to_path_buf(),
-            version: self.version.to_path_buf(),
-            cache: build_driver::layout::cache_root(build_driver::env_os),
-            output,
-            confirm: std::sync::Arc::new(confirm),
-            builder: self.builder.to_string(),
-            restart: Arc::default(),
-        };
-        let restart = cfg.restart.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, served) = std::sync::mpsc::channel();
-        let s = stop.clone();
-        let spawned = std::thread::Builder::new().name("game-channel".into()).spawn(move || {
-            let _ = tx.send(build_driver::channel::serve(cfg, server.reader, server.writer, &s));
-        });
-        spawned.ok()?;
-        Some(GameChannel { child: Some(child), stop, restart, served })
+        open_channel(cmd, profile, self.version, self.builder, false)
     }
+}
+
+/// A channel for the game `cmd` starts, served on a thread with every op the builder has (build_driver::channel::serve:
+/// a play's and `longshot-builder game`'s alike, so a developer's run is served as a player's is): its ends in `cmd`'s
+/// environment ([`build_core::channel`]). `profile` the profile the game plays, `version` the version folder, `builder`
+/// this builder's stamp; `any_stamp`, any game's `hello` taken (`game`'s). None when the pipes can't be made (the game
+/// plays without it).
+pub(crate) fn open_channel(
+    cmd: &mut std::process::Command,
+    profile: &Path,
+    version: &Path,
+    builder: &str,
+    any_stamp: bool,
+) -> Option<GameChannel> {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let (server, child) = match build_core::channel::open() {
+        Ok(p) => p,
+        Err(e) => {
+            crate::output::log(format!("no channel to the game: {e}"));
+            return None;
+        }
+    };
+    child.prepare(cmd);
+    // (the game's environment finished first: the file of switches' lines and the profile's start slot, from which the
+    // control bridge's endpoint is read; the game reads no file of switches itself. Its notes on the builder's stderr,
+    // which play's tee copies into the game's log)
+    build_core::game_env::apply_said(cmd);
+    let output = crate::output::chosen();
+    let cfg = build_driver::channel::Config {
+        profile: profile.to_path_buf(),
+        version: version.to_path_buf(),
+        cache: build_driver::layout::cache_root(build_driver::env_os),
+        output,
+        confirm: std::sync::Arc::new(confirm),
+        builder: builder.to_string(),
+        // (the game folder: the program's, or the one above its bin/)
+        game: Path::new(cmd.get_program())
+            .parent()
+            .map(|d| if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()),
+        restart: build_driver::channel::RestartAsk::default(),
+        passed: build_core::channel::Passed::default(),
+        // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game takes
+        // its clients on the channel and listens nowhere itself)
+        control: build_core::control::take_over(cmd),
+        // (what the game is started with, for the Bug report's switches: build_driver::bug_report)
+        switches: build_core::game_env::effective(cmd),
+        any_stamp,
+    };
+    // (what the builder decides before the sandbox, said in hello: the settings file; the sandbox adds its part when
+    // it starts the game, build_core::run_game_with)
+    *cfg.passed.start.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = build_core::channel::Start::of(cmd);
+    let restart = cfg.restart.clone();
+    let passed = cfg.passed.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, served) = std::sync::mpsc::channel();
+    let s = stop.clone();
+    // (Linux: an fd the game sends beside a request kept for the op that takes it; the builder's end, for one it
+    // sends beside a message)
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        passed.out_fd.store(server.writer.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+    }
+    #[cfg(unix)]
+    let reader = build_core::channel::PassReader::new(server.reader, passed.clone());
+    #[cfg(not(unix))]
+    let reader = server.reader;
+    let spawned = std::thread::Builder::new().name("game-channel".into()).spawn(move || {
+        let _ = tx.send(build_driver::channel::serve(cfg, reader, server.writer, &s));
+    });
+    spawned.ok()?;
+    Some(GameChannel { child: Some(child), stop, restart, served, passed })
 }
 
 /// A process's exit status as a number: its code; on Linux 128 and the signal that ended it, as a shell says.
@@ -669,16 +968,51 @@ pub fn run_with(
     match crate::output::take(&mut args) {
         Ok(asked) => crate::output::set(asked),
         Err(why) => {
-            crate::usage_error(why, json);
+            let _ = crate::usage_error(why, json);
             return 2;
         }
     };
     crate::after::take_statistics(&mut args);
+    // (an explicit file of switches (HOS_ENV_FILE) read now, before anything below can say an error in a window: its
+    // HOS_HEADLESS counts from here; the profile's own file is read once the profile is known)
+    {
+        // (read for HOS_HEADLESS alone: the file's other switches are taken once the profile is known, below)
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let early = build_core::game_env::resolve(&|k| std::env::var_os(k), &cwd, None).set;
+        let from_file =
+            |k: &str| early.iter().find(|(n, _)| build_core::game_env::same_name(n, k)).map(|(_, v)| v.clone());
+        crate::output::headless_from_switches(&|k| std::env::var(k).ok().or_else(|| from_file(k)));
+    }
     // (--safe-start: this play's game starts no mod, LONGSHOT_SAFE_START=1, the Mod API's game side)
     let mut env = env.to_vec();
     if crate::after::take_flag_before_dashes(&mut args, "--safe-start") {
         env.push((play::SAFE_START_VAR.into(), "1".into()));
     }
+    // (--set <mod id>:<key>=<value>, repeated: those settings for this play alone, LONGSHOT_SET; a comma of a value as \,)
+    let sets = crate::after::take_values_before_dashes(&mut args, "--set");
+    if !sets.is_empty() {
+        let joined = sets.iter().map(|s| s.replace(',', "\\,")).collect::<Vec<_>>().join(",");
+        env.retain(|(k, _)| k != play::SET_VAR);
+        env.push((play::SET_VAR.into(), joined.into()));
+    }
+    // (--benchmark [--passes N] [--preset P] [--benchmark-out FILE]: the game's built-in benchmark, LONGSHOT_BENCHMARK=cli; its result
+    // read from the run's log after the game ends: benchmark.rs)
+    let benchmark = match crate::benchmark::take_args(&mut args) {
+        Ok(b) => b,
+        Err(why) => {
+            let _ = crate::usage_error(why, json);
+            return 2;
+        }
+    };
+    // (its switches given to its start alone, by Player::start: never to a restart)
+    let benchmark_vars = benchmark.as_ref().map(|b| {
+        let set = env
+            .iter()
+            .find(|(k, _)| k == play::SET_VAR)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var_os(play::SET_VAR));
+        crate::benchmark::vars("cli", b.passes, b.preset, set.as_deref())
+    });
     // A directly launched portable version reads the same NFC tags as its launcher.
     if let Some((data, _)) = exe.parent().and_then(build_driver::layout::portable_launcher_folders)
         && !env.iter().any(|(k, _)| k == "LONGSHOT_NFC_DIR")
@@ -711,30 +1045,69 @@ pub fn run_with(
     let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let upscalers = resolved.upscalers(&version);
     let profile = resolved.dir;
+    // (the file of switches is the builder's too: HOS_ENV_FILE's, else the profile's longshot_env.txt, answers the
+    // builder's own switches, the build's included, as it answers the game's: build_driver::env)
+    let real = |k: &str| match k {
+        launcher_profile::SWITCH => Some(profile.clone().into_os_string()),
+        _ => env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(k)),
+    };
+    build_driver::use_switches_file(&real, &std::env::current_dir().unwrap_or_default(), None);
+    // (HOS_HEADLESS from that file too: no window for a run its switches say nobody looks at)
+    crate::output::headless_from_switches(&|k| build_driver::env(k));
     // (one copy per profile: held while it builds and while the game runs; a second start, or a build of it, stops
     // here: single.rs)
     let _held = match crate::single::hold(&profile) {
         Ok(held) => held,
         Err(status) => return status,
     };
-    // (--output user: the builder's picker of the player's .nup)
-    let pick = crate::after::pick;
+    // (a person looking: the builder's setup window, the player's .nup and the optional modules)
+    let pick = || crate::after::setup(&version, upscalers.as_deref());
     let mut p = match profile_for(&profile, &Settings::default(), &pick) {
         Ok(p) => p,
+        Err((CANCELLED, _)) => return CANCELLED,
         Err((status, text)) => {
             say(&text, true, true);
             return status;
         }
     };
+    // (the copy the profile names gone (moved, renamed, its drive not there): said before anything reads it, and in
+    // the builder's windows chosen again, the profile's other choices kept)
+    if let Some(game) = p.game_in(&profile)
+        && !game.exists()
+    {
+        match crate::after::game_missing(&version, &game, &p, upscalers.as_deref()) {
+            SetUp::Chosen(set) => match profile_for(&profile, &set, &|| SetUp::NoWindow) {
+                Ok(q) => p = q,
+                Err((status, text)) => {
+                    say(&text, true, true);
+                    return status;
+                }
+            },
+            SetUp::Cancelled => return CANCELLED,
+            SetUp::NoWindow => {
+                say(&crate::after::missing_text(&game), true, false);
+                return FAILED;
+            }
+        }
+    }
     if let Some(modules) = upscalers {
         p.upscalers = modules;
     }
-    mods_need_import(&profile);
     // (a crash record of an earlier run nobody showed: shown first)
     for folder in crate::after::game_folders(&version) {
         crate::after::at_start(&crate::after::paths(&folder, &profile));
     }
-    let mut host = Player { run_build, release, builder, env, version: &version };
+    let mut host = Player {
+        run_build,
+        release,
+        builder,
+        env,
+        version: &version,
+        foreground_restart: false,
+        last_log: None,
+        benchmark: benchmark_vars,
+        benchmark_ran: None,
+    };
     let mut first = true;
     let mut checked = |stale: Option<RebuildReason>, took: std::time::Duration| {
         // (the first check's time from this program's start: longshot.json read and checked)
@@ -751,8 +1124,12 @@ pub fn run_with(
         build_core::report::Reporter::stdout(crate::output::chosen().format())
             .send(build_core::report::Event::PlayPlan { rebuild: stale.map(RebuildReason::why) });
     };
+    let mut played_through = false;
     let status = match play::play(&version, &profile, &p, builder, &rest, &build_driver::env, &mut host, &mut checked) {
-        Played::Exited(status) => status,
+        Played::Exited(status) => {
+            played_through = true;
+            status
+        }
         Played::UpdateFailed(text) => {
             say(&text, true, true);
             FAILED
@@ -762,6 +1139,14 @@ pub fn run_with(
             if crate::output::chosen().format() != build_core::report::Format::Text {
                 build_core::report::Reporter::stdout(crate::output::chosen().format())
                     .error(&build_core::Error::player("profile_unwritable", text.clone()));
+            }
+            FAILED
+        }
+        Played::SavesBusy(text) => {
+            say(&text, true, true);
+            if crate::output::chosen().format() != build_core::report::Format::Text {
+                build_core::report::Reporter::stdout(crate::output::chosen().format())
+                    .error(&build_core::Error::player("saves_busy", text.clone()));
             }
             FAILED
         }
@@ -778,7 +1163,16 @@ pub fn run_with(
     };
     build_driver::storage::prune_if_due(&said);
     crate::after::wait_sent();
-    status
+    // (the benchmark's result, from its start's log, in play's output format; a play that never ended a game had none)
+    match &benchmark {
+        Some(b) => crate::benchmark::report(
+            b,
+            host.benchmark_ran.as_ref().filter(|_| played_through),
+            crate::output::chosen().format(),
+            Box::new(std::io::stdout()),
+        ),
+        None => status,
+    }
 }
 
 #[cfg(test)]
@@ -789,11 +1183,41 @@ mod tests {
         s.split_whitespace().map(String::from).collect()
     }
 
+    /// What the player reads while the game folder is updated: sentences, a space between their words, never a run of
+    /// them (a string continued on the next line without its `\` keeps the indentation).
+    #[test]
+    fn the_update_s_text_has_one_space_between_its_words() {
+        use RebuildReason as R;
+        let every = [
+            R::NotBuilt,
+            R::NoStamp,
+            R::Builder,
+            R::Profile,
+            R::Game,
+            R::Mods,
+            R::Shaders,
+            R::GameRequested,
+            R::Repair,
+            R::Streamline,
+        ];
+        for why in every {
+            for new_release in [false, true] {
+                if let Some(text) = update_text(why, new_release) {
+                    assert!(!text.contains("  ") && text.ends_with('.'), "{why:?}: {text:?}");
+                }
+            }
+        }
+    }
+
     /// A folder of the test's own, under the target folder.
     fn scratch(name: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../target/test-scratch")
-            .join(format!("play-{name}-{}", std::process::id()));
+        // (whole, as the code under test makes a path: Windows' resolves the `..`, Unix's keeps it)
+        let d = std::path::absolute(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/test-scratch")
+                .join(format!("play-{name}-{}", std::process::id())),
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -803,8 +1227,9 @@ mod tests {
     fn it_plays_by_its_name_or_play_or_in_a_version_folder() {
         let named = Path::new("/i/Longshot.exe");
         assert_eq!(wanted(named, &[]), Some(vec![]), "no arguments: RecompLauncher's Play, a shortcut, Steam");
-        assert_eq!(wanted(Path::new("/i/Longshot.x86_64"), &words("--fullscreen")), Some(words("--fullscreen")));
+        assert_eq!(wanted(Path::new("/i/Longshot"), &words("--fullscreen")), Some(words("--fullscreen")));
         assert_eq!(wanted(Path::new("/i/longshot.EXE"), &[]), Some(vec![]), "Windows' names are any case");
+        assert_eq!(wanted(Path::new("/i/Longshot.x86_64"), &[]), Some(vec![]), "an older install's Linux name");
         assert_eq!(wanted(named, &words("build --profile /p --game g")), None, "recomplauncher.json's prepare");
         assert_eq!(wanted(named, &words("--version")), None);
         assert_eq!(wanted(Path::new("/i/longshot-builder"), &[]), None, "the builder's own name: its usage");
@@ -874,12 +1299,37 @@ mod tests {
     }
 
     #[test]
+    fn a_change_made_while_the_picker_is_open_is_kept() {
+        // (the picker can stay open for minutes, and the launcher or a mod tool edits profile.json meanwhile under the
+        // edit lock: what profile_for writes comes from the profile read again under that lock, not before the pick)
+        let d = scratch("picker-meanwhile");
+        let prof = d.join("profile");
+        let nup = d.join("Game.nup");
+        std::fs::write(&nup, b"nup").unwrap();
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
+        let nvidia = build_driver::runtimes::Vendor::Nvidia;
+        let meanwhile = || {
+            let _lock = launcher_profile::edit_lock(&prof).unwrap();
+            let mut p = Profile::read(&prof).unwrap().unwrap();
+            p.accept(&[nvidia]);
+            p.write(&prof).unwrap();
+            SetUp::Chosen(Settings { game: Some(nup.clone()), ..Settings::default() })
+        };
+        let p = profile_for(&prof, &Settings::default(), &meanwhile).unwrap();
+        assert_eq!(p.game.as_deref(), Some(nup.as_path()));
+        assert_eq!(p.licenses(), [nvidia], "the licence accepted while the picker was open");
+        assert_eq!(Profile::read(&prof).unwrap().unwrap().licenses(), [nvidia]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_first_run_writes_the_profile_from_the_copy_given_or_chosen() {
         let d = scratch("first-run");
         let prof = d.join("profile");
         let nup = d.join("Game.nup");
         std::fs::write(&nup, b"nup").unwrap();
-        let none = || None;
+        let none = || SetUp::NoWindow;
         // (nothing given, nothing chosen: not built, said)
         let (status, text) = profile_for(&prof, &Settings::default(), &none).unwrap_err();
         assert_eq!(status, NOT_BUILT);
@@ -896,7 +1346,7 @@ mod tests {
         assert_eq!(p.file.name().as_deref(), Some("Default"));
         assert_eq!(Profile::read(&prof).unwrap(), Some(p.clone()));
         // (there: read as it is, the picker not asked)
-        let never = || -> Option<PathBuf> { panic!("not asked") };
+        let never = || -> SetUp { panic!("not asked") };
         assert_eq!(profile_for(&prof, &Settings::default(), &never).unwrap(), p);
         // (--game again: the copy changed, the rest kept)
         let mut q = p.clone();
@@ -914,14 +1364,107 @@ mod tests {
         assert_eq!(l.licenses(), [nvidia]);
         // (a profile of the Mod API's with no copy: the picker's, the rest kept)
         std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
-        let chosen = || Some(nup.clone());
+        let chosen = || SetUp::Chosen(Settings { game: Some(nup.clone()), ..Settings::default() });
         let s = profile_for(&prof, &Settings::default(), &chosen).unwrap();
         assert_eq!((s.game.as_deref(), s.file.name().as_deref()), (Some(nup.as_path()), Some("Bo")));
+        // (the setup's modules, licences and Streamline written with its copy; what the command line gave wins)
+        std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
+        let setup = || {
+            SetUp::Chosen(Settings {
+                game: Some(nup.clone()),
+                upscalers: Some(vec![Upscaler::Dlss, Upscaler::Xess]),
+                licenses: Some(vec![nvidia]),
+                streamline: Some(true),
+                streamline_license: true,
+                ..Settings::default()
+            })
+        };
+        let given = Settings { upscalers: Some(vec![Upscaler::Fsr4]), ..Settings::default() };
+        let m = profile_for(&prof, &given, &setup).unwrap();
+        assert_eq!((m.game.as_deref(), m.upscalers.as_slice()), (Some(nup.as_path()), &[Upscaler::Fsr4][..]));
+        assert!(m.licenses().contains(&nvidia) && m.streamline && m.streamline_accepted());
+        let m = profile_for(&prof, &Settings::default(), &never).unwrap();
+        assert_eq!(m.upscalers, [Upscaler::Fsr4], "set up once: not asked again");
+        std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
+        let m = profile_for(&prof, &Settings::default(), &setup).unwrap();
+        assert_eq!(m.upscalers, [Upscaler::Dlss, Upscaler::Xess]);
+        // (the setup's edits: applied to the profile as it is, the modules nobody touched kept)
+        std::fs::write(
+            prof.join(play::PROFILE_FILE),
+            r#"{"v":1,"name":"Bo","game":"/g.nup","upscalers":["fsr4","xess"]}"#,
+        )
+        .unwrap();
+        let edits = Settings {
+            game: Some(nup.clone()),
+            upscaler_edits: vec![(Upscaler::Dlss, true), (Upscaler::Xess, false)],
+            ..Settings::default()
+        };
+        let e = profile_for(&prof, &edits, &never).unwrap();
+        assert_eq!(e.upscalers, [Upscaler::Dlss, Upscaler::Fsr4], "DLSS on, XeSS off, FSR 4 kept");
+        // (the setup closed: not built, nothing written)
+        std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
+        let empty = || SetUp::Chosen(Settings::default());
+        assert_eq!(profile_for(&prof, &Settings::default(), &empty).unwrap_err().0, NOT_BUILT);
+        // (closed or cancelled: ends quietly, nothing written)
+        let closed = || SetUp::Cancelled;
+        assert_eq!(profile_for(&prof, &Settings::default(), &closed).unwrap_err(), (CANCELLED, String::new()));
+        assert_eq!(Profile::read(&prof).unwrap().unwrap().game, None);
         // (a copy that is not one: said, nothing written)
         std::fs::remove_file(prof.join(play::PROFILE_FILE)).unwrap();
         let (status, _) = profile_for(&prof, &set(Some(&d.join("missing.nup")), None), &none).unwrap_err();
         assert_eq!(status, FAILED);
         assert!(!prof.join(play::PROFILE_FILE).exists());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod served_tests {
+    use super::wait_served;
+    use std::time::Duration;
+
+    #[test]
+    fn a_settings_write_still_going_is_waited_for_and_one_that_never_ends_is_said() {
+        let ms = Duration::from_millis;
+        let (done, served) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(ms(100));
+            done.send(()).unwrap();
+        });
+        assert!(wait_served(&served, ms(10), Duration::from_secs(10)), "past the first wait");
+        writer.join().unwrap();
+        let (_held, served) = std::sync::mpsc::channel::<()>();
+        assert!(!wait_served(&served, ms(10), ms(10)));
+    }
+}
+
+#[cfg(test)]
+mod framegen_for_run_tests {
+    use super::framegen_set_for_run;
+    use std::process::Command;
+
+    fn game(args: &[&str], env: &[(&str, &str)]) -> bool {
+        let mut c = Command::new("game");
+        c.env_remove("RX_VK_FRAMEGEN").env_remove("LONGSHOT_SET").args(args).envs(env.iter().copied());
+        framegen_set_for_run(&c)
+    }
+
+    #[test]
+    fn the_runs_own_frame_generation_is_known_from_what_it_is_started_with() {
+        assert!(game(&[], &[("RX_VK_FRAMEGEN", "0")]));
+        let long = format!("{},system/graphics:frame_generation=0", "system/graphics:vsync=1,".repeat(400));
+        assert!(game(&[], &[("LONGSHOT_SET", &long)]));
+        assert!(game(&["--set", "system/graphics:frame_generation_multiplier=2"], &[]));
+        assert!(game(&["--set=system/graphics:frame_generation=0"], &[]));
+        // (spaces the game's reader takes)
+        assert!(game(&["--set", " system/graphics : frame_generation = 0"], &[]));
+        assert!(game(&[], &[("LONGSHOT_SET", "system/graphics:frame_generation_multiplier =2")]));
+        assert!(!game(&["--set", "someone/mod:frame_generation=0"], &[]));
+        let file = std::env::temp_dir().join(format!("longshot-fg-run-{}.toml", std::process::id()));
+        std::fs::write(&file, "[\"system/graphics\"]\nframe_generation = \"off\"\n").unwrap();
+        assert!(game(&["--settings", file.to_str().unwrap()], &[]));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!game(&["--set", "system/graphics:vsync=1"], &[("RX_VK_FRAMEGEN", "1")]));
+        assert!(!game(&[], &[]));
     }
 }

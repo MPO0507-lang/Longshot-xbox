@@ -115,16 +115,13 @@ fn compiles(cc: &str, file: &Path, include: &Path) {
 /// The site tables of one site, `t.one`, of form `at` in f1 (found by its add and its bl), in `dir/tables-<at>`.
 fn site_tables(dir: &Path, at: &str) -> PathBuf {
     let t = dir.join(format!("tables-{at}"));
-    let locs = t.join("sites").join(BUILD);
-    std::fs::create_dir_all(&locs).unwrap();
-    let def = "format = 2\n\n[[site]]\nname = \"t.one\"\ndoc = \"f1 is called\"\nat = \"AT\"\nshape = \"event\"\n\
-               thread = \"serial\"\n";
-    std::fs::write(t.join("sites").join("sites.toml"), def.replace("AT", at)).unwrap();
-    let loc = format!(
-        "format = 2\nbuild = \"{BUILD}\"\n\n[[site]]\nname = \"t.one\"\nfunction = \"f_{F1:08x}\"\nsignature = \"91000400 94000003\"\n"
+    std::fs::create_dir_all(t.join("sites")).unwrap();
+    let def = format!(
+        "format = 1\n\n[[site]]\nname = \"t.one\"\ndoc = \"f1 is called\"\nat = \"{at}\"\nshape = \"event\"\n\
+         thread = \"serial\"\nsignature = \"91000400 94000003\"\nbuilds.{} = {{ fn = \"f_{F1:08x}\" }}\n",
+        &BUILD[..8]
     );
-    std::fs::write(locs.join("locations.toml"), loc).unwrap();
-    std::fs::write(t.join("sites.def"), "HOS_SITE(t_one, \"t.one\")\n").unwrap();
+    std::fs::write(t.join("sites").join("sites.toml"), def).unwrap();
     t
 }
 
@@ -138,7 +135,8 @@ fn writes_every_file_and_they_compile() {
     assert_eq!(out.edited, 0);
     assert_eq!(out.units.len(), 2);
     let gen_dir = &o.gen_dir;
-    for f in ["table.c", "imports.c", "image.c", "functions.txt", UNITS_FILE, KEY_FILE, "rt/a64.h", "rt/a64_rt.c"] {
+    let c_files = ["table.c", "imports.c", "locations.c", "image.c", "rt/a64.h", "rt/a64_rt.c"];
+    for f in c_files.into_iter().chain(["functions.txt", UNITS_FILE, KEY_FILE]) {
         assert!(gen_dir.join(f).is_file(), "{f}");
     }
     let table = std::fs::read_to_string(gen_dir.join("table.c")).unwrap();
@@ -148,18 +146,67 @@ fn writes_every_file_and_they_compile() {
     assert!(imports.contains("nvn2_dispatch(c, \"nvnFoo\", k)") && imports.contains("\"_ZN2nn3svc3BarEv\", &seen"));
     assert!(!imports.contains("imp_hosted"));
     let image_c = std::fs::read_to_string(gen_dir.join("image.c")).unwrap();
-    assert!(image_c.contains(&format!("hos_module_init[] = {{{F0:#x}ULL}}")) && image_c.contains("priority = 44"));
+    assert!(image_c.contains(&format!("module_init[] = {{{F0:#x}ULL}}")), "{image_c}");
+    assert!(image_c.contains("const A64Image a64_image = {") && image_c.contains(".main_priority = 44,"), "{image_c}");
     let functions = std::fs::read_to_string(gen_dir.join("functions.txt")).unwrap();
     assert_eq!(functions, format!("{F0:08x} 3 lifted_{F0:08x}.ll\n{F1:08x} 3 lifted_{F1:08x}.ll\n"));
     if let Some(cc) = clang() {
         let rt = gen_dir.join("rt");
-        for f in ["table.c", "imports.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"] {
+        for f in ["table.c", "imports.c", "locations.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c", "rt/a64_module.c"] {
             compiles(&cc, &gen_dir.join(f), &rt);
         }
         for u in &out.units {
             compiles(&cc, &gen_dir.join(format!("{}.ll", u.name)), &rt);
         }
     }
+}
+
+#[test]
+fn the_named_locations_are_checked_and_written_or_none() {
+    let dir = scratch("named");
+    let mut o = options(&dir);
+    run(&o, &quiet()).unwrap();
+    let none = std::fs::read_to_string(o.gen_dir.join("locations.c")).unwrap();
+    assert!(none.contains("a64_locations_resolved") && none.contains("return 0;"), "no tables: none\n{none}");
+
+    // (a function the lift found and a datum in main's read-only data)
+    let t = site_tables(&dir, "entry");
+    let locs = t.join("sites").join("sites.toml");
+    let sites = std::fs::read_to_string(&locs).unwrap();
+    let key = &BUILD[..8];
+    let named = format!(
+        "{sites}\n[[location]]\nname = \"t.fn\"\nbuilds.{key} = {{ fn = \"f_{F0:08x}\" }}\n\
+         [[location]]\nname = \"t.datum\"\nbuilds.{key} = {{ data = {:#x} }}\n",
+        BASE + 0x800
+    );
+    std::fs::write(&locs, &named).unwrap();
+    o.tables = Some(t.clone());
+    run(&o, &quiet()).unwrap();
+    let c = std::fs::read_to_string(o.gen_dir.join("locations.c")).unwrap();
+    let (datum, func) = (c.find("\"t.datum\"").unwrap(), c.find("\"t.fn\"").unwrap());
+    assert!(datum < func, "in name order: {c}");
+    assert!(c.contains(&format!("{:#x}ULL", BASE + 0x800)) && c.contains(&format!("{F0:#x}ULL")), "{c}");
+    if let Some(cc) = clang() {
+        compiles(&cc, &o.gen_dir.join("locations.c"), &o.gen_dir.join("rt"));
+    }
+
+    // (the game's list names them: one it has not stops the lift)
+    let list = t.join("crates").join("game-core").join("src");
+    std::fs::create_dir_all(&list).unwrap();
+    std::fs::write(list.join("locations.rs"), "locations! {\n    t_fn = \"t.fn\",\n}\n").unwrap();
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("t.datum") && e.contains("locations.rs has no t_datum"), "{e}");
+    std::fs::write(list.join("locations.rs"), "locations! {\n    t_fn = \"t.fn\",\n    t_datum = \"t.datum\",\n}\n")
+        .unwrap();
+    run(&o, &quiet()).unwrap();
+
+    // (a datum in the code, a function the lift did not find: each named)
+    std::fs::write(&locs, named.replace(&format!("{:#x}", BASE + 0x800), &format!("{F1:#x}"))).unwrap();
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("t.datum") && e.contains("not in main's data"), "{e}");
+    std::fs::write(&locs, named.replace(&format!("f_{F0:08x}"), &format!("f_{HOOK:08x}"))).unwrap();
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("t.fn") && e.contains("not a function the lift found"), "{e}");
 }
 
 #[test]
@@ -185,12 +232,15 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     assert_eq!((moved.units_lifted, moved.units_written), (1, 1));
     let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
     assert!(unit.contains(&format!("define void @f_1{F1:08x}(")), "the body under its wrapper: {unit}");
-    // (the host's list changed, its sites' tables not: the lift writes its HOS_VALUE symbols and checks its lines, so
-    // the key holds it and the build lifts again)
+    // (the core's values changed, its sites not: the lift writes the values' symbols, so the key holds them and the
+    // build lifts again)
     let t = o.tables.clone().unwrap();
     assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged);
-    std::fs::write(t.join("sites.def"), "HOS_SITE(t_one, \"t.one\")\nHOS_SITE(t_two, \"t.two\")\n").unwrap();
-    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted, "game/sites.def changed, the same key");
+    let file = t.join("sites").join("sites.toml");
+    let more = std::fs::read_to_string(&file).unwrap()
+        + "\n[[value]]\nname = \"t.value\"\ntype = \"uint32_t\"\nsymbol = \"hos_t_value\"\n";
+    std::fs::write(&file, more).unwrap();
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted, "a value added, the same key");
 
     // (a unit file damaged or removed is written again)
     o.tables = None;
@@ -220,7 +270,7 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     assert_eq!((patched.units_lifted, patched.units_written), (1, 1));
 
     // (another codegen option: every unit)
-    o.codegen.polls = false;
+    o.codegen.callee_saved = false;
     assert_eq!(run(&o, &quiet()).unwrap().units_lifted, 2);
 }
 
@@ -290,7 +340,7 @@ fn without_the_texts_kept_a_unit_s_text_is_made_when_asked_the_same_as_its_file(
 /// Whether asking for a text of a lift gen/ no longer holds is refused.
 fn texts_not_of_this_lift(o: &LiftOptions) -> bool {
     let mut other = o.clone();
-    other.codegen.polls = !other.codegen.polls;
+    other.codegen.callee_saved = !other.codegen.callee_saved;
     Texts::new(other, None).text(&format!("lifted_{F0:08x}.ll")).is_err()
 }
 
@@ -320,11 +370,8 @@ fn a_site_table_with_no_sites_lifts_the_same_files() {
     run(&bare, &quiet()).unwrap();
     let mut empty = options(&dir.join("empty"));
     let t = dir.join("tables");
-    std::fs::create_dir_all(t.join("sites").join(BUILD)).unwrap();
-    std::fs::write(t.join("sites").join("sites.toml"), "format = 2\n").unwrap();
-    std::fs::write(t.join("sites").join(BUILD).join("locations.toml"), format!("format = 2\nbuild = \"{BUILD}\"\n"))
-        .unwrap();
-    std::fs::write(t.join("sites.def"), "").unwrap();
+    std::fs::create_dir_all(t.join("sites")).unwrap();
+    std::fs::write(t.join("sites").join("sites.toml"), "format = 1\n").unwrap();
     empty.tables = Some(t);
     let out = run(&empty, &quiet()).unwrap();
     assert_eq!(out.edited, 0);
@@ -400,30 +447,944 @@ fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
 }
 
 #[test]
-fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
-    // (A64_MARK as the lifted code marks: a store from a page the GPU does not map into one it does marks both)
+fn a_host_store_on_the_gpu_bitmap_marks_when_either_of_its_pages_is_the_gpu_s() {
+    // (A64_MARK as the lifted code marks: a store from a page the GPU does not map into one it does marks both, and one
+    // from a page it maps into one it does not, each with its group's summary)
     let Some(cc) = clang() else { return };
     let d = scratch("mark-bitmap");
     let rt = d.join("rt");
     std::fs::create_dir_all(&rt).unwrap();
-    let o = llvm::Options { mark_bitmap: true, dirty_pages: 4096, ..llvm::Options::default() };
-    std::fs::write(rt.join("a64_config.h"), files::config_h(&o)).unwrap();
+    let config = files::RUNTIME.iter().find(|(n, _)| *n == "a64_config.h").unwrap().1;
+    std::fs::write(rt.join("a64_config.h"), config.replace("0x8000000ULL", "0x1000ULL")).unwrap();
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rt/a64.h"), rt.join("a64.h")).unwrap();
     let c = d.join("m.c");
     std::fs::write(
         &c,
-        "#include \"a64.h\"\n#include <stdint.h>\nuint8_t a64_dirty[A64_DIRTY_PAGES];\n\
+        "#include \"a64.h\"\n#include <stdint.h>\n#include <string.h>\nuint8_t a64_dirty[A64_DIRTY_BYTES];\n\
          uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];\n\
          int main(void) {\n    a64_gpu_pages[0] = 2; /* page 1 the GPU's, page 0 not */\n\
              A64_MARK(0x0f00, 0x200); /* from page 0 into page 1 */\n\
              A64_MARK(0x2f00, 0x200); /* pages 2 and 3, neither the GPU's */\n\
-             return !(a64_dirty[0] && a64_dirty[1] && !a64_dirty[2] && !a64_dirty[3]);\n}\n",
+             int ok = a64_dirty[0] && a64_dirty[1] && !a64_dirty[2] && !a64_dirty[3];\n\
+             ok = ok && a64_dirty[A64_DIRTY_PAGES] && !a64_dirty[A64_DIRTY_PAGES + 1]; /* group 0's summary alone */\n\
+             memset(a64_dirty, 0, sizeof a64_dirty); /* each store across groups on a clean table */\n\
+             a64_gpu_pages[0x20] = 1; /* page 0x100, group 1's first */\n\
+             A64_MARK(0xfff00, 0x200); /* page 0xff (group 0) into 0x100 (group 1): its last page alone the GPU's */\n\
+             ok = ok && a64_dirty[0xff] && a64_dirty[0x100] && a64_dirty[A64_DIRTY_PAGES] && a64_dirty[A64_DIRTY_PAGES + 1];\n\
+             memset(a64_dirty, 0, sizeof a64_dirty);\n\
+             a64_gpu_pages[0x20] = 0;\n\
+             a64_gpu_pages[0x3f] = 0x80; /* page 0x1ff (group 1's last) the GPU's, page 0x200 (group 2's first) not */\n\
+             A64_MARK(0x1fff00, 0x200); /* from page 0x1ff into 0x200: its first page alone the GPU's */\n\
+             ok = ok && a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[A64_DIRTY_PAGES + 1] && a64_dirty[A64_DIRTY_PAGES + 2];\n\
+             return !ok;\n}\n",
     )
     .unwrap();
     let exe = d.join("m");
     let r = Command::new(&cc).args(["-O1", "-mcx16", "-I"]).arg(&rt).arg(&c).arg("-o").arg(&exe).output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
-    assert!(Command::new(&exe).status().unwrap().success(), "both pages marked, and only those");
+    assert!(
+        Command::new(&exe).status().unwrap().success(),
+        "both pages marked, and only those, with their groups' summary"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_mods_own_sites_are_placed_keyed_and_listed() {
+    let dir = scratch("mod-sites");
+    let mut o = options(&dir);
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted);
+    assert!(!o.gen_dir.join("mod_sites.txt").exists(), "no mods' sites: no list");
+    let table = |sig: &str| {
+        format!(
+            "format = 1\n[[site]]\nname = \"call\"\ndoc = \"f1 is called\"\nat = \"entry\"\nshape = \"event\"\n\
+             thread = \"worker\"\nsignature = \"{sig}\"\nargs = [\"x0:ptr:obj\"]\n"
+        )
+    };
+    let m =
+        |id: &str, sig: &str| sites::modsites::ModTable { id: id.into(), hash: "sha256:00".into(), text: table(sig) };
+    // (one found once in f1, one found nowhere: the second is listed with why, and changes nothing)
+    o.mod_sites = vec![m("a/b", "91000400 94000003"), m("c/d", "91000800")];
+    let placed = run(&o, &quiet()).unwrap();
+    assert_eq!((placed.how, placed.edited), (How::Lifted, 1));
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
+    assert!(unit.contains("@hos_site_on_modsite_s0") && unit.contains("hos_site_fn_modsite_s0"), "{unit}");
+    let list = std::fs::read_to_string(o.gen_dir.join("mod_sites.txt")).unwrap();
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines[1], "a/b\tsha256:00\tcall\t0\tworker\tevent\tentry\t0\t-\tx0:ptr:obj\t-\t", "{list}");
+    assert!(lines[2].starts_with("c/d\tsha256:00\tcall\t-\t") && lines[2].ends_with("not found in this game's code"));
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged, "the same mods: the same key");
+    // (the list taken away: the lift's key holds it, so the hook goes and so does the list)
+    o.mod_sites.clear();
+    let plain = run(&o, &quiet()).unwrap();
+    assert_eq!((plain.how, plain.edited), (How::Lifted, 0));
+    assert!(!o.gen_dir.join("mod_sites.txt").exists());
+}
+
+#[test]
+fn a_function_a_switch_changes_is_lifted_for_each_state_and_tests_the_switch() {
+    let dir = scratch("switches");
+    let mut o = options(&dir);
+    // (a mod's patch, built in as with its switch on: f0's `bl X` (X a ret no one else calls) made a nop)
+    let x = BASE + 0x40;
+    let mut mem = std::fs::read(o.image.join("image.bin")).unwrap();
+    put(&mut mem, x, &0xd65f_03c0u32.to_le_bytes());
+    put(&mut mem, F0 + 4, &0xd503_201fu32.to_le_bytes());
+    std::fs::write(o.image.join("image.bin"), &mem).unwrap();
+    let bl_x = 0x9400_0000u32 | ((x - (F0 + 4)) / 4) as u32;
+    let mut table = String::from("# test\nswitch\t0\ta/mod\n");
+    for (i, (game, nop)) in bl_x.to_le_bytes().into_iter().zip(0xd503_201fu32.to_le_bytes()).enumerate() {
+        let off = F0 + 4 - BASE + i as u64;
+        table.push_str(&format!("write\t{off:x}\t{game:02x}\tgame\nwrite\t{off:x}\t{nop:02x}\t0\n"));
+    }
+    o.switches = switches::Switches::parse(&table).unwrap();
+    assert_eq!(o.switches.mods.len(), 1);
+    assert_eq!(o.switches.places.len(), 4);
+    let out = run(&o, &quiet()).unwrap();
+    assert_eq!(out.functions, 3, "X, which the game's own word calls, is a function");
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F0:08x}.ll"))).unwrap();
+    let version = mir::version_symbol(F0, 0);
+    assert!(unit.contains(&format!("define void @{version}(")), "{unit}");
+    assert!(unit.contains(&format!("musttail call void @{version}(ptr %c)")), "{unit}");
+    assert!(unit.contains("@hos_patch_on = external global [0 x i8]"), "{unit}");
+    let (own, other) = unit.split_at(unit.find(&format!("define void @{version}(")).unwrap());
+    let call_x = format!("call void @f_{x:08x}(ptr %c)");
+    assert!(other.contains(&call_x), "the version calls X: {other}");
+    assert!(!own.contains(&call_x), "the function as built (switch on) does not: {own}");
+    if let Some(cc) = clang() {
+        for u in &out.units {
+            compiles(&cc, &o.gen_dir.join(format!("{}.ll", u.name)), &o.gen_dir.join("rt"));
+        }
+    }
+
+    // (the switches are in the lift's key; which is on is not: the table names no state)
+    let key = out.key.clone();
+    o.switches = switches::Switches::default();
+    let none = run(&o, &quiet()).unwrap();
+    assert_ne!(none.key, key);
+    assert_eq!(none.functions, 2);
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F0:08x}.ll"))).unwrap();
+    assert!(!unit.contains("hos_patch_on") && !unit.contains("__s0"), "{unit}");
+}
+
+#[test]
+fn a_function_a_switch_changes_keeps_the_counts_of_a_profile_of_the_game_s_own_code() {
+    // (as above: f0's `bl X` made a nop by a mod's switch, built in on)
+    let dir = scratch("switch-profile");
+    let mut o = options(&dir);
+    let x = BASE + 0x40;
+    let mut mem = std::fs::read(o.image.join("image.bin")).unwrap();
+    put(&mut mem, x, &0xd65f_03c0u32.to_le_bytes());
+    put(&mut mem, F0 + 4, &0xd503_201fu32.to_le_bytes());
+    std::fs::write(o.image.join("image.bin"), &mem).unwrap();
+    let bl_x = 0x9400_0000u32 | ((x - (F0 + 4)) / 4) as u32;
+    let mut table = String::from("# test\nswitch\t0\ta/mod\n");
+    for (i, (game, nop)) in bl_x.to_le_bytes().into_iter().zip(0xd503_201fu32.to_le_bytes()).enumerate() {
+        let off = F0 + 4 - BASE + i as u64;
+        table.push_str(&format!("write\t{off:x}\t{game:02x}\tgame\nwrite\t{off:x}\t{nop:02x}\t0\n"));
+    }
+    o.switches = switches::Switches::parse(&table).unwrap();
+    // (a profile recorded without the mod: f0 hashed by the game's own words, the bl there)
+    let image = image::Image::load(&o.image).unwrap();
+    let (plan, switched) = discover_switched(&o, &image, &quiet()).unwrap();
+    assert!(switched.contains_key(&F0));
+    let game = switches::game_view(&image, &o.switches);
+    let pcs: Vec<u64> = plan.functions[&F0].pcs().collect();
+    let own = profile::code_hash(pcs.iter().map(|&pc| game.insn(pc).unwrap_or(0)));
+    let built = profile::code_hash(pcs.iter().map(|&pc| image.insn(pc).unwrap_or(0)));
+    assert_ne!(own, built, "the switch changes f0's words");
+    let p = dir.join("guest.profile");
+    std::fs::write(&p, format!("longshot-guest-profile 1 build x\nf {F0:x} {own:x} 4242\nb {F0:x} 4242\n")).unwrap();
+    o.profiling = Profiling::Use { path: p, share: 1.0, max: 10 };
+    run(&o, &quiet()).unwrap();
+    let name = std::fs::read_dir(&o.gen_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.ends_with(&format!("{F0:08x}.ll")))
+        .expect("f0's unit");
+    assert!(name.starts_with("lifted_hot_"), "f0 is hot by the profile's counts: {name}");
+    let unit = std::fs::read_to_string(o.gen_dir.join(&name)).unwrap();
+    // (each definition's `!prof` node, as the module writes them at its end: the counts a function's entry carries)
+    let entry_count = |symbol: &str| -> Option<&str> {
+        let line = unit[unit.find(&format!("define void @{symbol}("))?..].lines().next()?;
+        let node = line.split("!prof ").nth(1)?.split_whitespace().next()?;
+        unit.lines().find(|l| l.starts_with(&format!("{node} = ")))
+    };
+    let version = mir::version_symbol(F0, 0);
+    let counts = "function_entry_count\", i64 4242";
+    assert!(
+        entry_count(&format!("f_{F0:08x}")).is_some_and(|n| n.contains(counts)),
+        "the function keeps its counts: {unit}"
+    );
+    assert!(
+        entry_count(&version).is_some_and(|n| n.contains(counts)),
+        "and its version, which runs switched off: {unit}"
+    );
+}
+
+#[test]
+fn the_switch_table_is_read_as_the_lift_needs_it() {
+    let t = "# x\nswitch\t0\ta\nswitch\t1\tb\nwrite\t10\taa\tgame\nwrite\t10\t01\t0\nwrite\t10\t02\t1\n\
+             write\t20\t00\tgame\nwrite\t20\t05\talways\n";
+    let s = switches::Switches::parse(t).unwrap();
+    assert_eq!(s.mods.len(), 2);
+    assert_eq!(
+        s.places,
+        [switches::Place { offset: 0x10, game: 0xaa, writers: vec![(0, 1), (1, 2)] }],
+        "a byte built in for good is the image's"
+    );
+    assert_eq!(s.key_text(), "switches 2 10:aa,0=01,1=02");
+    for bad in ["switch\t1\ta\n", "switch\t0\ta\nwrite\t10\t00\t1\n", "write\t10\t00\n", "nonsense\n"] {
+        assert!(switches::Switches::parse(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// A word of the all-on image replaced by `game` when the switch is off.
+fn switch_word(offset: u64, game: u32, on: u32) -> switches::Switches {
+    let mut table = String::from("switch\t0\ta/mod\n");
+    for (i, (a, b)) in game.to_le_bytes().into_iter().zip(on.to_le_bytes()).enumerate() {
+        let off = offset + i as u64;
+        table.push_str(&format!("write\t{off:x}\t{a:02x}\tgame\nwrite\t{off:x}\t{b:02x}\t0\n"));
+    }
+    switches::Switches::parse(&table).unwrap()
+}
+
+#[test]
+fn a_call_still_missing_on_the_last_round_requires_a_build() {
+    let dir = scratch("switch-rounds");
+    let mut o = options(&dir);
+    let mut image = image::Image::load(&o.image).unwrap();
+    let chain = [F0, BASE + 0x40, BASE + 0x60, BASE + 0x80];
+    let known = BASE + 0xf0;
+    let mut table = String::from("switch\t0\tcall\nswitch\t1\tfirst\nswitch\t2\tlast\n");
+    for pair in chain.windows(2) {
+        let (pc, next) = (pair[0], pair[1]);
+        let off = pc - BASE;
+        // Switch 0 makes an ADD a BL. Either later writer sends the BL to the known entry.
+        // Only switch 0 on by itself calls the next link, a combination the initial BL scan never sees.
+        let dst = ((known - pc) / 4) as u8;
+        for (i, byte) in [dst, 0, 0, 0x94, 0xc0, 0x03, 0x5f, 0xd6].into_iter().enumerate() {
+            image.set_byte(pc + i as u64, byte);
+        }
+        let step = (next - pc) / 4;
+        let top = off + 3;
+        table.push_str(&format!(
+            "write\t{off:x}\t{step:02x}\tgame\nwrite\t{off:x}\t{dst:02x}\t1\nwrite\t{off:x}\t{dst:02x}\t2\n\
+            write\t{top:x}\t91\tgame\nwrite\t{top:x}\t94\t0\n"
+        ));
+    }
+    for pc in [chain[3], known] {
+        for (i, byte) in 0xd65f_03c0u32.to_le_bytes().into_iter().enumerate() {
+            image.set_byte(pc + i as u64, byte);
+        }
+    }
+    o.switches = switches::Switches::parse(&table).unwrap();
+    let err = discover_switched(&o, &image, &quiet()).unwrap_err().to_string();
+    assert!(err.contains("80000080") && ["first", "last", "call"].iter().all(|m| err.contains(m)), "{err}");
+}
+
+#[test]
+fn a_switch_version_cannot_call_a_non_function() {
+    let dir = scratch("switch-stray");
+    let mut o = options(&dir);
+    let image = image::Image::load(&o.image).unwrap();
+    // With the patch off, BL into .rodata. No discovery round can supply that function, so the mod is built in.
+    o.switches = switch_word(0x14, 0x9400_007b, image.word(F0 + 4).unwrap());
+    let err = discover_switched(&o, &image, &quiet()).unwrap_err();
+    assert_eq!(err.code(), "unsafe_patch_switch");
+    // (the call is the game's own code's: built in either way, the mod keeps no call of its own there)
+    assert!(matches!(&err, Error::PatchSwitch { no_code, .. } if no_code.is_empty()), "{err:?}");
+    let err = err.to_string();
+    assert!(err.contains("a/mod") && err.contains("80000200"), "{err}");
+
+    // The same if the bad call is in the all-on image and the plain state is safe.
+    let mut image = image;
+    let plain = image.word(F0 + 4).unwrap();
+    for (i, b) in 0x9400_007bu32.to_le_bytes().into_iter().enumerate() {
+        image.set_byte(F0 + 4 + i as u64, b);
+    }
+    o.switches = switch_word(0x14, plain, 0x9400_007b);
+    let err = discover_switched(&o, &image, &quiet()).unwrap_err();
+    let Error::PatchSwitch { mods, no_code, .. } = &err else { panic!("{err}") };
+    assert!(mods.contains("a/mod"), "{err}");
+    // (built in on, f0 keeps the patch's call into .rodata; built in off, it is the game's own)
+    let on = build_core::NoCode { entry: F0, target: BASE + 0x200, mods: BTreeMap::from([("a/mod".into(), true)]) };
+    assert_eq!(no_code, &[on]);
+}
+
+#[test]
+fn the_address_taken_only_with_a_switch_off_is_an_entry() {
+    let dir = scratch("switch-adr");
+    let mut o = options(&dir);
+    let image = image::Image::load(&o.image).unwrap();
+    let target = BASE + 0x44;
+    // adr x0, #0x30 in place of the patched add at BASE + 0x14
+    o.switches = switch_word(0x14, 0x1000_0180, image.word(F0 + 4).unwrap());
+    let (plan, _) = discover_switched(&o, &image, &quiet()).unwrap();
+    assert!(plan.functions.contains_key(&target), "an indirect call can reach the game's ADR target");
+}
+
+#[test]
+fn two_switches_writing_a_data_table_version_its_reader() {
+    let dir = scratch("switch-table");
+    let mut o = options(&dir);
+    let mut image = image::Image::load(&o.image).unwrap();
+    let entry = BASE + 0x50;
+    // cmp w0,#0; b.hi default; adrp/add x1,table; ldrb w2,[x1,w0,uxtw];
+    // adr x3,cases; add x3,x3,x2,lsl #2; br x3. Four cases, all RET.
+    for (i, w) in [
+        0x7100_001fu32,
+        0x5400_0148,
+        0x9000_0001,
+        0x910a_0021,
+        0x3860_4822,
+        0x1000_0063,
+        0x8b02_0863,
+        0xd61f_0060,
+        0xd65f_03c0,
+        0xd65f_03c0,
+        0xd65f_03c0,
+        0xd65f_03c0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (j, b) in w.to_le_bytes().into_iter().enumerate() {
+            image.set_byte(entry + (4 * i + j) as u64, b);
+        }
+    }
+    image.set_byte(BASE + 0x280, 2);
+    let mut d = cfg::Discovery::new(
+        &image,
+        cfg::Inputs { entries: BTreeSet::from([entry]), eh_starts: vec![entry, entry + 0x30], ..Default::default() },
+    );
+    d.run();
+    let plan = d.plan(&o.image);
+    let br = entry + 0x1c;
+    let cases = entry + 0x20;
+    assert_eq!(plan.jump_tables[&br], [cases + 8]);
+    o.switches = switches::Switches::parse(
+        "switch\t0\tfirst\nswitch\t1\tlast\nswitch\t2\tunrelated\nwrite\t280\t00\tgame\n\
+         write\t280\t01\t0\nwrite\t280\t02\t1\nwrite\t281\t00\tgame\nwrite\t281\t09\t2\n",
+    )
+    .unwrap();
+    let planned = switches::plan(&image, &plan, &[entry, entry + 0x30], &o.switches).unwrap();
+    let reader = planned.functions.get(&entry).expect("a switch writes the BR's table");
+    assert_eq!(reader.switches, [0, 1]);
+    assert_eq!(reader.states(), [0, 1, 2]);
+    for (v, target) in reader.versions.iter().zip([cases, cases + 4, cases + 8]) {
+        assert_eq!(v.jump_tables[&br], [target]);
+        assert!(v.function.contains(target));
+    }
+}
+
+#[test]
+fn a_lift_off_the_runtime_s_fixed_abi_is_refused() {
+    // (a game module's IR has builder/rt/a64_config.h's choices: polls off would not load into the runtime)
+    let dir = scratch("abi");
+    let mut o = options(&dir);
+    o.codegen.polls = false;
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("polls differ from the runtime's fixed lift ABI"), "{e}");
+    assert!(!o.gen_dir.join("table.c").exists(), "nothing written");
+    // (the frozen header is written as builder/rt holds it)
+    o.codegen.polls = true;
+    run(&o, &quiet()).unwrap();
+    let written = std::fs::read_to_string(o.gen_dir.join("rt/a64_config.h")).unwrap();
+    assert_eq!(written, include_str!("../../../../rt/a64_config.h"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_far_host_function_is_cached_through_a_module_thunk_and_the_callee_is_the_module_s() {
+    // (a64_rt.c with every host function taken as far, as the runtime's host calls are from a game module: a cached
+    // BLR keeps a thunk of the module's, which tail-calls the host function; and the replace sites' callee is read and
+    // put back through the module's get and set)
+    let Some(cc) = clang() else { return };
+    let d = scratch("far");
+    let rt = d.join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    for (n, t) in files::RUNTIME {
+        std::fs::write(rt.join(n), t).unwrap();
+    }
+    let c = d.join("far.c");
+    std::fs::write(
+        &c,
+        "#include \"a64.h\"\n#include <stdio.h>\n\
+         static void lifted(Ctx *A64_NOESC c) { c->x[0] = 1; }\n\
+         static int host_runs;\n\
+         static void host(Ctx *A64_NOESC c) { host_runs++; c->x[0] = 42; }\n\
+         const uint32_t a64_fn_count = 1;\nconst uint32_t a64_fn_addr[] = {0x1000};\nconst A64Fn a64_fn_ptr[] = {lifted};\n\
+         const uint32_t a64_ph_bucket_shift = 0;\nconst uint32_t a64_ph_num_slots = 0;\nconst uint8_t a64_ph_pilots[] = {0};\n\
+         const uint32_t a64_ph_addr[] = {0};\nconst A64Fn a64_ph_ptr[] = {0};\n\
+         A64Fn a64_lookup_host(uint64_t addr) { return addr == 0x6000000 ? host : NULL; }\n\
+         int main(void) {\n\
+             static Ctx c;\n    uint64_t site[2] = {0, 0};\n\
+             a64_icall_site(&c, 0x6000000, site);\n    if (c.x[0] != 42 || !site[0]) return 1;\n\
+             const A64Fn t = a64_lookup(0x6000000);\n    if (!t || t == host || a64_far_count() != 1) return 2;\n\
+             c.x[0] = 0;\n    a64_icall_site(&c, 0x6000000, site);\n    if (c.x[0] != 42 || host_runs != 2) return 3;\n\
+             a64_icall_site(&c, 0x1000, site);\n    if (c.x[0] != 1 || a64_far_count() != 1) return 4;\n\
+             a64_site_callee_set(0x80001234);\n    if (a64_site_callee_get() != 0x80001234) return 5;\n\
+             return 0;\n}\n",
+    )
+    .unwrap();
+    let exe = d.join("far");
+    let r = Command::new(&cc)
+        .args(["-O1", "-mcx16", "-DA64_TEST_ALL_FAR", "-I"])
+        .arg(&rt)
+        .arg(&c)
+        .arg(rt.join("a64_rt.c"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let ran = Command::new(&exe).status().unwrap();
+    assert!(ran.success(), "far.c failed its check {:?}", ran.code());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent() {
+    // (#1507: LDXR, LDAXR, STXR, STLXR and the pairs lower to the runtime's recomp_ldxr, recomp_stxr, recomp_ldxp and
+    // recomp_stxp whatever their acquire and release bits, so their ordering is these functions' own (sem's
+    // each_memory_ordering_class_lowers_with_its_ordering pins the calls). Built at -O2 as the game builds the runtime,
+    // on its own and as a game module's (build-compile's MODULE_C_FLAGS), each is checked at each size it takes: a
+    // wrapper per size calls it with the size a constant, flattened (every call inlined, so a call left is one out of
+    // reach), its body that size's path alone. Its atomic loads and compare-exchanges are its accesses at that size's
+    // widths, all seq_cst; its only other atomics are the page marks, release stores of one byte into the dirty-page
+    // table, which each store makes, every path to one through a compare-exchange)
+    let Some(cc) = clang() else { return };
+    // (a line as LLVM reads it, for its ordering: comments, attached metadata (alias scopes and the like), `volatile`
+    // and `weak` dropped: a weak compare-exchange may fail spuriously, as STXR may)
+    // (where a pointer of a body's lines points into rt/a64.h's dirty-page table, @a64_dirty: None, not into it; Ok((false,
+    // page)) the mark of page index `page` (A64_DIRTY_AT: `and (lshr <address>, 12), <pages - 1>`); Ok((true, page)) the
+    // summary byte of that page's group, past the marks (A64_DIRTY_SUM: the marks' size plus `lshr <page>, 8`); Err, into
+    // it at an offset these checks do not read. The offset is read as the sum of its terms, however LLVM writes the
+    // additions: a getelementptr chain, a constant getelementptr as the base, an array type's leading 0, `add` or `or
+    // disjoint` (Clang 18 and Clang 23 differ in each); no flag is asked for)
+    fn dirty_target(lines: &[String], p: &str) -> Option<Result<(bool, String), String>> {
+        let def = |n: &str| lines.iter().find_map(|l| l.strip_prefix(n).and_then(|r| r.strip_prefix(" = ")));
+        // (a getelementptr's base and its byte offsets' terms, from what follows `getelementptr`)
+        fn gep(g: &str) -> Option<(String, Vec<String>)> {
+            let mut g = g.trim_start();
+            while let Some(r) = ["inbounds ", "nuw ", "nusw "].iter().find_map(|f| g.strip_prefix(f)) {
+                g = r.trim_start();
+            }
+            let (ty, after) = g.split_once(", ptr ")?;
+            let (base, mut terms, tail) = match after.strip_prefix("getelementptr ") {
+                Some(c) => {
+                    let (open, close) = (c.find('(')?, c.rfind(')')?);
+                    let (b, t) = gep(&format!("{} {}", &c[..open], &c[open + 1..close]))?;
+                    (b, t, &c[close + 1..])
+                }
+                None => {
+                    let (b, t) = after.split_once(',').unwrap_or((after, ""));
+                    (b.trim().to_string(), Vec::new(), t)
+                }
+            };
+            let mut own: Vec<String> =
+                tail.split(',').filter_map(|i| i.split_whitespace().last()).map(String::from).collect();
+            // (an array of bytes' leading index steps over whole arrays: 0 only; any other element is not read)
+            if ty.starts_with('[') && ty.ends_with(" x i8]") && own.first().map(String::as_str) == Some("0") {
+                own.remove(0);
+            } else if ty != "i8" {
+                own.push(format!("?{ty}"));
+            }
+            terms.extend(own);
+            Some((base, terms))
+        }
+        let words = |n: &str| def(n.trim_end_matches(',')).map(|r| r.split_whitespace().collect::<Vec<_>>());
+        let mut terms = Vec::new();
+        let mut p = p.to_string();
+        let reached = (0..8).any(|_| {
+            let Some((base, t)) = def(&p).and_then(|r| r.strip_prefix("getelementptr ")).and_then(gep) else {
+                return false;
+            };
+            terms.extend(t);
+            p = base;
+            p == "@a64_dirty"
+        });
+        if !reached && p != "@a64_dirty" {
+            return None;
+        }
+        // (the terms summed: constants added up, `add` and `or disjoint` opened, what is left the offset's values)
+        let (mut sum, mut values) = (0u64, Vec::new());
+        while let Some(t) = terms.pop() {
+            if let Ok(c) = t.parse::<u64>() {
+                sum += c;
+                continue;
+            }
+            let w = words(&t).unwrap_or_default();
+            let adds = w.first() == Some(&"add") || w[..w.len().min(2)] == ["or", "disjoint"];
+            match w.iter().position(|&x| x == "i64") {
+                Some(i) if adds && t.starts_with('%') && w.len() == i + 3 && values.len() + terms.len() < 8 => {
+                    terms.extend([w[i + 1].trim_end_matches(','), w[i + 2]].map(String::from))
+                }
+                _ => values.push(t),
+            }
+        }
+        let mask = (llvm::abi::DIRTY_PAGES - 1).to_string();
+        let page = |n: &str| match words(n).as_deref() {
+            Some(["and", "i64", x, m]) if *m == mask => matches!(words(x).as_deref(), Some(["lshr", "i64", _, "12"])),
+            _ => false,
+        };
+        let shift = llvm::abi::DIRTY_SUM_SHIFT.to_string();
+        Some(match (sum, &values[..]) {
+            (0, [v]) if page(v.as_str()) => Ok((false, v.clone())),
+            (s, [g]) if s == llvm::abi::DIRTY_PAGES => match words(g.as_str()).as_deref() {
+                Some(["lshr", "i64", v, n]) if *n == shift && page(v) => {
+                    Ok((true, v.trim_end_matches(',').to_string()))
+                }
+                _ => Err(format!("the marks' size plus {g}")),
+            },
+            _ => Err(format!("{sum} plus {values:?}")),
+        })
+    }
+    // (a store's operands, `store <type> <value>, ptr <pointer>, align <n>` split at the commas outside brackets of any
+    // kind: a value may be a constant expression or a vector with commas of its own)
+    fn store_ops(line: &str) -> Vec<&str> {
+        let (mut depth, mut cut) = (0i32, vec![0]);
+        for (i, c) in line.char_indices() {
+            depth += "([{<".contains(c) as i32 - ")]}>".contains(c) as i32;
+            if c == ',' && depth == 0 {
+                cut.push(i + 1);
+            }
+        }
+        cut.push(line.len() + 1);
+        cut.windows(2).map(|w| line[w[0]..w[1] - 1].trim()).collect()
+    }
+    // (a value's definition in a body's lines)
+    fn def<'a>(lines: &'a [String], n: &str) -> Option<&'a str> {
+        lines.iter().find_map(|l| l.strip_prefix(n).and_then(|r| r.strip_prefix(" = ")))
+    }
+    // (a pointer operand as written, `%x` or a constant expression whole, its ordering words after it left out)
+    fn pointer(op: &str) -> Option<&str> {
+        let op = op.strip_prefix("ptr ")?;
+        Some(if op.contains('(') { op } else { op.split_whitespace().next()? })
+    }
+    // (the objects a pointer may be made from, followed through GEPs' bases, casts, a select's values and a phi's, and
+    // through integers (ptrtoint, inttoptr, arithmetic: every value in them): `@global`s and `%x`s from allocas; and
+    // whether some path ends at another: an argument, a value read from memory, a call's)
+    fn objects(lines: &[String], p: &str) -> (Vec<String>, bool) {
+        let (mut found, mut other, mut todo, mut seen) = (Vec::new(), false, vec![p.to_string()], Vec::new());
+        while let Some(p) = todo.pop() {
+            if seen.contains(&p) {
+                continue;
+            }
+            seen.push(p.clone());
+            if let Some(at) = p.find('@') {
+                let g = &p[at..];
+                found.push(g[..g.find([',', ' ', ')']).unwrap_or(g.len())].to_string());
+                continue;
+            }
+            let Some(d) = def(lines, &p) else {
+                other = true;
+                continue;
+            };
+            let ops = store_ops(d);
+            let next: Option<Vec<String>> = match d.split_whitespace().next() {
+                Some("alloca") => {
+                    found.push(p);
+                    Some(Vec::new())
+                }
+                Some("getelementptr") => ops.get(1).and_then(|o| pointer(o)).map(|b| vec![b.to_string()]),
+                Some("bitcast" | "addrspacecast") => d.split_whitespace().nth(2).map(|b| vec![b.to_string()]),
+                Some("select") => ops.get(1..).and_then(|vs| vs.iter().map(|o| pointer(o).map(String::from)).collect()),
+                // (a phi's `[ value, %block ]`s, each split at its commas outside brackets: a value may be a constant
+                // expression with commas of its own)
+                Some("phi") => ops
+                    .iter()
+                    .map(|o| store_ops(o.get(o.find('[')? + 1..o.rfind(']')?)?).first().map(|v| v.to_string()))
+                    .collect(),
+                Some(
+                    "inttoptr" | "ptrtoint" | "zext" | "sext" | "trunc" | "freeze" | "add" | "sub" | "mul" | "shl"
+                    | "lshr" | "ashr" | "and" | "or" | "xor",
+                ) => Some(
+                    d.split(|c: char| c.is_whitespace() || ",()[]".contains(c))
+                        .filter(|w| w.starts_with(['%', '@']))
+                        .map(String::from)
+                        .collect(),
+                ),
+                _ => None,
+            };
+            match next {
+                Some(n) => todo.extend(n),
+                None => other = true,
+            }
+        }
+        (found, other)
+    }
+    // (the module's text, and the table's names in it: @a64_dirty and each alias whose aliasee names one of them)
+    struct Ir<'a> {
+        text: &'a str,
+        table: Vec<String>,
+    }
+    // (whether a text names one of names: as a whole name, not another name that starts with it)
+    fn names_one(names: &[String], text: &str) -> bool {
+        names.iter().any(|g| {
+            text.match_indices(g.as_str()).any(|(at, n)| {
+                !text[at + n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || "-$._".contains(c))
+            })
+        })
+    }
+    fn ir_of(text: &str) -> Ir<'_> {
+        let mut table = vec!["@a64_dirty".to_string()];
+        loop {
+            let more: Vec<String> = text
+                .lines()
+                .filter_map(|l| l.split_once(" = "))
+                .filter(|(g, rest)| {
+                    rest.split_whitespace().any(|w| w == "alias")
+                        && !table.iter().any(|t| t == g)
+                        && names_one(&table, rest)
+                })
+                .map(|(g, _)| g.to_string())
+                .collect();
+            if more.is_empty() {
+                return Ir { text, table };
+            }
+            table.extend(more);
+        }
+    }
+    fn names_table(module: &Ir, text: &str) -> bool {
+        names_one(&module.table, text)
+    }
+    // (whether a value read from a global may point into the table: unless the global is a constant this module
+    // defines for good, its initializer naming no table: not a declaration (`external`), nor a definition another may
+    // replace (weak, linkonce, common, available_externally))
+    fn global_may(module: &Ir, g: &str) -> bool {
+        let init = module.text.lines().find_map(|l| l.strip_prefix(g).and_then(|r| r.strip_prefix(" = ")));
+        let replaceable = [
+            "external",
+            "extern_weak",
+            "weak",
+            "weak_odr",
+            "linkonce",
+            "linkonce_odr",
+            "common",
+            "available_externally",
+        ];
+        init.is_none_or(|i| {
+            let w: Vec<&str> = i.split_whitespace().collect();
+            !w.contains(&"constant") || w.iter().any(|x| replaceable.contains(x)) || names_table(module, i)
+        })
+    }
+    // (an atomic's pointer: its first operand's, `atomicrmw <op> ptr <p>` or `cmpxchg ptr <p>`, a constant expression
+    // whole)
+    fn target(line: &str) -> Option<&str> {
+        let first = store_ops(line).first().copied()?;
+        pointer(&first[first.find("ptr ")?..])
+    }
+    // (what a line of a body writes to memory, and where: a store's value, an exchange's new value, a read-modify-write's
+    // operand)
+    fn written(line: &str) -> Option<(&str, &str)> {
+        let ops = store_ops(line);
+        if line.starts_with("store ") {
+            Some((ops.first().copied()?, pointer(ops.get(1).copied()?)?))
+        } else if line.contains(" = atomicrmw ") {
+            Some((ops.get(1).copied()?, target(line.split_once(" = ")?.1)?))
+        } else if line.contains(" = cmpxchg ") {
+            Some((ops.get(2).copied()?, target(line.split_once(" = ")?.1)?))
+        } else {
+            None
+        }
+    }
+    // (whether a pointer of a body's lines may point into the dirty-page table at all, at whatever offset: the table (or
+    // an alias of it) in it as written (a constant expression in place), or a value made from one that may, followed
+    // through each of its operands, integers too (ptrtoint, arithmetic, inttoptr), a select's values (not its
+    // condition), an inbounds GEP's base (its result stays in the base's object; another GEP's indices too), a call's
+    // arguments (llvm.ptrmask's answer is in its pointer's object); a value read back from memory (a load's, or the old
+    // value an exchange or a read-modify-write answers): from a global, unless the global is a constant whose
+    // initializer names no table; from other memory, when the body writes such a value anywhere the read may see it (two
+    // allocas or globals apart never); not a comparison; a plain store's check)
+    // (each value is walked once: `seen`, the values walked so far)
+    fn into_table(lines: &[String], module: &Ir, p: &str, seen: &mut Vec<String>) -> bool {
+        if names_table(module, p) {
+            return true;
+        }
+        if !p.starts_with('%') || seen.iter().any(|s| s == p) {
+            return false;
+        }
+        seen.push(p.to_string());
+        let Some(d) = def(lines, p) else {
+            return false;
+        };
+        // (a value read from memory: a load's, or the old value an exchange or a read-modify-write answers)
+        let read_from = if d.starts_with("load ") {
+            Some(store_ops(d).get(1).copied().and_then(pointer))
+        } else if d.starts_with("cmpxchg ") || d.starts_with("atomicrmw ") {
+            Some(target(d))
+        } else {
+            None
+        };
+        if let Some(from) = read_from {
+            let Some(from) = from else {
+                return true;
+            };
+            // (each object the address may be made from: a global by its initializer; constant globals alone, nothing more)
+            let (read, other) = objects(lines, from);
+            if read.iter().any(|o| o.starts_with('@') && global_may(module, o)) {
+                return true;
+            }
+            if !other && read.iter().all(|o| o.starts_with('@')) {
+                return false;
+            }
+            let apart = |q: &str| {
+                let (qs, q_other) = objects(lines, q);
+                !other && !q_other && qs.iter().all(|q| !read.contains(q))
+            };
+            return lines.iter().filter_map(|l| written(l)).any(|(v, q)| !apart(q) && mentions(lines, module, v, seen));
+        }
+        if d.starts_with("icmp ") || d.starts_with("fcmp ") {
+            return false;
+        }
+        if d.starts_with("getelementptr inbounds ")
+            && let Some(base) = store_ops(d).get(1).copied().and_then(pointer)
+        {
+            return mentions(lines, module, base, seen);
+        }
+        let d = d.strip_prefix("select ").map_or(d, |s| s.split_once(", ").map_or(s, |(_, values)| values));
+        mentions(lines, module, d, seen)
+    }
+    // (whether a text names the table, or a value that may point into it)
+    fn mentions(lines: &[String], module: &Ir, text: &str, seen: &mut Vec<String>) -> bool {
+        names_table(module, text)
+            || text
+                .split(|c: char| c.is_whitespace() || ",[]()".contains(c))
+                .any(|w| into_table(lines, module, w, seen))
+    }
+    fn tidy(l: &str) -> String {
+        let l = l.split(';').next().unwrap_or("").split(", !").next().unwrap_or("");
+        l.split_whitespace().filter(|w| !["volatile", "weak"].contains(w)).collect::<Vec<_>>().join(" ")
+    }
+    // (whether every path from the entry to a page mark passes a compare-exchange first: the blocks walked from the
+    // entry, each walk stopping at a compare-exchange)
+    // (whether a line `found` picks is reached from the function's entry on a path through no line `stop` picks)
+    fn reached(lines: &[String], stop: &dyn Fn(&str) -> bool, found: &dyn Fn(&str) -> bool) -> bool {
+        let mut blocks: Vec<(String, Vec<&str>)> = vec![(String::new(), Vec::new())];
+        for l in lines {
+            match l.strip_suffix(':') {
+                // (the entry block, when clang names it)
+                Some(label) if blocks.len() == 1 && blocks[0].1.is_empty() => blocks[0].0 = format!("%{label}"),
+                Some(label) => blocks.push((format!("%{label}"), Vec::new())),
+                None => blocks.last_mut().unwrap().1.push(l),
+            }
+        }
+        let (mut seen, mut todo) = (vec![false; blocks.len()], vec![0]);
+        while let Some(i) = todo.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            let lines = &blocks[i].1;
+            let stop = lines.iter().position(|l| stop(l)).unwrap_or(lines.len());
+            if lines[..stop].iter().any(|l| found(l)) {
+                return true;
+            }
+            if stop < lines.len() {
+                continue;
+            }
+            for l in lines {
+                for (at, _) in l.match_indices("label %") {
+                    let to = &l[at + 6..];
+                    let to = &to[..to.find([',', ' ', ']']).unwrap_or(to.len())];
+                    todo.extend(blocks.iter().position(|(name, _)| name == to));
+                }
+            }
+        }
+        false
+    }
+    // (each wrapper: the function, its call, the widths of its loads and of its compare-exchanges (exactly these, each as
+    // many times), whether it marks)
+    let sizes = [("i8", 1), ("i16", 2), ("i32", 4), ("i64", 8)];
+    type Wrapper = (String, String, Vec<&'static str>, Vec<&'static str>, bool);
+    let mut wrappers: Vec<Wrapper> = Vec::new();
+    for (ty, n) in sizes {
+        wrappers.push((format!("ldxr_{n}"), format!("uint64_t r = recomp_ldxr(c, a, {n})"), vec![ty], vec![], false));
+        wrappers.push((format!("stxr_{n}"), format!("uint32_t r = recomp_stxr(c, a, {n}, x)"), vec![], vec![ty], true));
+    }
+    for (n, loads, swap) in [(4, vec!["i64"], "i64"), (8, vec!["i64", "i64"], "i128")] {
+        wrappers.push((
+            format!("ldxp_{n}"),
+            format!("int r = 0; recomp_ldxp(c, a, {n}, lo, hi)"),
+            loads,
+            vec![],
+            false,
+        ));
+        wrappers.push((
+            format!("stxp_{n}"),
+            format!("uint32_t r = recomp_stxp(c, a, {n}, x, y)"),
+            vec![],
+            vec![swap],
+            true,
+        ));
+    }
+    let mut c = String::from("#include \"a64_rt.c\"\n");
+    for (name, body, ..) in &wrappers {
+        c += &format!(
+            "__attribute__((flatten)) uint64_t t_{name}(GuestContext *c, uint64_t a, uint64_t x, uint64_t y, uint64_t *lo, \
+             uint64_t *hi) {{ {body}; return r; }}\n"
+        );
+    }
+    let d = scratch("monitor");
+    let rt = d.join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    for (n, t) in files::RUNTIME {
+        std::fs::write(rt.join(n), t).unwrap();
+    }
+    std::fs::write(d.join("sizes.c"), c).unwrap();
+    for module in [&[][..], &["-fPIC", "-fvisibility=hidden", "-DA64_GAME_MODULE"]] {
+        let ll = d.join("sizes.ll");
+        let r = Command::new(&cc)
+            .args(["-O2", "-mcx16", "-fno-strict-aliasing", "-S", "-emit-llvm", "-I"])
+            .arg(&rt)
+            .args(module)
+            .arg(d.join("sizes.c"))
+            .arg("-o")
+            .arg(&ll)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        // (clang on Windows writes the IR with CRLF line ends)
+        let text = std::fs::read_to_string(&ll).unwrap().replace("\r\n", "\n");
+        let ir = ir_of(&text);
+        for (name, _, loads, swaps, marking) in &wrappers {
+            let at = text.find(&format!(" @t_{name}(")).unwrap_or_else(|| panic!("no t_{name}"));
+            let body = &text[at..at + text[at..].find("\n}\n").expect("the function's end")];
+            let lines: Vec<String> = body.lines().skip(1).map(tidy).collect();
+            let marks = |p: &str| dirty_target(&lines, p).is_some();
+            // (the wrapper's guest address, its second parameter, and the bytes its store writes: A64_MARK's two pages are
+            // its first byte's and its last's)
+            let head = body.lines().next().and_then(|d| d.split_once(&format!("@t_{name}("))).map(|(_, ps)| ps);
+            let a =
+                head.and_then(|ps| ps.split_whitespace().filter(|w| w.starts_with('%')).nth(1)).expect("its address");
+            let a = a.trim_end_matches([',', ')']);
+            let width: u64 = match name.split_once('_') {
+                Some(("stxp", n)) => 2 * n.parse::<u64>().unwrap(),
+                Some((_, n)) => n.parse().unwrap(),
+                None => unreachable!(),
+            };
+            let def = |n: &str| lines.iter().find_map(|l| l.strip_prefix(n).and_then(|r| r.strip_prefix(" = ")));
+            let words = |n: &str| def(n.trim_end_matches(',')).map(|r| r.split_whitespace().collect::<Vec<_>>());
+            // (a page index, `and (lshr X, 12), <pages - 1>`: X as the address plus a constant, the constant taken modulo
+            // the bits the index reads (2^39), as LLVM may set the others freely; None, X from anything else)
+            let offset = |page: &str| -> Option<u64> {
+                let bits = (llvm::abi::DIRTY_PAGES << 12) - 1;
+                let w = words(page)?;
+                let x = match w[..] {
+                    ["and", "i64", x, _] => x.trim_end_matches(','),
+                    _ => return None,
+                };
+                let w = words(x)?;
+                let x = match w[..] {
+                    ["lshr", "i64", x, "12"] => x.trim_end_matches(','),
+                    _ => return None,
+                };
+                if x == a {
+                    return Some(0);
+                }
+                let w = words(x)?;
+                let plain: Vec<&str> = w.iter().copied().filter(|f| !["nuw", "nsw"].contains(f)).collect();
+                let (y, k) = match (&plain[..], &w[..]) {
+                    (["add", "i64", y, k], _) | (_, ["or", "disjoint", "i64", y, k]) => (*y, *k),
+                    _ => return None,
+                };
+                (y.trim_end_matches(',') == a).then(|| k.parse::<i64>().ok().map(|k| k as u64 & bits)).flatten()
+            };
+            // (each block's page marks and summary bytes: (the line's place, the page))
+            let mut table: std::collections::BTreeMap<&str, [Vec<(usize, String)>; 2]> = Default::default();
+            let (mut loaded, mut swapped, mut from, mut block) = (Vec::new(), Vec::new(), Vec::new(), "");
+            for (at, line) in lines.iter().enumerate() {
+                if let Some(label) = line.strip_suffix(':') {
+                    block = label;
+                }
+                let t: Vec<&str> = line.split_whitespace().collect();
+                if t.iter().any(|w| ["call", "invoke", "callbr"].contains(w)) {
+                    // (a call's accesses are not in this body: the check would miss them)
+                    assert!(
+                        line.contains("@llvm.") && !line.contains("@llvm.mem"),
+                        "t_{name} {module:?}: calls out: {line}"
+                    );
+                }
+                // (a plain store that may write the dirty-page table: a mark without its ordering, or a mark or summary
+                // byte cleared. Its pointer read whole: a value, followed through what makes it, or a constant written in
+                // the store itself)
+                if t.first() == Some(&"store") && t.get(1) != Some(&"atomic") {
+                    let ops = store_ops(line);
+                    let op = ops.get(1).and_then(|o| o.strip_prefix("ptr ")).expect("a store's pointer");
+                    let plain = into_table(&lines, &ir, op, &mut Vec::new());
+                    assert!(!plain, "t_{name} {module:?}: a plain store into the dirty-page table: {line}");
+                }
+                if !["atomic", "cmpxchg", "fence"].iter().any(|w| line.contains(w)) {
+                    continue;
+                }
+                match t[..] {
+                    [_, "=", "load", "atomic", ty, "ptr", p, "seq_cst,", "align", _] => {
+                        loaded.push(ty.trim_end_matches(','));
+                        from.push(p.to_string())
+                    }
+                    [_, "=", "cmpxchg", "ptr", _, ty, _, ty2, _, "seq_cst", "seq_cst,", "align", _] if ty == ty2 => {
+                        swapped.push(ty)
+                    }
+                    ["store", "atomic", "i8", "1,", "ptr", p, "release,", "align", "1"] if marks(p) => {
+                        match dirty_target(&lines, p) {
+                            Some(Ok((sum, page))) => table.entry(block).or_default()[sum as usize].push((at, page)),
+                            why => panic!(
+                                "t_{name} {module:?}: a mark at an offset these checks do not read ({why:?}): {line}"
+                            ),
+                        }
+                    }
+                    _ => panic!("t_{name} {module:?}: {line}"),
+                }
+            }
+            // (a mark: after the compare-exchange that wrote, on every path, so that it is never cleared before the bytes)
+            let swap = |l: &str| l.contains(" cmpxchg ");
+            let early = reached(&lines, &swap, &|l| l.starts_with("store atomic i8 1, ptr "));
+            assert!(!early, "t_{name} {module:?}: a mark before a compare-exchange:\n{body}");
+            // (each load on every path to a return: no path, a reservation's cached value's say, answers without it)
+            for load in lines.iter().filter(|l| l.contains(" = load atomic ")) {
+                let skipped = reached(&lines, &|l| l == load.as_str(), &|l| l.starts_with("ret "));
+                assert!(!skipped, "t_{name} {module:?}: a return without {load}:\n{body}");
+            }
+            let marked: usize = table.values().map(|[pages, _]| pages.len()).sum();
+            assert_eq!(marked > 0, *marking, "t_{name} {module:?}: its marks:\n{body}");
+            // (in each block that marks, its page marks and then the summary bytes of the same pages' groups: A64_MARK's
+            // two of each, a summary on no other path than its pages' marks, and after them)
+            for (b, [pages, sums]) in &table {
+                let of = |v: &Vec<(usize, String)>| {
+                    let mut p: Vec<String> = v.iter().map(|(_, p)| p.clone()).collect();
+                    p.sort_unstable();
+                    p
+                };
+                assert_eq!(
+                    of(pages),
+                    of(sums),
+                    "t_{name} {module:?}: block {b}: the summary bytes of other pages:\n{body}"
+                );
+                let after = pages.iter().map(|(at, _)| at).max() < sums.iter().map(|(at, _)| at).min();
+                assert!(after, "t_{name} {module:?}: block {b}: a summary byte before a page's mark:\n{body}");
+                // (A64_MARK's two page marks, of its first byte's page and its last's: not one pair, nor a page past it)
+                let mut got: Vec<Option<u64>> = pages.iter().map(|(_, p)| offset(p)).collect();
+                got.sort_unstable();
+                assert_eq!(
+                    got,
+                    vec![Some(0), Some(width - 1)],
+                    "t_{name} {module:?}: block {b}: the page marks are not its first byte's and its last's:\n{body}"
+                );
+            }
+            // (each load its own address: LDXP's second doubleword is not its first again)
+            let mut distinct = from.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert_eq!(distinct.len(), from.len(), "t_{name} {module:?}: two loads of one address:\n{body}");
+            for (got, want) in [(&mut loaded, loads), (&mut swapped, swaps)] {
+                got.sort_unstable();
+                let mut want = want.clone();
+                want.sort_unstable();
+                assert_eq!(*got, want, "t_{name} {module:?}:\n{body}");
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -464,15 +1425,16 @@ fn float_image(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn the_float_middle_path_is_on_by_default_in_the_hot_units_and_their_keys_only() {
+fn the_float_middle_path_is_off_by_default_and_when_on_in_the_hot_units_and_their_keys_only() {
     let dir = scratch("fp-nan-mid");
     let mut o = options(&dir);
     let (image, profile) = float_image(&dir);
     o.image = image;
     o.profiling = Profiling::Use { path: profile, share: 0.95, max: 10 };
-    assert_eq!(o.fp_nan_mid, Some(BTreeSet::new()), "on by default, no function left out");
-    // (the default lift: the hot unit's float slow path has its middle path, the cold one's not)
-    let default = run(&o, &quiet()).unwrap();
+    assert_eq!(o.fp_nan_mid, None, "off by default (since 2026-11-29)");
+    o.fp_nan_mid = Some(BTreeSet::new()); // (LONGSHOT_FP_NAN_MID=1: on, no function left out)
+    // (the lift with it on: the hot unit's float slow path has its middle path, the cold one's not)
+    let first_on = run(&o, &quiet()).unwrap();
     let hot_text = std::fs::read_to_string(o.gen_dir.join(format!("lifted_hot_{F0:08x}.ll"))).unwrap();
     let cold_text = std::fs::read_to_string(o.gen_dir.join(format!("lifted_cold_{F1:08x}.ll"))).unwrap();
     assert!(hot_text.contains("call float @lifter.fp.mid.add.f32.f32.i64(float "), "{hot_text}");
@@ -503,9 +1465,9 @@ fn the_float_middle_path_is_on_by_default_in_the_hot_units_and_their_keys_only()
     assert!(log.contains("LONGSHOT_FP_NAN_MID, in the 1 units made now (not those kept from before): 1 of the 1 float fast paths of the functions given it"), "{log}");
     assert_eq!((on.how, on.units_lifted), (How::Lifted, 1));
     assert_ne!(on.key, off.key);
-    // (the default's lift is this one: the same whole key and units)
-    assert_eq!(on.key, default.key, "the default is on");
-    assert_eq!(by_name(&on.units), by_name(&default.units));
+    // (the first lift with it on is this one: the same whole key and units)
+    assert_eq!(on.key, first_on.key, "two lifts with it on");
+    assert_eq!(by_name(&on.units), by_name(&first_on.units));
     let (off_units, on_units) = (by_name(&off.units), by_name(&on.units));
     assert_ne!(on_units[&hot].key, off_units[&hot].key);
     assert_eq!(on_units[&cold].key, off_units[&cold].key, "the cold unit's key as without the option");

@@ -1,6 +1,6 @@
 //! `longshot-builder dev site-hooks`: hook sites of the tables as the lift lowers them, each as a function a C test can
 //! call, so a test of a host callback runs the hook the game runs (the flag test, the call, a replaced call's return
-//! address and callee, a rule inline) and not a copy of it (tests/sitehooks.py).
+//! address and callee, a rule inline) and not a copy of it.
 //!
 //! Each site is lifted in a small function of its own (instructions assembled here, none from the game) with the site
 //! placed at its form's point, through the passes and the IR writer as the whole lift does, and wrapped in
@@ -20,6 +20,7 @@
 //! hook sets X30 to the return address the game's call would; when the instruction is the caller's to run, X30 is
 //! put back. Everything the module defines is internal but the wrappers; it refers to the site's flag
 //! `hos_site_on_<ident>`, slot `hos_site_fn_<ident>`, `hos_site_callee` and a rule's value, which the test defines.
+//! For before and after sites, `+<word>,<next-word>` replaces the NOP with two synthetic instructions before the return.
 
 use edits::Inputs;
 use image::{Image, Module, Segment};
@@ -30,7 +31,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: longshot-builder dev site-hooks --tables <game> --build <build id> --out <file.ll>
-                                       <name>=<site>[@<pc>[:[<callee>]]][/<ident>] ...";
+                                       <name>=<site>[@<pc>[:[<callee>]]][/<ident>][+<word>,<next-word>] ...";
 
 const SVC_1: u32 = 0xd400_0021; // svc #1
 const NOP: u32 = 0xd503_201f;
@@ -52,6 +53,8 @@ struct Spec {
     call: bool,
     callee: Option<u64>,
     ident: Option<String>,
+    /// Synthetic instructions at and immediately after a before/after site.
+    instructions: Option<[u32; 2]>,
 }
 
 fn hex(s: &str) -> Result<u64, String> {
@@ -60,6 +63,14 @@ fn hex(s: &str) -> Result<u64, String> {
 
 fn spec(arg: &str) -> Result<Spec, String> {
     let (name, rest) = arg.split_once('=').ok_or_else(|| format!("{arg:?} is not <name>=<site>..."))?;
+    let (rest, instructions) = if let Some((rest, words)) = rest.split_once('+') {
+        let (first, next) =
+            words.split_once(',').ok_or_else(|| format!("{words:?}: expected two instruction words"))?;
+        let word = |s: &str| u32::from_str_radix(s, 16).map_err(|_| format!("{s:?}: invalid instruction word"));
+        (rest, Some([word(first)?, word(next)?]))
+    } else {
+        (rest, None)
+    };
     let (rest, ident) = match rest.split_once('/') {
         Some((r, i)) => (r, Some(i.to_string())),
         None => (rest, None),
@@ -80,7 +91,7 @@ fn spec(arg: &str) -> Result<Spec, String> {
     if !ok(name) || ident.as_deref().is_some_and(|i| !ok(i)) {
         return Err(format!("{arg:?}: a name and an ident are C identifiers"));
     }
-    Ok(Spec { name: name.into(), site: site.into(), pc, call, callee, ident })
+    Ok(Spec { name: name.into(), site: site.into(), pc, call, callee, ident, instructions })
 }
 
 /// The words of one site's function from `a`, its functions (entry, instructions), its point and its answer's kind.
@@ -150,6 +161,7 @@ fn shape(form: sites::Form, can_return: bool, rule: bool, a: u64, call: bool, ca
             label: None,
             answer: Answer::Replaced { call: false },
         },
+        Wrap => unreachable!("a wrap site is refused before its shape"),
     }
 }
 
@@ -198,7 +210,8 @@ fn module(tables: &Tables, build: &str, specs: &[Spec]) -> Result<String, String
     let host = tables.host().map_err(|e| e.to_string())?;
     let all = sites::load(tables, build, host.as_ref())
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no site table for build {build}"))?;
+        .ok_or_else(|| format!("no site table for build {build}"))?
+        .sites;
     let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
     let mut m = llvm::Module::new(opts);
     let mut wrappers = String::new();
@@ -213,7 +226,20 @@ fn module(tables: &Tables, build: &str, specs: &[Spec]) -> Result<String, String
         if s.call && c.form != sites::Form::Replace {
             return Err(format!("{}: a call is for a replace site", s.site));
         }
-        let sh = shape(c.form, c.can_return, c.rule.is_some(), a, s.call, s.callee);
+        if c.form == sites::Form::Wrap {
+            return Err(format!(
+                "{}: a wrap site calls the host's wrapper, not a callback: nothing to test here",
+                s.site
+            ));
+        }
+        let mut sh = shape(c.form, c.can_return, c.rule.is_some(), a, s.call, s.callee);
+        if let Some(words) = s.instructions {
+            if !matches!(c.form, sites::Form::Before | sites::Form::After) {
+                return Err(format!("{}: instruction words require a before or after site", s.site));
+            }
+            sh.words = vec![words[0], words[1], RET];
+            sh.functions = vec![(a, 3)];
+        }
         let hook = match &c.rule {
             None => Hook::Callback,
             Some(r) => Hook::Rule {
@@ -339,7 +365,8 @@ mod tests {
                 pc: Some(0x80a9_ca98),
                 call: true,
                 callee: Some(0x80a9_d1c0),
-                ident: Some("other".into())
+                ident: Some("other".into()),
+                instructions: None,
             }
         );
         assert_eq!(spec("h=s.t").unwrap().pc, None);
@@ -354,7 +381,7 @@ mod tests {
 #include <stdint.h>
 typedef struct { uint64_t x[32], pc; uint8_t n, z, c, v; int halted; uint64_t vreg[32][2]; uint8_t rest[864 - 784]; } Ctx;
 #define SITE(i) volatile uint8_t hos_site_on_##i; int (*volatile hos_site_fn_##i)(Ctx *);
-SITE(text_letterStep) SITE(opening_request) SITE(opening_timeline) SITE(camera_yawSpeed) SITE(movie_frameCount) SITE(movie_call)
+SITE(camera_lens) SITE(opening_request) SITE(opening_timeline) SITE(camera_yawSpeed) SITE(movie_frameCount) SITE(movie_call)
 SITE(movie_blr) SITE(player_lifeHit) SITE(horse_jumpStep) SITE(camera_followYaw) SITE(physics_floorCarry)
 _Thread_local uint64_t hos_site_callee;
 volatile uint32_t hos_frame_seconds_bits;
@@ -366,8 +393,8 @@ static int bad;
 #define RUN(h, i, on, ans) (hos_site_on_##i = on, hos_site_fn_##i = cb, answer = ans, calls = 0, memset(&c, 0, sizeof c), c.x[30] = 7, h(&c))
 int main(void) {
     Ctx c;
-    CHECK("after on", RUN(h_after, text_letterStep, 1, 1) == 0 && calls == 1);
-    CHECK("after off", RUN(h_after, text_letterStep, 0, 1) == 0 && calls == 0);
+    CHECK("after on", RUN(h_after, camera_lens, 1, 1) == 0 && calls == 1);
+    CHECK("after off", RUN(h_after, camera_lens, 0, 1) == 0 && calls == 0);
     CHECK("entry", RUN(h_entry, opening_request, 1, 1) == 0 && calls == 1);
     CHECK("entry can_return yes", RUN(h_ret, opening_timeline, 1, 1) == 1 && calls == 1);
     CHECK("entry can_return no", RUN(h_ret, opening_timeline, 1, 0) == 0 && calls == 1);
@@ -412,7 +439,7 @@ int main(void) {
         }
         let tables = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../game");
         let specs: Vec<Spec> = [
-            "h_after=text.letterStep",
+            "h_after=camera.lens",
             "h_entry=opening.request",
             "h_ret=opening.timeline",
             "h_return=camera.yawSpeed",

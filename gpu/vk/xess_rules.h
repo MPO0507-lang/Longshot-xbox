@@ -1,5 +1,5 @@
 /* (longshot) Intel XeSS Super Resolution's choices as plain functions (gpu/vk/vk_xess.cpp): which quality preset takes a render
-   size, where Intel's library is looked for. No Vulkan, no Intel headers: tests/test_xess_rules.py compiles them as they are. */
+   size, where Intel's library is looked for. No Vulkan, no Intel headers: gpu/vk/tests/upscale/xess_rules.cpp compiles them as they are. */
 #pragma once
 
 #include <cmath>
@@ -51,7 +51,7 @@ inline int preset_for(unsigned rw, unsigned rh, unsigned ow, unsigned oh, bool n
     return preset_for(rw, rh, ow, oh, native_aa, r);
 }
 /// The preset a Render resolution share takes (percent of the output, the menu's twelfths), for its name in the menu: the
-/// share of a 3840x2160 output as vk_menu.cpp game_size makes it. nullptr at Auto (0)
+/// share of a 3840x2160 output as vk_drs.cpp game_size makes it. nullptr at Auto (0)
 inline const char* share_name(int percent) {
     if (percent <= 0 || percent > 100) return nullptr;
     const int k = (int)(percent * 12 / 100.0f + 0.5f);   // (the twelfth the share stands for)

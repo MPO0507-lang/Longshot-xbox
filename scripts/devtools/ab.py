@@ -3,19 +3,21 @@
 
     dev.py ab --env NAME=VALUE [...]            a switch, set against unset, on one runtime (no build)
     dev.py ab --a NAME=VALUE --b NAME=VALUE     a switch, two values
-    dev.py ab                                   this checkout's committed change (its pack) against its base (main)
+    dev.py ab                                   this checkout's committed change against its base (main)
        [--scene NAME | --save FOLDER [--slot NN] | --route ROUTE [--sync N]] [--seconds 60] [--runs 3] [--warmup 10]
        [--options FILE] [--dynamic]
        [--set NAME=VALUE] [--framegen] [--vsync] [--headless] [--runtime DIR] [--separate] [--allow KEY] [--dirty]
        [--threads] [--dry-run] [--scenes]
 
 What it does:
-  - builds (a change): `dev.py base` (only when missing), `dev.py pack` (the pack layer builds only what changed), and the
-    two runtimes (rt-<checkout>, rt-base), each refreshed in place only when it no longer matches its base and pack;
+  - builds (a change): `dev.py base` (only when missing) and the two runtimes, `dev.py rt` (rt-<checkout>: this checkout
+    built over the base, incrementally) and `dev.py rt --empty` (rt-base), each refreshed in place unless it is current,
+    its caches kept;
   - each game run is one job of the PC's queue in timing mode (the control bridge's supervisor started through
     `dev.py queue run --mode timing`), started once, from a save in a user folder of the run's own, the title skipped by
     the game's Skip title screen row, the scene reached with the Debug tab's teleport and age switch, then a warm-up
-    until no frame waits for a pipeline or a shader, then --seconds measured from the frame trace (RX_VK_FRAME_TRACE);
+    until no frame waits for a pipeline or a shader, then --seconds measured from the frame trace (RX_VK_FRAME_TRACE).
+    If the warm-up times out, the run fails and there is no comparison verdict;
   - --route ROUTE (assets/routes/, scripts/devtools/routes.py): the route's repository save instead of a scene, and after
     the warm-up the route played over the control bridge (its `play`, put back at every --sync-th update, 1 by default):
     the measured stretch is the route, the same moving input on both sides; a run whose replay diverged (Link past 1 m
@@ -23,14 +25,16 @@ What it does:
   - runs interleaved A, B, A, B, every one from a copy of one pinned options file (cap off: HOS_FPS_MAX=1000; V-Sync
     and frame generation off unless asked; the Render resolution at 67 % where the file leaves it at Auto, the game's
     dynamic resolution, unless --dynamic), and refused when the runs differ in what ran (the menu's settings, the
-    switches set, the renderer, the window) in anything but the compared thing (a compared switch's own menu row, as
+    switches set, the renderer, the window; the builder's handles and the control bridge's socket, new each run, as set
+    or not) in anything but the compared thing (a compared switch's own menu row, as
     gpu/vk/switches.def names its options-file key, counts as the compared thing; --allow KEY names another);
   - a switch whose reader takes HOS_AB (host/hos_ab.c: a hos_ab_value("NAME", ...) call in host/ or gpu/) and whose
-    values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate;
+    values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate, two
+    runtimes (--a-runtime), a route, or a renderer switch set other than to 0 against unset (in_run);
   - --threads is temporarily unavailable until CPU samples can be matched safely to the measured frames;
-  - writes plan.json, results.json and measurements.md (Verdict, Setup, the table, the Spread line, the log lines) to
-    the development folder's runs/ab/<time>-<what>/, and prints where the job's time went (each run's phases are in
-    results.json), then the section. Exit status: 0, 1 a run failed, 3 the sides differed.
+  - writes plan.json and results.json to the development folder's runs/ab/<time>-<what>/. Results include failures
+    and each run's timing, and the command prints where the job's time went. When the comparison has a verdict,
+    prints the Measurements section and saves it as measurements.md. Exit status: 0, 1 a run failed, 3 the sides differed.
 """
 import argparse
 import csv
@@ -46,7 +50,7 @@ from . import build, common, jobqueue, packs, routes, vcs
 
 WHO = "dev.py ab"
 # (the scenes: a repository save (assets/saves) to start from, then the Debug tab's teleport to a destination of
-# gpu/vk/vk_menu.cpp's teleport_names (None: stay where the save loads), Link's age, the hour (None: the save's))
+# the cheats mod's teleport_to (game/mods/cheats; None: stay where the save loads), Link's age, the hour (None: the save's))
 SCENES = {
     "kokiri-house": ("kokiri-start", None, "child", None, "Link's house, as the repository save loads (indoors)"),
     "kokiri-forest": ("kokiri-start", "Kokiri Forest", "child", None, "Kokiri Forest, child"),
@@ -55,6 +59,9 @@ SCENES = {
     "hyrule-field-night": ("kokiri-start", "Hyrule Field", "child", 22, "Hyrule Field at 22:00, child"),
     "market": ("kokiri-start", "Market", "child", None, "Market, child (crowded)"),
     "kakariko": ("kokiri-start", "Kakariko Village", "child", None, "Kakariko Village, child"),
+    "lost-woods": ("kokiri-start", "Lost Woods", "child", None, "Lost Woods, child (the heaviest cloth: #2036's scene)"),
+    "zora-river": ("kokiri-start", "Zora's River", "child", None, "Zora's River, child (the plants: many small mesh draws)"),
+    "zora-river-adult": ("kokiri-start", "Zora's River", "adult", None, "Zora's River, adult"),
     "lake-hylia": ("kokiri-start", "Lake Hylia", "adult", None, "Lake Hylia, adult (water)"),
     "deku-tree": ("kokiri-start", "Inside the Deku Tree", "child", None, "Inside the Deku Tree, child (a dungeon)"),
     "fire-temple": ("kokiri-start", "Fire Temple", "adult", None, "Fire Temple, adult (heat haze)"),
@@ -62,11 +69,10 @@ SCENES = {
 DEFAULT_SCENE = "hyrule-field"
 # (what every run sets alike: the cap off, the frame trace the numbers come from, sound at volume 0, no Discord thread,
 # the window behind the one in front)
-COMMON_ENV = {"HOS_FPS_MAX": "1000", "RX_VK_FRAME_TRACE": "1", "HOS_AUDIO_MUTE": "1", "HOS_DISCORD": "0",
+COMMON_ENV = {"HOS_FPS_MAX": "1000", "RX_VK_FRAME_TRACE": "1", "HOS_AUDIO_MUTE": "1", "HOS_SYSTEM_MODS_OFF": "discord",
               "HOS_WINDOW_NOACTIVATE": "1"}
-# (the pinned options file's rows set for every run: the title skipped (game/oot_autoload.c: A as the game waits on the title,
-# its file list and its check, the sites menu.buttonWait; by the clock on a build without them), V-Sync Off, frame
-# generation Off)
+# (the pinned options file's rows set for every run: the title skipped (the Skip title system mod, game/mods/skip-title:
+# straight into the newest save, no title screen), V-Sync Off, frame generation Off)
 SKIP_TITLE, VSYNC_OFF, FRAMEGEN_OFF = ("skip_title_screen", 1), ("vsync", 2), ("frame_generation", 0)
 # (and the Render resolution at 67 %, DLSS's and FSR's Quality share (gpu/vk/upscaler_rows.h kPercent[3]), where the options
 # file leaves it at Auto: the game's dynamic resolution sizes the 3D to the GPU's load, so a change that saves GPU time comes
@@ -80,8 +86,16 @@ COLD = {"pipe_waits": 0, "pipelines_ms": 1.0, "translate_ms": 1.0}
 QUIET_S, WARM_MAX_S = 5, 120
 AB_PERIOD_S = 3
 NAME = re.compile(r"[A-Z][A-Z0-9_]*")
-WIRED = re.compile(r'hos_ab_value\("([A-Z0-9_]+)"')
+# (a reader's hos_ab_value("NAME", ...) in C or C++, the renderer's host->ab_value("NAME", ...) through MkwVkHost (as
+# host/tests/ab/hos_ab. counts them), host_sys's ab_value(c"NAME", ...) in the game side's Rust)
+WIRED = re.compile(r'(?:\bhos_ab_value\(|->ab_value\(|\bab_value\(c)"([A-Z0-9_]+)"')
 INT = re.compile(r"-?\d+")
+AB_MAX = 1000000000   # (host/hos_ab.c ab_parse: a value of at most 23 characters, from -1e9 to 1e9)
+# (the renderer's readers, host->ab_value("NAME", ...): each passes the value it parsed from its own environment as the
+# normal one and takes HOS_AB's number as it is on the flipped side, so a number means what its environment's text means
+# only where the two agree. 0 does for every one (off); RX_VK_PIPE_FAST=3 is mode 1 from the environment and mode 2 from
+# HOS_AB)
+RENDERER = re.compile(r'->ab_value\("([A-Z0-9_]+)"')
 AB_LINE = re.compile(r"\bab: ")   # (host/hos_ab.c's lines)
 SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
 SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
@@ -89,17 +103,28 @@ SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
 # (set by the queue and the build for each run: never compared)
 RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")
-# (compared as on or off, not by value: HOS_CONTROL is the control bridge's socket, a name of its own each run.
-#  HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do and are compared as they are)
-ON_OR_OFF = ("HOS_CONTROL",)
+# (the builder's handles and descriptors for the game it starts: the builder's own (build_core::env_own's OWN), each
+#  "Set by the builder" in gpu/vk/switches.def; new numbers in every process, so two runs of one side differ in them)
+BUILDER_HANDLES = ("LONGSHOT_BUILDER_PIPES", "LONGSHOT_CRASH_BLOCK", "LONGSHOT_FILES_FD", "LONGSHOT_NUP_HANDLE",
+                   "LONGSHOT_PADS_FD")
+# (compared as on or off, not by value: HOS_CONTROL is the control bridge's socket, a name of its own each run, and
+#  BUILDER_HANDLES numbers of their own each run. HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do,
+#  and HOS_SANDBOX, the builder's too, is a setting: compared as they are)
+ON_OR_OFF = ("HOS_CONTROL",) + BUILDER_HANDLES
 TRACE_AFTER_S = 10   # (longest wait for the trace's first frame from after the menu's read: it is written every 60 frames)
 CLOCK_APART_S = 3600   # (the trace's last frame this far from perf_counter_ns at the menu's read: not the same clock)
-UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/menu/sim_turf_settings.h decimal: shown while a per-area row is locked)
+UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/settings/sim_turf_settings.h decimal: shown while a per-area row is locked)
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
 MENU_KEY = re.compile(r"options file's (\w+)=|\((\w+) in the options file\)")
 # (a runtime's frame trace, in its logs folder: diagnostics/logs/ in one longshot-builder organized, common.game_diagnostics)
 TRACE = "longshot_frames.csv"
+
+
+def trace_path(runtime):
+    """Where the game writes its frame trace (gpu/vk/vk_paths.h log_path): diagnostics/logs/ in an organized game folder
+    (data/image.bin there), else logs/"""
+    return common.game_diagnostics(runtime, "logs/" + TRACE)
 
 
 def die(text):
@@ -130,27 +155,56 @@ def differing(a, b):
 
 def wired_switches(root=common.ROOT):
     """The switches HOS_AB can flip within a run: those whose reader calls hos_ab_value("NAME", ...) (host/hos_ab.c), in
-    host/, gpu/ or the game's code (game/)"""
+    host/, gpu/ (the renderer's through the host's table, host->ab_value("NAME", ...)) or the game's code (game/: its Rust
+    through host_sys's ab_value(c"NAME", ...))"""
     names = set()
     for top in ("host", "game", "gpu"):
         for d, _, files in os.walk(os.path.join(root, top)):
             for f in files:
-                if f.endswith((".c", ".cpp", ".h")):
+                if f.endswith((".c", ".cpp", ".h", ".rs")):
                     with open(os.path.join(d, f), encoding="utf-8", errors="replace") as fh:
-                        names.update(WIRED.findall(fh.read()))
+                        text = fh.read()
+                    if "ab_value(" in text:   # (in every match: the regex only on the files that can hold one)
+                        names.update(WIRED.findall(text))
     return names
 
 
-def in_run(a, b, wired):
-    """(True, name) when HOS_AB can measure the two sides within one run, else (False, why)"""
+def renderer_switches(root=common.ROOT):
+    """The switches the renderer reads through the host's table, host->ab_value("NAME", ...) (gpu/)"""
+    names = set()
+    for d, _, files in os.walk(os.path.join(root, "gpu")):
+        for f in files:
+            if f.endswith((".c", ".cpp", ".h")):
+                with open(os.path.join(d, f), encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+                if "->ab_value(" in text:   # (in every match: as wired_switches)
+                    names.update(RENDERER.findall(text))
+    return names
+
+
+def whole(v):
+    """Whether HOS_AB takes v as its value (host/hos_ab.c ab_parse)"""
+    return bool(INT.fullmatch(v)) and len(v) < 24 and abs(int(v)) <= AB_MAX
+
+
+def in_run(a, b, wired, renderer=frozenset(), two_runtimes=False, route=False):
+    """(True, name) when HOS_AB can measure the two sides within one run, else (False, why). renderer: the wired switches
+    the renderer reads (renderer_switches); two_runtimes: each side its own runtime (--a-runtime); route: a route plays"""
+    if two_runtimes:
+        return False, "each side its own runtime (--a-runtime): separate runs"
+    if route:
+        return False, "a route plays: each side the whole replay, separate runs"
     names = differing(a, b)
     if len(names) != 1:
         return False, "%d switches differ (HOS_AB flips one)" % len(names)
     n = names[0]
     if n not in wired:
         return False, "%s is read once, not through hos_ab_value: separate runs" % n
-    if n not in b or not INT.fullmatch(b[n]) or (n in a and not INT.fullmatch(a[n])):
-        return False, "HOS_AB takes whole numbers: separate runs"
+    if n not in b or not whole(b[n]) or (n in a and not whole(a[n])):
+        return False, "HOS_AB takes whole numbers from -%d to %d: separate runs" % (AB_MAX, AB_MAX)
+    if n in renderer and (n in a or b[n] != "0"):
+        return False, ("%s is the renderer's: HOS_AB gives it the bare number, which means what its environment's text "
+                       "does only for 0 against unset: separate runs" % n)
     return True, n
 
 
@@ -180,7 +234,7 @@ def destination(scene, actions):
         return None
     labels = [label for label, _ in actions["teleports"]]
     if scene["to"] not in labels:
-        die("the Debug tab has no destination %r (gpu/vk/vk_menu.cpp teleport_names): fix SCENES" % scene["to"])
+        die("the Debug tab has no destination %r (game/mods/cheats teleport_to): fix SCENES" % scene["to"])
     i = labels.index(scene["to"])
     banc = actions["bancs"][i][0 if scene["age"] == "child" else 1]
     if not banc:
@@ -201,6 +255,10 @@ def menu_rows(names, root=common.ROOT):
             m = re.match(r"SW\(([A-Z0-9_]+),", line)
             if m and m.group(1) in names:
                 keys.update(k for found in MENU_KEY.findall(line) for k in found if k)
+            # (a switch that sets a setting for the run: SETTING(NAME, "system/<mod>:<key>"), the key its row saves)
+            s = re.match(r'SETTING\(([A-Z0-9_]+), "[^":]+:([a-z0-9_]+)"\)', line)
+            if s and s.group(1) in names:
+                keys.add(s.group(2))
     return keys
 
 
@@ -301,7 +359,7 @@ def in_run_stats(rows, name):
 # ---- what ran ----
 
 def log_facts(text):
-    """From a game log: the version and GPU (profiling/folder.py build_of), the switches set, the HOS_AB lines"""
+    """Read the build, switches, HOS_AB lines, run metadata and whole-run DLSS status samples."""
     from profiling import folder
     lines = text.splitlines()
     version, gpu = folder.build_of(lines[:50])
@@ -314,8 +372,13 @@ def log_facts(text):
                 k, _, v = part.partition("=")
                 switches[k.strip()] = v.rsplit(" (", 1)[0]
             break
+    metadata = [l.strip() for l in lines if "vk: programs are loaded " in l
+                or ("vk: NVIDIA DLSS: feature " in l and " made (" in l)]
+    status = [l.strip() for l in lines if "vk: status: " in l and ", its own " in l
+              and ("; NVIDIA DLSS: " in l or "; NVIDIA DLAA: " in l)]
     return {"version": version, "gpu": gpu, "switches": switches, "switches_line": line,
-            "ab_lines": [l.strip() for l in lines if AB_LINE.search(l)]}
+            "ab_lines": [l.strip() for l in lines if AB_LINE.search(l)], "run_metadata_lines": metadata,
+            "whole_run_status_lines": status}
 
 
 def what_ran(status, options, facts, skip=()):
@@ -505,6 +568,13 @@ def measurements(plan, results):
     out += [r["line"] for r in results["runs"]]
     out += sorted({l for r in results["runs"] for l in r.get("log_lines", [])})
     out.append("```")
+    for key, heading in (
+        ("run_metadata_lines", "**Run metadata**"),
+        ("whole_run_status_lines", "**Whole-run DLSS and DLAA status** (samples can include frames outside the FPS and p99 window)"),
+    ):
+        lines = ["%s%d: %s" % (r["side"], r["k"], l) for r in results["runs"] for l in r.get(key, [])]
+        if lines:
+            out += ["", heading, "", "```", *lines, "```"]
     return "\n".join(out) + "\n"
 
 
@@ -532,14 +602,13 @@ def run_line(r):
         return "%s%d: FAILED: %s" % (r["side"], r["k"], r["error"])
     if r.get("ab"):
         d = r["ab"].get("diff") or {}
-        return "%s%d: %d frames, side 0 %.1f fps, side 1 %.1f fps, %+.2f%%%s" % (
+        return "%s%d: %d frames, side 0 %.1f fps, side 1 %.1f fps, %+.2f%%" % (
             r["side"], r["k"], sum(s.get("frames", 0) for s in r["ab"]["sides"].values()),
-            r["ab"]["sides"]["0"].get("fps", 0), r["ab"]["sides"]["1"].get("fps", 0), d.get("fps_pct", 0),
-            "" if r["warm"] else " (the warm-up never settled)") + noisy_suffix(r)
+            r["ab"]["sides"]["0"].get("fps", 0), r["ab"]["sides"]["1"].get("fps", 0), d.get("fps_pct", 0)) + noisy_suffix(r)
     s = r["stats"]
-    return "%s%d: %d frames in %d s, %.1f fps, median %.2f ms, p99 %.2f ms, 1%% low %.1f fps, %d cold frames%s" % (
-        r["side"], r["k"], s["frames"], r["seconds"], s["fps"], s["median_ms"], s["p99_ms"], s["low1_fps"], r["cold"],
-        "" if r["warm"] else " (the warm-up never settled)") + noisy_suffix(r)
+    return "%s%d: %d frames in %d s, %.1f fps, median %.2f ms, p99 %.2f ms, 1%% low %.1f fps, %d cold frames" % (
+        r["side"], r["k"], s["frames"], r["seconds"], s["fps"], s["median_ms"], s["p99_ms"], s["low1_fps"],
+        r["cold"]) + noisy_suffix(r)
 
 
 def noisy_suffix(r):
@@ -548,58 +617,26 @@ def noisy_suffix(r):
 
 # ---- runtimes and commits ----
 
-def runtime_current(d, rt, pack):
-    """The runtime rt is what `dev.py packs rt d rt [pack]` would make now: the same base, the same pack, the same modules
-    and generated files (pack.json); a stale one is made again"""
-    try:
-        with open(os.path.join(rt, "dev_packs.json"), encoding="utf-8") as f:
-            made = json.load(f)
-        b = packs.read_base(d)
-        meta = {"files": {}, "generated": [], "deleted": []}
-        if pack:
-            with open(os.path.join(d, "packs", pack, "pack.json"), encoding="utf-8") as f:
-                meta = json.load(f)
-    except (OSError, ValueError):
-        return False
-    if made.get("base") != b["commit"] or made.get("packs") != ([pack] if pack else []):
-        return False
-    for m in packs.MODULES:   # (the pack's module, else the base's: base.json's hash of it)
-        want = meta["files"].get(m[0]) or b.get("modules", {}).get(m[0])
-        if not want or made.get("modules", {}).get(m[0]) != want:
-            return False
-    return all(os.path.isfile(os.path.join(rt, rel)) and packs.same_file(os.path.join(d, "packs", pack, "files", rel),
-                                                                         os.path.join(rt, rel))
-               for rel in meta["generated"]) and not any(os.path.lexists(os.path.join(rt, rel)) for rel in meta["deleted"])
-
-
 def fresh_runtime(empty):
-    """build-linux/rt-<checkout> (or rt-base), refreshed in place when stale (build.cmd_rt, `packs rt`): its caches stay, the
-    pipelines and programs a run built, stamped, and the renderer leaves out a stale one"""
-    d, pack = build.base_for(), None if empty else build.pack_name()
-    rt = os.path.join(build.own_dir(), "rt-" + (pack or "base"))
-    if runtime_current(d, rt, pack):
+    """build-linux/rt-<checkout> (or rt-base): kept when it is current (build.runtime_current: the nearest base, and the
+    commit, changed files and build switches it was made from), else refreshed in place (build.cmd_rt: longshot-builder
+    builds or copies only what changed); its caches stay, the pipelines and programs a run built"""
+    rt = build.runtime_dir(empty)
+    if build.runtime_current(empty):
         say("%s is current: kept, warm" % rt)
-        return rt
-    build.cmd_rt(argparse.Namespace(empty=empty))
+    else:
+        build.cmd_rt(argparse.Namespace(empty=empty))
     return rt
 
 
 def checkout_commit(dirty_ok):
-    """This checkout's commit, as the After column names it; uncommitted files stop it (a pack counts them, so the hash
+    """This checkout's commit, as the After column names it; uncommitted files stop it (the runtime builds them, so the hash
     would not name what ran) unless dirty_ok"""
     commit, _ = vcs.commit(common.ROOT)
     dirty = not vcs.clean(common.ROOT)
     if dirty and not dirty_ok:
         die("uncommitted changes: commit them first, so the After column's hash names what ran (--dirty: measure anyway)")
     return commit + ("+uncommitted" if dirty else "")
-
-
-def default_runtime():
-    for name in ("rt-" + build.pack_name(), "rt-base"):
-        rt = os.path.join(build.own_dir(), name)
-        if os.path.isdir(rt):
-            return rt
-    return os.path.join(build.own_dir(), "rt-" + build.pack_name())
 
 
 # ---- a run ----
@@ -669,9 +706,11 @@ def run_one(plan, side, k, pinned):
     s, scene = plan["sides"][side], plan["scene"]
     d = os.path.join(plan["folder"], "%s%d" % (side, k))
     os.makedirs(d)
-    trace = common.game_diagnostics(s["runtime"], "logs/" + TRACE)
+    trace = trace_path(s["runtime"])
     if os.path.exists(trace):
         os.remove(trace)
+    # (made here: main's game writes the trace to diagnostics/logs/ in an organized folder but makes only logs/)
+    os.makedirs(os.path.dirname(trace), exist_ok=True)
     opts, no_env, live = os.path.join(d, "options.ini"), os.path.join(d, "empty-env.txt"), os.path.join(d, "live.txt")
     shutil.copyfile(pinned, opts)
     open(no_env, "w").close()
@@ -680,7 +719,7 @@ def run_one(plan, side, k, pinned):
     env.update(HOS_ENV_FILE=no_env)
     if scene["hour"] is not None:   # (the Debug tab's clock: a live input line, with the Debug tab's tools on)
         open(live, "w").close()
-        env.update(HOS_INPUT_LIVE=live, HOS_OOT_CHEATS="1")
+        env.update(HOS_INPUT_LIVE=live, LONGSHOT_SET="system/cheats:debug_tools=1")
     desc = "%s: %s · %s" % (side, s["label"], scene["name"])
     noise_file = os.path.join(d, "noise.jsonl")   # (the queue's samples of how busy the PC was: judged on the measured stretch)
     wrapper = [sys.executable, "-I", os.path.join(common.SCRIPTS, "dev.py"), "queue", "run", "ab-%s%d" % (side, k),
@@ -688,6 +727,7 @@ def run_one(plan, side, k, pinned):
     r = {"side": side, "k": k, "folder": d, "seconds": plan["seconds"], "warm": False,
          "headless": env.get("HOS_HEADLESS", "").strip(" \t\r\n").lower() not in ("", "0", "false", "off", "no")}
     session = None
+    warmup_timed_out = False
     clock = new_clock()   # (where the run's time goes: results.json, and the line after the runs)
     phase = "start"
     try:
@@ -719,11 +759,21 @@ def run_one(plan, side, k, pinned):
         lap(clock, "teleport")
         phase = "warm-up"
         t0 = time.monotonic()
-        while time.monotonic() - t0 < WARM_MAX_S:
+        deadline = t0 + WARM_MAX_S
+        while time.monotonic() < deadline:
             time.sleep(1)
-            if time.monotonic() - t0 >= plan["warmup"] and settled(read_trace(trace)):
+            now = time.monotonic()
+            if (now < deadline and now - t0 >= plan["warmup"] and settled(read_trace(trace))
+                    and time.monotonic() <= deadline):
                 r["warm"] = True
                 break
+        else:
+            warmup_timed_out = True
+            raise drive.Failed("warm-up did not settle within %d s: need %d s of frame trace without cold frames" %
+                               (WARM_MAX_S, QUIET_S))
+        if scene["hour"] is not None:   # (the clock ran through the warm-up, whose length differs run to run: set it again)
+            g.cheat(route.TIME_ACTION + scene["hour"])
+            time.sleep(2)
         status = g.must("status")
         options = g.must("option_get", timeout=30).get("options") or []
         # (the measured stretch starts at the menu's read, on the trace's own clock: at_ns is hos_now_ns, the host's
@@ -787,7 +837,8 @@ def run_one(plan, side, k, pinned):
         r["noise"] = measured_noise(noise_file, measured_from, measured_to)
         r["noisy"] = jobqueue.noise_reasons(r["noise"]) if r["noise"] else []
         r.update(ran=dict(what_ran(status, options, facts, skip), version=facts["version"]), gpu=facts["gpu"],
-                 cold=sum(1 for x in rows if cold(x)), log_lines=[l for l in [facts["switches_line"]] + facts["ab_lines"] if l])
+                 cold=sum(1 for x in rows if cold(x)), log_lines=[l for l in [facts["switches_line"]] + facts["ab_lines"] if l],
+                 run_metadata_lines=facts["run_metadata_lines"], whole_run_status_lines=facts["whole_run_status_lines"])
         if side == "AB":
             r["ab"], r["periods"], r["dropped"], r["left_out"] = in_run_stats(rows, "%s%d" % (side, k))
             if any("was never read during the A/B" in l for l in facts["ab_lines"]):
@@ -805,6 +856,11 @@ def run_one(plan, side, k, pinned):
                 session.stop(timeout=15, terminate=True)
             except longshot_bridge.Failed:
                 pass
+        if warmup_timed_out:
+            try:
+                shutil.copyfile(trace, os.path.join(d, "frames.csv"))
+            except OSError:
+                pass  # (the diagnostic trace may be missing or unreadable)
         lap(clock, "cleanup")
     r["timing"] = lap(clock, None)
     r["line"] = run_line(r)
@@ -829,6 +885,11 @@ def summarise(plan, runs):
         periods = [p for r in ok for p in r["periods"]]
         res["pooled"] = abtrace.summary("all runs", periods, sum(r["dropped"] for r in ok),
                                         [sum(r["left_out"][i] for r in ok) for i in (0, 1)], 2000, 1)
+        empty = [s for s in ("0", "1") if not res["pooled"]["sides"][s]["frames"]]
+        if empty:   # (HOS_AB refused its value, or never flipped: nothing of a side was measured)
+            res["problems"].append("in-run: no measured frames of side %s (did the game log refuse HOS_AB?)" % " and ".join(empty))
+            res["verdict"] = None
+            return res
         res["verdict"] = verdict_in_run(res["pooled"])
     else:
         res["verdict"] = verdict([r["stats"]["fps"] for r in ok if r["side"] == "A"],
@@ -840,6 +901,8 @@ def summarise(plan, runs):
 
 def cmd_ab(a):
     called = time.monotonic()
+    if not 0 <= a.warmup < WARM_MAX_S:
+        die("--warmup must be from 0 through %d seconds" % (WARM_MAX_S - 1))
     if a.scenes:
         for n, (save, to, age, hour, about) in SCENES.items():
             print("%-20s %s%s" % (n, about, "  (default)" if n == DEFAULT_SCENE else ""))
@@ -879,7 +942,8 @@ def cmd_ab(a):
         common_env["HOS_HEADLESS"] = "1"
     how, why = "separate", ""
     if not change:
-        ok, why = in_run(a_env, b_env, wired_switches())
+        ok, why = in_run(a_env, b_env, wired_switches(), renderer_switches(), two_runtimes=bool(a.a_runtime),
+                         route=bool(scene.get("route")))
         how = "in-run" if ok and not a.separate else "separate"
         why = "" if ok and not a.separate else why if not ok else "--separate"
     if a.threads:
@@ -892,20 +956,22 @@ def cmd_ab(a):
     folder = os.path.join(common.dev_path("runs"), "ab", time.strftime("%Y%m%d-%H%M%S-") + label + "-" + scene["name"])
     if change:
         if a.dry_run:
-            hashes, rts = {"A": "<base>", "B": "<this checkout>"}, {
-                "A": os.path.join(build.own_dir(), "rt-base"), "B": os.path.join(build.own_dir(), "rt-" + build.pack_name())}
-            say("would build: dev.py base (when missing), dev.py pack, and each runtime when stale")
+            hashes, rts = {"A": "<base>", "B": "<this checkout>"}, {"A": build.runtime_dir(True), "B": build.runtime_dir()}
+            say("would build: dev.py base (when missing), dev.py rt and dev.py rt --empty")
         else:
             hashes = {"B": checkout_commit(a.dirty)}
             build.cmd_base(argparse.Namespace(rev=None))
-            build.cmd_pack(argparse.Namespace())
             rts = {"B": fresh_runtime(False), "A": fresh_runtime(True)}
             hashes["A"] = packs.read_base(build.base_for())["commit"]
     else:
-        rt = os.path.abspath(a.runtime) if a.runtime else default_runtime()
+        rt = os.path.abspath(a.runtime) if a.runtime else build.default_runtime()
         if not os.path.isdir(rt):
             (say if a.dry_run else die)("no runtime at %s: dev.py rt makes one, or name one with --runtime" % rt)
         rts, hashes = {"A": rt, "B": rt}, {}
+        if a.a_runtime:   # (two builds compared, each side its own runtime: a main built apart from the shared base)
+            rts["A"] = os.path.abspath(a.a_runtime)
+            if not os.path.isdir(rts["A"]):
+                (say if a.dry_run else die)("no runtime at %s (--a-runtime)" % rts["A"])
     plan = make_plan(a_env, b_env, change, scene, a.seconds, a.runs, a.warmup, common_env, how, why, hashes, rts, folder,
                      a.allow or ())
     print(plan_text(plan), flush=True)
@@ -917,7 +983,7 @@ def cmd_ab(a):
     os.makedirs(folder)
     with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=1)
-    leaked = sorted(k for k in os.environ if k.startswith(("HOS_", "RX_", "A64_", "OOT_")))
+    leaked = sorted(k for k in os.environ if k.startswith(("HOS_", "RX_", "A64_", "GAME_")))
     if leaked:   # (after the builds, which name these themselves: a switch in this shell would reach both sides unsaid)
         say("left out of the runs (set in this shell): %s; --set passes one to both sides" % ", ".join(leaked))
         for k in leaked:
@@ -969,8 +1035,8 @@ def add_commands(sub):
                                                        "(0 never; default %(default)s)")
     p.add_argument("--seconds", type=int, default=60, help="measured a run (default %(default)s)")
     p.add_argument("--runs", type=int, default=3, help="pairs of runs, or HOS_AB runs (default %(default)s)")
-    p.add_argument("--warmup", type=int, default=10, help="seconds of warm-up at least, then until no frame waits for a "
-                                                            "pipeline (at most %d)" % WARM_MAX_S)
+    p.add_argument("--warmup", type=int, default=10, help="minimum warm-up in integer seconds (0 through %d), then until "
+                   "no frame waits for a pipeline or shader (fail the run after %d s)" % (WARM_MAX_S - 1, WARM_MAX_S))
     p.add_argument("--options", metavar="FILE", help="the options file to pin (default: none, every row at its default)")
     p.add_argument("--dynamic", action="store_true", help="keep the Render resolution at Auto, the game's dynamic resolution "
                                                           "(default: 67%% where the options file leaves it at Auto, so the "
@@ -979,6 +1045,8 @@ def add_commands(sub):
     p.add_argument("--vsync", action="store_true", help="keep the options file's V-Sync")
     p.add_argument("--headless", action="store_true", help="no window (HOS_HEADLESS=1): not what players see")
     p.add_argument("--runtime", metavar="DIR", help="a switch's runtime (default rt-<checkout>, else rt-base)")
+    p.add_argument("--a-runtime", metavar="DIR", help="side A's own runtime (B's is --runtime): two builds compared, "
+                   "with --a and --b naming the sides (a switch neither reads, as LONGSHOT_AB_SIDE=A and =B) and --separate")
     p.add_argument("--separate", action="store_true", help="separate runs even when HOS_AB could flip the switch")
     p.add_argument("--allow", action="append", metavar="KEY", help="a menu row (its options-file key) or switch the runs "
                                                                     "may differ in (a row the change adds)")

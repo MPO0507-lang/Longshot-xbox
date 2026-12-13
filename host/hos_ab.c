@@ -7,7 +7,7 @@
    dkb-pc-recomp's runtime/perf.c (TOTK_AB); the code is Longshot's own.
 
    A switch takes part when its reader asks hos_ab_value (host/hos.h) each time it is used, instead of only its value cached
-   at the start: host/rx_backend.c's collect_in (HOS_COLLECT_WIDE) does, and tests/test_hos_ab.py lists every reader that
+   at the start: host/rx_backend.c's collect_in (HOS_COLLECT_WIDE) does, and host/tests/ab/hos_ab. lists every reader that
    does. Only a switch that can change between two calls without breaking what the other value built may be wired so; a
    switch whose value sets something up once, at the start or at the lift, may not.
 
@@ -165,6 +165,13 @@ int hos_ab_value_at(const char *name, int normal, int side) {
     }
     return (e & 1) && side == 1 ? ab.value : normal;
 }
+/* (whether this run's A/B, its plan taken, names the switch, and its value there: for a reader's log line, before its
+   side runs) */
+int hos_ab_names(const char *name, int *value) {
+    if (!__atomic_load_n(&ab.on, __ATOMIC_ACQUIRE) || strcmp(name, ab.name)) return 0;
+    if (value) *value = ab.value;
+    return 1;
+}
 int hos_ab(void) { return hos_ab_side() == 1; }   /* (TOTKPort's hos_prof.c name, which mkw_glue.c stood in for: side 1 runs) */
 
 /* ---- the host's sums: every present's interval by its side (rx_nvn_present, the thread that presents) */
@@ -218,7 +225,9 @@ static DWORD WINAPI ab_main(void *arg) {
 }
 void hos_ab_start(void) {
     if (!hos_ab_setup(getenv("HOS_AB"), hos_now_ns())) return;
-    if (!CreateThread(NULL, 64u << 10, ab_main, NULL, 0, NULL)) {
+    /* (1 MB: on Linux glibc takes the thread's static TLS, about 55 KB here, out of the stack asked for, so 64 KB left the
+       A/B's thread a few KB and its first log line (hos_vlog's buffers) crashed the game at boot) */
+    if (!CreateThread(NULL, 1u << 20, ab_main, NULL, 0, NULL)) {
         __atomic_store_n(&ab.on, 0, __ATOMIC_RELEASE);
         hos_log("ab: the A/B's thread did not start: no A/B in this run");
     }

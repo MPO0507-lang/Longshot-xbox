@@ -13,7 +13,8 @@
 //!  "profile": {"dir", "exists", "name", "color", "version", "game", "last_played", "copy_of", "start_slot",
 //!              "upscalers": [...], "keys": [every key in the file]},
 //!  "build": {"folder", "present", "up_to_date", "stale": null | "<why>", "builder", "stamp": {...} | null,
-//!            "game", "upscalers"},
+//!            "game", "upscalers", "left_out": [...], "archives": {"dlss": "<the ZIP>", ...},
+//!            "streamline": "placed" | "kept" | "skipped" | "deferred" | null},
 //!  "features": [...],                        (the game's, as capabilities.game: longshot_version.txt's features= today)
 //!  "game": {"path": "<the profile's copy, resolved>" | null, "exists": bool},
 //!  "upscalers": [...]}                       (the choices used for this build)
@@ -32,8 +33,24 @@ use std::process::ExitCode;
 pub const PROTOCOL: u32 = 2;
 
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
-pub const BUILDER_CAPABILITIES: [&str; 10] =
-    ["play", "profiles", "fetch", "from_source", "info", "verify", "doctor", "mod", "channel", "storage"];
+/// `streamline`: `build --streamline on|off` writes the profile's choice of NVIDIA Streamline, and a build of a profile
+/// that takes it (its licenses' receipt at this builder's pin, DLSS, Windows) puts Streamline's runtime beside the game.
+/// `dev_runtime`: `dev runtime` (a build, a copy, `--prepare-only`, `--give-back`: docs/dev/reference/build.md).
+pub const BUILDER_CAPABILITIES: [&str; 13] = [
+    "play",
+    "profiles",
+    "fetch",
+    "from_source",
+    "info",
+    "verify",
+    "doctor",
+    "mod",
+    "channel",
+    "storage",
+    "streamline",
+    "steam-art",
+    "dev_runtime",
+];
 
 /// Who is asked: this program and what it carries.
 pub struct Me<'a> {
@@ -88,7 +105,7 @@ fn answer(
         p.upscalers.clone_from(modules);
     }
     let effective = p.as_ref().map(|p| p.upscalers.as_slice()).or(upscalers.as_deref()).unwrap_or_default();
-    let mods = play::mods_stamp(profile, &version);
+    let mods = play::mods_stamp(profile);
     let folder = play::game_folder(&version, mods.as_deref());
     let rec = Record::read(&folder).ok();
     let stale =
@@ -105,6 +122,11 @@ fn answer(
                                                                           "game": s.game, "mods": s.mods})),
         "game": rec.as_ref().map(|r| serde_json::to_value(&r.game).unwrap_or(Value::Null)),
         "upscalers": rec.as_ref().map(|r| r.upscalers.iter().map(|u| u.name()).collect::<Vec<_>>()),
+        // (asked for, left out of the last build for files that could not be downloaded: runtimes import adds them)
+        "left_out": rec.as_ref().map(|r| r.left_out.iter().map(|u| u.name()).collect::<Vec<_>>()),
+        // (for each, the vendor's ZIP at this builder's own pins: the one its import checks against)
+        "archives": archives(rec.as_ref().map_or(&[][..], |r| &r.left_out)),
+        "streamline": rec.as_ref().and_then(|r| r.streamline.clone()),
     });
     let game = p.as_ref().and_then(|p| p.game_in(profile));
     let mut m = serde_json::Map::new();
@@ -151,11 +173,31 @@ pub fn run(args: &[String], me: &Me<'_>) -> ExitCode {
         Ok(r) => r,
         Err(why) => return crate::usage_error(why, json),
     };
+    if let Some((cache, _)) = &profile.managed {
+        // (a launcher's id: its installation's cache, as its play and build take it)
+        build_driver::set_flag("LONGSHOT_CACHE", &cache.to_string_lossy());
+    }
     let o = crate::output::set(asked.or(Some(crate::output::Output::Text)));
     let version = me.exe.parent().unwrap_or(Path::new("."));
     let fields = answer(me, &profile.dir, profile.upscalers(version), &build_driver::env);
     Reporter::stdout(o.format()).send(Event::Info { fields });
     ExitCode::SUCCESS
+}
+
+/// The vendor's ZIP of each upscaler in `left_out`, at this builder's pins (build_driver::runtimes::archive_url), by
+/// its name: what a launcher links for `runtimes import`. The record says which, not this program's system: a build
+/// leaves out only an upscaler with files to download for its target (FSR 4 and XeSS: Windows, a Linux builder's
+/// cross-build too; DLSS: the same ZIP for both), so each is that target's ZIP.
+fn archives(left_out: &[build_driver::Upscaler]) -> Value {
+    use build_driver::runtimes::archive_url;
+    Value::Object(
+        left_out
+            .iter()
+            .filter_map(|u| {
+                archive_url(*u, true).or_else(|| archive_url(*u, false)).map(|url| (u.name().to_string(), url.into()))
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -173,9 +215,23 @@ mod tests {
     }
 
     #[test]
+    fn an_upscaler_left_out_is_named_with_its_zip_at_this_builder_s_pins() {
+        use build_driver::{Upscaler, runtimes};
+        // (whatever system this builder runs on: a Linux builder's cross-build for Windows records FSR 4 and XeSS too)
+        let got = super::archives(&[Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess]);
+        assert_eq!(got["dlss"], json!(runtimes::archive_url(Upscaler::Dlss, true).unwrap()));
+        assert_eq!(runtimes::archive_url(Upscaler::Dlss, true), runtimes::archive_url(Upscaler::Dlss, false));
+        assert!(got["dlss"].as_str().unwrap().starts_with("https://github.com/NVIDIA/DLSS/archive/"));
+        assert_eq!(got["fsr4"], json!(runtimes::archive_url(Upscaler::Fsr4, true).unwrap()));
+        assert_eq!(got["xess"], json!(runtimes::archive_url(Upscaler::Xess, true).unwrap()));
+        // (none left out: an empty object)
+        assert_eq!(super::archives(&[]), json!({}));
+    }
+
+    #[test]
     fn its_answer_s_shape() {
         let d = scratch("shape");
-        let exe = d.join("Longshot.x86_64");
+        let exe = d.join("Longshot");
         let profile = d.join("profile");
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::write(d.join("Game.nup"), b"nup").unwrap();
@@ -204,6 +260,7 @@ mod tests {
         assert_eq!(m["protocol"], 2, "the one number a launcher checks");
         assert_eq!(m["capabilities"]["game"], json!(["save_dir", "profile"]));
         assert!(m["capabilities"]["builder"].as_array().unwrap().contains(&json!("fetch")));
+        assert!(m["capabilities"]["builder"].as_array().unwrap().contains(&json!("dev_runtime")));
         assert_eq!(m["profile"]["name"], "Ann");
         assert_eq!(m["profile"]["start_slot"], 2);
         assert_eq!(m["profile"]["keys"], json!(["v", "name", "game", "upscalers", "start_slot", "mods"]));
@@ -218,6 +275,65 @@ mod tests {
         let m = answer(&me, &d.join("none"), None, &|_| None);
         assert_eq!(m["profile"]["exists"], false);
         assert_eq!(m["capabilities"]["game"], json!(["save_dir", "profile"]));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// info reads the profile's choice of NVIDIA Streamline as its play does: a profile built without it, then set to
+    /// take it (its licenses' receipt and DLSS there), needs an update on Windows, where Streamline has a runtime, and
+    /// is up to date elsewhere.
+    #[test]
+    fn info_takes_the_profile_s_streamline_choice_as_its_play_does() {
+        use build_driver::play as bp;
+        let d = scratch("streamline");
+        let exe = d.join("Longshot.exe");
+        let profile = d.join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(d.join("Game.nup"), b"nup").unwrap();
+        let mut file = json!({"v": 1, "game": "../Game.nup", "upscalers": ["dlss"],
+                              "licenses": {"streamline": build_driver::runtimes::SL_PIN}});
+        std::fs::write(profile.join("profile.json"), file.to_string()).unwrap();
+        let p = Profile::read(&profile).unwrap().unwrap();
+        let folder = bp::game_folder(&d, None);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(bp::game_program(&folder), b"game").unwrap();
+        let game = build_driver::GameSource::Nup(d.join("Game.nup"));
+        let mut rec = Record::new("v1", &game, &[build_driver::Upscaler::Dlss]);
+        rec.stamp = Some(bp::stamp(&profile, &p, "b1"));
+        rec.write(&folder).unwrap();
+        let me = Me { exe: &exe, release: None, source: None, stamp: "b1" };
+        let no_prepare = |k: &str| (k == "LONGSHOT_NO_PREPARE").then(|| "1".to_string());
+        assert_eq!(answer(&me, &profile, None, &no_prepare)["build"]["up_to_date"], true, "built as the profile says");
+        file["streamline"] = json!(true);
+        std::fs::write(profile.join("profile.json"), file.to_string()).unwrap();
+        let m = answer(&me, &profile, None, &no_prepare);
+        assert_eq!(m["build"]["up_to_date"], !cfg!(windows), "{}", m["build"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn info_by_a_launcher_s_id_takes_its_installation_s_upscalers_as_its_play_does() {
+        use build_driver::play as bp;
+        let d = scratch("managed");
+        let exe = d.join("Longshot.exe");
+        let profile = d.join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(d.join("Game.nup"), b"nup").unwrap();
+        std::fs::write(profile.join("profile.json"), r#"{"v": 1, "game": "../Game.nup", "upscalers": []}"#).unwrap();
+        // (built by its play, which takes the installation's upscalers: launcher-instance.json's dlss)
+        let mut p = Profile::read(&profile).unwrap().unwrap();
+        p.upscalers = vec![build_driver::Upscaler::Dlss];
+        let folder = bp::game_folder(&d, None);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(bp::game_program(&folder), b"game").unwrap();
+        let game = build_driver::GameSource::Nup(d.join("Game.nup"));
+        let mut rec = Record::new("v1", &game, &[build_driver::Upscaler::Dlss]);
+        rec.stamp = Some(bp::stamp(&profile, &p, "b1"));
+        rec.write(&folder).unwrap();
+        let me = Me { exe: &exe, release: None, source: None, stamp: "b1" };
+        let no_prepare = |k: &str| (k == "LONGSHOT_NO_PREPARE").then(|| "1".to_string());
+        let ups = Some(vec![build_driver::Upscaler::Dlss]);
+        assert_eq!(answer(&me, &profile, ups, &no_prepare)["build"]["up_to_date"], true, "the installation's");
+        assert_eq!(answer(&me, &profile, None, &no_prepare)["build"]["up_to_date"], false, "a folder: its own");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

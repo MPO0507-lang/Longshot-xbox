@@ -20,7 +20,7 @@
      the low amplitude's 9th bit (0x80); the low amplitude's low 8 bits. Silence is 00 01 40 40 (both bands at 0, at
      320 and 160 Hz), as SDL sends it.
 
-   Pure (no state, no SDL): tests/test_hd_rumble.py compiles it. */
+   Pure (no state, no SDL): host/tests/rumble/encode.c compiles it. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -63,7 +63,7 @@ static inline int hd_rumble_amp_code(float amp) {
     return c > HD_RUMBLE_AMP_TOP ? HD_RUMBLE_AMP_TOP : (int)c;
 }
 
-/* (for HD rumble) The game's amplitudes as a Switch controller is to play them: OoT scales its rumble files
+/* (for HD rumble) The game's amplitudes as a Switch controller is to play them: the game scales its rumble files
    by small gains (romfs RSDB/RumbleCall: 0.015 to 0.5, most effects 0.05 to 0.2), so what it asks for is mostly 0.02 to
    0.1 and played as it is a Pro Controller's actuators hardly move (a heart caught, 0.06 at 55 Hz, is not felt). Each
    band goes through the same curve as the motors' (nn_hid.c's rumble_motor, from Eden's SDL driver): (a + a^0.35) / 2,

@@ -1,11 +1,13 @@
 //! The read stage over the game-files and image crates: the [`GameFiles`] the builder runs with.
 
+use crate::layout;
 use crate::options::GameSource;
 use crate::stages::{Check, Disk, GameFiles, GameRead, Patches, RomfsDir, RomfsPlaced};
+use build_core::game_layout::ROMFS_NOTE;
 use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result, fsx};
 use game_files::nup::{self, Nup, Part};
-use game_files::{checks, disk, mod_layout, nso, patches, romfs, title};
+use game_files::{checks, disk, nso, patches, romfs, title};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -13,63 +15,65 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ReadStage;
 
-/// The manifest mods of `profile` whose ExeFS patches a build takes (name, folder, on), in their order, as the game
-/// finds and orders them (game/mods.c, docs/dev/reference/mods.md "Discovery and order"): a folder with `mod.json` one
-/// to four levels below the profile's `mods/`, nothing below a mod searched; a folder named `-…` or `_…` off with
-/// everything below it, `.…` skipped; each named by its path under `mods/` (`/`-separated). The order and the switches
-/// are the profile's `mods.json` (`{"mods": [{"id": "local/<path>", "enabled": …}]}`): the mods it names first, in its
-/// order, then the others, on, by path ignoring case. A `mods.json` that isn't such a list leaves every mod on.
-pub fn manifest_mods(profile: Option<&Path>) -> Vec<patches::Mod> {
-    let Some(profile) = profile else { return Vec::new() };
-    let root = crate::play::mods(profile);
-    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
-    find_manifest_mods(&root, "", 0, &mut found);
-    let listed: Vec<(String, bool)> = std::fs::read(profile.join("mods.json"))
-        .ok()
-        .filter(|b| b.len() < 1 << 20)
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v.get("mods").and_then(|m| m.as_array()).cloned())
-        .map(|list| {
-            list.iter()
-                .filter_map(|e| {
-                    let id = e.get("id")?.as_str()?.strip_prefix("local/")?.to_string();
-                    Some((id, e.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true)))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut out: Vec<patches::Mod> = Vec::new();
-    for (id, on) in &listed {
-        if let Some(i) = found.iter().position(|(n, _)| n == id) {
-            let (name, dir) = found.remove(i);
-            out.push((name, dir, *on));
-        }
+/// The manifest mods of `profile` whose ExeFS patches and code modules a build takes (name, folder, on), in the order
+/// of its `profile.json`: a mod's `exefs/` only under the permission `exefs` with its code accepted in the profile's
+/// `trust.json` as it is now, else the mod is off (`game_files::code_mods::exefs_mods`). Each mod left out goes to
+/// `log`, with why. None without a profile.
+pub fn manifest_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Result<Vec<patches::Mod>> {
+    let cache = crate::layout::cache_root(crate::env_os);
+    let store = mod_store::Store::in_cache(&cache);
+    let mut mods = game_files::code_mods::exefs_mods(profile, Some(store.root()), log);
+    // (the profile's source mods, read through the mod store's records in the builder's cache: `--cache`'s)
+    if let Some(p) = profile {
+        crate::modhook::note_profile(p);
+        source_mods_whole(&cache, p, log)?;
+        mods.extend(modtool::profile::store_code_mods(&cache, p, log));
     }
-    found.sort_by_key(|(n, _)| n.to_lowercase());
-    out.extend(found.into_iter().map(|(n, d)| (n, d, true)));
-    out
+    game_files::code_mods::in_load_order(&mut mods, profile);
+    Ok(mods)
 }
 
-/// The manifest mods below `dir` (`name` its path under the mods folder), `depth` levels below it, into `out`.
-fn find_manifest_mods(dir: &Path, name: &str, depth: usize, out: &mut Vec<(String, std::path::PathBuf)>) {
-    if depth > 0 && dir.join("mod.json").is_file() {
-        out.push((name.to_string(), dir.to_path_buf()));
-        return;
+/// Every source mod the profile has on, whole in the store at `cache`: one a cleared cache lost fetched again by its
+/// hash from its source (`modtool::service::ensure_on_mods`). One that cannot be (offline, its source gone or no
+/// longer listing that release) stops the build with `mod_unavailable`, naming it and its source: the player turns it
+/// off, or builds again once it can be fetched. The profile is not changed.
+pub fn source_mods_whole(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)) -> Result<()> {
+    if modtool::profile::missing_source_mods(cache, profile).is_empty() {
+        return Ok(());
     }
-    if depth >= 4 {
-        return;
-    }
-    let Ok(listing) = std::fs::read_dir(dir) else { return };
-    let mut subs: Vec<_> = listing.flatten().filter(|e| e.path().is_dir()).collect();
-    subs.sort_by_key(std::fs::DirEntry::file_name);
-    for e in subs {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(['-', '_', '.']) {
-            continue;
+    let play = |_: modtool::PlayRequest| std::process::ExitCode::FAILURE;
+    let confirm = |_: &modtool::Confirmation| false;
+    let cx = modtool::BuilderCx {
+        profile_dir: Some(profile.to_path_buf()),
+        game_input: None,
+        version_dir: None,
+        cache_dir: cache.to_path_buf(),
+        output: modtool::OutputMode::Text,
+        play: &play,
+        confirm: &confirm,
+    };
+    let env =
+        modtool::service::Env { cx: &cx, net: modtool::net::system(&cx), id: 0, events: &|_| {}, cancelled: &|| false };
+    match modtool::service::ensure_on_mods(&env) {
+        Ok(fetched) => {
+            for id in fetched {
+                log(format!("mods: {id}: not in the cache whole: fetched again from its source by its hash"));
+            }
+            Ok(())
         }
-        let sub = if name.is_empty() { n } else { format!("{name}/{n}") };
-        find_manifest_mods(&e.path(), &sub, depth + 1, out);
+        Err(u) => Err(Error::player("mod_unavailable", unavailable_text(&u))),
     }
+}
+
+/// What the player reads when a mod the profile has on cannot be had.
+pub fn unavailable_text(u: &modtool::service::Unavailable) -> String {
+    let from = u.source.as_deref().map_or_else(|| "no source you added offers it".to_owned(), |s| format!("from {s}"));
+    format!(
+        "The mod {} {} is on in this profile, but its files are not on this PC and could not be fetched again ({from}: \
+         {}). Connect to the internet and build again, or turn the mod off (the Mods tab, or \
+         `Longshot.exe mod remove {}`).",
+        u.id, u.version, u.why.text, u.id
+    )
 }
 
 impl GameFiles for ReadStage {
@@ -95,26 +99,40 @@ impl GameFiles for ReadStage {
 
     fn patches(&self, exefs: &Path, profile: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
         let main = nso::Nso::load(&exefs.join("main"))?;
-        // (the one mod format: a mod left in the emulators' layout in the profile's mods/ is said, never read)
-        if let Some(mods) = profile.map(crate::play::mods) {
-            let old = mod_layout::needing_import(&mods);
-            if !old.is_empty() {
-                r.warn("mod_needs_import", mod_layout::import_text(&mods, &old));
-            }
+        let mods = manifest_mods(profile, &mut |l| r.log(l))?;
+        let mut files = patches::collect(
+            &main,
+            &mods,
+            |files| crate::clashes::refuse(&main, &sites::Tables::new(tables), files).map(|_| ()),
+            &mut |l| r.log(l),
+        )?;
+        let switched = files.iter().filter_map(|f| f.switch).collect::<BTreeSet<_>>().len();
+        if switched > 0 {
+            let code: BTreeSet<&str> = files
+                .iter()
+                .filter(|f| f.switch.is_some() && f.kind == patches::Kind::Code)
+                .map(|f| f.mod_name.as_str())
+                .collect();
+            r.log(format!(
+                "exefs: {switched} mod(s) built in behind a switch, {} of them with code (the game sets them at its \
+                 start)",
+                code.len()
+            ));
         }
-        let mut files = patches::collect(&main, &manifest_mods(profile), &mut |l| r.log(l))?;
-        if !files.is_empty() {
-            crate::clashes::refuse(&main, &sites::Tables::new(tables), &mut files)?;
-        }
-        let applied = files.iter().filter(|f| f.kind.applies()).count();
-        let list = if files.is_empty() { String::new() } else { patches::list_text(&files) };
-        Ok(Patches { files: patches::to_json(&files), list, applied })
+        // (the mods' code modules, placed where the console's loader puts them: image::build::layout)
+        let mut modules = game_files::modules::collect(&mods, &mut |l| r.log(l));
+        // (one module of a name, the later mod's: the earlier one's code patches would branch into the other's)
+        game_files::modules::one_of_a_name(&mut modules, &mut files, &mut |l| r.log(l));
+        let mut result = Patches { files, modules, ..Patches::default() };
+        result.update_lists(&main);
+        Ok(result)
     }
 
-    fn image(&self, exefs: &Path, p: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {
-        let files = if p.files.is_empty() { Vec::new() } else { patches::from_json(&p.files)? };
+    fn image(&self, exefs: &Path, p: &mut Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {
         let opts = image::build::Options { hle: hle.clone(), ..Default::default() };
-        let built = image::build::build_from_exefs(exefs, &files, &opts)?;
+        let game = nso::load_exefs(exefs)?;
+        let modules = image::build::layout(game, &mut p.modules, &opts, &mut |line| r.log(line))?;
+        let built = image::build::Image::build(modules, &p.files, &opts)?;
         built.write(image)?;
         r.log(format!(
             "image: {} modules, {} MB, {} hooks, {} unresolved imports",
@@ -127,7 +145,7 @@ impl GameFiles for ReadStage {
     }
 
     fn romfs(&self, game: &GameSource, out: &Path, staging: &Path, r: &Reporter) -> Result<RomfsPlaced> {
-        let own = [romfs::INDEX_FILE, romfs::INDEX_NOTE, checks::DAMAGED_NOTE];
+        let own = [romfs::INDEX_FILE, romfs::INDEX_NOTE, checks::DAMAGED_NOTE, ROMFS_NOTE];
         match game {
             GameSource::Nup(p) => {
                 let n = Nup::open(p)?;
@@ -147,6 +165,8 @@ impl GameFiles for ReadStage {
                 let index = romfs::Index::open(&staging.join(romfs::INDEX_FILE))?;
                 checks::check_game_romfs(&checks::Romfs::Index(&index), &format!("Your .nup file {}", p.display()))?;
                 let note = staging.join(checks::DAMAGED_NOTE);
+                // (an earlier build's from a dump read in place: the index is what the game reads now)
+                fsx::remove_file(&staging.join(ROMFS_NOTE))?;
                 if done.stand_ins.is_empty() {
                     fsx::remove_file(&note)?;
                 } else {
@@ -167,8 +187,12 @@ impl GameFiles for ReadStage {
                     bytes: done.bytes,
                     stood_in: done.stand_ins.iter().map(|s| s.damaged.clone()).collect(),
                     romfs_dir,
-                    // (an old damaged list the new build has none of)
-                    remove: if done.stand_ins.is_empty() { vec![checks::DAMAGED_NOTE.into()] } else { vec![] },
+                    // (what an old build had and this one has none of: a damaged list, a dump's folder's name)
+                    remove: [ROMFS_NOTE]
+                        .into_iter()
+                        .chain(done.stand_ins.is_empty().then_some(checks::DAMAGED_NOTE))
+                        .map(str::to_string)
+                        .collect(),
                 })
             }
             GameSource::Folder { romfs: from, .. } => {
@@ -194,26 +218,116 @@ impl GameFiles for ReadStage {
                         ),
                     ));
                 }
-                // (hard links, no copy: where a link is refused, another drive, it is a copy of 26 GB. Linked now,
-                // before the swap, as no 26 GB is staged: the player's own files, which the old build reads the same)
-                // (noted before the first link when the builder makes it from nothing: a build stopped half way
-                // leaves a folder still known for the builder's)
-                let made = !there || empty;
-                if made {
-                    std::fs::create_dir_all(out).at(out)?;
-                    crate::folder::note_romfs_made(out);
-                }
-                let how = fsx::link_tree(from, &dir)?;
-                if how == fsx::Placed::Copied {
-                    r.warn(
-                        "romfs_copied",
-                        "The romfs was copied into the game folder (it is on another drive): 26 GB.",
-                    );
-                }
-                let files = fsx::files_under(from)?.len();
-                Ok(RomfsPlaced { files, remove: own.iter().map(|f| f.to_string()).collect(), ..RomfsPlaced::default() })
+                place_dump(from, out, staging, &own, r, &|a, b| std::fs::hard_link(a, b), on_share)
             }
         }
+    }
+}
+
+/// A dump's romfs `from` made the game folder `out`'s: hard-linked beside its `romfs/`, to take that folder's place
+/// at the swap, or, where `link` is refused (the dump on another drive, a file system without links), read where it
+/// is, named in `staging`. Never copied, but from a network share (`share` says whether it is one), which the Windows
+/// sandbox can't let the game read. The installed `romfs/` is not touched here: the installed game reads it.
+fn place_dump(
+    from: &Path,
+    out: &Path,
+    staging: &Path,
+    own: &[&str],
+    r: &Reporter,
+    link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+    share: fn(&Path) -> bool,
+) -> Result<RomfsPlaced> {
+    let (dir, new) = (out.join("romfs"), out.join(crate::folder::ROMFS_NEW));
+    // (a stopped build's)
+    crate::folder::drop_swap_folder(out, crate::folder::ROMFS_NEW);
+    let files = fsx::files_under(from)?;
+    let mut remove: Vec<String> = own.iter().map(|f| f.to_string()).collect();
+    // (linked whole already, by an earlier build: nothing to make, so an update that changes nothing stays quick)
+    if !files.is_empty() && files.iter().all(|rel| fsx::same_file(&from.join(rel), &dir.join(rel))) {
+        return Ok(RomfsPlaced { files: files.len(), remove, ..RomfsPlaced::default() });
+    }
+    let files = files.len();
+    crate::folder::clear_swap_name(out, crate::folder::ROMFS_NEW)?;
+    std::fs::create_dir_all(&new).at(&new)?;
+    crate::folder::note_swap_folder(out, crate::folder::ROMFS_NEW, &new)?;
+    let replaced = RomfsPlaced { files, romfs_dir: RomfsDir::Replace, remove: remove.clone(), ..Default::default() };
+    let Some(refused) = fsx::link_tree_with(from, &new, link)? else { return Ok(replaced) };
+    // (its whole path, links and `..` resolved, in the spelling the game and its sandbox take: a launcher's
+    // canonicalized path is `\\?\X:\...`)
+    let whole = layout::plain(std::fs::canonicalize(from).at(from)?);
+    if share(&whole) {
+        copy_from_share(from, &new, out, r)?;
+        return Ok(replaced);
+    }
+    crate::folder::drop_swap_folder(out, crate::folder::ROMFS_NEW);
+    read_in_place(&whole, staging)?;
+    remove.retain(|f| f != ROMFS_NOTE);
+    // (an earlier build's folder goes at the swap)
+    let romfs_dir = if dir.symlink_metadata().is_ok() { RomfsDir::Remove } else { RomfsDir::None };
+    r.warn(
+        "romfs_in_place",
+        format!(
+            "The game reads the romfs from your dump, as it can't be linked into the game folder ({refused}): keep {} \
+             where it is.",
+            whole.display()
+        ),
+    );
+    Ok(RomfsPlaced { files, romfs_dir, remove, ..RomfsPlaced::default() })
+}
+
+/// Whether `path` (canonical, plain) is on a network share: Windows' `\\server\share\...`, which a mapped drive
+/// resolves to too.
+fn on_share(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    cfg!(windows) && text.starts_with(r"\\") && (!text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC\"))
+}
+
+/// A share's romfs copied into the game folder's `dir`, once there is room for it.
+fn copy_from_share(from: &Path, dir: &Path, out: &Path, r: &Reporter) -> Result<()> {
+    let size: u64 = fsx::files_under_with_metadata(from)?.iter().map(|(_, m)| m.len()).sum();
+    let gb = |n: u64| n as f64 / 1e9;
+    if let Some(free) = disk::free_bytes(out).filter(|&free| free < size) {
+        return Err(Error::player(
+            "romfs_no_room",
+            format!(
+                "Your dump is on a network share, so its files have to be copied into the game folder: {:.1} GB, and \
+                 {:.1} GB is free there. Free some space, move the dump to a drive of this PC, or build from your .nup \
+                 file.",
+                gb(size),
+                gb(free)
+            ),
+        ));
+    }
+    r.warn(
+        "romfs_copied",
+        format!("Your dump is on a network share, so its romfs is copied into the game folder: {:.1} GB.", gb(size)),
+    );
+    fsx::link_tree(from, dir)?;
+    Ok(())
+}
+
+/// `romfs`, a dump's (canonical, plain), named in `staging` for the game to read where it is ([`ROMFS_NOTE`]).
+fn read_in_place(romfs: &Path, staging: &Path) -> Result<()> {
+    let Some(text) = romfs.to_str().filter(|t| build_core::game_layout::romfs_path_fits(t)) else {
+        return Err(Error::player(
+            "romfs_path_unreadable",
+            format!(
+                "The game can't be told where your dump is: its path is too long, or has characters that are no text: \
+                 {}. Move or rename the folder, then build again.",
+                romfs.display()
+            ),
+        ));
+    };
+    std::fs::create_dir_all(staging).at(staging)?;
+    fsx::write_atomic(&staging.join(ROMFS_NOTE), text.as_bytes())
+}
+
+impl Patches {
+    /// Describe the same selection to the image stage, the Mods tab and the game's switch loader.
+    pub(crate) fn update_lists(&mut self, main: &nso::Nso) {
+        self.applied = self.files.iter().filter(|f| f.takes()).count();
+        self.list = if self.files.is_empty() { String::new() } else { patches::list_text(&self.files) };
+        self.switches = game_files::switches::table_text(main, &self.files).unwrap_or_default();
     }
 }
 
@@ -310,58 +424,169 @@ mod tests {
         assert_eq!(std::fs::read(out.join("romfs/Pack/ZsDic.pack.zs")).unwrap(), b"theirs");
         assert!(!crate::folder::romfs_made_here(&out), "not taken for the builder's");
         // (none there: made, and noted the builder's; a build after links it again)
+        let build = || swapped(&out, ReadStage.romfs(&game, &out, &staging, &r).unwrap());
         fsx::remove_tree(&out.join("romfs")).unwrap();
-        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        build();
         assert!(crate::folder::romfs_made_here(&out));
         assert!(fsx::same_file(&out.join("romfs/Pack/ZsDic.pack.zs"), &dump.join("Pack/ZsDic.pack.zs")));
-        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        build();
         // (an empty one, as a stopped build or the player's mkdir leaves it: nothing to lose, made the builder's)
         fsx::remove_tree(&out.join("romfs")).unwrap();
         std::fs::remove_file(out.join(crate::folder::RECORD_FILE)).unwrap(); // (its note: the record's files)
         std::fs::create_dir_all(out.join("romfs")).unwrap();
-        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        build();
         assert!(crate::folder::romfs_made_here(&out));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// A manifest mod at `path` under `profile`'s mods folder.
-    fn manifest_mod(profile: &Path, path: &str) {
-        let d = crate::play::mods(profile).join(path);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("mod.json"), b"{}").unwrap();
+    /// What a build's swap does with what the read stage placed.
+    fn swapped(out: &Path, placed: RomfsPlaced) {
+        crate::folder::RomfsSwap::begin(out, placed.romfs_dir).unwrap().commit();
     }
 
-    fn names(profile: &Path) -> Vec<(String, bool)> {
-        manifest_mods(Some(profile)).into_iter().map(|(n, _, on)| (n, on)).collect()
+    /// A rebuild leaves the installed `romfs/` as it was until its swap, and a swap that fails puts it back.
+    #[test]
+    fn a_rebuild_leaves_the_installed_romfs_until_its_swap() {
+        let d = crate::scratch("romfs-swap");
+        let (old, new, out, staging) = (d.join("old/romfs"), d.join("new/romfs"), d.join("out"), d.join("staging"));
+        stand_in_dump(&old);
+        stand_in_dump(&new);
+        let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
+        let link = |a: &Path, b: &Path| std::fs::hard_link(a, b);
+        let place = |from: &Path| place_dump(from, &out, &staging, &[ROMFS_NOTE], &r, &link, |_| false).unwrap();
+        let installed_is =
+            |dump: &Path| fsx::same_file(&out.join("romfs/Pack/ZsDic.pack.zs"), &dump.join("Pack/ZsDic.pack.zs"));
+        swapped(&out, place(&old));
+        assert!(installed_is(&old));
+        let placed = place(&new);
+        assert!(installed_is(&old), "the build in progress changes nothing the installed game reads");
+        drop(crate::folder::RomfsSwap::begin(&out, placed.romfs_dir).unwrap());
+        assert!(installed_is(&old), "a swap that did not finish is undone");
+        swapped(&out, placed);
+        assert!(installed_is(&new) && crate::folder::romfs_made_here(&out));
+        // (a link refused part way: the installed folder stays whole until the swap takes it out)
+        let some = std::cell::Cell::new(0);
+        let part = |a: &Path, b: &Path| {
+            some.set(some.get() + 1);
+            if some.get() > 1 { Err(std::io::Error::other("refused")) } else { std::fs::hard_link(a, b) }
+        };
+        let placed = place_dump(&old, &out, &staging, &[ROMFS_NOTE], &r, &part, |_| false).unwrap();
+        assert!(installed_is(&new) && !out.join(crate::folder::ROMFS_NEW).exists());
+        swapped(&out, placed);
+        assert!(!out.join("romfs").exists() && !crate::folder::romfs_made_here(&out));
+        // (a player's own folder under a name a swap uses: left as it is, and the build says so)
+        let theirs = |name: &str| {
+            std::fs::create_dir_all(out.join(name)).unwrap();
+            std::fs::write(out.join(name).join("theirs"), b"theirs").unwrap();
+        };
+        theirs(crate::folder::ROMFS_NEW);
+        let e = place_dump(&old, &out, &staging, &[ROMFS_NOTE], &r, &link, |_| false).unwrap_err();
+        assert!(matches!(e, Error::Player { code: "romfs_folder_theirs", .. }), "{e}");
+        assert!(out.join(crate::folder::ROMFS_NEW).join("theirs").is_file());
+        std::fs::remove_dir_all(out.join(crate::folder::ROMFS_NEW)).unwrap();
+        swapped(&out, place(&old));
+        // (noted for a move that then failed: the note is of that folder, not of whatever takes the name later)
+        crate::folder::note_swap_folder(&out, crate::folder::ROMFS_OLD, &out.join("romfs")).unwrap();
+        theirs(crate::folder::ROMFS_OLD);
+        let placed = place(&new);
+        assert!(crate::folder::RomfsSwap::begin(&out, placed.romfs_dir).is_err());
+        assert!(out.join(crate::folder::ROMFS_OLD).join("theirs").is_file() && installed_is(&old));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A refused link, whatever drives this PC has: the dump is named for the game, nothing is copied, and the game
+    /// folder's `romfs/` is forgotten with it, so one the player puts there later stays theirs.
+    #[test]
+    fn a_refused_link_names_the_dump_and_forgets_the_folder_it_made() {
+        let d = crate::scratch("romfs-refused");
+        let (dump, out, staging) = (d.join("dump/romfs"), d.join("out"), d.join("staging"));
+        stand_in_dump(&dump);
+        let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
+        let refused = |_: &Path, _: &Path| Err(std::io::Error::other("refused"));
+        let placed = place_dump(&dump, &out, &staging, &[ROMFS_NOTE], &r, &refused, |_| false).unwrap();
+        assert!(!out.join("romfs").exists() && !out.join(crate::folder::ROMFS_NEW).exists());
+        assert!(placed.remove.is_empty(), "the note this build installs is not removed");
+        let noted = build_core::game_layout::romfs_noted(&staging.join(ROMFS_NOTE)).unwrap();
+        assert_eq!(noted, layout::plain(std::fs::canonicalize(&dump).unwrap()));
+        std::fs::create_dir_all(out.join("romfs")).unwrap();
+        std::fs::write(out.join("romfs/theirs"), b"theirs").unwrap();
+        assert!(!crate::folder::romfs_made_here(&out), "the player's folder is not taken for the builder's");
+        // (a share's is copied, the Windows sandbox reading none)
+        let (out, staging) = (d.join("out-share"), d.join("staging-share"));
+        swapped(&out, place_dump(&dump, &out, &staging, &[ROMFS_NOTE], &r, &refused, |_| true).unwrap());
+        assert!(out.join("romfs/Pack/ZsDic.pack.zs").is_file() && !staging.join(ROMFS_NOTE).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A dump on another file system than the game folder, where no hard link can be made: its romfs is not copied
+    /// into the game folder (26 GB, issue 3695), the game is told where to read it instead. Needs a second file system
+    /// to refuse the link: /dev/shm, where it is not the one the scratch folder is on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dump_that_can_t_be_linked_is_read_where_it_is_not_copied() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::scratch("romfs-no-link");
+        let shm = Path::new("/dev/shm");
+        if shm.metadata().map_or(true, |m| m.dev() == d.metadata().unwrap().dev()) {
+            eprintln!("not tried: /dev/shm is not a second file system here");
+            return;
+        }
+        let far = shm.join(format!("build-driver-romfs-no-link-{}", std::process::id()));
+        let (dump, out, staging) = (far.join("dump/romfs"), d.join("out"), d.join("staging"));
+        stand_in_dump(&dump);
+        std::fs::create_dir_all(&staging).unwrap();
+        let game = GameSource::Folder { romfs: dump.clone(), exefs: far.join("dump/exefs") };
+        let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
+        let placed = ReadStage.romfs(&game, &out, &staging, &r);
+        let copied = out.join("romfs/Pack/ZsDic.pack.zs").exists();
+        let named = std::fs::read_to_string(staging.join("longshot_romfs.dir"));
+        std::fs::remove_dir_all(&far).unwrap();
+        placed.unwrap();
+        assert!(!copied, "the romfs was copied into the game folder");
+        assert!(!out.join("romfs").exists(), "no part of a romfs folder is left to be read before the dump's");
+        assert_eq!(Path::new(&named.unwrap()), dump);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
-    fn manifest_mods_are_found_and_ordered_as_the_game_does() {
-        assert!(manifest_mods(None).is_empty(), "no profile: none");
+    fn a_profiles_accepted_manifest_mods_are_its_exefs_mods_in_its_order() {
         let d = crate::scratch("manifest-mods");
-        assert!(names(&d).is_empty(), "no mods folder: none");
-        // (no two names that differ only in case: Windows and macOS take them for one folder)
-        for m in ["b", "A", "c", "x/y", "1/2/3/4", "1/2/3/4b/5", "-off/z", "_off", ".hid", "s/-o", "ab/inner"] {
-            manifest_mod(&d, m);
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        for m in ["one", "two"] {
+            put(&format!("mods/{m}/mod.toml"), format!("id = \"x/{m}\"\npermissions = [\"exefs\"]\n").as_bytes());
+            put(&format!("mods/{m}/exefs/E0.ips"), b"PATCHEOF");
         }
-        let on = |n: &str| (n.to_string(), true);
-        // (no mods.json: all on, by path ignoring case; four levels down found, five not; -, _ and . folders skipped)
-        assert_eq!(names(&d), [on("1/2/3/4"), on("A"), on("ab/inner"), on("b"), on("c"), on("x/y")]);
-        // (nothing below a mod)
-        manifest_mod(&d, "b/below");
-        assert!(!names(&d).iter().any(|(n, _)| n == "b/below"));
-        // (mods.json's order first, its switches kept, unknown or non-local ids ignored; the rest on, after)
-        std::fs::write(
-            d.join("mods.json"),
-            r#"{"mods":[{"id":"local/x/y","enabled":true},{"id":"local/b","enabled":false},{"id":"local/gone"},{"id":"c"},{"id":"local/A"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(names(&d), [on("x/y"), ("b".into(), false), on("A"), on("1/2/3/4"), on("ab/inner"), on("c")]);
-        // (a mods.json that isn't such a list: every mod on, in path order)
-        for bad in [&b"{not json"[..], br#"{"mods": 3}"#] {
-            std::fs::write(d.join("mods.json"), bad).unwrap();
-            assert_eq!(names(&d), [on("1/2/3/4"), on("A"), on("ab/inner"), on("b"), on("c"), on("x/y")]);
-        }
+        put("mods/old/exefs/E0.ips", b"PATCHEOF");
+        put("profile.json", br#"{"v":1,"mods":[{"id":"x/two","on":true},{"id":"x/one","on":false}]}"#);
+        let hash = |_: &str| game_files::code_mods::code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
+        let from = |m: &str| {
+            ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir: &d.join("mods").join(m) })
+        };
+        put(
+            "trust.json",
+            format!(
+                r#"{{"mods":[{{"id":"x/one","from":"{}","accepted":"{}"}},{{"id":"x/two","from":"{}","accepted":"{}"}}]}}"#,
+                from("one"),
+                hash("one"),
+                from("two"),
+                hash("two")
+            )
+            .as_bytes(),
+        );
+        let got: Vec<(String, bool)> = manifest_mods(Some(&d), &mut |_| {})
+            .unwrap()
+            .into_iter()
+            .map(|(n, p, on)| {
+                assert!(p.starts_with(d.join("mods")));
+                (n, on)
+            })
+            .collect();
+        assert_eq!(got, [("x/two".to_string(), true), ("x/one".to_string(), false)], "the list's order and switches");
+        assert!(manifest_mods(None, &mut |_| {}).unwrap().is_empty(), "no profile: none");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

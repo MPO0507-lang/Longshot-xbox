@@ -49,7 +49,10 @@ constexpr u32 MESH_FALLBACK_PUSH_OFFSET = MESH_FIRST_PUSH_OFFSET + 8;
 constexpr u32 MESH_FALLBACK_PAYLOAD_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET;
 constexpr u32 MESH_FALLBACK_RECORDS_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET + 8;
 constexpr u32 MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET + 16;
-constexpr u32 MESH_FALLBACK_PUSH_END = MESH_FALLBACK_PUSH_OFFSET + 24;
+// (longshot) the records' stride and limit, shifted right by this u32 (0 but in a batch of the fallback's draws, vk_draw.cpp
+// fallback_overlap_on: 2^shift draws share the records area, each a slice of its own, its header at the slice's start)
+constexpr u32 MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET + 24;
+constexpr u32 MESH_FALLBACK_PUSH_END = MESH_FALLBACK_PUSH_OFFSET + 32;
 // (longshot, C0) the presence words (reports/2026-11-14-null-descriptors-design.md 3.8): u32 presence[Program::presence_words] after
 // the blocks above, stride 4, one bit per descriptor element of the uniform-texel, storage-texel, sampled-image and storage-image
 // descriptors, numbered as backend/bindings.h (Bindings::presence) says; a set bit: the element is bound to a real resource, a clear
@@ -57,7 +60,7 @@ constexpr u32 MESH_FALLBACK_PUSH_END = MESH_FALLBACK_PUSH_OFFSET + 24;
 // read only with Profile::emulate_null_descriptors (Apple): a stage declares the member only if it reads a bit, sized to cover its
 // own highest bit. Without it nothing here exists: no member, no push range growth, the same SPIR-V
 constexpr u32 PRESENCE_PUSH_OFFSET = MESH_FALLBACK_PUSH_END;
-static_assert(PRESENCE_PUSH_OFFSET == 88, "the presence words' offset is the consumers' contract (vk_draw.cpp kPushSize, push_constants)");
+static_assert(PRESENCE_PUSH_OFFSET == 96, "the presence words' offset is the consumers' contract (vk_draw.cpp kPushSize, push_constants)");
 // (longshot) the fallback's mesh workgroups a draw can run: each a slot, a word of the payload buffer saying whether its task
 // started it; then each task workgroup's payload. It was 1024, a record block each, and Ocarina's floor grass (433 tasks of
 // 32 slots) lost 13 of 14 meshlets. At 16384, Hyrule Field's far trees (3cb76827/4f0c0b40: 721 tasks of 32) lost the tasks
@@ -150,10 +153,23 @@ static_assert(MESH_FALLBACK_POOL_OFFSET + MESH_FALLBACK_POOL_BYTES + WARP_COUNTE
 //   record apart, so each store of a mesh workgroup touches as many cache lines as it has threads.
 // - Soa: line after line, the area cut into W lines of `fit` words (word H + line * fit + record), and the threads take the
 //   records in turn, so neighbouring threads write neighbouring words. The same records, the same count, the same draw.
-enum class MeshFallbackLayout : u32 { Aos = 0, Soa = 1 };
+// - Packed4 (#1477 BC-1a): only for programs whose records are only their vertex lines (no per-primitive lines): a record
+//   of V words, the validity word gone (every record the draw reaches was written, as the allocator's count already says).
+//   The area is cut V columns deep like Soa's, but a record's four lines of a group of four sit together, so a mesh
+//   workgroup stores and the vertex stage loads four lines at a time, 16 bytes wide. Group g (of V / 4), record r,
+//   component c: word H + g * 4 * fit + r * 4 + c. The tail of V % 4 lines keeps Soa's line columns: line 4 * (V / 4) + t
+//   of record r at word H + (4 * (V / 4) + t) * fit + r. With fit = the area / V, the words of the records are the same
+//   count as ever, V a record: no padding, a slightly bigger fit than Soa's (no validity word to hold room for). The
+//   allocator, the draw's count and the header are unchanged. A program with per-primitive lines is laid out Soa instead
+//   (asked Packed4, emitted Soa).
+enum class MeshFallbackLayout : u32 { Aos = 0, Soa = 1, Packed4 = 2 };
 /// A line's words: the records of `record_words` words the area holds
 [[nodiscard]] constexpr u32 MeshFallbackFit(u32 record_words) {
     return MESH_FALLBACK_RECORD_WORDS / (record_words ? record_words : 1);
+}
+/// The records a Packed4 area holds: V words a record, no validity word (which is why it is a few more than Soa's)
+[[nodiscard]] constexpr u32 MeshFallbackFitPacked4(u32 vertex_lines) {
+    return vertex_lines ? MESH_FALLBACK_RECORD_WORDS / vertex_lines : MESH_FALLBACK_RECORD_WORDS;
 }
 
 [[nodiscard]] std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info, IR::Program& program, Bindings& bindings);

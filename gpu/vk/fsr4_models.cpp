@@ -1,7 +1,7 @@
 // The FSR 4 model classes inside AMD's Vulkan upscaler (gpu/vk/fsr4_models.h): find the provider vtables by their MSVC
 // RTTI type descriptors, check the 4.1.2 vtable shape, ask each provider's own IsSupported which model AMD picks for this
 // GPU, and (Windows) install the delegating IsSupported that answers for Lite. The PE parser takes a mapped image and its
-// size, so tests/test_fsr4_models.py can run it on a synthetic image without AMD's DLL or a GPU.
+// size, so gpu/vk/tests/fsr4/fsr4_models.cpp can run it on a synthetic image without AMD's DLL or a GPU.
 #include "fsr4_models.h"
 
 #include <algorithm>
@@ -518,13 +518,6 @@ Model native_model(const ScanResult& result, void* device, bool* supported) {
     if (supported)
         for (int i = 0; i < MODEL_COUNT; i++) supported[i] = false;
     return MODEL_UNKNOWN;
-}
-
-int parse_model_env(const char* value) {
-    if (!value || !*value) return -1;
-    if (std::strcmp(value, "auto") == 0 || std::strcmp(value, "0") == 0) return SELECT_AUTO;
-    if (std::strcmp(value, "lite") == 0 || std::strcmp(value, "1") == 0) return SELECT_LITE;
-    return -1;
 }
 
 const KnownLibrary* known_library(const char* sha256_hex) {

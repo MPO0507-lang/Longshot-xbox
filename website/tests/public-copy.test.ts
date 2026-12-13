@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GAME_BRANDING, publicGameText, publicProgressItem } from '../src/lib/public-copy.ts';
+import { GAME_BRANDING, publicGameText } from '../src/lib/public-copy.ts';
 
 test('public descriptions use neutral game, platform, place and character wording', () => {
   for (const text of ['The Legend of Zelda: Ocarina of Time', 'Nintendo Switch 2', 'OoT',
@@ -20,20 +20,6 @@ test('archived world-name shorthand stays neutral without changing the specific 
   assert.equal(publicGameText('Hyrulean'), 'Hyrulean');
 });
 
-test('activity exports neutralize title and search copy without altering source records or identifiers', () => {
-  const item = { title: 'fix: OoT crashes in Kokiri Forest', originalTitle: 'fix: OoT crashes in Kokiri Forest',
-    summary: 'Zelda on Nintendo Switch 2', workaround: 'Try outside Hyrule Field', labels: ['Ocarina of Time', 'Graphics'],
-    id: 'pull:12', url: 'https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/12', report: { version: '3.0.0' } };
-  const result = publicProgressItem(item);
-  for (const text of [result.title, result.originalTitle, result.summary, result.workaround, ...result.labels]) {
-    assert.doesNotMatch(text, /\boot\b|kokiri|zelda|nintendo|switch|hyrule|ocarina/i);
-  }
-  assert.equal(result.id, item.id);
-  assert.equal(result.url, item.url);
-  assert.equal(result.report, item.report);
-  assert.match(item.originalTitle, /OoT/);
-});
-
 test('players\' issue titles come out with no name the site check rejects', () => {
   assert.equal(publicGameText('[AMD/Linux] Blocky shadow/light artifacts around Link when entering Zora River water'),
     '[AMD/Linux] Blocky shadow/light artifacts around Link when entering the water region water');
@@ -48,4 +34,11 @@ test('players\' issue titles come out with no name the site check rejects', () =
 test('new report titles neutralize alternate location spelling and item names', () => {
   assert.equal(publicGameText('Zora River water; Zora’s Domain'), 'the water region water; the water region');
   assert.equal(publicGameText('Deku Stick preview'), 'wooden stick preview');
+});
+
+test('the site check lets areas, items and characters be named, not the title, its maker or the consoles', () => {
+  for (const text of ['Zora’s River', 'Hyrule Field', 'Kokiri Forest', 'a Deku Nut', 'the ocarina', 'Ganondorf']) {
+    assert.doesNotMatch(text, GAME_BRANDING, text);
+  }
+  for (const text of ['Zelda', 'Ocarina of Time', 'OoT', 'Nintendo', 'Switch 2', 'Joy-Con']) assert.match(text, GAME_BRANDING, text);
 });

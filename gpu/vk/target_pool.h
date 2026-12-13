@@ -1,5 +1,5 @@
 // The render target pool's bound by default (vk_texture.cpp pool_cap): a twelfth of what the driver allows the process, from 256 MB
-// to 768 MB. OoT makes its transient targets (a 384 x 384 depth target, 1280 x 720, 640 x 360 and 2560 x 1440 ones) at shifted
+// to 768 MB. The game makes its transient targets (a 384 x 384 depth target, 1280 x 720, 640 x 360 and 2560 x 1440 ones) at shifted
 // offsets of a scratch heap every frame; a dead one is reusable a frame or two after it is let go, once the GPU is done with it, so
 // the pool has to hold two or three frames of them. At 256 MB it held less than that at 2560 x 1440: in Castle Town's market at
 // night it destroyed ~22,000 images in 100 s for being over its bound and the replay made as many again, two a frame (vkDestroyImage
@@ -7,15 +7,19 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
+#include <utility>
+#include <vector>
 
 namespace mkwvk::target_pool {
 
 inline constexpr uint64_t kMinMB = 256, kMaxMB = 768;
 // How long an image waits in the pool for the next target of its shape, in presents (RX_VK_POOL_IDLE). The dead targets come
 // back to the pool every present (dead_targets.h), and a shape the game makes every frame is taken again within a present or two.
-// One that waits longer is a shape that is not coming back: OoT gives each character near the camera a depth map whose side it
+// One that waits longer is a shape that is not coming back: the game gives each character near the camera a depth map whose side it
 // computes anew every frame (397, 439, 479 ...), each a pool key of its own. At 120 presents those filled the pool to its bound.
 inline constexpr uint64_t kIdlePresents = 8;
 
@@ -27,6 +31,68 @@ inline uint64_t default_mb(uint64_t allowed) {
 
 /// Whether an image put into the pool at present `since` has waited too long at present `now`
 inline bool idle_out(uint64_t now, uint64_t since, uint64_t idle) { return now - since > idle; }
+
+// ---- (longshot, RX_VK_DYNAMIC_TARGET_POOL_HOLD, on unless 0) the dynamic hold: a shape's images kept by its use and size ----
+// The idle rule above lets an image go after 8 presents unused, and the take by size gives its memory to another shape after
+// one. But shapes come back: the frame's fixed targets when the game moves its scratch heap (10-40 made new in one present, each
+// a stall), and the set a layout move needs, which is the one put back at the move before, maybe hundreds of presents ago. The
+// hold keeps a shape's images by how much the shape is used, and longer the smaller they are, since a burst costs by the number
+// of images made, not their bytes (2026-11-28: +0.16 ms a new image, the same at twice the MB).
+// Once a present each shape is told how many of its render targets are alive. Over the last kHoldWindow presents: in_use = in
+// how many it had targets alive, most = the most alive at once. An image of the shape may wait
+//     max(base, kHoldWait * (in_use / kHoldWindow)^kHoldCurve * min(kHoldBoostMax, max(1, kHoldSmallBytes / its bytes)))
+// presents unused (base: RX_VK_POOL_IDLE), while the pool has no more than `most` of the shape; and then no take by size gets
+// it. A shape used every present with images of kHoldSmallBytes or more waits kHoldWait, one of a quarter of that size 4 times
+// as long (kHoldBoostMax at most); a shape alive in a present or two waits the base. The kept images stay inside the pool's
+// bound, and VRAM pressure halves or empties the pool as before. Dynamic resolution: when the render scale changes, the shapes of the
+// old size are not alive two presents later; their use is forgotten, so their images wait the base and the take by size may
+// have their memory for the new size (the renderer's pool_trim). Game-free (2026-11-30, the market at 4K, two recordings):
+// presents making 20+ new images 16/16 with #2843's fixed hold, 7/7 with this one; the pool's mean 100/92 -> 138/121 MB.
+inline constexpr uint64_t kHoldWindow = 500;              // (the presents over which a shape's use is counted)
+inline constexpr uint64_t kHoldWait = 100;                // (the wait of a shape in use every present, kHoldSmallBytes or more)
+inline constexpr double kHoldCurve = 2.0;                 // (a shape in use half the window waits a quarter of kHoldWait)
+inline constexpr uint64_t kHoldSmallBytes = 16ull << 20;  // (under it an image waits kHoldSmallBytes / its bytes times longer)
+inline constexpr double kHoldBoostMax = 10.0;             // (that factor at most)
+// (a render scale change: two presents later the shapes with none alive forget their use; a shape still alive then forgets
+// it when its last target goes, if that is within this many presents: an old size's target the game frees a few presents
+// after the first look. Short, since a shape not tied to the scale that goes in it forgets its use too, as at the first look)
+inline constexpr uint64_t kHoldScaleSettle = 8;
+
+/// One shape's use over the last kHoldWindow presents
+struct Use {
+    std::vector<uint16_t> ring;   // (how many were alive in each of the last kHoldWindow presents, by present % kHoldWindow)
+    uint32_t in_use = 0;          // (in how many of them any was alive)
+    uint64_t last_seen = 0;       // (the last present it was alive or asked for: where forgetting it counts from)
+    std::deque<std::pair<uint64_t, uint32_t>> peaks;   // (a present and how many were alive in it: presents rising, counts falling)
+
+    /// Once a present: `alive` of its render targets are alive at present `now`
+    void tick(uint64_t now, uint32_t alive) {
+        if (ring.size() != kHoldWindow) ring.assign(kHoldWindow, 0), in_use = 0;
+        uint16_t& slot = ring[now % kHoldWindow];
+        in_use -= slot != 0;
+        slot = (uint16_t)std::min<uint32_t>(alive, 65535);
+        in_use += slot != 0;
+        if (alive) {
+            last_seen = now;
+            while (!peaks.empty() && peaks.back().second <= alive) peaks.pop_back();
+            peaks.push_back({now, alive});
+        }
+        // (a peak leaves with its present's slot of the ring: the window is the last kHoldWindow presents, now among them)
+        while (!peaks.empty() && now - peaks.front().first >= kHoldWindow) peaks.pop_front();
+    }
+    /// The most alive at once in the window: how many of its images the pool may keep
+    uint32_t most() const { return peaks.empty() ? 0 : peaks.front().second; }
+    /// Its use forgotten (a render scale change left the shape behind): it waits the base until it is used again
+    void reset() { std::fill(ring.begin(), ring.end(), uint16_t{0}), in_use = 0, peaks.clear(); }
+    /// How long an image of `bytes` may wait unused (base: RX_VK_POOL_IDLE)
+    uint64_t wait(uint64_t base, uint64_t bytes) const {
+        const double share = (double)in_use / (double)kHoldWindow;
+        const double boost = bytes ? std::min(kHoldBoostMax, std::max(1.0, (double)kHoldSmallBytes / (double)bytes)) : 1.0;
+        return std::max<uint64_t>(base, (uint64_t)std::llround((double)kHoldWait * std::pow(share, kHoldCurve) * boost));
+    }
+    /// Neither alive nor asked for in the window: forgotten
+    bool stale(uint64_t now) const { return now - last_seen > kHoldWindow; }
+};
 
 // ---- (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target whose create info missed the pool takes a pooled image's memory ----
 
@@ -45,7 +111,7 @@ enum class Fit : uint8_t { fits, own_memory, type, alignment, too_small, too_big
 /// Whether a pooled render target's allocation can hold a new image whose create info missed the pool, or why not: a memory type
 /// the new image can use, an offset its alignment divides, at least its size and at most 1.5 times it (what is left over is held as
 /// long as the image is; or its own size class, which under 1 MB may be more), and not memory of its own, which Vulkan binds to the
-/// one image it was made for (VkMemoryDedicatedAllocateInfo). OoT's shadow maps are the case: a side new every frame (397, 439,
+/// one image it was made for (VkMemoryDedicatedAllocateInfo). The game's shadow maps are the case: a side new every frame (397, 439,
 /// 479 ...), so the pool's keys never match while one of nearly the same size waits in it.
 inline Fit verdict(uint64_t pooled_bytes, uint64_t pooled_offset, uint32_t pooled_memory_type, bool pooled_dedicated,
                    uint64_t need_bytes, uint64_t need_alignment, uint32_t need_memory_type_bits);
@@ -67,13 +133,13 @@ inline bool takeable_by_size(uint64_t now, uint64_t since, uint64_t min_idle) { 
 /// reused by size"): the pool empty (and whether targets of the pooled kind still waited in the dead queue for the GPU), none in
 /// it a present yet, none of a kind it can use (memory of its own, memory type, alignment), all smaller, all over 1.5 times, some
 /// of each, the image over a block of the targets' pool (memory of its own whatever waits), the driver's requirements refused,
-/// or the image not bound
+/// or the image not bound; or every one that fit kept for its own shape (RX_VK_DYNAMIC_TARGET_POOL_HOLD)
 enum class Miss : uint8_t {
-    empty, empty_dead_waiting, too_new, unusable, too_small, too_big, between, over_block, requirements, not_bound, count
+    empty, empty_dead_waiting, too_new, unusable, too_small, too_big, between, over_block, requirements, not_bound, held, count
 };
 /// What the scan of the pool saw, for miss_reason
 struct Tally {
-    uint32_t too_new = 0, unusable = 0, too_small = 0, too_big = 0;
+    uint32_t too_new = 0, unusable = 0, too_small = 0, too_big = 0, held = 0;
     uint64_t largest_small = 0;   // (bytes: the largest of the smaller ones, how far short the nearest was)
 };
 inline void add(Tally& t, bool takeable, Fit f, uint64_t pooled_bytes) {
@@ -84,6 +150,7 @@ inline void add(Tally& t, bool takeable, Fit f, uint64_t pooled_bytes) {
 }
 /// A scan of a pool that was not empty, none of it taken
 inline Miss miss_reason(const Tally& t) {
+    if (t.held) return Miss::held;   // (one would have fit)
     if (t.too_small || t.too_big) return !t.too_big ? Miss::too_small : !t.too_small ? Miss::too_big : Miss::between;
     return t.unusable ? Miss::unusable : Miss::too_new;
 }
@@ -107,7 +174,7 @@ inline uint64_t idle_presents(const char* env, int reuse_level, bool integrated)
 /// Size classes for the render targets' allocations (RX_VK_TARGET_REUSE_MEMORY=2): a target of the pooled kind is made on an
 /// allocation of its requirement rounded up to a class, from 64 KiB in steps of a quarter, each a multiple of the 64 KiB the class
 /// allocations are aligned to (so the class is all it takes in its block), the largest the block; its image takes what it needs of
-/// it. OoT's shadow maps change side by a few texels a frame, mostly growing as a character nears: the image let go of last frame
+/// it. The game's shadow maps change side by a few texels a frame, mostly growing as a character nears: the image let go of last frame
 /// was a few percent too small for this frame's. In a class, any image of it fits any pooled allocation of it. Where fewer than 8
 /// fit a block, a class holds no fewer to a block than the requirement rounded to 64 KiB would (a 1280 x 800 RGBA16F target: two
 /// to a 16 MB block, with or without). What it costs, over the requirement rounded to 64 KiB: at most a quarter, 6% on average over

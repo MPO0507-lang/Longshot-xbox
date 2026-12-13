@@ -6,5 +6,14 @@
 //! - built with the workspace's `game` profile (`panic = "abort"`): a panic stops the game, it never unwinds into C;
 //! - no `extern "C"` function lets a panic out (with abort, none can).
 
-/// Ocarina of Time's hook site callbacks (game/crates/oot): `hos_oot_fov`.
-pub use oot;
+/// The game's code (game/crates/game-core): its engine callbacks and the inline sites' functions.
+pub use game_core;
+/// The audio renderer's mixing loops (game/crates/hos-audio-dsp): its `hos_audio_dsp_*` C ABI, which
+/// host/nn_audio.c calls (`HOS_NATIVE_AUDIO_DSP`).
+pub use hos_audio_dsp;
+/// The nn::os synchronization objects (game/crates/hos-sync): its `hos_sync_*` functions, which host/nn_os_sync.c calls.
+pub use hos_sync;
+/// The game side: `game/game.h`'s functions (game/crates/longshot-game), over every game crate.
+pub use longshot_game;
+/// RenHDrum (third_party/renhdrum): its `renhdrum_*` C ABI, which host/rumble_renhdrum.c calls.
+pub use renhdrum;
