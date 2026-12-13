@@ -791,6 +791,39 @@ fn the_smaller_marks_read_the_bitmap_a_byte_at_a_time() {
 }
 
 #[test]
+fn a_wider_mark_than_two_pages_keeps_the_test_of_its_first_and_last_pages() {
+    // (Slim's marks ask the bitmap for the first page alone, which answers for two pages: a mark of 4 KB and a byte at
+    // most. A wider one, which mir::verify takes, is tested on its first and its last page as without Slim)
+    let bitmap_reads = |slim: Slim, bytes: u32| {
+        let mut m =
+            Module::new(Options { polls: false, mark_bitmap: true, dirty_pages: 4096, slim, ..Options::default() });
+        let mut f = Function::new(0x8000_1000);
+        let b0 = f.start;
+        let a = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Mark { addr: a, bytes });
+        f.terminate(b0, Term::Return);
+        f.verify().unwrap();
+        m.add(&f, Runs::default());
+        let text = m.finish();
+        let body = &text[text.find("@f_80001000(").unwrap()..];
+        // (its instructions, without the define line's attributes)
+        let body = body[body.find('{').unwrap()..body.find("\n}").unwrap()].to_string();
+        (body.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), body.contains("@lifter.mark("), body)
+    };
+    let marks = Slim { marks: true, ..Slim::default() };
+    // (the same instructions as the unswitched build's, which read its first page's bit and its last page's)
+    assert_eq!(
+        bitmap_reads(marks, 4098).2,
+        bitmap_reads(Slim::default(), 4098).2,
+        "a 4,098-byte mark with Slim's marks"
+    );
+    assert_eq!(bitmap_reads(marks, 4098).0, 2);
+    // (the control: up to 4 KB and a byte, the first page alone, in the helper)
+    let (reads, helper, _) = bitmap_reads(marks, 4097);
+    assert_eq!((reads, helper), (1, true));
+}
+
+#[test]
 fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
     // (the marks' summary, rt/a64.h A64_DIRTY_SUM: after the marks in the same table, a byte per 256 pages; a mark sets the
     // byte of its first page's group alone, which answers for the next group's first page too: host/rx_backend.c)
@@ -1432,8 +1465,7 @@ fn each_ordered_op_is_written_with_its_ordering() {
                 (pages.len() == 2).then(|| first_page(&lines, pages[0], pages[1], width as u64, &addr)).flatten();
             assert!(first.is_some(), "a {width}-byte mark without its first page and its last:\n{text}");
             let sum_last = indices.last().is_some_and(|i| sums.contains(i));
-            // (one group's byte answers for a mark of two pages at most: mir::verify refuses a mark of more than 4 KB
-            // and a byte, so every width here, 4097 bytes included, is checked)
+            // (one group's byte answers for a mark of two pages at most, 4 KB and a byte: every width here is one)
             assert!(
                 sums.len() == 1 && summary_page(&lines, sums[0]) == first && sum_last,
                 "a {width}-byte mark without its first page's summary byte after its pages:\n{text}"

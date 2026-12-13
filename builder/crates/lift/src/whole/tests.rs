@@ -850,6 +850,25 @@ fn a_far_host_function_is_cached_through_a_module_thunk_and_the_callee_is_the_mo
 fn gpu_page_test(lines: &[String], v: &str, what: &str) {
     let block_of = |at: usize| lines[..at].iter().rev().find_map(|l| l.strip_suffix(':')).unwrap_or("");
     let words = |l: &str| l.split([' ', ',']).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+    // (a pointer into the dirty-page table, @a64_dirty: a getelementptr chain whose base is the table, the summary's
+    // bytes included)
+    let into_dirty = |p: &str| {
+        let mut p = p.to_string();
+        for _ in 0..lines.len() {
+            let Some(def) = lines.iter().find_map(|l| l.strip_prefix(&format!("{p} = getelementptr "))) else {
+                return false;
+            };
+            let base = def.split_once(", ptr ").map_or("", |(_, b)| b);
+            if base.starts_with("@a64_dirty,") {
+                return true;
+            }
+            match base.split_once(',') {
+                Some((b, _)) if b.starts_with('%') => p = b.to_string(),
+                _ => return false,
+            }
+        }
+        false
+    };
     let (mut todo, mut branches) = (vec![v.to_string()], 0);
     while let Some(x) = todo.pop() {
         for (at, l) in lines.iter().enumerate() {
@@ -875,10 +894,13 @@ fn gpu_page_test(lines: &[String], v: &str, what: &str) {
                     let marks_then = |m: &str, join: &str| {
                         let b = body(m);
                         b.split_last().is_some_and(|(end, rest)| {
+                            fn store_to(l: &str) -> Option<&str> {
+                                l.strip_prefix("store atomic i8 1, ptr ").and_then(|r| r.split_whitespace().next())
+                            }
                             *end == format!("br label {join}")
-                                && rest.iter().any(|l| l.starts_with("store atomic i8 1, ptr "))
+                                && rest.iter().any(|l| store_to(l).is_some())
                                 && rest.iter().all(|l| {
-                                    l.starts_with("store atomic i8 1, ptr ")
+                                    store_to(l).is_some_and(|p| into_dirty(p))
                                         || l.split_whitespace().nth(2).is_some_and(|op| {
                                             ["getelementptr", "lshr", "and", "add", "or", "trunc", "zext"].contains(&op)
                                         })
@@ -932,6 +954,13 @@ fn gpu_page_test_takes_a_mark_and_refuses_a_chosen_value() {
     let unused =
         std::panic::catch_unwind(|| gpu_page_test(&ir("%r = phi i64 [ 0, %49 ], [ 0, %26 ]"), "%unread", "unused"));
     assert!(unused.is_err(), "a bitmap byte that decides no branch passed");
+    // (and a store the bitmap decides into guest memory, not the dirty-page table)
+    let guest: Vec<String> = ir("%r = phi i64 [ 0, %49 ], [ 0, %26 ]")
+        .into_iter()
+        .map(|l| l.replace("ptr @a64_dirty, i64 %i", "ptr %guest, i64 %i"))
+        .collect();
+    let to_guest = std::panic::catch_unwind(|| gpu_page_test(&guest, "%b", "to guest memory"));
+    assert!(to_guest.is_err(), "a store into guest memory the bitmap decides passed");
 }
 
 #[test]

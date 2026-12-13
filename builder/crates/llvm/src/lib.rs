@@ -99,9 +99,9 @@ pub struct Options {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slim {
     /// A mark ([`Op::Mark`]) asks the GPU's page bitmap for its first page alone: the host sets each mapping's guest
-    /// pages, at whatever GPU address, and the page before (host/nvdrv.c map_add, host/mark_bitmap.c), and a mark spans
-    /// 4 KB at most, so one that ends on a mapping starts on a page that is set. The marks themselves are made in one
-    /// helper of the module, which keeps every register.
+    /// pages, at whatever GPU address, and the page before (host/nvdrv.c map_add, host/mark_bitmap.c), so a mark of 4 KB
+    /// and a byte at most that ends on a mapping starts on a page that is set (a wider one is tested as without Slim). The
+    /// marks themselves are made in one helper of the module, which keeps every register.
     pub marks: bool,
     /// The marks' test is made in that helper too: each mark is a call, the smallest code and more instructions run.
     pub mark_calls: bool,
@@ -1729,8 +1729,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
         let a = self.val(addr);
         let pages = self.m.opts.dirty_pages - 1;
-        if self.m.slim_marks() {
-            assert!(bytes <= 4097, "a mark of {bytes} bytes: its last page is not its first or the next (mir::verify)");
+        // (a wider mark than 4 KB and a byte: the test of its first and last pages below, as without Slim, whose first
+        // page alone answers for two pages only)
+        if self.m.slim_marks() && bytes <= 4097 {
             let call = format!("call preserve_allcc void @lifter.mark(i64 {a}, i64 {})", bytes - 1);
             if self.m.opts.slim.mark_calls {
                 self.line(call);
