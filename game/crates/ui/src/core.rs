@@ -4647,12 +4647,14 @@ impl Core {
     fn still_on(&self, press: PressOn, k: Key, p: [f32; 2]) -> Option<Hit> {
         let w = self.window_at(p)?;
         let h = self.hits_of(w).into_iter().find(|h| (h.serial, h.id) == k && !h.props.disabled)?;
-        let over = self
+        let under = self
             .top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
-            .is_some_and(|t| (t.serial, t.id) == k);
+            .map(|t| (t.serial, t.id));
+        let over = under == Some(k);
         let on = match press {
             PressOn::Row(_, row) => over && self.list_row(k, &h, p) == Some(row),
-            PressOn::Label(_) => over || self.labelled_at(w, p) == Some(k),
+            // (the name only where no control is under the pointer, as a press finds it)
+            PressOn::Label(_) => over || (under.is_none() && self.labelled_at(w, p) == Some(k)),
             _ => over && h.choice_part(p[0]).is_none_or(|part| part == paint::FieldPart::Value),
         };
         (on && self.enabled(k)).then_some(h)

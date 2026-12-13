@@ -204,7 +204,7 @@ static void pointer_publish_with(float x, float y, uint32_t pressed, uint32_t re
     sample.held = ptr_held, sample.pressed = pressed, sample.released = released, sample.wheel = wheel;
     if (__atomic_load_n(&bridge_ptr_on, __ATOMIC_ACQUIRE)) {   /* (the bridge's point and buttons; the window's size still) */
         sample.x = __atomic_load_n(&bridge_ptr_x, __ATOMIC_RELAXED), sample.y = __atomic_load_n(&bridge_ptr_y, __ATOMIC_RELAXED);
-        sample.held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED), sample.pressed = 0;
+        sample.held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED), sample.pressed = sample.released = 0;
         hos_pointer_publish(&pointer, sample, pw > 0 && ph > 0 && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));
         return;
     }
@@ -484,7 +484,7 @@ int hos_display_pointer(int action, int x, int y, uint32_t button) {
     uint32_t held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED);
     button &= HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT | HOS_MOUSE_MIDDLE | HOS_MOUSE_X1 | HOS_MOUSE_X2;
     if (action == 1) held |= button, sample.pressed = button;
-    if (action == 2) held &= ~button;
+    if (action == 2) held &= ~button, sample.released = button;   /* (let go here, wherever it moves before the read) */
     __atomic_store_n(&bridge_ptr_held, held, __ATOMIC_RELAXED);
     __atomic_store_n(&bridge_ptr_x, x, __ATOMIC_RELAXED);
     __atomic_store_n(&bridge_ptr_y, y, __ATOMIC_RELAXED);

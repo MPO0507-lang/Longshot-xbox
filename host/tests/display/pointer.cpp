@@ -919,6 +919,15 @@ int main() {
         CHECK(hos_pointer_take(&state, &out) && out.lost == HOS_MOUSE_LEFT && out.released == HOS_MOUSE_LEFT);
         CHECK(hos_pointer_take(&state, &out) && !out.lost);
     }
+    // the control bridge's click: let go where it said, though it moves and the window samples its mouse before the read
+    sdl::mouse_captured = 0, sdl::ptr_held = 0, sdl::pointer_update(0, 0), sdl::hos_mouse_pointer(&out);
+    CHECK(sdl::hos_display_pointer(1, 40, 50, HOS_MOUSE_LEFT) && sdl::hos_display_pointer(2, 60, 70, HOS_MOUSE_LEFT) &&
+          sdl::hos_display_pointer(0, 90, 95, 0));
+    sdl::pointer_publish_with(5, 5, 0, HOS_MOUSE_LEFT, 0);   // (the real mouse's release is not the bridge's)
+    CHECK(sdl::hos_mouse_pointer(&out) && out.pressed == HOS_MOUSE_LEFT && out.released == HOS_MOUSE_LEFT && !out.held);
+    CHECK(out.x == 40 && out.y == 50 && out.release_x == 60 && out.release_y == 70);
+    CHECK(sdl::hos_mouse_pointer(&out) && out.x == 90 && !out.released);
+    CHECK(sdl::hos_display_pointer(3, 0, 0, 0) && !sdl::bridge_ptr_on);
     hos_pointer_publish(&state, p, 1); hos_pointer_reset(&state);
     int w, h; hos_pointer_size(&state, &w, &h); CHECK(w == 3440 && h == 1440);
     CHECK(!hos_pointer_take(&state, &out) && !out.pressed && !out.wheel && !out.held);

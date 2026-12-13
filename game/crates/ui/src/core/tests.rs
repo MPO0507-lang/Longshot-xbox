@@ -5613,6 +5613,37 @@ fn a_rows_name_presses_its_button_as_the_mouse_is_let_go() {
 }
 
 #[test]
+fn a_rows_name_let_go_on_another_control_of_the_row_presses_neither() {
+    // (two buttons on one line, a name before each: the second's name is pressed, the first is under the release)
+    for disabled in [false, true] {
+        let mut u = Ui::new();
+        u.commit(json!([["create", 1, "Window", {"title": "W", "width": 900}],
+            ["style", 1, {"flexDirection": "row", "size": {"width": 800, "height": 60}}],
+            ["style", 2, {"size": {"width": 100, "height": 60}}],
+            ["create", 2, "Box", {"style": 1}],
+            ["create", 3, "Pressable", {"style": 2, "onPress": true, "disabled": disabled}],
+            ["create", 4, "Text", {"style": 2}], ["text", 4, "Name"],
+            ["create", 5, "Pressable", {"style": 2, "onPress": true}],
+            ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 2, 5, 0], ["insert", 1, 2, 0],
+            ["mount", 1, "window", {"focus": true}]]));
+        u.tick(&Input::default());
+        let (first, second) = (at_control(&u, 3), at_control(&u, 5));
+        let name = [(first[0] + second[0]) * 0.5, second[1]];
+        let pressed = |u: &mut Ui| {
+            u.core.take_events().iter().filter(|e| e.kind == Ev::Press).map(|e| e.node).collect::<Vec<_>>()
+        };
+        u.tick(&button_at(name, button::LEFT, 0, button::LEFT));
+        u.tick(&button_at(first, 0, button::LEFT, 0));
+        assert!(pressed(&mut u).is_empty(), "let go on the first, disabled: {disabled}");
+        for end in [name, second] {
+            u.tick(&button_at(name, button::LEFT, 0, button::LEFT));
+            u.tick(&button_at(end, 0, button::LEFT, 0));
+            assert_eq!(pressed(&mut u), [5], "let go on its name, or on it");
+        }
+    }
+}
+
+#[test]
 fn enter_enters_a_row_of_controls_as_it_is_let_go() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W", "width": 900}],

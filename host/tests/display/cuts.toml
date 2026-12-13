@@ -58,7 +58,12 @@ parts = [{between = ["/* (longshot, MkwVkHost.ui_hits", "/* SDL's window/mouse q
          {block = "static void game_menu_mouse("},
          {block = "void hos_mouse_game_menu(void)"},
          {block = "void hos_mouse_game_menu_gone(void)"},
-         {block = "static void game_menu_take("}]
+         {block = "static void game_menu_take("},
+         {block = "int hos_display_pointer("}]
+
+[[dp_sdl.mutant]]
+name = "the control bridge's release with no point of its own"
+replace = [["held &= ~button, sample.released = button;", "held &= ~button;"]]
 
 [dp_move]
 source = "host/display.c"
