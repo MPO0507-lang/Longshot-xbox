@@ -36,3 +36,8 @@ name = "a NewNothrow scope's new waits"
 replace = [
   ["if (t_new_nothrow) throw std::bad_alloc();", ""],
 ]
+
+[fault_report]
+source = "gpu/vk/vk_draw.cpp"
+block = "void device_fault_report() {"
+
