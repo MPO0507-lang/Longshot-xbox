@@ -608,8 +608,11 @@ fn make_at(made: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usi
     if all {
         for (folder, end) in OWNED {
             for file in files_under(&at(made, folder), |_| true)? {
-                if file.to_string_lossy().ends_with(end) && !c.outputs.contains_key(&rel_of(made, &file)?) {
-                    fs::remove_file(&file).map_err(|e| said(&file, e))?;
+                if file.to_string_lossy().ends_with(end)
+                    && !others(&file)
+                    && !c.outputs.contains_key(&rel_of(made, &file)?)
+                {
+                    remove_stale(&file)?;
                 }
             }
         }
@@ -619,6 +622,23 @@ fn make_at(made: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usi
         put(&at(made, OUT).join("STAMP"), stamp.as_bytes())?;
     }
     Ok(c.outputs.len())
+}
+
+/// Whether `file` is another run's for a moment, never an output: a folder being asked whether it can hold a file
+/// ([`probe`]) is asked without the lock, and its probe file comes and goes beside the outputs.
+fn others(file: &Path) -> bool {
+    file.file_name()
+        .map(|n| n.to_string_lossy())
+        .is_some_and(|n| n.starts_with(".longshot-writable-") || n.starts_with(".longshot-claim-"))
+}
+
+/// A stale output removed. One already gone is what was wanted: the probe of a run beside this one gives its file
+/// back between the listing and the removal.
+fn remove_stale(file: &Path) -> Result<(), String> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(said(file, e)),
+        _ => Ok(()),
+    }
 }
 
 /// The lock file at `path`, made when it is not there and never written: opened without truncating, so a lock hard-linked

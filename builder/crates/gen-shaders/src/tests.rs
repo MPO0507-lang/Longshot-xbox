@@ -982,6 +982,15 @@ fn a_full_run_leaves_another_runs_probe_and_claim_files_alone() {
     assert!(!at(root, "gen/shaders/mods/gone/e.glsl.spv").exists(), "a stale output is still swept");
 }
 
+/// A stale output that is gone by the time the sweep reaches it is not an error: it was being removed anyway.
+#[test]
+fn a_stale_output_already_gone_is_swept_without_an_error() {
+    let s = Scratch::new().unwrap();
+    assert_eq!(remove_stale(&s.0.join("gone_spv.h")), Ok(()));
+    fs::create_dir(s.0.join("a_folder_spv.h")).unwrap();
+    assert!(remove_stale(&s.0.join("a_folder_spv.h")).is_err(), "any other error is still said");
+}
+
 #[cfg(unix)]
 #[test]
 fn only_a_glslang_of_the_pinned_version_is_taken() {
