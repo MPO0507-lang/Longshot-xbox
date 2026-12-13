@@ -244,56 +244,16 @@ fn claim(out: &Path, root: &Path) -> Result<(), String> {
             first.display()
         ));
     }
-    // (claimed by linking a finished file into place: whoever links first holds the folder, and a second run never reads
-    // a claim that is only half written)
-    static CLAIMS: AtomicUsize = AtomicUsize::new(0);
-    let bytes = claim_bytes(&mine);
+    // (claimed by making the file: whoever makes it first holds the folder, and a run that finds it there already reads
+    //  whose it is, waiting out the moment between its making and its name being written)
     fs::create_dir_all(file.parent().unwrap()).map_err(|e| said(&file, e))?;
-    sweep_stale_stages(file.parent().unwrap());
-    // (the staging file is taken exclusively, so two runs that name the same one, in different process-id namespaces
-    // sharing a folder, cannot both write into it and both call the result their claim)
-    let mut stage = None;
-    for _ in 0..50 {
-        let named = file.parent().unwrap().join(format!(
-            ".longshot-claim-{}-{}-{}",
-            std::process::id(),
-            CLAIMS.fetch_add(1, Ordering::Relaxed),
-            clock_nanos(),
-        ));
-        match fs::File::create_new(&named) {
-            Ok(mut made_up) => {
-                if let Err(e) = made_up.write_all(&bytes) {
-                    let _ = fs::remove_file(&named);
-                    return Err(said(&named, e));
-                }
-                stage = Some(named);
-                break;
-            }
-            // (already taken, by a run of this moment or the leavings of one that stopped: take the next name)
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(said(&named, e)),
-        }
-    }
-    let Some(stage) = stage else {
-        return Err(format!("{} holds too many claim files left by runs that stopped: remove them", file.display()));
-    };
-    let took = fs::hard_link(&stage, &file);
-    let _ = fs::remove_file(&stage);
-    match took {
-        Ok(_) => Ok(()),
+    match fs::File::create_new(&file) {
+        Ok(mut made) => made.write_all(&claim_bytes(&mine)).map_err(|e| {
+            let _ = fs::remove_file(&file);
+            said(&file, e)
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => owned_by(&file, &mine, root),
-        // (a filesystem that makes no hard links: create the file, and let whoever loses read the winner's claim)
-        Err(_) => match fs::File::create_new(&file) {
-            Ok(mut made) => {
-                if let Err(e) = made.write_all(&bytes) {
-                    let _ = fs::remove_file(&file);
-                    return Err(said(&file, e));
-                }
-                Ok(())
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => owned_by(&file, &mine, root),
-            Err(e) => Err(said(&file, e)),
-        },
+        Err(e) => Err(said(&file, e)),
     }
 }
 
@@ -324,27 +284,6 @@ fn owned_by(file: &Path, mine: &Path, root: &Path) -> Result<(), String> {
         String::from_utf8_lossy(who),
         root.display()
     ))
-}
-
-/// A run killed mid-claim leaves its staging file behind. The names carry a clock, so one run's leavings are never
-/// another run's name, but they do fill the folder until a later run is refused for too many of them: an hour of age
-/// says the run that made one is gone, and it is removed.
-fn sweep_stale_stages(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let Some(cutoff) = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(3600)) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(".longshot-claim-") {
-            continue;
-        }
-        let Ok(when) = entry.path().metadata().and_then(|m| m.modified()) else {
-            continue;
-        };
-        if when < cutoff {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// The claim's bytes for a tree: its path as the filesystem spells it, and one line end. A lossy spelling is not safe
@@ -399,11 +338,6 @@ fn named_bytes(claim: &[u8]) -> &[u8] {
         }
     }
     &claim[..end]
-}
-
-/// Nanoseconds, to keep two runs that share a process id from naming the same staging file.
-fn clock_nanos() -> u32 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
 }
 
 /// The shaders of `sets` made where a build can read them: in the tree at `root` when it can be written ([`make`]), else
@@ -616,9 +550,7 @@ fn make_at(made: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usi
 /// Whether `file` is another run's for a moment, never an output: a folder being asked whether it can hold a file
 /// ([`probe`]) is asked without the lock, and its probe file comes and goes beside the outputs.
 fn others(file: &Path) -> bool {
-    file.file_name()
-        .map(|n| n.to_string_lossy())
-        .is_some_and(|n| n.starts_with(".longshot-writable-") || n.starts_with(".longshot-claim-"))
+    file.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".longshot-writable-"))
 }
 
 /// A stale output removed. One already gone is what was wanted: the probe of a run beside this one gives its file

@@ -80,7 +80,5 @@ gpu/vk/shaders/*_spv.h
 gpu/vk/host_shaders/*_spv.h
 # (a folder asked whether it can hold a file, if the program asking was stopped before it gave the file back)
 .longshot-writable-*
-# (an output folder being claimed for a tree, if the program claiming it was stopped on the way)
-.longshot-claim-*
 # (LLVM coverage output from a test run outside its build folder)
 *.profraw
