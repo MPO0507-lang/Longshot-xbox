@@ -908,9 +908,10 @@ The game side keeps the hooks (`api::services::gfx_programs`) and publishes them
    after it was current, for a draw that took it.
 4. **The kinds.** A *watch*: each draw and dispatch marks its program's last present; once a present the renderer hands
    the presents since each watched program's last draw to `game_programs_seen`. A *draw skip*: a native system mod's
-   `gfx().skip_draws(program)` hook omits that program's graphics draws until the hook is released or the mod stops.
-   The draw path checks it after recording watches. Its scope is graphics draws, so compute dispatches and the game's
-   own simulation keep running. The Fluid effects system mod's Hide ground mist switch supplies its mist program keys.
+   `gfx().skip_draws(&programs)` call registers a batch of draw skips (renderer ABI 107). Each lasts until its hook is
+   released or the mod stops. The draw path checks it after recording watches. Compute dispatches and the game's
+   simulation keep running. The Fluid effects system mod retries the batch while Hide ground mist is on and slots
+   are unavailable.
    A *pipeline* hook: a depth bias, by program or by the targets' shape, added to the game's (or in its place); the
    renderer adds no shadow bias of its own (the Shadows system mod's are
    hooks by shape: the characters' maps, square and depth only up to 768; the sun's past 4096, or past 768 when set). A

@@ -332,18 +332,41 @@ impl Services {
         )
     }
 
-    /// Omit a program's graphics draws for as long as a native system mod holds the hook.
-    pub(crate) fn program_skip_draws(&self, main: &MainThread, id: &ModId, program: u64) -> ApiResult<Handle> {
+    /// Omit the programs' graphics draws as a batch for as long as a native system mod holds the hooks.
+    pub(crate) fn program_skip_draws(&self, main: &MainThread, id: &ModId, programs: &[u64]) -> ApiResult<Vec<Handle>> {
         self.sink_ok()?;
-        if program == 0 {
+        if programs.contains(&0) {
             return Err(ApiError::argument("a draw skip needs a nonzero program key"));
         }
-        self.program_hook_add(
-            main,
-            id,
-            ProgramHookKind::SkipDraws { program },
-            format!("draws of program {program:016x} skipped"),
-        )
+        {
+            // Check the whole batch before registering anything. A retry while the table is full does no journal work.
+            let g = self.programs.borrow();
+            if programs.len() > HOOKS_MAX - g.hooks.len() {
+                return Err(ApiError::limit("the mods' program hooks have too few free slots"));
+            }
+            if programs.len() > HOOKS_PER_MOD - g.hooks.count_of(id) {
+                return Err(ApiError::limit("the mod has too few free program hooks"));
+            }
+        }
+        let mut hooks = Vec::with_capacity(programs.len());
+        for &program in programs {
+            let hook = self.program_hook_add(
+                main,
+                id,
+                ProgramHookKind::SkipDraws { program },
+                format!("draws of program {program:016x} skipped"),
+            );
+            match hook {
+                Ok(hook) => hooks.push(hook),
+                Err(e) => {
+                    for hook in hooks {
+                        self.program_hook_release(id, hook);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(hooks)
     }
 
     /// `gfx.programs.seen`.

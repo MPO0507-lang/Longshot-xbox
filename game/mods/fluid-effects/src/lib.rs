@@ -1,8 +1,10 @@
 //! Stops the game's native fluid manager at acquire and controls the low ground mist through graphics program hooks.
 
+use api::error::ApiResult;
 use api::mods::{Mod, ModCx, ModError};
 use api::services::{LogLevel, ModApi};
 use api::value::Handle;
+use game_core::{layout::fluid_effects as layout, locations::Location};
 
 const FLUID_SIMULATION_OFF: &str = "fluid_simulation_off";
 const GROUND_MIST_OFF: &str = "ground_mist_off";
@@ -23,15 +25,6 @@ const GROUND_MIST_PROGRAMS: [u64; 12] = [
     0xee93_08df_9930_dabb,
 ];
 
-mod layout {
-    // the game's Effects root and fluid manager, in the supported image.
-    pub const EFFECT_ROOT: u64 = 0x84e5_e258;
-    pub const EFFECTS: u64 = 0x1e8;
-    pub const MANAGER: u64 = 0xb68;
-    pub const MANAGER_VTABLE: u64 = 0x84ba_a238;
-    pub const ENABLED: u64 = 0x30;
-}
-
 fn read_u64(api: &mut ModApi<'_>, address: u64) -> Option<u64> {
     let mut bytes = [0; 8];
     api.memory_read_now(address, &mut bytes).ok()?;
@@ -43,13 +36,18 @@ fn read_pointer(api: &mut ModApi<'_>, address: u64) -> Option<u64> {
 }
 
 fn manager_flag(api: &mut ModApi<'_>) -> Option<(u64, u8)> {
-    let root = read_pointer(api, layout::EFFECT_ROOT)?;
-    let effects = read_pointer(api, root.checked_add(layout::EFFECTS)?)?;
-    let manager = read_pointer(api, effects.checked_add(layout::MANAGER)?)?;
-    if read_u64(api, manager)? != layout::MANAGER_VTABLE {
+    let root_slot = Location::fluidEffects_root.addr();
+    let manager_vtable = Location::fluidEffects_managerVtable.addr();
+    if root_slot == 0 || manager_vtable == 0 {
         return None;
     }
-    let address = manager.checked_add(layout::ENABLED)?;
+    let root = read_pointer(api, root_slot)?;
+    let effects = read_pointer(api, layout::EFFECTS.addr(root)?)?;
+    let manager = read_pointer(api, layout::MANAGER.addr(effects)?)?;
+    if read_u64(api, layout::VTABLE.addr(manager)?)? != manager_vtable {
+        return None;
+    }
+    let address = layout::ENABLED.addr(manager)?;
     let mut enabled = [0];
     api.memory_read_now(address, &mut enabled).ok()?;
     Some((address, enabled[0]))
@@ -60,6 +58,7 @@ fn manager_flag(api: &mut ModApi<'_>) -> Option<(u64, u8)> {
 pub struct FluidEffects {
     simulation_off: bool,
     resume_requested: bool,
+    mist_hidden: bool,
     mist_hooks: Vec<Handle>,
 }
 
@@ -69,27 +68,24 @@ impl FluidEffects {
     }
 
     fn follow_mist_setting(&mut self, cx: &mut ModCx<'_>) {
-        let hidden = cx.settings().get_bool(GROUND_MIST_OFF).unwrap_or_default();
-        let mut gfx = cx.api.gfx();
-        if !hidden {
+        self.mist_hidden = cx.settings().get_bool(GROUND_MIST_OFF).unwrap_or_default();
+        if self.mist_hidden {
+            if let Err(e) = self.install_mist_hooks(&mut cx.api) {
+                cx.api.log(LogLevel::Warn, &format!("waiting to hide ground mist: {e}"));
+            }
+        } else {
+            let mut gfx = cx.api.gfx();
             for hook in self.mist_hooks.drain(..) {
                 gfx.release_hook(hook);
             }
-        } else if self.mist_hooks.is_empty() {
-            for program in GROUND_MIST_PROGRAMS {
-                match gfx.skip_draws(program) {
-                    Ok(hook) => self.mist_hooks.push(hook),
-                    Err(e) => {
-                        // The renderer takes the hooks at frame end. Withdraw this batch before it can see a subset.
-                        for hook in self.mist_hooks.drain(..) {
-                            gfx.release_hook(hook);
-                        }
-                        cx.api.log(LogLevel::Warn, &format!("could not hide ground mist: {e}"));
-                        return;
-                    }
-                }
-            }
         }
+    }
+
+    fn install_mist_hooks(&mut self, api: &mut ModApi<'_>) -> ApiResult<()> {
+        if self.mist_hooks.is_empty() {
+            self.mist_hooks = api.gfx().skip_draws(&GROUND_MIST_PROGRAMS)?;
+        }
+        Ok(())
     }
 
     fn update(&mut self, api: &mut ModApi<'_>) {
@@ -118,6 +114,10 @@ impl Mod for FluidEffects {
 
     fn frame(&mut self, cx: &mut ModCx<'_>) {
         self.update(&mut cx.api);
+        if self.mist_hidden {
+            // Retry while the setting is on. A full table can gain slots when other mods release hooks.
+            let _ = self.install_mist_hooks(&mut cx.api);
+        }
     }
 
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {

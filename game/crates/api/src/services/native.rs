@@ -310,10 +310,11 @@ impl ModGfx<'_, '_> {
         a.services.program_watch(a.main, a.id, program)
     }
 
-    /// Omit a program's graphics draws until the hook is released or the system mod stops.
-    pub fn skip_draws(&mut self, program: u64) -> ApiResult<Handle> {
-        self.api.system_only("skipping a program's draws")?;
-        self.api.services.program_skip_draws(self.api.main, self.api.id, program)
+    /// Omit the programs' graphics draws until their hooks are released or the system mod stops.
+    /// A failed batch adds no hooks.
+    pub fn skip_draws(&mut self, programs: &[u64]) -> ApiResult<Vec<Handle>> {
+        self.api.system_only("skipping graphics draws")?;
+        self.api.services.program_skip_draws(self.api.main, self.api.id, programs)
     }
 
     /// `gfx.programs.seen(program, presents)` (`gfx.seen`).

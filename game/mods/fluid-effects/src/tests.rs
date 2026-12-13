@@ -47,7 +47,7 @@ impl Memory {
     }
 
     fn enabled(&self, manager: u64) -> u8 {
-        self.bytes.lock().unwrap()[&(manager + layout::ENABLED)]
+        self.bytes.lock().unwrap()[&layout::ENABLED.addr(manager).unwrap()]
     }
 }
 
@@ -71,7 +71,7 @@ impl GameMemory for Memory {
     }
 
     fn copy_in(&self, address: u64, data: &[u8]) -> bool {
-        assert!(address == MANAGER + layout::ENABLED || address == REPLACEMENT + layout::ENABLED);
+        assert!(layout::ENABLED.addr(MANAGER) == Some(address) || layout::ENABLED.addr(REPLACEMENT) == Some(address));
         assert_eq!(data.len(), 1);
         if self.fail_write.swap(false, Ordering::Relaxed) {
             return false;
@@ -112,10 +112,10 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     locations::reset();
     let memory = Arc::new(Memory::default());
     memory.set_pointer(ROOT_SLOT, ROOT);
-    memory.set_pointer(ROOT + layout::EFFECTS, EFFECTS);
-    memory.set_pointer(EFFECTS + layout::MANAGER, MANAGER);
+    memory.set_pointer(layout::EFFECTS.addr(ROOT).unwrap(), EFFECTS);
+    memory.set_pointer(layout::MANAGER.addr(EFFECTS).unwrap(), MANAGER);
     memory.set_pointer(MANAGER, MANAGER_VTABLE);
-    memory.put(MANAGER + layout::ENABLED, &[1]);
+    memory.put(layout::ENABLED.addr(MANAGER).unwrap(), &[1]);
 
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::new(MemDisk::new()));
@@ -142,12 +142,12 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     assert_eq!(memory.enabled(MANAGER), 1);
 
     // Clearing the stop still resumes a manager that was already stopped when we saw it.
-    memory.put(MANAGER + layout::ENABLED, &[0]);
+    memory.put(layout::ENABLED.addr(MANAGER).unwrap(), &[0]);
     fluid.simulation_off = true;
     fluid.frame(&mut cx);
-    memory.set_pointer(EFFECTS + layout::MANAGER, REPLACEMENT);
+    memory.set_pointer(layout::MANAGER.addr(EFFECTS).unwrap(), REPLACEMENT);
     memory.set_pointer(REPLACEMENT, 0);
-    memory.put(REPLACEMENT + layout::ENABLED, &[0]);
+    memory.put(layout::ENABLED.addr(REPLACEMENT).unwrap(), &[0]);
     fluid.simulation_off = false;
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(REPLACEMENT), 0, "a different object is never written");
@@ -158,7 +158,7 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     assert_eq!(memory.enabled(REPLACEMENT), 0);
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(REPLACEMENT), 1, "the failed resume is retried");
-    memory.put(REPLACEMENT + layout::ENABLED, &[0]);
+    memory.put(layout::ENABLED.addr(REPLACEMENT).unwrap(), &[0]);
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(REPLACEMENT), 0, "a completed resume is applied once");
 }
@@ -179,9 +179,8 @@ fn ground_mist_hides_when_hook_slots_become_free() {
     let mut services = Services::for_tests(Arc::new(MemDisk::new()));
     services.set_hosts(Hosts { programs: Some(Arc::new(HookSink)), ..Hosts::default() });
     let (id, grants) = start_fluid_mod(&mut services, &main);
-    let holders: Vec<_> = (0..HOOKS_MAX.div_ceil(HOOKS_PER_MOD))
-        .map(|n| ModId::new(format!("tests/hook-holder-{n}")))
-        .collect();
+    let holders: Vec<_> =
+        (0..HOOKS_MAX.div_ceil(HOOKS_PER_MOD)).map(|n| ModId::new(format!("tests/hook-holder-{n}"))).collect();
     let put_watch = |services: &Services, n: usize| {
         services.program_watch(&main, &holders[n / HOOKS_PER_MOD], "0000000000000010").unwrap()
     };

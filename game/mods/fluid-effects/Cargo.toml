@@ -12,6 +12,7 @@ name = "sysmod_fluid_effects"
 
 [dependencies]
 api.workspace = true
+game-core.workspace = true
 
 [dev-dependencies]
 game-core = { workspace = true, features = ["fake"] }
