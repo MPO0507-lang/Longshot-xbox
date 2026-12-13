@@ -1765,6 +1765,7 @@ struct Targets {
     Texture* depth = nullptr;
     VkImageView depth_view = VK_NULL_HANDLE;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
+    VkImageLayout color_layout[8]{VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
     VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     int n = 0;
     bool has_block_images = false;
@@ -4989,8 +4990,12 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                      has_view && v.set_format ? v.format : 0, has_view && v.set_target ? v.target : -1, (int)want, (int)use);
         }
     }
-    handle_hits()[key] = {view, tex, dgen, pgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage,
-                          tex && view ? tex->id : 0, last_view_format};
+    if (!view && tex && tex->view_failed_frame == texture_frame_no()) {
+        if (it != handle_hits().end()) it->second.version = ~version;
+    } else {
+        handle_hits()[key] = {view, tex, texture_destroy_generation(), pgen, level, version, texture_epoch(),
+                              use == ViewUse::Sample || use == ViewUse::Storage, tex && view ? tex->id : 0, last_view_format};
+    }
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
     return view;
@@ -5457,6 +5462,7 @@ struct DescWriter {
     std::vector<VkBufferView> views;
     std::vector<uint8_t> tpl_data;
     std::vector<DepthSample> depth_samples;   // (all sampled depth/stencil textures and their imgs[] slot)
+    std::vector<DepthSample> color_samples;   // (all sampled DCC color targets and their imgs[] slot)
     std::vector<UboEntry> ubo_entries;
     std::vector<uint32_t> dirty_ubo_writes;
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
@@ -5469,11 +5475,12 @@ struct DescWriter {
         imgs.reserve(32);
         views.reserve(8);
         depth_samples.reserve(8);
+        color_samples.reserve(8);
         ubo_entries.reserve(24);
         dirty_ubo_writes.reserve(16);
     }
     void reset() {
-        writes.clear(), bufs.clear(), imgs.clear(), views.clear(), depth_samples.clear();
+        writes.clear(), bufs.clear(), imgs.clear(), views.clear(), depth_samples.clear(), color_samples.clear();
         ubo_entries.clear();
         dirty_ubo_writes.clear();
         prog = nullptr;
@@ -5485,7 +5492,8 @@ struct DescWriter {
 TLS_OBJECT(dw, DescWriter)
 TLS_OBJECT(draw_sampled, std::vector<const Texture*>)   // (the textures the descriptors being built sample or store)
 TLS_OBJECT(gfx_sampled, std::vector<const Texture*>)    // (the last draw's: kept while its descriptors are reused)
-TLS_OBJECT(gfx_depth_sampled, std::vector<Texture*>)    // (the last graphics draw's sampled depth/stencil textures)
+TLS_OBJECT(gfx_depth_sampled, std::vector<Texture*>)
+TLS_OBJECT(gfx_color_sampled, std::vector<Texture*>)    // (the last graphics draw's sampled depth/stencil textures)
 
 /// Fills dw with the program's descriptors for the bound state (bindings in Eden's order). Storage the program
 /// writes is noted: textures it stores into are GPU-written, buffers it stores into are stamped (vk_memory.cpp).
@@ -6297,6 +6305,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         }
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
+                        if (hr.color_dcc_tex) out.color_samples.push_back({hr.color_dcc_tex, out.imgs.size()});
                         if (hr.nonzero_dummy) st_dummy_textures++;
                         if (draw_overhead_lean::image_unbindable(hr.img, dev.null_descriptor)) out.unbindable_image = true;
                         out.imgs.push_back(hr.img);
@@ -6311,12 +6320,15 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     upload_defer_ok = false;
                     guard_depth_comparison(raw_view, tex, last_view_format, d.is_depth, false, p.key, k);
                     const bool depth_img = raw_view && is_depth_texture(tex);
+                    const bool dcc_img = raw_view && tex && tex->dcc_target;
                     if (raw_view && tex && tex->gpu_written) tm_sampled->push_back(tex);
                     if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
+                    if (dcc_img) out.color_samples.push_back({tex, out.imgs.size()});
                     const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummy_view);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                     const VkDescriptorImageInfo img{samp, view,
-                        depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                        depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                  : dcc_img ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
                     if (draw_overhead_lean::image_unbindable(img, dev.null_descriptor)) out.unbindable_image = true;
                     out.imgs.push_back(img);
                     const uint64_t r_now = registrations_generation();
@@ -6330,7 +6342,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (handle != 0 && samp != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr) &&
                         texture_slot_version((int)(handle & 0xFFFFF)) == pre_slot_ver) {
                         tex_desc_memo::store(*tm_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
-                                             tm_dgen, pre_slot_ver, tm_epoch);
+                                             tm_dgen, pre_slot_ver, tm_epoch, dcc_img);
                     }
                 }
                 w.pImageInfo = &out.imgs[first];
@@ -6429,13 +6441,16 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                (void*)view, view ? "" : " (dummy)");
                 const VkImageView raw_view = view;
                 const bool depth_img = view && is_depth_texture(tex);
+                const bool dcc_img = view && tex && tex->dcc_target;
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
                 if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
+                if (dcc_img) out.color_samples.push_back({tex, out.imgs.size()});
                 if (!view) view = dummy_view, st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                 const VkDescriptorImageInfo actual_img{samp, view,
-                    depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                    depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                              : dcc_img ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
                 if (draw_overhead_lean::image_unbindable(actual_img, dev.null_descriptor)) out.unbindable_image = true;
                 out.imgs.push_back(actual_img);
                 if (tm_mode == 2 && !is_table) {
@@ -6478,7 +6493,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     } else if (handle != 0 && samp != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr) &&
                                texture_slot_version((int)(handle & 0xFFFFF)) == pre_slot_ver) {
                         tex_desc_memo::store(*tm_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
-                                             tm_dgen, pre_slot_ver, tm_epoch);
+                                             tm_dgen, pre_slot_ver, tm_epoch, dcc_img);
                     }
                 }
             }
@@ -7391,6 +7406,7 @@ struct Pass {
     uint32_t depth_level = 0, depth_layer = 0;
     uint64_t prog = 0;
     VkImageView depth = VK_NULL_HANDLE;
+    VkImageLayout color_layout[8]{};
     VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     int n = 0;
     uint32_t width = 0, height = 0;
@@ -7451,10 +7467,12 @@ struct IndexBind {
 int64_t st_desc_reused;
 
 thread_local uint64_t targets_serial = ~0ull;   // (the state's render targets resolved once per NOP_SET_RT)
+thread_local uint64_t targets_dcc_gen = ~0ull;
 thread_local Targets cached_targets;
 
 Targets targets(NvnState& s) {
-    if (targets_serial == s.rt_serial) return cached_targets;
+    const uint64_t dcc_gen = texture_dcc_promote_generation();
+    if (targets_serial == s.rt_serial && targets_dcc_gen == dcc_gen) return cached_targets;
     Targets at;
     at.n = std::clamp(s.rt.n, 0, 8);
     for (int i = 0; i < at.n; i++) {
@@ -7505,7 +7523,10 @@ Targets targets(NvnState& s) {
             }
         }
     }
+    for (int i = 0; i < at.n; i++)
+        at.color_layout[i] = (at.color[i] && at.color[i]->dcc_target) ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
     targets_serial = s.rt_serial;
+    targets_dcc_gen = texture_dcc_promote_generation();
     at.rt_serial = s.rt_serial;
     cached_targets = at;
     return at;
@@ -7556,10 +7577,11 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     bool same = false;
     if (cmd_fast_on() && ps.open && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
         same = (!at.depth || ps.depth_layout == at.depth_layout) && !depth_clear_aspect && !color_clear_mask;
+        for (int i = 0; i < at.n && same; i++) same = ps.color_layout[i] == at.color_layout[i];
     } else {
         same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
                ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect && !color_clear_mask;
-        for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
+        for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i] && ps.color_layout[i] == at.color_layout[i];
     }
     if (same) return;
     int consumed_clears = 0;
@@ -7586,12 +7608,20 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
                              at.width == at.depth->width && at.height == at.depth->height;
         texture_transition_layout(cmd, at.depth, at.depth_layout, discard);
     }
+    for (int i = 0; i < at.n; i++) {
+        if (at.color[i] && at.color[i]->dcc_target) {
+            const bool discard = (color_clear_mask & (1u << i)) && at.color[i]->levels == 1 && at.color[i]->layers == 1 &&
+                                 at.width == at.color[i]->width && at.height == at.color[i]->height;
+            texture_transition_layout(cmd, at.color[i], at.color_layout[i], discard);
+        }
+    }
     work_since_barrier = true;
     VkRenderingAttachmentInfo ca[8]{};
     for (int i = 0; i < at.n; i++) {
         ca[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         ca[i].imageView = at.color_view[i];
-        ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ca[i].imageLayout = (at.color[i] && at.color[i]->dcc_target) ? at.color[i]->layout : VK_IMAGE_LAYOUT_GENERAL;
+        ps.color_layout[i] = ca[i].imageLayout;
         if ((color_clear_mask & (1u << i)) && at.color_view[i] && color_clear_val) {
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
             ca[i].clearValue.color = color_clear_val[i];
@@ -8944,6 +8974,7 @@ void probe_image(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t lay
     const VkBufferImageCopy c{(uint64_t{slot} * kProbePerFrame + i) * 16, 0, 0,
                               {VK_IMAGE_ASPECT_COLOR_BIT, level, std::min(layer, tex->layers - 1), 1},
                               {(int32_t)(w / 2), (int32_t)(h / 2), 0}, {1, 1, 1}};
+    if (tex->dcc_target) texture_transition_layout(cmd, tex, VK_IMAGE_LAYOUT_GENERAL);
     vkCmdCopyImageToBuffer(cmd, tex->image, VK_IMAGE_LAYOUT_GENERAL, probe_buf, 1, &c);
     full_barrier(cmd);
 }
@@ -12194,7 +12225,18 @@ static bool fallback_list_held(uint64_t list) {
 static bool scene_takers_no_engine() {
     return world_layer_any() || world_depth_wanted() || fx_depth_wanted() || sharpen_depth_wanted();
 }
+struct DccCmdGuard {
+    explicit DccCmdGuard(VkCommandBuffer c) { texture_dcc_set_cmd(c); }
+    ~DccCmdGuard() { texture_dcc_set_cmd(VK_NULL_HANDLE); }
+};
+void draw_end_pass_for_promote(VkCommandBuffer cmd) {
+    end_pass(cmd);
+    targets_serial = ~0ull;
+    targets_dcc_gen = ~0ull;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
+    DccCmdGuard dcc_guard(cmd);
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
 #endif
@@ -12746,14 +12788,19 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool may_depth_fb = depth_w && at.depth &&
                               std::find(gfx_depth_sampled().begin(), gfx_depth_sampled().end(), at.depth) !=
                                   gfx_depth_sampled().end();
-    const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
+    bool may_color_fb = false;
+    for (int i = 0; i < at.n && !may_color_fb; i++)
+        if (at.color[i] && at.color[i]->dcc_target &&
+            std::find(gfx_color_sampled().begin(), gfx_color_sampled().end(), at.color[i]) != gfx_color_sampled().end())
+            may_color_fb = true;
+    const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb && !may_color_fb &&
                            cb.desc.valid && cb.desc.prog == &p &&
                            (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
                            (!p.fallback || dw().prog == &p);
     const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
-                           !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
+                           !prev_depth_fb && !may_depth_fb && !may_color_fb && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
                            dw().prog == &p && dw().build_id == cb.desc.build_id &&
@@ -12777,7 +12824,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
+        const uint64_t dcc_pgen0 = texture_dcc_promote_generation();
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
+        if (texture_dcc_promote_generation() != dcc_pgen0) {
+            build_descriptors(s, p);
+            at = bare_targets(s, targets(s));
+        }
         ub_prog_key = 0;
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
@@ -12803,6 +12855,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!ubo_delta) {
             gfx_depth_sampled().clear();
             for (const auto& ds : dw().depth_samples) gfx_depth_sampled().push_back(ds.tex);
+            gfx_color_sampled().clear();
+            for (const auto& cs : dw().color_samples) gfx_color_sampled().push_back(cs.tex);
         }
     }
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
@@ -12847,7 +12901,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
     }
-    if (depth_fb || prev_depth_fb) descriptors_disturbed();
+    bool color_fb = false;
+    for (int i = 0; i < at.n; i++) {
+        if (!at.color[i] || !at.color[i]->dcc_target) continue;
+        const bool self = std::find(gfx_color_sampled().begin(), gfx_color_sampled().end(), at.color[i]) != gfx_color_sampled().end();
+        at.color_layout[i] = self ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        if (self) {
+            color_fb = true;
+            for (const auto& cs : dw().color_samples)
+                if (cs.tex == at.color[i]) dw().imgs[cs.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
+    }
+    if (depth_fb || color_fb || prev_depth_fb) descriptors_disturbed();
     // (a mesh draw on the compute fallback draws in no pass of its own: fallback_record ends the pass, which would send
     // clears left waiting out then, after t's layout below, and its dispatch would sample t in ATTACHMENT_OPTIMAL)
     const bool fallback_mesh = p.fallback && d.mesh;
@@ -12864,6 +12929,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 texture_transition_layout(cmd, t, want);
             else
                 end_pass(cmd);
+        }
+        if (t->layout != want) end_pass(cmd);
+        texture_transition_layout(cmd, t, want);
+    }
+    for (Texture* t : gfx_color_sampled()) {
+        if (!t || !t->dcc_target) continue;
+        bool is_att = false;
+        for (int i = 0; i < at.n; i++) if (at.color[i] == t) is_att = true;
+        const VkImageLayout want = is_att ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (ps.pending.active) {
+            for (int i = 0; i < ps.pending.at.n; i++)
+                if (ps.pending.at.color[i] == t) { end_pass(cmd); break; }
         }
         if (t->layout != want) end_pass(cmd);
         texture_transition_layout(cmd, t, want);
@@ -13004,10 +13081,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen, cb.desc.pgen = pgen;
-        cb.desc.depth_feedback = depth_fb;
+        cb.desc.depth_feedback = depth_fb || color_fb;
         cb.desc.fp_on = desc_fp_on;
         if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
-            cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
+            cb.desc.fp.swap(desc_fp()), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
             cb.desc.destroy = desc_destroy_seen;
         desc_stages_record(cb.desc, s, p);
     } else {
@@ -13532,6 +13609,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     // without f16 shaders (vk_shader.cpp: GTX 10, Polaris on RADV) and turned away here, it wrote nothing: the 3D was black
     // under the HUD at 100%, and only there)
     if (!in_area || out_area < in_area || (out_area == in_area && !gameplay_network(key))) return false;
+    DccCmdGuard dcc_guard(cmd);
     Texture* src = texture_get(&in, true);
     Texture* dst = texture_get(&out, false);
     if (!src || !dst || !src->image || !dst->image || (src->aspect | dst->aspect) != VK_IMAGE_ASPECT_COLOR_BIT || src->bc ||
@@ -13549,9 +13627,15 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     // anything else goes on below
     if (world_depth_wanted()) {   // (longshot: the mods' World roots' depth test, as world_depth_at at the networks that translated)
         end_pass(cmd);
+        if (src->dcc_target) texture_transition_layout(cmd, src, VK_IMAGE_LAYOUT_GENERAL);
+        if (dst->dcc_target) texture_transition_layout(cmd, dst, VK_IMAGE_LAYOUT_GENERAL);
         temporal_world_depth(cmd, false, src, dst, 0);
     }
-    if ((temporal_wanted() || temporal_spatial() || fsr3_inputs::wanted()) && temporal_rejected_network(cmd, key, src, &in, dst, &out)) {
+    if ((temporal_wanted() || temporal_spatial() || fsr3_inputs::wanted()) && [&] {
+            if (src->dcc_target) texture_transition_layout(cmd, src, VK_IMAGE_LAYOUT_GENERAL);
+            if (dst->dcc_target) texture_transition_layout(cmd, dst, VK_IMAGE_LAYOUT_GENERAL);
+            return temporal_rejected_network(cmd, key, src, &in, dst, &out);
+        }()) {
         // (HOS_FRAME_SKIP_TAIL: this is the gameplay upscale, drawn here because its network did not translate (a GPU without
         // cooperative matrices: AMD's RX 6000 and older). The frame limiter's part ends before it as before the networks that
         // translated (dispatch: upscale_program), which this path returned ahead of: Skip Upscaler Wait never applied there,
@@ -13608,7 +13692,11 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
                                                           &output_format, VK_FORMAT_R16G16B16A16_SFLOAT);
             if (input_view && output_view && input_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
                 output_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
-                typed_upscale(cmd, input_view, output_view, dst, 0, key, "RGBA16F scene TAAU fallback", true)) {
+                ([&] {
+                    if (src->dcc_target) texture_transition_layout(cmd, src, VK_IMAGE_LAYOUT_GENERAL);
+                    if (dst->dcc_target) texture_transition_layout(cmd, dst, VK_IMAGE_LAYOUT_GENERAL);
+                    return typed_upscale(cmd, input_view, output_view, dst, 0, key, "RGBA16F scene TAAU fallback", true);
+                }())) {
                 full_barrier(cmd);
                 texture_written(dst);
                 route_publish(upscale_route::Route::StandIn, gameplay_network(key), src, dst, 0, upscaler_rows::GAME, true);
@@ -13640,8 +13728,12 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
                                                          &output_format, VK_FORMAT_B10G11R11_UFLOAT_PACK32);
             if (input_view && output_view && input_format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 &&
                 output_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
-                ((fixed_share_network(key) && fixed_share_upscale(cmd, input_view, output_view, src, dst)) ||
-                 typed_upscale(cmd, input_view, output_view, dst, 0, key, "generic RGB9E5 fallback", false))) {
+                ([&] {
+                    if (src->dcc_target) texture_transition_layout(cmd, src, VK_IMAGE_LAYOUT_GENERAL);
+                    if (dst->dcc_target) texture_transition_layout(cmd, dst, VK_IMAGE_LAYOUT_GENERAL);
+                    return (fixed_share_network(key) && fixed_share_upscale(cmd, input_view, output_view, src, dst)) ||
+                           typed_upscale(cmd, input_view, output_view, dst, 0, key, "generic RGB9E5 fallback", false);
+                }())) {
                 full_barrier(cmd);
                 texture_written(dst);
                 route_publish(upscale_route::Route::StandIn, gameplay_network(key), src, dst, 0);
@@ -13671,6 +13763,8 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     bl.srcOffsets[1] = {(int32_t)src->width, (int32_t)src->height, 1};
     bl.dstOffsets[1] = {(int32_t)dst->width, (int32_t)dst->height, 1};
+    if (src->dcc_target) texture_transition_layout(cmd, src, VK_IMAGE_LAYOUT_GENERAL);
+    if (dst->dcc_target) texture_transition_layout(cmd, dst, VK_IMAGE_LAYOUT_GENERAL);
     vkCmdBlitImage(cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
     full_barrier(cmd);
     texture_written(dst);
@@ -13917,6 +14011,7 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
     static const int fxaa = getenv("RX_VK_TAAU_FXAA") ? atoi(getenv("RX_VK_TAAU_FXAA")) : 1;
     if (temporal && fxaa) size[2] |= fxaa == 2 ? 6u : 2u;
     hist_frame = now_frame;
+    if (out && out->dcc_target) texture_transition_layout(cmd, out, VK_IMAGE_LAYOUT_GENERAL);
     const VkDescriptorImageInfo in_info{linear, input_view, VK_IMAGE_LAYOUT_GENERAL};
     const VkDescriptorImageInfo out_info{VK_NULL_HANDLE, output_view, VK_IMAGE_LAYOUT_GENERAL};
     const VkDescriptorImageInfo hist_info{VK_NULL_HANDLE, hist_view, VK_IMAGE_LAYOUT_GENERAL};
@@ -13969,6 +14064,8 @@ bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
         input_view = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT);
         output_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
+    if (in && in->dcc_target) texture_transition_layout(cmd, in, VK_IMAGE_LAYOUT_GENERAL);
+    if (out && out->dcc_target) texture_transition_layout(cmd, out, VK_IMAGE_LAYOUT_GENERAL);
     return fsr3_upscale(cmd, p.key, gameplay_network(p.key), in, input_view, out, output_view, level);
 }
 /// (longshot) The mods' World roots tested against the scene's depth (vk_world_depth.h): at a gameplay upscale's dispatch, found
@@ -13990,6 +14087,8 @@ static void world_depth_at(VkCommandBuffer cmd, const NvnState& s, const Program
     uint32_t level = 0;
     const uint32_t out_handle = handle_of(s, st, od, 0);
     if (out_handle) texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+    if (in && in->dcc_target) texture_transition_layout(cmd, in, VK_IMAGE_LAYOUT_GENERAL);
+    if (out && out->dcc_target) texture_transition_layout(cmd, out, VK_IMAGE_LAYOUT_GENERAL);
     temporal_world_depth(cmd, known, in, out, level);
 }
 /// (longshot) Any gameplay upscale dispatch (whichever path draws it: fsr3_stand_in, temporal_stand_in, taau_stand_in or
@@ -14052,6 +14151,8 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
         in_view = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT);
         out_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
+    if (in && in->dcc_target) texture_transition_layout(cmd, in, VK_IMAGE_LAYOUT_GENERAL);
+    if (out && out->dcc_target) texture_transition_layout(cmd, out, VK_IMAGE_LAYOUT_GENERAL);
     const bool done = temporal_upscale(cmd, p.key, gameplay_network(p.key), in, in_view, out, out_view, level);
     // (its actor motion may have drawn with a pipeline, viewport and descriptors of its own: the next draw sets all of its again)
     bound().reset();
@@ -14217,6 +14318,11 @@ bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
         return false;
     }
     const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS") : "fd029a317a9a4b94";
+    Texture* taau_in = nullptr;
+    if (const uint32_t h = handle_of(s, st, st.info.texture_descriptors[0], 0))
+        texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &taau_in);
+    if (taau_in && taau_in->dcc_target) texture_transition_layout(cmd, taau_in, VK_IMAGE_LAYOUT_GENERAL);
+    if (out && out->dcc_target) texture_transition_layout(cmd, out, VK_IMAGE_LAYOUT_GENERAL);
     if (!typed_upscale(cmd, input_view, output_view, out, level, p.key, keys, true)) return false;
     if (upscale_route::wanted()) {   // (its input's size, for the footer: FXAA over a linear upscale, in the network's place)
         Texture* input = nullptr;
@@ -14253,6 +14359,7 @@ static bool game_aa_left_out(VkCommandBuffer cmd, const NvnState& s, const Progr
     full_barrier(cmd);
     const VkClearColorValue none{};
     const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1};
+    if (out->dcc_target) texture_transition_layout(cmd, out, VK_IMAGE_LAYOUT_GENERAL);
     vkCmdClearColorImage(cmd, out->image, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &range);
     full_barrier(cmd);
     texture_written(out);
@@ -16551,10 +16658,15 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     sim_turf_bound().clear();
     program_hooks_drawn(p.key);   // (longshot: a watched program's last dispatch, gfx.programs.seen)
     ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
+    DccCmdGuard dcc_guard(cmd);
+    const uint64_t dcc_pgen0 = texture_dcc_promote_generation();
     build_descriptors(s, p);
+    if (texture_dcc_promote_generation() != dcc_pgen0) build_descriptors(s, p);
     ub_prog_key = 0;
     for (const auto& ds : dw().depth_samples)
         texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    for (const auto& cs : dw().color_samples)
+        if (cs.tex && cs.tex->dcc_target) texture_transition_layout(cmd, cs.tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     grid_patch_want = false;
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())
@@ -16586,7 +16698,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     // (dispatches after other work wait for it: the WebGPU renderer's dispatches were ordered the same way by
     // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
-    if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
+    if (work_since_barrier) dispatch_barrier(cmd, indirect != 0);
     work_since_barrier = true;
     uint32_t actor_budget = 0;
     TurfPopulation population;
@@ -16628,6 +16740,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (picture && scene_takers_no_engine()) temporal_note_picture(picture, picture_level);
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
     scene_upscale_at(s, p);      // (longshot: stamp 3D gameplay scene across all upscale/native routes for frame generation)
+    if (picture && !sharpen_only && fx_on && scene_in && scene_in->dcc_target)
+        texture_transition_layout(cmd, scene_in, VK_IMAGE_LAYOUT_GENERAL);
     if (picture && !sharpen_only && fx_on && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format, scene_swizzled))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
     if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
@@ -16715,8 +16829,10 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 dump_buffer(cmd, args.buffer, args.offset, 12, what);
             }
             vkCmdDispatchIndirect(cmd, args.buffer, args.offset);
+            texture_note_dispatch(cmd);
         } else {
             vkCmdDispatch(cmd, x, y, z);
+            texture_note_dispatch(cmd);
         }
     }
     if (population.demand) {

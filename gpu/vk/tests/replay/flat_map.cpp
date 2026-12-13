@@ -14,7 +14,7 @@ enum VkImageViewType { VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VI
 enum VkFormat { VK_FORMAT_UNDEFINED = 0, VK_FORMAT_R8G8B8A8_UNORM = 37, VK_FORMAT_R32_UINT = 98 };
 #define VK_NULL_HANDLE nullptr
 enum class ViewUse { Sample, Attachment, Storage };
-struct Texture { uint32_t id; };   // (its creation number, as vk_texture.h's)
+struct Texture { uint32_t id; uint64_t view_failed_frame = ~0ull; };   // (its creation number, as vk_texture.h's)
 struct nvn_tex {
     struct { int target, format; uint32_t width, height, depth, levels; } d;
     uint64_t gpu;
@@ -35,6 +35,7 @@ uint32_t texture_slot_version(int id) { return versions[id & 4095]; }
 uint64_t texture_destroy_generation() { return destroy_gen; }
 uint64_t texture_pack_generation() { return 1; }   // (no texture pack: vk_texture.cpp's, which never moves then)
 uint32_t texture_epoch() { return epoch; }
+uint64_t texture_frame_no() { return 0; }
 // (RX_VK_EXACT_STALE: whether the texture a handle resolved to is still there since that generation; either answer, in
 // the trace, so both maps must ask it alike)
 bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now) {

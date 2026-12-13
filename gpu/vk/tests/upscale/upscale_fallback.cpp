@@ -65,8 +65,11 @@ struct Texture {
     VkImageType type = VK_IMAGE_TYPE_2D;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     bool bc = false;
+    bool dcc_target = false;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 };
+struct DccCmdGuard { explicit DccCmdGuard(VkCommandBuffer) {} };
+void texture_transition_layout(VkCommandBuffer, Texture*, VkImageLayout) {}
 Texture src, dst;
 nvn_tex source, destination;
 bool override_view = false, movie = false, pipeline_ok = true;

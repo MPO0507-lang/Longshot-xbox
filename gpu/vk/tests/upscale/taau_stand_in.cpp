@@ -15,7 +15,8 @@ static bool fixture_env_on(const char* name) { const char* v = fixture_getenv(na
 namespace Shader::Backend::SPIRV { static bool mma_software = true; }
 using VkCommandBuffer = int;
 using VkImageView = int;
-constexpr int VK_IMAGE_VIEW_TYPE_2D = 2, VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 7, VK_FORMAT_R16G16B16A16_SFLOAT = 97, VK_FORMAT_UNDEFINED = 0;
+constexpr int VK_IMAGE_VIEW_TYPE_2D = 2, VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 7, VK_FORMAT_R16G16B16A16_SFLOAT = 97, VK_FORMAT_UNDEFINED = 0,
+              VK_IMAGE_LAYOUT_GENERAL = 1;
 static bool tone = false, resolve_input = true, rgba_views = true;
 static bool scene_rgba16f() { return tone; }
 enum class ViewUse { Sample, Storage };
@@ -24,7 +25,8 @@ struct Info { std::vector<Desc> texture_descriptors, image_descriptors; };
 struct Stage { Info info; };
 struct NvnState {};
 struct Program { uint64_t key; std::vector<Stage> stages; };
-struct Texture { int format = VK_FORMAT_B10G11R11_UFLOAT_PACK32; };
+struct Texture { int format = VK_FORMAT_B10G11R11_UFLOAT_PACK32; bool dcc_target = false; };
+static void texture_transition_layout(VkCommandBuffer, Texture*, int) {}
 static Texture texture, input_texture{VK_FORMAT_R16G16B16A16_SFLOAT};
 static struct { bool push_descriptor = false; } dev;
 static bool vkCmdPushDescriptorSetKHR = true;

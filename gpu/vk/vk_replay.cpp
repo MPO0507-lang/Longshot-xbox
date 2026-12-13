@@ -2757,7 +2757,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 st_barrier_flags[bits]++;
             }
             end_pass(cmd);
-            if (!game_fragment_barrier(cmd, bits)) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+            if (!game_fragment_barrier(cmd, bits) && !game_narrow_barrier(cmd, bits)) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
             st_barriers++;
             mesh_conv_at_barrier(cmd, p + h.size, end);   // (RX_VK_MESH_CONV=2)
             break;
@@ -6919,6 +6919,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         // the GPU at its call, as before)
         const bool retired = rec::retired_on();
         const uint64_t swept_upto = retired ? completed() : 0;   // (the sweep's reading, below)
+        if (tex && tex->dcc_target) texture_transition_layout(r.cmd, tex, VK_IMAGE_LAYOUT_GENERAL);
         if (tex) src = tex->image, sw = tex->width, sh = tex->height;
         if (tex && retired) tex->last_value = std::max(tex->last_value, std::max(value, swept_upto + 1));
         if (t && !dropped_output) temporal_note_present(t->d.width, t->d.height);   // (RX_VK_DLSS_PREWARM: the size its feature is made for)

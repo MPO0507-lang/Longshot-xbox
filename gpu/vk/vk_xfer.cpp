@@ -269,13 +269,13 @@ void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to
     full_barrier(cmd);
     if (to_image) {
         const VkImageLayout layout =
-            is_depth_texture(s.tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            is_tracked_layout(s.tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
         texture_transition_layout(cmd, s.tex, layout);
         vkCmdCopyBufferToImage(cmd, span.buffer, s.tex->image, layout, 1, &c);
         texture_written(s.tex, "a buffer-to-texture copy");
     } else {
         const VkImageLayout layout =
-            is_depth_texture(s.tex) ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            is_tracked_layout(s.tex) ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
         texture_transition_layout(cmd, s.tex, layout);
         vkCmdCopyImageToBuffer(cmd, s.tex->image, layout, span.buffer, 1, &c);
         const uint64_t guest = host->gpu_guest(p.buf);
@@ -344,7 +344,8 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
                 bl.srcOffsets[1] = {s.x + (int32_t)s.w, s.y + (int32_t)s.h, s.z + (int32_t)s.d};
                 bl.dstOffsets[0] = offset(d);
                 bl.dstOffsets[1] = {d.x + (int32_t)d.w, d.y + (int32_t)d.h, d.z + (int32_t)d.d};
-                vkCmdBlitImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, d.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+                if (d.tex->dcc_target) texture_transition_layout(cmd, d.tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                vkCmdBlitImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, d.tex->image, d.tex->dcc_target ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
                                VK_FILTER_NEAREST);
                 done = true;
             }
@@ -354,13 +355,13 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
         if (done) texture_written(d.tex, "a copy into a BC texture");
         return;
     }
-    const bool same_depth = s.tex == d.tex && is_depth_texture(s.tex);
-    const VkImageLayout src_layout = same_depth ? VK_IMAGE_LAYOUT_GENERAL
-                                   : is_depth_texture(s.tex) ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-                                                             : VK_IMAGE_LAYOUT_GENERAL;
-    const VkImageLayout dst_layout = same_depth ? VK_IMAGE_LAYOUT_GENERAL
-                                   : is_depth_texture(d.tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-                                                             : VK_IMAGE_LAYOUT_GENERAL;
+    const bool same_tracked = s.tex == d.tex && is_tracked_layout(s.tex);
+    const VkImageLayout src_layout = same_tracked ? VK_IMAGE_LAYOUT_GENERAL
+                                   : is_tracked_layout(s.tex) ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                                              : VK_IMAGE_LAYOUT_GENERAL;
+    const VkImageLayout dst_layout = same_tracked ? VK_IMAGE_LAYOUT_GENERAL
+                                   : is_tracked_layout(d.tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                                                              : VK_IMAGE_LAYOUT_GENERAL;
     texture_transition_layout(cmd, s.tex, src_layout);
     texture_transition_layout(cmd, d.tex, dst_layout);
     if (s.tex->samples != VK_SAMPLE_COUNT_1_BIT && d.tex->samples == VK_SAMPLE_COUNT_1_BIT && same_size) {
@@ -421,7 +422,10 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
         if (s.tex->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
             VkClearColorValue cv{};
             std::memcpy(&cv, &p.c, sizeof cv);
-            vkCmdClearColorImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rng);
+            const bool whole_c = s.tex->levels == 1 && s.tex->layers == 1;
+            const VkImageLayout cl = s.tex->dcc_target ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            if (s.tex->dcc_target) texture_transition_layout(cmd, s.tex, cl, whole_c);
+            vkCmdClearColorImage(cmd, s.tex->image, cl, &cv, 1, &rng);
         } else {
             VkClearDepthStencilValue dv{};
             if (s.tex->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) dv.depth = p.c.f[0];
@@ -432,9 +436,10 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
         }
     } else {   // (a region: a pass over that level and layer, and vkCmdClearAttachments)
         const nvn_view* v = p.has_view ? &p.view : nullptr;
-        const VkImageLayout att_layout =
-            is_depth_texture(s.tex) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
-        texture_transition_layout(cmd, s.tex, att_layout);
+        struct XferDccCmdGuard {
+            XferDccCmdGuard(VkCommandBuffer c) { texture_dcc_set_cmd(c); }
+            ~XferDccCmdGuard() { texture_dcc_set_cmd(VK_NULL_HANDLE); }
+        } dcc_guard(cmd);
         const uint32_t slices = volume ? s.d : s.layers;
         for (uint32_t k = 0; k < slices; k++) {
             const uint32_t slice = (volume ? (uint32_t)s.z : s.layer) + k;
@@ -444,6 +449,11 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
             lv.set_layers = 1, lv.min_layer = (uint16_t)slice, lv.nlayers = 1;
             const TextureAttachment attachment = texture_attachment(s.tex, p.tex, &lv);
             if (!attachment.view) continue;
+            // Compute attachment layout AFTER texture_attachment() so any DCC promotion on cmd is reflected.
+            const VkImageLayout att_layout =
+                is_depth_texture(s.tex) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                        : s.tex->dcc_target ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            texture_transition_layout(cmd, s.tex, att_layout);
             // (an attachment view of a compressed image is a raw one, one texel a block: its area and the rect in blocks, as
             // targets() sizes a pass over it)
             const uint32_t aw = raw ? (lw + 3) / 4 : lw, ah = raw ? (lh + 3) / 4 : lh;

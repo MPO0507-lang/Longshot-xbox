@@ -53,7 +53,8 @@ struct Texture {
     bool cube = false;        // CUBE_COMPATIBLE
     bool astc = false;        // ASTC blocks decoded into RGBA8 (block_w x block_h)
     bool bc = false;          // (and kept as BC3 or BC7: big ones, re-encoded on the GPU after decoding; vk_texture.cpp)
-    bool bc_resized = false;  // (longshot-amd: its BC image is a resized copy, uneven block levels on AMD; vk_texture.cpp)
+    bool bc_resized = false;
+    bool dcc_target = false;  // (RX_VK_TARGET_DCC: DCC-eligible color target with tracked optimal layout)  // (longshot-amd: its BC image is a resized copy, uneven block levels on AMD; vk_texture.cpp)
     int block_w = 1, block_h = 1, bpb = 0;   // the storage's blocks
     // the game's texture
     uint64_t gpu = 0, guest = 0, guest_size = 0;   // storage (GPU address, guest address, bytes)
@@ -287,6 +288,11 @@ inline bool is_depth_texture(const Texture* t) {
 /// textures or when already in `target`). When `discard` is true, `oldLayout` is UNDEFINED (caller guarantees the whole
 /// image is overwritten next).
 void texture_transition_layout(VkCommandBuffer cmd, Texture* tex, VkImageLayout target, bool discard = false);
+inline bool is_tracked_layout(const Texture* tex) { return tex && ((tex->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0 || tex->dcc_target); }
+void texture_dcc_set_cmd(VkCommandBuffer cmd);
+uint64_t texture_dcc_promote_generation();
+bool texture_promote_dcc(VkCommandBuffer cmd, Texture* tex, const char* why);
+void draw_end_pass_for_promote(VkCommandBuffer cmd);
 /// Full barriers recorded and left out (RX_VK_BARRIER_DEDUPE_OFF=1: none), since the start
 void barrier_stats(int64_t* made, int64_t* left_out);
 /// (longshot) Set around a draw's sampled-texture lookups (vk_draw.cpp): a new ASTC texture there may wait for a later frame
@@ -298,6 +304,9 @@ void pass_start_barrier(VkCommandBuffer cmd);
 /// The game's barrier with fragment ordering only, made on the same rule (RX_VK_GAME_BARRIER_FRAG): true when made so,
 /// false when it must be a full one
 bool game_fragment_barrier(VkCommandBuffer cmd, int32_t bits);
+bool game_narrow_barrier(VkCommandBuffer cmd, int32_t bits);
+void dispatch_barrier(VkCommandBuffer cmd, bool indirect);
+void texture_note_dispatch(VkCommandBuffer cmd);
 /// The game's barriers made so, since the start
 int64_t game_barriers_relaxed();
 /// Pass starts with the fragment-stage barrier, since the start

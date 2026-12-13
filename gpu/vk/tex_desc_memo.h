@@ -21,6 +21,7 @@ constexpr size_t kSsboWays = 2;
 enum : uint8_t {
     kOutDepth = 1u << 0,
     kOutDummy = 1u << 1,
+    kOutColorDcc = 1u << 2,
 };
 
 [[gnu::always_inline]] inline uint8_t pack_key_flags(VkImageViewType vt, bool is_depth, bool defer_ok) {
@@ -67,6 +68,7 @@ struct HitResult {
     VkDescriptorImageInfo img;
     Texture* sampled_tex;
     Texture* depth_tex;
+    Texture* color_dcc_tex;
     uint64_t fp_word;
     bool fp_dummy;
     bool nonzero_dummy;
@@ -167,6 +169,7 @@ template <typename StillResolvedFn, typename ZeroSampFn, typename TouchFn, typen
         out.img = {zs, dummy_view, VK_IMAGE_LAYOUT_GENERAL};
         out.sampled_tex = nullptr;
         out.depth_tex = nullptr;
+        out.color_dcc_tex = nullptr;
         out.fp_word = ((uint64_t)st.slot0_ver << 20);
         out.fp_dummy = true;
         out.nonzero_dummy = false;
@@ -195,6 +198,7 @@ template <typename StillResolvedFn, typename ZeroSampFn, typename TouchFn, typen
                 out.img = {e.sampler, dummy_view, VK_IMAGE_LAYOUT_GENERAL};
                 out.sampled_tex = nullptr;
                 out.depth_tex = nullptr;
+                out.color_dcc_tex = nullptr;
                 out.fp_word = ((uint64_t)e.slot_ver << 20) | (handle & 0xFFFFFu);
                 out.fp_dummy = false;
                 out.nonzero_dummy = true;
@@ -202,10 +206,13 @@ template <typename StillResolvedFn, typename ZeroSampFn, typename TouchFn, typen
             }
             if (e.tex && e.tex_epoch != build_tex_epoch) touch_fn(st, e, build_tex_epoch, defer_ok);
             const bool depth_img = (e.out_flags & kOutDepth) != 0;
+            const bool color_dcc = (e.out_flags & kOutColorDcc) != 0;
             out.img = {e.sampler, e.view,
-                       depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                       depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                 : color_dcc ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
             out.sampled_tex = (e.tex && e.tex->gpu_written) ? e.tex : nullptr;
             out.depth_tex = depth_img ? e.tex : nullptr;
+            out.color_dcc_tex = color_dcc ? e.tex : nullptr;
             out.fp_word = ((uint64_t)e.slot_ver << 20) | (handle & 0xFFFFFu);
             out.fp_dummy = false;
             out.nonzero_dummy = false;
@@ -266,9 +273,11 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
                 return r;
             }
             const bool depth_img = (e.out_flags & kOutDepth) != 0;
+            const bool color_dcc = (e.out_flags & kOutColorDcc) != 0;
             r.hit = true;
             r.img = {e.sampler, e.view,
-                     depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                     depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                               : color_dcc ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
             r.tex = e.tex;
             r.tex_epoch = e.tex_epoch;
             r.depth_img = depth_img;
@@ -291,7 +300,8 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
 
 [[gnu::noinline]] inline void store(State& st, uint32_t handle, VkImageViewType vt, bool is_depth, bool defer_ok,
                                     VkSampler sampler, VkImageView raw_view, Texture* tex, bool depth_img,
-                                    uint64_t destroy_gen, uint32_t slot_ver, uint32_t tex_epoch) {
+                                    uint64_t destroy_gen, uint32_t slot_ver, uint32_t tex_epoch,
+                                    bool color_dcc = false) {
     if (!handle || !sampler) return;
     const bool is_dummy = (raw_view == VK_NULL_HANDLE);
     if (is_dummy && tex != nullptr) return;
@@ -321,7 +331,7 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
     e.tex_epoch = tex_epoch;
     e.tex_id = (tex && !is_dummy) ? tex->id : 0;
     e.key_flags = kf;
-    e.out_flags = is_dummy ? kOutDummy : (depth_img ? kOutDepth : 0);
+    e.out_flags = is_dummy ? kOutDummy : (depth_img ? kOutDepth : (color_dcc ? kOutColorDcc : 0));
     std::memset(e.pad, 0, sizeof e.pad);
 }
 

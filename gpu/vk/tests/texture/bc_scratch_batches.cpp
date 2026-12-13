@@ -8,7 +8,8 @@
 
 typedef void* VkCommandBuffer;
 typedef void* VkImage;
-enum { VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_LAYOUT_GENERAL = 1, VK_SAMPLE_COUNT_1_BIT = 1, VK_FILTER_NEAREST = 0 };
+typedef int VkImageLayout;
+enum { VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_LAYOUT_GENERAL = 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6, VK_SAMPLE_COUNT_1_BIT = 1, VK_FILTER_NEAREST = 0 };
 typedef uint32_t VkFormatFeatureFlags;
 enum { VK_FORMAT_FEATURE_BLIT_SRC_BIT = 1, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT = 2 };
 struct VkFormatProperties { VkFormatFeatureFlags optimalTilingFeatures; };
@@ -24,7 +25,7 @@ struct VkImageCopy {
 };
 struct VkImageBlit { VkImageSubresourceLayers srcSubresource; VkOffset3D srcOffsets[2]; VkImageSubresourceLayers dstSubresource; VkOffset3D dstOffsets[2]; };
 struct Texture {
-    bool bc = false, astc = false, bc_resized = false;
+    bool bc = false, astc = false, bc_resized = false, dcc_target = false;
     int aspect = VK_IMAGE_ASPECT_COLOR_BIT, samples = VK_SAMPLE_COUNT_1_BIT, bpb = 4;
     int format = 0;   // (its features, as format_props below gives them back)
     uint32_t id = 0, width = 0, height = 0, skip = 0;
@@ -47,6 +48,7 @@ static VkImage bc_scratch = &dummy;
 bool bc_ready() { return true; }
 bool bc_scratch_layout(VkCommandBuffer, bool) { return true; }
 void full_barrier(VkCommandBuffer) {}
+void texture_transition_layout(VkCommandBuffer, Texture*, VkImageLayout) {}
 template <class... A> void logf(const char*, A...) {}
 
 struct Run { uint32_t src_layer, n, dst_layer, scratch_first; bool to_scratch, resized, encoded; };
