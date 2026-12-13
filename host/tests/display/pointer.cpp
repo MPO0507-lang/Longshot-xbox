@@ -58,6 +58,8 @@ static void fx_release_sh(SRWLOCK* l) { (ReleaseSRWLockShared)(l); fx_locks--; f
 #define HOS_SETTING(field, otherwise) ((void)sizeof(((const LsSettings *)0)->field), setting_value(#field, (otherwise)))
 static int toggle_clears;
 static void hos_input_clear_toggles(void) { ++toggle_clears; }
+[[maybe_unused]] static void hos_fast_forward_key_down(void) {}   // (nn_hid.c: Fast-forward toggle's presses and focus losses)
+[[maybe_unused]] static void hos_fast_forward_focus_lost(void) {}
 #include <atomic>
 #include <cmath>
 #include <climits>
@@ -236,6 +238,7 @@ namespace sdl {
 [[maybe_unused]] static volatile int32_t bridge_ptr_x, bridge_ptr_y;
 [[maybe_unused]] static volatile uint32_t bridge_ptr_held;
 static int menu_open=1, renderer;
+[[maybe_unused]] static int focus_reported = 1;   // (display_sdl.c's: SDL has said the window has the focus; Fast-forward toggle)
 [[maybe_unused]] static float ptr_ev_x, ptr_ev_y;   // (the point the window's events last gave: display_sdl.c's, for the wheel)
 // (a game screen in front, display_sdl.c's: its state, the cursor's, the game thread's word)
 [[maybe_unused]] static int gm_shown = 1, game_menu_open;
@@ -373,6 +376,16 @@ int main() {
     win::cursor_x=900;win::cursor_y=600;win::width=1720;win::pointer_update(win::hwnd,0,0);
     CHECK(win::hos_mouse_pointer(&out) && out.x==21 && out.y==32 && out.width==1280 && out.pressed==HOS_MOUSE_LEFT);
     CHECK(win::hos_mouse_pointer(&out) && out.x==900 && out.width==1720 && !out.pressed);
+    // The window moved or resized under a still cursor (fullscreen on or off) changes its place in the window, not `moves`.
+    win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out));
+    const uint32_t moves=out.moves;const int was_x=out.x;
+    win::origin_x=-50;win::origin_y=-30;win::width=1920;win::pointer_update(win::hwnd,0,0);
+    CHECK(win::hos_mouse_pointer(&out) && moves && out.x==was_x+50 && out.moves==moves);
+    win::width=640;win::pointer_update(win::hwnd,0,0);   // (no longer over the cursor: not active, its count still told)
+    CHECK(!win::hos_mouse_pointer(&out) && out.moves==moves);
+    win::width=1920;win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out) && out.moves==moves);
+    win::cursor_x+=1;win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out) && out.moves==moves+1);
+    win::cursor_x-=1;win::origin_x=win::origin_y=0;win::width=1720;win::pointer_update(win::hwnd,0,0);
     // The game thread consumes its own coherent latch, without a window query or stealing Insert input.
     win::menu_open=0;win::game_menu_open=1;win::width=1280;
     win::game_menu_press(MAKELPARAM(41,52),HOS_MOUSE_RIGHT);

@@ -772,6 +772,56 @@ fn install_plans_and_brings_its_dependencies() {
     assert_eq!(d["versions"][0]["dependencies"], json!(["a/lib>=1.1.0", "?a/extra"]));
 }
 
+/// An installed mod's own listing (icon, images, long description) comes as absolute paths of its stored files, in
+/// `details`, `search` (the icon, when the index has none) and `installed`; a picture that is not one is left out, as
+/// one the mod lacks.
+#[test]
+fn an_installed_mods_listing_is_given_as_its_files() {
+    let w = World::new("listing");
+    let mut files = mod_files("a/pics", "1.0.0", "");
+    files[1].1 = crate::testing::toml_of(
+        r#"{"id": "a/pics", "name": "Pics", "version": "1.0.0", "icon": "media/icon.png",
+            "images": ["media/cover.png", "media/gone.png", "media/text.png"], "longDescription": "DESCRIPTION.md"}"#,
+    )
+    .into_bytes();
+    let (icon, cover) = (png(256, 256), png(1920, 1080));
+    files.push(("media/icon.png".into(), icon.clone()));
+    files.push(("media/cover.png".into(), cover.clone()));
+    files.push(("media/text.png".into(), b"not a picture".to_vec()));
+    files.push(("DESCRIPTION.md".into(), b"# Pics\n".to_vec()));
+    w.net.serve("https://cdn.example/pics.lsmod", lsmod(&borrowed(&files)));
+    let mods =
+        json!([{"id": "a/pics", "releases": [release("1.0.0", &hash(&files), "https://cdn.example/pics.lsmod")]}]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let read = |p: &Value| std::fs::read(p.as_str().unwrap_or_else(|| panic!("a path: {p}"))).unwrap();
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/pics".into(), source: None }));
+    assert_eq!((&d["icon"], &d["images"], &d["long_description"]), (&Value::Null, &json!([]), &Value::Null));
+    let _ = w.cli(Op::Install(Pick { id: "a/pics".into(), source: None, version: None, sha256: None, plan: false }));
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/pics".into(), source: None }));
+    assert_eq!(read(&d["icon"]), icon);
+    assert_eq!(d["images"].as_array().map(Vec::len), Some(1), "the file it lacks left out: {d}");
+    assert_eq!(read(&d["images"][0]), cover);
+    assert_eq!(read(&d["long_description"]), b"# Pics\n");
+    assert!(std::path::Path::new(d["icon"].as_str().unwrap()).is_absolute());
+    let r = w.cli(Op::Search(SearchArgs::default()));
+    assert_eq!(read(&r["mods"][0]["icon"]), icon);
+    let i = w.cli(Op::Installed(InstalledArgs::default()));
+    let row = i["mods"].as_array().unwrap().iter().find(|m| m["id"] == "a/pics").expect("installed").clone();
+    assert_eq!(read(&row["icon"]), icon, "{row}");
+    assert_eq!(read(&row["images"][0]), cover, "{row}");
+    assert_eq!(read(&row["long_description"]), b"# Pics\n", "{row}");
+}
+
+/// A PNG's whole header, of this size: what a listing's picture is judged by.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend_from_slice(&w.to_be_bytes());
+    b.extend_from_slice(&h.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    b
+}
+
 #[test]
 fn each_release_says_whether_it_fits_this_game() {
     let w = World::new("fits");
@@ -1954,4 +2004,83 @@ fn a_package_the_profile_reads_otherwise_is_added_as_a_folder() {
     assert_eq!(r["sha256"], hash(&files));
     assert_eq!(w.pin("me/extra"), Some(Pin::Manual { path: "mods/me~extra".into() }));
     assert!(!dir.join("mods/me~extra/test").exists(), "what never ships is not written");
+}
+
+#[test]
+fn pack_plan_and_install_can_use_a_pin_published_since_the_last_fetch() {
+    let mut w = World::new("pack-fresh-pin");
+    let index = "https://site.example/longshot-repo.json";
+    let url = "https://site.example/hud.lsmod";
+    let key = w.serve_repo(index, 1, &json!([]));
+    w.add(index);
+    let files = mod_files("o/hud", "1.0.0", "");
+    let content = hash(&files);
+    w.net.serve(url, lsmod(&borrowed(&files)));
+    w.serve_repo(index, 1, &json!([{"id":"o/hud","releases":[release("1.0.0",&content,url)]}]));
+    let text = format!(
+        r#"v=1
+id="o/practice"
+name="Practice"
+version="1.0.0"
+summary=""
+description=""
+longshot=">= 1.0.0"
+[[mods]]
+id="o/hud"
+version="1.0.0"
+sha256="{content}"
+repo="{index}"
+key="{key}"
+"#
+    );
+    let file = w._profiles.write("pack.lsmodpack", lsmod(&[("modpack.toml", text.as_bytes())]));
+    w.b.output = crate::OutputMode::Json;
+    crate::net::with_test(w.net.clone(), || {
+        for op in ["plan", "install"] {
+            let (r, text) = w.b.run(&["modpack", op, file.to_str().unwrap()]);
+            assert!(r.is_ok(), "{text}");
+            let doc: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(doc["result"]["missing"], json!([]));
+            assert_eq!(w.store().open("o/hud", "1.0.0").is_ok(), op == "install");
+        }
+        // Another pack must not replace the installed version's record behind the first pack.
+        let altered = mod_files("o/hud", "1.0.0", "changed");
+        let other = hash(&altered);
+        w.net.serve(url, lsmod(&borrowed(&altered)));
+        w.serve_repo(index, 1, &json!([{"id":"o/hud","releases":[release("1.0.0",&other,url)]}]));
+        let replacement = text.replace(&content, &other);
+        let file = w._profiles.write("different.lsmodpack", lsmod(&[("modpack.toml", replacement.as_bytes())]));
+        let (r, text) = w.b.run(&["modpack", "install", file.to_str().unwrap(), "--copy"]);
+        assert!(r.is_err() && text.contains("different hash"), "{text}");
+        assert!(matches!(w.store().check_pin("o/hud", "1.0.0", &content).unwrap(), mod_store::PinState::Ready(_)));
+    });
+}
+
+#[test]
+fn signed_pack_preview_shows_a_withdrawn_release_without_installing_it() {
+    let mut w = World::new("pack-withdrawn");
+    let index = "https://site.example/longshot-repo.json";
+    let url = "https://site.example/practice.lsmodpack";
+    let key = w.serve_repo(index, 3, &json!([]));
+    w.add(index);
+    let manifest =
+        b"v=1\nid='o/practice'\nname='Practice'\nversion='1.0.0'\nsummary=''\ndescription=''\nlongshot='>= 1.0.0'\n";
+    let files = [("modpack.toml", manifest.as_slice())];
+    w.net.serve(url, lsmod(&files));
+    let release = json!({"version":"1.0.0","sha256":crate::hash::of_files(files),"size":manifest.len(),
+        "mods":[], "longshot":">= 1.0.0", "withdrawn":true,"files":[{"url":url}]});
+    let bytes = serde_json::to_vec(&json!({"v":1,"name":"Example","key":key,"packs":[{
+        "id":"o/practice","name":"Practice","summary":"","description":"","releases":[release]
+    }]}))
+    .unwrap();
+    w.net.serve("https://site.example/longshot-packs.json.sig", sign(&keys(3).0, &bytes));
+    w.net.serve("https://site.example/longshot-packs.json", bytes);
+    w.b.output = crate::OutputMode::Json;
+    crate::net::with_test(w.net.clone(), || {
+        let (r, text) = w.b.run(&["modpack", "plan", "o/practice@1.0.0", "--source", index]);
+        assert!(r.is_ok(), "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["result"]["withdrawn"], true);
+        assert!(w.b.run(&["modpack", "plan", "o/practice", "--source", index]).0.is_err());
+        assert!(!w.b.profile_dir.as_ref().unwrap().join("modpacks").exists());
+    });
 }
