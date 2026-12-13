@@ -6957,16 +6957,9 @@ bool guest_span_covers(uint64_t gpu, uint64_t lo, uint64_t hi, uint64_t cached_g
 }
 struct GuestSpan { uint64_t lo = 1, hi = 0, gen = 0; };
 thread_local GuestSpan guest_span;
-/// RX_VK_POOL_END_IMPORTED=1 (A/B): a pool's end is its import's, imported to ask. Not under alias isolation: there the operation's
-/// resolver asks it (vk_draw.cpp storage_binding) before the operation's imports are made, and an import made to answer it, or an
-/// answer that changes once they are made, would bind what was never admitted. The game pool's end, as everywhere by default
+/// A pool's end: always the game pool's (RX_VK_POOL_END_IMPORTED, which made it its import's, is gone).
 bool pool_end_imported() {
-    static const bool on = [] {
-        const bool asked = env_on("RX_VK_POOL_END_IMPORTED");
-        if (asked && alias_isolation) logf("vk: RX_VK_POOL_END_IMPORTED ignored under alias isolation: a pool's end is its game pool's");
-        return asked && !alias_isolation;
-    }();
-    return on;
+    return false;   // (RX_VK_POOL_END_IMPORTED is gone: a pool's start and end are always the game pool's)
 }
 bool guest_span_cached(uint64_t gpu, uint64_t* lo, uint64_t* hi) {
     const bool imported_only = pool_end_imported();   // (A/B: the import's end, as before)

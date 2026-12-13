@@ -1863,8 +1863,7 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
     };
     CI ask = *ci;
     ask.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
-    static const bool start_first = !getenv("RX_VK_PLAY_ASK_START_FIRST") || atoi(getenv("RX_VK_PLAY_ASK_START_FIRST")) != 0;
-    if (ask_only && (((ci->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) && start_first) || ask_start_first)) {
+    if (ask_only && (((ci->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR)) || ask_start_first)) {
         VkResult r = start(&ask);
         // (the census counts what a draw or dispatch asked for; what the load at create asks for is counted there)
         if (r == VK_SUCCESS) {
@@ -12163,9 +12162,8 @@ uint64_t fallback_count_bytes(const DrawArgs& d) {
     return (m - 1) * stride + std::max<uint64_t>(8, 4 * (mesh_count_word() + 1));
 }
 uint64_t mesh_convert_bytes(const DrawArgs& d) {   // (mesh_indirect_convert's read of the records, the resolver's too; 0: it does not run)
-    static const bool raw = getenv("RX_VK_MESH_IND_RAW") && atoi(getenv("RX_VK_MESH_IND_RAW")) != 0;
     const uint32_t word = mesh_count_word();
-    if (raw || mesh_args_rewrite_on() || !d.mesh || !d.indirect) return 0;
+    if (mesh_args_rewrite_on() || !d.mesh || !d.indirect) return 0;
     // (MeshCountDraws) a count draw where every mesh program takes the fallback (no mesh shaders): fallback_record_count rewrites
     // its records itself, every one of them. Where only task programs do (Navi 21/22 on Windows) the program decides, after this:
     // the ring's records are made, and a fallback program's count draw leaves them unused
@@ -14234,8 +14232,6 @@ void seg_variant_lost(const Program& plain, const SegSig& sig) {
 /// image, each made as it is resolved) and, when it offers the frame to the temporal upscaler (temporal_rejected_network), the
 /// actor motion's buffers
 void upscale_stub_demands(const NvnState& s, DemandList& out) {
-    static const bool off = env_on("RX_VK_NO_UPSCALE_STUB");   // (upscale_stub's switch)
-    if (off) return;
     uint32_t ntex = 0, nimg = 0;
     cs_slot_counts(s, &ntex, &nimg);
     for (uint32_t i = 0; i < std::min(ntex, 128u); i++) texture_demand((uint32_t)s.tex[5][i], out);
@@ -18105,7 +18101,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     // crashes on one of them (it happens: TotK Recomp's issue 30) would crash here at every start: the file says this step began and
     // did not end, and the next start goes without it. Those libraries are then built when a draw first needs them
     bool warm = libraries && !background;
-    bool warm_cs = !env_on("RX_VK_NO_WARM") && !background;
+    bool warm_cs = !background;
     // (longshot, compiler_service: MoltenVK, KosmicKrisp) the compute programs' Metal compiles are not made here, where nothing can
     // hand them to the game: on the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 of the 16 workers were each held
     // by one compile of 122k-209k SPIR-V words for 205-274 s, and the preparation reached 278 of its 38,809 programs in 430 s;

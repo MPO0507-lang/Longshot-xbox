@@ -2315,7 +2315,7 @@ int unsw_state = 0;   // (unswizzle_ready: 0 not tried yet, 1 ready, -1 not avai
 /// (texture_unswizzle_source), which unswizzle_ready then answers for good
 bool unswizzle_may_run() {
     if (unsw_state) return unsw_state > 0;
-    return dev.push_descriptor && vkCmdPushDescriptorSetKHR && !(getenv("RX_VK_GPU_UNSWIZZLE") && !atoi(getenv("RX_VK_GPU_UNSWIZZLE")));
+    return dev.push_descriptor && vkCmdPushDescriptorSetKHR;
 }
 bool unswizzle_ready() {
     int& state = unsw_state;

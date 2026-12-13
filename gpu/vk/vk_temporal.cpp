@@ -1604,8 +1604,6 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
 }
 
 void temporal_actor_demands(DemandList& out) {
-    static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0;   // (actor_motion's switch)
-    if (off) return;
     State& s = st();
     std::lock_guard lk(s.mu);
     if (!s.cam.valid) return;   // (temporal_upscale stops before its actor motion without this frame's camera)

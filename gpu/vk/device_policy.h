@@ -373,7 +373,7 @@ enum class Sw : unsigned {
     mesh_fallback_strict_fmul, bc_copy_per_layer, a2c_in_pipeline,
     replay_queue_priority,
     fetch_bounds, nan_bits, gather_offset,   // (the translation's three fixes)
-    set_for_tables, set_for_lengths, index8_size, index8_raw, worker_caches, compiler_service,   // (with the three: device_policy_fixes_env's nine)
+    set_for_tables, set_for_lengths, index8_size, index8_raw, worker_caches, compiler_service,   // (device_policy_fixes_env's six)
     sparse_keep,
     mirror_small,
     present_gate,
@@ -1086,7 +1086,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     }
 }
 
-/// The translation's three fixes' switches over them (RX_VK_FETCH_BOUNDS, RX_VK_NAN_BITS, RX_VK_GATHER_OFFSET), read once
+/// The policy's six switches over its fields (RX_VK_SET_FOR_TABLES ... RX_VK_COMPILER_SERVICE; the translation's three fixes are settings now), read once
 /// after device_policy_env, with the reading they have had since vk_vendor.h and not yet the one rule above: unset or
 /// empty, the PC's default; a number that is 0, or a word that is no number, off; any other number on (so "on" is off).
 /// get: getenv, or a test's
@@ -1099,9 +1099,6 @@ template <class Get> void device_policy_fixes_env(DevicePolicy& p, Get get) {
         const size_t n = std::strlen(p.switch_notes);
         std::snprintf(p.switch_notes + n, sizeof p.switch_notes - n, "%s%s=%.24s", n ? "; " : "", name, e);
     };
-    over(Sw::fetch_bounds, "RX_VK_FETCH_BOUNDS", p.fetch_bounds);
-    over(Sw::nan_bits, "RX_VK_NAN_BITS", p.nan_bits);
-    over(Sw::gather_offset, "RX_VK_GATHER_OFFSET", p.gather_offset);
     over(Sw::set_for_tables, "RX_VK_SET_FOR_TABLES", p.set_for_tables);
     over(Sw::set_for_lengths, "RX_VK_SET_FOR_LENGTHS", p.set_for_lengths);
     over(Sw::index8_size, "RX_VK_INDEX8_SIZE", p.index8_size);

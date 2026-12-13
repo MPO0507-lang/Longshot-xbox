@@ -69,6 +69,7 @@ extern char** environ;   // (translator_stamp's _environ: Darwin's <unistd.h> de
 #include "vk_progcache.h"
 #include "spirv_profile.h"
 #include "settings/options.h"
+#include "setting_text.h"   // (setting_choice: global_table_loop as RX_VK_GM_LOOP's text)
 #include "switches.h"   // (find_gone: a removed switch is none of the stamp's)
 
 // (EvilOOT, RX_VK_PTR_DIAG) the pointer pass's counts for this thread's translations
@@ -754,8 +755,8 @@ bool table_loops_wanted(VkDriverId driver, bool dynamic_indexing, const char* en
 
 bool table_loops_on() {
     static const bool on = [] {
-        const char* e = getenv("RX_VK_GM_LOOP");
-        const bool want = table_loops_wanted(dev.driver_id, dev.features.shaderStorageBufferArrayDynamicIndexing, e);
+        const SettingText e = setting_choice(settings_start().global_table_loop);   // (RX_VK_GM_LOOP sets it)
+        const bool want = table_loops_wanted(dev.driver_id, dev.features.shaderStorageBufferArrayDynamicIndexing, e.c_str());
         if (want) logf("vk: storage buffer tables searched in loops by every global memory fallback (RX_VK_GM_LOOP=0: written out)");
         return want;
     }();
@@ -2081,7 +2082,7 @@ uint64_t translator_stamp() {
         // (RX_VK_GP_TABLE: what it does is graphics_table_loads, in the flags above; by its name too, setting it to the default
         // prepared every shader again)
         if (!strncmp(*e, "RX_VK_GP_TABLE=", 15)) continue;
-        for (const char* pre : {"RX_VK_MMA", "RX_VK_NATIVE", "RX_VK_NAN", "RX_VK_TASK_CAP", "RX_VK_NETWORK", "RX_VK_GP_", "RX_VK_FOLLOW", "RX_VK_NO_F16", "RX_VK_MESH", "RX_VK_NO_INVARIANT", "RX_VK_MARKERS",
+        for (const char* pre : {"RX_VK_MMA", "RX_VK_NATIVE", "RX_VK_NAN", "RX_VK_NETWORK", "RX_VK_GP_", "RX_VK_FOLLOW", "RX_VK_NO_F16", "RX_VK_MESH", "RX_VK_MARKERS",
                                 "RX_VK_ALL_GLOBAL_PROGS", "RX_VK_MISS_LOG", "RX_VK_BLOCK_PROBE", "RX_VK_TEXEL_CODECS", "EDEN_"})
             if (!strncmp(*e, pre, strlen(pre))) add(*e, strlen(*e));
     }
