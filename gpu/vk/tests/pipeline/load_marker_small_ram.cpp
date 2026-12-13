@@ -36,6 +36,13 @@ std::atomic<bool> struck_last_session{false};
 // (the PC: Windows or Linux, and the process's private memory as programs_start_over reads it)
 static bool on_windows = false;
 static uint64_t g_private_mb = 0;
+// Linux's free RAM can collapse even before the process's own growth reaches its budget.
+static uint64_t g_available_mb = UINT64_MAX;
+static int64_t g_clock_ns = 0;
+uint64_t probe_load_ram_mb() { return g_available_mb; }
+int64_t now_ns() { return g_clock_ns; }
+struct NewNothrow { ~NewNothrow() {} };
+
 // (what runs on another thread as the render thread reads the private memory: the window's close, at that point)
 static void (*g_on_sample)() = nullptr;
 uint64_t private_mb() {
@@ -230,6 +237,22 @@ static int fixture_main(int argc, char** argv) {
     NEED(programs_start_over(), "not braked past the RAM's room");
     programs_start_brake();
     NEED(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 7000, "the brake's cost not what it took");
+    // Another process, the desktop, or the driver's allocations can exhaust available RAM
+    // while the game's private growth is still inside the nominal startup budget.
+    NEED(!start_with("lacked", 32768, nullptr), "32 GB: the preload marker not followed");
+    g_private_mb = 10000;
+    g_available_mb = 20000;
+    programs_start_measure(true);
+    NEED(!programs_start_over(), "healthy headroom should not brake");
+    g_private_mb = 18000;  // 8 GB growth < 17 GB budget
+    g_available_mb = 3072;
+    g_clock_ns += 250000000;
+    NEED(programs_start_over(), "Linux startup kept preloading under low system RAM");
+    g_available_mb = 16000;
+    NEED(programs_start_over(), "the pressure brake did not stay latched");
+    programs_start_brake();
+    NEED(start_with("lacked", 32768, nullptr, (long)cost_now()), "a pressure-braked start was retried");
+    g_available_mb = UINT64_MAX;
     // a start that reaches the title writes what its loads took (at least 1 MB)
     NEED(!start_with("waits", 65536, nullptr), "the waits' marker not followed on 64 GB");
     g_private_mb = 2000;
