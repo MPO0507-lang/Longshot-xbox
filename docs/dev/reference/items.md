@@ -307,8 +307,10 @@ event's own name, and `rewards.giftCount`'s rule gives the named dungeon's flags
 one (never the action's count: ten bombs are not ten keys), and hands the action a count of one, whose add of the
 game's item is held inside another dungeon as above. When the action takes (a count below 1), or the named dungeon
 is not given (no flag of it), the event's own name is put back before the action reads it, and nothing is given or
-held: both the give and the take read the name from the buffer after the count's site (`ldur x8, [x29, #-0x98]`, the
-add's in the site's signature; the take's the same, seen in the action's instructions on build e0f3ccfa).
+held: both the give and the take read the name from the buffer again after the count's site (`ldur x8, [x29, #-0x98]`,
+the add's in the site's signature; the take's the same, seen in the action's instructions on build e0f3ccfa; the code
+between the two sites runs with the written name, as for every gift). Both put the name back only while the buffer
+still holds the game's item the gift wrote.
 A drop keeps its own item. A dungeon's item by Longshot's name of a dungeon the player's game has no `DungeonInfo` flag of (a typo,
 as `Item_Dungeon_SmallKey_ForestTempl`) is refused when it is added (`items::dungeon_known`), once the game's data is
 there to ask; one added before that is checked again when the chest asks for its item (`rewards::content`), and the

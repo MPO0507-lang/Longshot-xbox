@@ -666,6 +666,16 @@ struct DungeonGift {
     swapped: Option<(u64, ItemName)>,
 }
 
+impl DungeonGift {
+    /// Whether the frame's buffer still holds what [`gift`] wrote there in place of the event's own item (the game's
+    /// item of the kind): only then is it given or the event's own put back. `None` for no such write.
+    fn swap_holds(&self) -> Option<bool> {
+        let (text, _) = self.swapped?;
+        let kind = crate::items::dungeon_kind(self.item.as_str())?;
+        Some(text_is(text, kind.actor().as_bytes()))
+    }
+}
+
 thread_local! {
     // (the count of the gift rewards.gift just wrote on this thread, for the action's add that follows: its frame)
     static GIFT_COUNT: Cell<Option<(u64, i32)>> = const { Cell::new(None) };
@@ -818,8 +828,10 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
 /// replaced is put back.
 #[must_use]
 pub fn gift_count(frame: u64, count: u32) -> u32 {
-    if let Some(DungeonGift { frame: f, swapped: Some((text, own)), .. }) = DUNGEON_GIFT.take()
-        && f == frame
+    if let Some(d) = DUNGEON_GIFT.take()
+        && d.frame == frame
+        && d.swap_holds() == Some(true)
+        && let Some((text, own)) = d.swapped
     {
         write_name(text, own.bytes());
     }
@@ -836,13 +848,18 @@ pub fn gift_count(frame: u64, count: u32) -> u32 {
 ///
 /// One [`gift`] wrote in place of another item gives its own count of small keys, else one, and the action one of the
 /// game's item (its add held as above); when nothing is given (a remove, a dungeon the game has no flags of), the
-/// event's own item is put back and the action's count is the game's.
+/// event's own item is put back and the action's count is the game's. Either only while the buffer still holds the
+/// game's item [`gift`] wrote. A count is at most [`crate::layout::items::COUNT_MAX`].
 #[must_use]
 pub fn gift_count_with(caller: &mut impl Caller, frame: u64, count: u32) -> u32 {
     if let Some(d) = DUNGEON_GIFT.take()
         && d.frame == frame
     {
         GIFT_COUNT.set(None);
+        // (a buffer that no longer holds the game's item gift wrote: not this action's give, left as it is)
+        if d.swap_holds() == Some(false) {
+            return count;
+        }
         let max = crate::layout::items::COUNT_MAX;
         let asked = count.cast_signed();
         let n = match (d.count, d.swapped) {
@@ -1821,6 +1838,24 @@ mod tests {
         assert_eq!(fake::read(g.gtext, long.len() + 1), format!("{long}\0").as_bytes());
         assert_eq!(g.given(), []);
         fake::write_u32(g.gframe - layout::GIFT_CAP_BELOW, 32);
+        // (no context to give from: the event's own put back, nothing given)
+        let t = GiftTable::new(&any, &[]).expect("a gift");
+        fake::write(g.gtext, b"Item_Bomb\0");
+        gift(&t, g.gframe, g.gnode);
+        assert_eq!(fake::read(g.gtext, 22), b"Item_Dungeon_SmallKey\0");
+        assert_eq!(gift_count(g.gframe, 1), 1);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
+        assert_eq!(g.given(), []);
+        // (a buffer rewritten between the two sites: not this give, left as it is and nothing given)
+        gift(&t, g.gframe, g.gnode);
+        fake::write(g.gtext, b"Item_Arrow\0");
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = 0x8400_8000;
+        let mut caller = guest::GuestCtx::new(&mut raw);
+        assert_eq!(gift_count_with(&mut caller, g.gframe, 4), 4);
+        assert_eq!(fake::read(g.gtext, 11), b"Item_Arrow\0");
+        assert_eq!(g.given(), []);
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
         // (a map, in place of the game's own small key: the game's map, and the Forest Temple's map's flag set)
         let set = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = std::rc::Rc::clone(&set);
