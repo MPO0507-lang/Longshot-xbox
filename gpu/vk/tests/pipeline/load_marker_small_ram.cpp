@@ -39,15 +39,18 @@ static bool on_windows = false;
 static uint64_t g_private_mb = 0;
 // Linux's free RAM can collapse even before the process's own growth reaches its budget.
 static uint64_t g_available_mb = UINT64_MAX;
-static int64_t g_clock_ns = 0;
+static std::atomic<int64_t> g_clock_ns{0};
 static std::atomic<unsigned> g_probe_count{0};
-static bool g_slow_probe = false;
+static std::atomic<bool> g_block_probe{false}, g_probe_entered{false}, g_probe_release{false};
 uint64_t probe_load_ram_mb() {
-    ++g_probe_count;
-    if (g_slow_probe) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const unsigned n = ++g_probe_count;
+    if (n == 1 && g_block_probe.load()) {
+        g_probe_entered = true;
+        while (!g_probe_release.load()) std::this_thread::yield();
+    }
     return g_available_mb;
 }
-int64_t now_ns() { return g_clock_ns; }
+int64_t now_ns() { return g_clock_ns.load(); }
 struct NewNothrow { ~NewNothrow() {} };
 
 // (what runs on another thread as the render thread reads the private memory: the window's close, at that point)
@@ -261,21 +264,22 @@ static int fixture_main(int argc, char** argv) {
     g_available_mb = 3072;
     g_clock_ns += 250000000;
     g_probe_count = 0;
-    g_slow_probe = true;
-    // Cache reading calls the stop callback concurrently, up to 16 readers.
-    std::atomic<unsigned> ready{0};
-    std::atomic<bool> go{false};
+    g_block_probe = true;
+    g_probe_entered = false;
+    g_probe_release = false;
+    // Hold the first cache reader in the OS probe, then advance the clock past the old throttle deadline.
+    // The other 15 readers must not begin another probe while the first one owns it.
+    std::thread owner([] { (void)programs_start_over(); });
+    while (!g_probe_entered.load()) std::this_thread::yield();
+    g_clock_ns += 250000000;
     std::vector<std::thread> readers;
-    for (unsigned i = 0; i < 16; ++i) readers.emplace_back([&] {
-        ++ready;
-        while (!go.load()) std::this_thread::yield();
-        (void)programs_start_over();
-    });
-    while (ready.load() != 16) std::this_thread::yield();
-    go = true;
+    for (unsigned i = 1; i < 16; ++i) readers.emplace_back([] { (void)programs_start_over(); });
     for (auto& reader : readers) reader.join();
-    g_slow_probe = false;
-    NEED(g_probe_count == 1, "concurrent cache readers must make one RAM probe");
+    const unsigned probes = g_probe_count.load();
+    g_probe_release = true;
+    owner.join();
+    g_block_probe = false;
+    NEED(probes == 1 && g_probe_count == 1, "concurrent cache readers must make one RAM probe even after its deadline");
     NEED(programs_start_over(), "Linux startup kept preloading under low system RAM");
     g_available_mb = 16000;
     NEED(programs_start_over(), "the pressure brake did not stay latched");
