@@ -1145,7 +1145,7 @@ A vendor DLL in the game folder that is not the pinned one (the player's own, ne
   free. With `LONGSHOT_MEM_LIMIT_GB` the needs of those running and its own must fit in that instead, whatever is free.
 - Some always run: up to 4 on Windows (half the threads on smaller CPUs), which pages rather than fails; one on Linux.
 - **What a running compiler holds** is the resident memory of the compiler and all its descendants (on Windows their
-  working sets: llvm-mingw's `clang++.exe` is a small driver whose compiler is its child). A compiler that has ended
+  private working sets, the pages no other process shares, as the free memory counts the shared ones once: llvm-mingw's `clang++.exe` is a small driver whose compiler is its child). A compiler that has ended
   counts 0, and so does a counter that can't be read, or on Windows a process list that can't be read or doesn't
   show the compiler yet (the list is kept 100 ms). On Windows the peak a unit learns is the most committed memory the
   compiler and its descendants have had (Windows trims working sets when the memory runs low, which would learn too
@@ -1158,6 +1158,13 @@ A vendor DLL in the game folder that is not the pinned one (the player's own, ne
   `LONGSHOT_MEM_LIMIT_GB` when that is less) waits in the same gate until it fits beside the compilers running, or none
   is in. It counts in the room like a compiler but not toward the compilers that always run, so the compile goes on
   while it runs.
+
+**Going back to an earlier builder.** The peaks a unit has learnt are the `peak_mb` entries of the work folder's
+`build/compile_state.json`. An earlier builder reads them as it finds them and, on Windows, never replaces them. To
+return to the size estimates after a revert, delete `build/compile_state.json` (or only its `peak_mb` table: the units'
+`seconds` there just order the compile) before the first build with it; the next build learns them again. A saved peak
+is only ever raised by a later build, never lowered by one reading, as a peak is read by polling and a compiler that
+ends between two polls leaves a reading below its own.
 
 The scheduler starts the costliest units first; when the first waiting one does not fit, the next that does starts
 instead, so the CPUs stay busy while a big one waits for room.

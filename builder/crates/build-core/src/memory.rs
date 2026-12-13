@@ -170,9 +170,13 @@ impl Gate {
         if let Some(limit) = self.limit {
             return Some(limit.saturating_sub(r.leases.values().map(|l| l.need).sum::<u64>()));
         }
-        let free = (self.free)()?;
+        let before = (self.free)()?;
         // (what the running jobs may still take, on top of what they hold now)
         let owed: u64 = r.leases.values().map(|l| l.need.saturating_sub(l.pid.and_then(self.held).unwrap_or(0))).sum();
+        // (the free memory read again after the walk, the lower of the two used: a job that grew during the walk has
+        // its later, larger reading credited against its reservation while the first figure still counted those pages
+        // as free)
+        let free = (self.free)().map_or(before, |after| after.min(before));
         Some(free.saturating_sub(owed).saturating_sub(self.reserve))
     }
 
@@ -305,6 +309,27 @@ mod tests {
         let r = gate.running.lock().unwrap();
         assert!(gate.fits(&r, 1600));
         assert!(!gate.fits(&r, 1601));
+    }
+
+    #[test]
+    fn free_memory_that_drops_during_the_walk_is_not_credited_twice() {
+        // (first read 4000 MB; by the end of the walk the job grew by 400, so 3600 is free and its reading is 500)
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let gate = Gate::with_probes(
+            0,
+            None,
+            1,
+            || Some(if READS.fetch_add(1, Ordering::SeqCst) == 0 { 4000 } else { 3600 }),
+            |_| Some(500),
+        );
+        let first = gate.enter(1000);
+        first.started(7);
+        READS.store(0, Ordering::SeqCst);
+        let r = gate.running.lock().unwrap();
+        // (500 still owed of 1000: from the lower 3600 that is 3100, not 3500 from the stale first figure)
+        assert!(gate.fits(&r, 3100));
+        READS.store(0, Ordering::SeqCst);
+        assert!(!gate.fits(&r, 3101));
     }
 
     #[test]

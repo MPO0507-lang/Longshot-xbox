@@ -628,12 +628,23 @@ mod imp {
         type Pairs = Option<(std::time::Instant, u64, Vec<(u32, u32)>)>; // (when it was read: as an Instant, as a FILETIME; each pid and its parent's)
         static LIST: std::sync::Mutex<Pairs> = std::sync::Mutex::new(None);
         let mut list = LIST.lock().unwrap_or_else(|p| p.into_inner());
-        if !list.as_ref().is_some_and(|(at, _, all)| current(*at, all, pid, compiler)) {
+        if !list.as_ref().is_some_and(|(at, cut, all)| {
+            current(*at, all, pid, compiler) && clock_steady(at.elapsed(), *cut, filetime_now())
+        }) {
             let (cutoff, pairs) = read_list(filetime_now, processes);
             // (the age is the walk's end: the list is kept 100 ms from when it was complete)
             *list = Some((std::time::Instant::now(), cutoff, pairs));
         }
         list.as_ref().map(|(_, at, all)| (all.clone(), *at)).unwrap_or_default()
+    }
+
+    /// Whether the system clock has not been set back since a list was read: `elapsed` (monotonic) since the list was
+    /// complete, its cut `cutoff` and the clock `now`, both FILETIMEs. The cut is the clock's before the walk, so a
+    /// clock that kept time is at or past it by the monotonic time since; one set back could pass a replacement
+    /// process, made between the parent's time and that cut, for the parent's child ([`made_before`]).
+    pub(super) fn clock_steady(elapsed: std::time::Duration, cutoff: u64, now: u64) -> bool {
+        let ticks = (elapsed.as_nanos() / 100) as u64;
+        now >= cutoff.saturating_add(ticks)
     }
 
     /// The FILETIME to cut at, then the process list as `snapshot` gives it (each pid and its parent's, without the
@@ -699,9 +710,11 @@ mod imp {
         Some((bytes, seen.len() - 1))
     }
 
-    /// A process's working set and when it was made (FILETIME's 100 ns ticks), for [`tree`].
+    /// A process's private working set (its resident pages no other process shares: the image pages of clang's
+    /// executable and DLLs, resident once for every compiler running, are left out, as the free memory counts them
+    /// once) and when it was made (FILETIME's 100 ns ticks), for [`tree`].
     fn held(pid: u32) -> Option<(u64, u64)> {
-        counted(pid, |c| c.WorkingSetSize)
+        counted(pid, |c| c.PrivateWorkingSetSize)
     }
 
     /// As [`held`], with the most committed memory the process has had (its peak, which trimming does not lower).
@@ -711,21 +724,21 @@ mod imp {
 
     fn counted(
         pid: u32,
-        pick: impl Fn(&windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS) -> usize,
+        pick: impl Fn(&windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2) -> usize,
     ) -> Option<(u64, u64)> {
         use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
-        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
         use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
         // SAFETY: a plain call; the handle is checked and closed below.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
             return None;
         }
-        // SAFETY: a zeroed PROCESS_MEMORY_COUNTERS is a valid one; its size is set as the call requires.
-        let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        // SAFETY: `c` is owned here with its size set; the handle is open.
-        let ok = unsafe { GetProcessMemoryInfo(h, &mut c, c.cb) } != 0;
+        // (the extended counters: their first fields are PROCESS_MEMORY_COUNTERS's, and the call takes the size given)
+        let mut c = PROCESS_MEMORY_COUNTERS_EX2::default();
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        // SAFETY: `c` is owned here with its size set, which the call checks; the handle is open.
+        let ok = unsafe { GetProcessMemoryInfo(h, std::ptr::from_mut(&mut c).cast(), c.cb) } != 0;
         let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
         let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
         // SAFETY: four FILETIMEs owned here; the handle is open (PROCESS_QUERY_LIMITED_INFORMATION is enough).
@@ -1250,6 +1263,16 @@ mod tests {
         holder.wait().unwrap();
         assert_eq!(read, None, "the driver and its console host: no compiler, no peak");
         assert!(now.is_some(), "what the driver holds is still read");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_list_is_not_kept_across_a_clock_set_back() {
+        let ms = |n: u64| std::time::Duration::from_millis(n);
+        let (cut, tick) = (1_000_000_000u64, 10_000u64); // (a FILETIME tick is 100 ns: 10 000 of them are 1 ms)
+        assert!(clock_steady(ms(50), cut, cut + 60 * tick), "a clock that kept time");
+        assert!(!clock_steady(ms(50), cut, cut + 10 * tick), "set back since");
+        assert!(!clock_steady(ms(0), cut, cut - tick), "set back before the cut itself");
     }
 
     #[cfg(windows)]

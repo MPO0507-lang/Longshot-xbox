@@ -225,7 +225,7 @@ fn prepare_in(
 
 /// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`, each run's
 /// game process given to `started` as it starts (the memory gate's ticket then counts what it holds, not its whole
-/// need on top), until `stop` says the build stopped: `Err` says why the shaders were not prepared. `cache`: the shader
+/// need on top; `None` when the process is over and its handle dropped), until `stop` says the build stopped: `Err` says why the shaders were not prepared. `cache`: the shader
 /// cache folder the game keeps them in ([`cache_of`]: told to it in [`SHADER_CACHE_VAR`] when it is not `folder`'s
 /// `cache/`), where the supervisor's files are too.
 #[allow(clippy::too_many_arguments)]
@@ -237,7 +237,7 @@ fn supervised(
     level: CompileShaders,
     jobs: usize,
     line: &dyn Fn(Option<&'static str>, &str),
-    started: &dyn Fn(u32),
+    started: &dyn Fn(Option<u32>),
     stop: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
     let _ = std::fs::create_dir_all(cache);
@@ -299,7 +299,7 @@ fn run_once(
     jobs: usize,
     extra: &[String],
     line: &dyn Fn(Option<&'static str>, &str),
-    started: &dyn Fn(u32),
+    started: &dyn Fn(Option<u32>),
     stop: &dyn Fn() -> bool,
 ) -> std::io::Result<Option<i32>> {
     let mut cmd = build_core::child::command(exe);
@@ -319,8 +319,12 @@ fn run_once(
     let child = build_core::child::spawn(&mut cmd)?;
     drop(ends);
     passed.pid.store(child.id(), std::sync::atomic::Ordering::SeqCst);
-    started(child.id());
-    wait_for_child(child, line, stop)
+    started(Some(child.id()));
+    // (wait_for_child owns the handle and drops it on return, error and stop included: the pid is cleared from the
+    // gate right after, before the supervisor reads the journal, as Windows may give it to another process then)
+    let exit = wait_for_child(child, line, stop);
+    started(None);
+    exit
 }
 
 /// The chosen device's vendor, device and UUID, in the byte order of a Vulkan cache header.
@@ -805,7 +809,10 @@ impl Early {
             };
             // (each run's game given to the ticket: the gate then counts what it holds as it grows, and only the rest
             // of its need on top, not its whole need on top of the memory it already took from the free)
-            let started = |pid| room.started(pid);
+            let started = |pid: Option<u32>| match pid {
+                Some(pid) => room.started(pid),
+                None => room.ended(),
+            };
             let result = supervised(
                 &exe,
                 &me.staging,

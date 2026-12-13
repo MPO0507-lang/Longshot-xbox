@@ -291,6 +291,18 @@ fn over_limit(unit: &str, limit: Duration, said: &str) -> String {
 /// standard input; its key is its text's, as a file's would be (the text names its file inside, so the object is the
 /// same byte for byte), and an object the store has for that text is taken instead.
 pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket<'_>>, peak: &mut u64) -> Result<Made> {
+    compile_read(u, base, keys, ticket, peak, &build_core::memory::compiler_mb)
+}
+
+/// [`compile`], the compiler's memory (MB, its process id given) read by `reader`: the compiler's own, or a stand-in.
+fn compile_read(
+    u: &Unit,
+    base: Option<&str>,
+    keys: &Keys,
+    ticket: Option<&Ticket<'_>>,
+    peak: &mut u64,
+    reader: &dyn Fn(u32) -> Option<u64>,
+) -> Result<Made> {
     if u.source.extension().is_some_and(|e| e == "c" || e == "cpp" || e == "h")
         && let Some(text) = zero_byte(&u.source)
     {
@@ -384,7 +396,7 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         }
         // (not at its start: llvm-mingw's clang.exe has not started its compiler yet, and a compile over before the
         // next look would learn the driver's few MB as its peak; one that short keeps its estimate)
-        *peak = learnt(*peak, t.elapsed(), || build_core::memory::compiler_mb(pid));
+        *peak = learnt(*peak, t.elapsed(), || reader(pid));
         std::thread::sleep(Duration::from_millis(200));
     };
     if let Some(t) = ticket {
@@ -557,17 +569,37 @@ mod tests {
         assert_eq!(learnt(300, late, || Some(900)), 900);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn the_compile_loop_reads_the_peak_of_a_compiler_not_of_a_driver() {
-        // (the reading is what Windows gives only for a driver with its compiler: `tree_mb` would learn the driver's few MB
-        // from a compile whose compiler has not started or has ended, and learnt()'s test above would still pass)
-        let src = include_str!("compile.rs");
-        let code = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(
-            code.contains("learnt(*peak, t.elapsed(), || build_core::memory::compiler_mb(pid))"),
-            "the loop learns from compiler_mb"
-        );
-        assert!(!code.contains("memory::tree_mb"), "no reading of the driver alone in the compile");
+    fn the_compile_loop_learns_its_peak_from_the_reader_it_is_given() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::testdir("peak-reader");
+        let cc = d.join("cc");
+        // (a compiler that runs past the first look and fails: what is learnt is the loop's, not the compile's)
+        std::fs::write(&cc, "#!/bin/sh\nsleep 0.8\nexit 1\n").unwrap();
+        std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(d.join("a.c"), "int a;\n").unwrap();
+        let u = Unit {
+            name: "a.c".into(),
+            module: crate::plan::Module::Game,
+            kind: Kind::Tree,
+            compiler: cc,
+            source: d.join("a.c"),
+            object: d.join("obj/a.o"),
+            flags: vec![],
+            extra: vec![],
+            depfile: false,
+            third_party: false,
+            listed: None,
+        };
+        let (state, store) = (State::load(&d), Store::open(&d.join("store")));
+        let keys = Keys::new(Anchors::new(), &state, &store, None, HashMap::new());
+        let mut peak = 0;
+        compile_read(&u, Some("base"), &keys, None, &mut peak, &|_| Some(900)).unwrap();
+        assert_eq!(peak, 900, "the stand-in's reading is the peak");
+        let mut none = 0;
+        compile_read(&u, Some("base"), &keys, None, &mut none, &|_| None).unwrap();
+        assert_eq!(none, 0, "a reader that reads nothing learns nothing");
     }
 
     #[test]

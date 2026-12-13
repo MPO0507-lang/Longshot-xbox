@@ -818,7 +818,9 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
         if !matches!(made, Made::Failed { .. }) {
             state.set_seconds(&n, secs);
             if peak > 0 {
-                state.set_peak_mb(&n, peak);
+                // (a peak is read by polling, so a compiler that grew and ended between two polls leaves a reading
+                // below its true peak: a budget learnt before is kept when it is higher, never lowered by one reading)
+                state.set_peak_mb(&n, peak.max(state.peak_mb(&n).unwrap_or(0)));
             }
         }
         let mb = size(u) >> 20;

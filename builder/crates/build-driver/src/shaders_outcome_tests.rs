@@ -79,6 +79,8 @@ fn each_run_s_game_is_given_to_the_memory_gate_s_ticket() {
     );
     assert_eq!(ok, Ok(()));
     let pids = pids.into_inner().unwrap();
-    assert_eq!(pids.len(), 1, "one run, its game's pid");
-    assert!(pids[0] != 0 && pids[0] != std::process::id());
+    // (the pid when it starts, then None once its handle is dropped: before the supervisor reads the journal)
+    assert_eq!(pids.len(), 2, "one run: its game's pid, then its end");
+    assert!(pids[0].is_some_and(|p| p != 0 && p != std::process::id()));
+    assert_eq!(pids[1], None, "cleared once the run is over");
 }
