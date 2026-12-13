@@ -1273,6 +1273,11 @@ update.on(() => {
     await game.frames(2);
     game.setGamePaused(false);
     await game.frames(2);
+    // (the pause screen still updating, its pause over: not looked for until it has gone a moment)
+    game.setScreenUp("pause");
+    await game.frames(2);
+    game.setScreenUp(null);
+    await game.frames(60);
     // (an event: no fade of a mod's, but it is read)
     game.setState({ mode: "movie" });
     await game.frames(1);
@@ -1280,9 +1285,9 @@ update.on(() => {
     game.toTitle();
     await game.frames(1);
     const said = game.logs.map((l) => l.text).filter((t) => /^(title|movie|out|in|speed|cover|play) /.test(t));
-    assert.deepEqual(said.slice(0, 9), [
+    assert.deepEqual(said.slice(0, 11), [
       "out true out", "in true clear", "speed ArgumentError", "cover true",
-      "play out", "play null", "play out", "movie false out", "title false null",
+      "play out", "play null", "play out", "play null", "play out", "movie false out", "title false null",
     ]);
   },
 };"#,
@@ -1477,6 +1482,70 @@ update.on(() => {
         );
         passes(&s, id);
     }
+    // (the title's screen ends it too, whatever the mode reads (an event for a while after leaving for the title): q
+    // stops there, the game shows its own fade, and q's return leaves it)
+    s.write("q/mod.toml", manifest("local/q"));
+    s.write("q/src/main.js", &main.replace("HOLD", "false"));
+    s.write(
+        "q/test/q.test.js",
+        r#"export default {
+  "fade": async (game, assert) => {
+    const look = () => { const f = game.fade(); return `${f.state} ${f.color}`; };
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.equal(look(), "out black", "q's fade, taken");
+    game.setState({ mode: "movie" });
+    game.setScreenUp("title");
+    await game.frames(1);
+    game.stop();
+    await game.frames(1);
+    game.gameFade(false);
+    await game.frames(1);
+    game.gameFade(true);
+    await game.frames(1);
+    game.setScreenUp(null);
+    game.setState({ mode: "play" });
+    await game.frames(60);
+    assert.equal(look(), "out black", "the game's own fade stands");
+  },
+};"#,
+    );
+    passes(&s, "q");
+    // (a long pause reads as the title with the map kept: it is not one, so p's fade is still p's after it, and comes
+    // back when p stops)
+    s.write("p/mod.toml", manifest("local/p"));
+    s.write(
+        "p/src/main.js",
+        &format!(
+            "{}\nlet was;\nupdate.on(() => {{ const m = state().mode; if (m !== was) log.info(`mode ${{m}}`); was = m; }});",
+            main.replace("HOLD", "false").replacen("import {", "import log from \"longshot/log\";\nimport {", 1)
+        ),
+    );
+    s.write(
+        "p/test/p.test.js",
+        r#"export default {
+  "fade": async (game, assert) => {
+    const look = () => { const f = game.fade(); return `${f.state} ${f.color}`; };
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.equal(look(), "out black", "p's fade");
+    // (Link's update stopped over 90 s: the mode reads the title, the map kept)
+    game.setGamePaused(true);
+    game.setState({ mode: "paused" });
+    await game.frames(2, { dt: 50 });
+    game.setGamePaused(false);
+    game.setState({ mode: "play" });
+    await game.frames(2);
+    const modes = game.logs.map((l) => l.text).filter((t) => t.startsWith("mode "));
+    assert.ok(modes.includes("mode title"), `the long pause read as the title: ${modes.join(", ")}`);
+    assert.equal(look(), "out black", "p's fade kept through the pause");
+    game.stop();
+    await game.frames(2);
+    assert.equal(look(), "clear black", "p stopped in play: its screen comes back");
+  },
+};"#,
+    );
+    passes(&s, "p");
 }
 
 /// The game's fade layout takes a fade at its next update: a mod stopped after it asked for a `fadeOut` and before the

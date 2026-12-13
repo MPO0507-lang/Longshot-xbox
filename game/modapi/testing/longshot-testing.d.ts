@@ -848,6 +848,10 @@ declare module "longshot/testing" {
     /** The game's own pause (its pause menu, or the game over screen) held or let go: game.paused tells it at the next
      *  frame. state().mode is the test's to set (setState). */
     setGamePaused(on?: boolean): this;
+    /** A game screen held up, updating each frame from the next on, as the game's own screens do: the title's ("title")
+     *  or the pause screen ("pause"), whatever state().mode reads; null lets it go. Longshot counts a screen as up for a
+     *  moment after its last update (the pause screen about 0.2 s, the title's about 0.5 s of game time). */
+    setScreenUp(screen: "title" | "pause" | null): this;
     /** The game shows or hides its own HUD (a cutscene's): HUD roots mounted with hideWithGame (the default) are hidden
      *  while it is hidden (ui.hud() leaves them out). */
     setGameHudShown(on?: boolean): this;

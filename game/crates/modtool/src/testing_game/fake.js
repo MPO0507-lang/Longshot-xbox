@@ -1157,6 +1157,7 @@
       allowTextShown() { call("allowTextShown"); return self(); },
       setGamePaused(on) { call("setGamePaused", !!on); return self(); },
       setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },
+      setScreenUp(screen) { call("setScreenUp", screen ?? null); return self(); },
       get paused() { return call("paused"); },
       get watched() { return call("watched"); },
       get hudHidden() { return call("hudHidden"); },

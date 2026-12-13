@@ -210,6 +210,8 @@ pub struct World {
     pub texts: Vec<serde_json::Value>,
     /// The pause manager's entries and the HUD's layer.
     pause_entries: u64,
+    /// The screen the test holds up (`game.setScreenUp`): the title's (`true`) or the pause screen, updated each frame.
+    screen_up: Option<bool>,
     hud_layer: u64,
     /// The stack Link's update calls the game on.
     link_sp: u64,
@@ -466,6 +468,7 @@ impl World {
         // (game-core keeps Link's tokens and pieces of heart in globals: none counted yet in a new world)
         game_core::player::progress(None, None);
         game_core::texts::fake_reset();
+        game_core::menus::fake_reset();
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
         host_sys::fake::set_now(start);
         // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the
@@ -505,6 +508,7 @@ impl World {
             unit_next: 0,
             link_sp: 0,
             pause_entries: 0,
+            screen_up: None,
             texts_waiting: Vec::new(),
             texts_opened: Vec::new(),
             texts: Vec::new(),
@@ -1355,6 +1359,12 @@ impl World {
                 host_sys::fake::write_u32(at, u32::from(on));
             }
         }
+    }
+
+    /// A screen held up from the next frame on (`game.setScreenUp`): the title's (`true`), the pause screen (`false`),
+    /// or none.
+    pub fn set_screen_up(&mut self, screen: Option<bool>) {
+        self.screen_up = screen;
     }
 
     /// The game shows or hides its own HUD (`game.setGameHudShown`: a cutscene hides it).
@@ -2290,6 +2300,10 @@ impl World {
     /// A frame of `dt` seconds, before the mods' phase: the clock moved on, and Link's update (while he plays).
     pub fn frame(&mut self, dt: f64) {
         self.frame += 1;
+        // (a screen the test holds up updates, as the game's screens do each frame)
+        if let Some(title) = self.screen_up {
+            game_core::menus::fake_screen_now(title);
+        }
         // (the screen fade's update: a request held by deferFade is taken now, before the mods' phase)
         game_core::call::fade::fake_update();
         // (at most an hour: a test's dt is checked by the caller's range)

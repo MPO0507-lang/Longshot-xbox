@@ -802,6 +802,16 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.world.set_game_paused(a.as_bool().unwrap_or(false));
             Ok(J::Null)
         }
+        "setScreenUp" => {
+            let screen = match a.as_str() {
+                Some("title") => Some(true),
+                Some("pause") => Some(false),
+                None => None,
+                Some(other) => return Err(format!("setScreenUp: \"title\", \"pause\" or null, not {other:?}")),
+            };
+            g.world.set_screen_up(screen);
+            Ok(J::Null)
+        }
         "setGameHudShown" => {
             g.world.set_hud_shown(a.as_bool().unwrap_or(true));
             Ok(J::Null)
