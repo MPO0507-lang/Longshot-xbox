@@ -122,8 +122,9 @@ The set's other 40, by what each would need:
   Super Cucco Catching, You Can Be a Star, Catch Me If You Can, Cuccos' Revenge, Walking on a Tightrope, You Spin Me
   Round, Last Breath, Lifestyle and Stones, Ghost Chaser, Jump Over, Kiss That Frog, The Fabulous Froggish Tenors, Wind
   Runner, Mischievous Hero, Accomplished Angler. This version has their people and minigames (their texts are in the
-  game's messages), but no flag of theirs has a known name yet (the game's files name its flags by hash only), and
-  `textShown`, which could see their lines, is not in the game yet.
+  game's messages). All but four (Walking on a Tightrope, Last Breath, Lifestyle and Stones, Kiss That Frog) have flags
+  in Longshot's list of the game's flag names ([flag-names.md](../../../docs/modding/flag-names.md)); each is added once
+  a game run has shown when its flag turns on.
 - **Probably not in this version** (2): Money Solves Everything (no text about paying the castle's gate guard), and
   Fishing Lessons as RetroAchievements words it (this version weighs its fish in centimetres, not pounds).
 
