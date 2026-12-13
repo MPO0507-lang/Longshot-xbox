@@ -6628,9 +6628,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (unsigned long long)p.key, (unsigned long long)tex->gpu, handle, (int)image_format(d.format),
                              view ? "view made" : "NO view");
                 }
-                if (view && tex && d.is_written && (dump_on() || probe_on() ||
-                    (p.key == kRetainedAaProgram && private_wide_dlss_on() && cur && cur->fit_aa.stock_image)))
-                    dump_written().push_back({tex, level});
+                if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
                 if (dump_on()) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
                 if (!view && !dev.null_descriptor) view = dummies.view[(int)vt];
                 out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
@@ -16757,7 +16755,6 @@ static void replay_wide_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, cons
     const bool inherited = borrow && borrow->texture.image == fit.private_image;
     const auto& image = inherited ? borrow : cur->fit_coverage;
     const auto& reads = draw_sampled();
-    const auto& writes = dump_written();
     const auto& descriptors = dw().writes;
     const auto binding = [&](uint32_t index, VkDescriptorType type) -> const VkDescriptorImageInfo* {
         const auto found = std::find_if(descriptors.begin(), descriptors.end(), [=](const VkWriteDescriptorSet& d) {
@@ -16768,16 +16765,25 @@ static void replay_wide_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, cons
         return found != descriptors.end() ? found->pImageInfo : nullptr;
     };
     const auto* colour = binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-    const bool descriptor_roles = colour && binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) &&
-                                  binding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-    const Texture* output = writes.size() == 1 ? writes[0].tex : nullptr;
+    const auto* storage = binding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    const auto& stage = p.stages[0];
+    const auto& images = stage.info.image_descriptors;
+    if (!colour || !binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) || !storage || images.size() != 1 ||
+        images.front().count != 1 || !images.front().is_written) return;
+    // Resolve the storage view only for this opt-in dispatch. The already bound view must still agree.
+    const auto& out_desc = images.front();
+    const uint32_t handle = handle_of(s, stage, out_desc, 0);
+    Texture* output = nullptr;
+    uint32_t output_level = 0;
+    if (!handle || texture_view_of(handle, view_type(out_desc.type), ViewUse::Storage, image_format(out_desc.format),
+                                   &output, &output_level) != storage->imageView || !output || output_level) return;
     // build_descriptors puts the two GPU-owned sampled textures first, then its storage image.
     const bool order = reads.size() == 3 && reads[2] == output;
     const Texture* source = order ? reads[0] : nullptr;
     const Texture* weights = order ? reads[1] : nullptr;
     const bool same_recording = fit.stock_image && fit.frame == texture_frame_no() && fit.recording == rec_value &&
                                 fit.command == cmd && fit.epoch < work_epoch && image && image->texture.image == fit.private_image;
-    const bool matched = same_recording && descriptor_roles && source && weights && output && !writes[0].level &&
+    const bool matched = same_recording && source && weights &&
                          source->id == fit.stock_id && source->image == fit.stock_image && source->upload_gen == fit.stock_upload_gen &&
                          fit.private_image != source->image && fit.private_image != weights->image &&
                          fit.private_image != output->image && source->image != output->image && weights->image != output->image &&
@@ -16788,7 +16794,6 @@ static void replay_wide_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, cons
                          output->layers == 1 && source->samples == VK_SAMPLE_COUNT_1_BIT &&
                          weights->samples == VK_SAMPLE_COUNT_1_BIT && output->samples == VK_SAMPLE_COUNT_1_BIT &&
                          source->format == VK_FORMAT_R16G16B16A16_SFLOAT && output->format == source->format;
-    const auto& stage = p.stages[0];
     const auto& inputs = stage.info.texture_descriptors;
     if (matched && !fx_any() && !fx_output_on() && !rt::on() && inputs.size() == 2 && inputs.front().count == 1 &&
         psycho_identity_sample(handle_of(s, stage, inputs.front(), 0), *source, colour->imageView)) {

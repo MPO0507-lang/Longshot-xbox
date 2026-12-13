@@ -48,6 +48,7 @@ struct Slot {
     bool registered = true, has_view = true;
     nvn_view mapping{};
     VkFormat sampled_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    uint32_t level = 0;
 };
 thread_local VkFormat last_view_format = VK_FORMAT_UNDEFINED;
 Slot slots[] = {{&scene, 201}, {&weights, 202}, {&output, 203}};
@@ -58,13 +59,14 @@ bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
 }
 VkImageView texture_view_of(uint32_t handle, int, ViewUse use, VkFormat, Texture** out = nullptr, uint32_t* level = nullptr) {
     const auto& slot = slots[(handle & 0xFFFFF) - 1];
+    if (use == ViewUse::Storage && !slot.registered) return VK_NULL_HANDLE;
     if (out) *out = slot.texture;
-    if (level) *level = 0;
+    if (level) *level = slot.level;
     last_view_format = use == ViewUse::Sample ? slot.sampled_format : slot.texture->format;
     return slot.view;
 }
 struct NvnState { uint32_t handles[3] = {0x800001, 0x800002, 3}; };
-struct Descriptor { int index, count = 1, format = VK_FORMAT_R16G16B16A16_SFLOAT; };
+struct Descriptor { int index, count = 1, format = VK_FORMAT_R16G16B16A16_SFLOAT, type = VK_IMAGE_VIEW_TYPE_2D; bool is_written = true; };
 struct Stage {
     struct {
         std::vector<Descriptor> texture_descriptors, image_descriptors;
@@ -74,6 +76,7 @@ struct Stage {
 struct Program { uint64_t key; std::vector<Stage> stages; };
 uint32_t handle_of(const NvnState& s, const Stage&, const Descriptor& d, uint32_t) { return s.handles[d.index]; }
 VkFormat image_format(VkFormat format) { return format; }
+int view_type(int type) { return type; }
 
 struct VkDescriptorImageInfo { uint64_t sampler; VkImageView imageView; };
 struct VkWriteDescriptorSet {
@@ -84,10 +87,8 @@ struct VkWriteDescriptorSet {
 };
 struct { std::vector<VkDescriptorImageInfo> imgs; std::vector<VkWriteDescriptorSet> writes; } bindings;
 auto& dw() { return bindings; }
-struct { const Texture* tex; uint32_t level; } stored[] = {{&output, 0}};
 std::vector<const Texture*> sampled{&scene, &weights, &output};
 auto& draw_sampled() { return sampled; }
-auto dump_written() { return std::vector{stored[0]}; }
 
 struct Witness {
     VkImage stock_image = scene.image, private_image = 301;
@@ -183,6 +184,22 @@ int main() {
               arm == 1 ? "Quality substituted an identity view for the same image's R/B-swizzled view"
                        : arm >= unorm_view ? "Quality substituted FP16 for a different or unknown sampled format"
                        : "Quality admitted an unproven source or declined its identity control");
+    }
+    slots[0].sampled_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    for (unsigned arm = 0; arm < 5; ++arm) {
+        slots[2].level = arm == 2 ? 1 : 0;
+        slots[2].texture = arm == 3 ? &weights : &output;
+        slots[2].registered = arm != 4;
+        recording.fit_aa = {};
+        VkDescriptorImageInfo colour{1, slots[0].view}, weight{2, slots[1].view};
+        VkDescriptorImageInfo store{0, arm == 1 ? 231 : slots[2].view};
+        bindings.writes = {{1, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, &colour},
+                           {2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, &weight},
+                           {3, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, &store}};
+        private_aa_dispatches = 0;
+        run_aa(state, aa);
+        check(private_aa_dispatches == unsigned(arm == 0),
+              "retained AA must use the bound base-level storage view of the observed live output");
     }
     return failures != 0;
 }
