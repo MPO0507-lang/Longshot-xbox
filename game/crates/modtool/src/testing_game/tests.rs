@@ -321,6 +321,128 @@ export default {
 
 /// `player.setSpeedRate` through the script API: held in play only, 0.25 to 4, one mod's at once (the other's call
 /// is ArgumentError naming the holder), changed by its holder, let go by `clearSpeedRate` and by the holder's stop.
+/// `actors.materials` and `actors.setMaterialVisible` through the script API: the fake game's models (three materials
+/// each, `MATERIALS`) read, one hidden at the actor's next update and held, shown again, and given back when the mod
+/// that hid it stops.
+#[test]
+fn a_material_is_hidden_at_the_actors_update_and_shown_again() {
+    let s = Scratch::new("materials");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/materials", "name": "M", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["actors.read", "actors.write", "state.read"] }"#,
+        ),
+    );
+    s.write("src/main.js", "");
+    s.write(
+        "test/t.test.js",
+        r#"import actors from "longshot/actors";
+const shown = (a) => Object.fromEntries((actors.materials(a) ?? []).map((m) => [m.name, m.visible]));
+export default {
+  "hidden, held and shown again": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    game.setActor("kokiri", { type: "NpcCommon", file: "Npc_Kokiri_Boy", position: { x: 2, y: 0, z: 0 } });
+    await game.frames(1);
+    const k = actors.list({ file: "Npc_Kokiri_Boy" })[0].actor;
+    assert.deepEqual(shown(k), { Mt_Body: true, Mt_Hair: true, Mt_Face: true });
+    assert.equal(actors.setMaterialVisible(k, "Mt_Hair", false), true);
+    assert.equal(shown(k).Mt_Hair, true, "made at the actor's next update, not at the call");
+    await game.frames(2);
+    assert.deepEqual(shown(k), { Mt_Body: true, Mt_Hair: false, Mt_Face: true });
+    assert.equal(actors.setMaterialVisible(k, "Mt_None", false), false, "no such material");
+    assert.throws(() => actors.setMaterialVisible(k, "a b", false), /printable ASCII/);
+    assert.equal(actors.setMaterialVisible(k, "Mt_Hair", true), true);
+    await game.frames(2);
+    assert.equal(shown(k).Mt_Hair, true, "shown again, as the game had it");
+    assert.equal(actors.setMaterialVisible(k, "Mt_Hair", true), false, "not hidden by this mod");
+  },
+  "Link's too; outside play, false": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(1);
+    const link = actors.list({ type: "Player", limit: 1 })[0]?.actor;
+    assert.ok(link, "Link listed");
+    assert.equal(actors.setMaterialVisible(link, "Mt_Face", false), true);
+    await game.frames(2);
+    assert.equal(shown(link).Mt_Face, false);
+    game.toTitle();
+    await game.frames(1);
+    assert.equal(actors.setMaterialVisible(link, "Mt_Body", false), false, "on the title");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "hidden, held and shown again").status, Status::Passed, "{r:#?}");
+    assert_eq!(status_of(&r, "Link's too; outside play, false").status, Status::Passed, "{r:#?}");
+}
+
+/// Hidden materials with mods beside the tested one: a hide asked in the together step (another mod's event) is made at
+/// the same frame's actor update, as one asked at `update` is; two mods hide the same material of a live actor, which
+/// stays hidden when one stops and is given back when the last stops.
+#[test]
+fn a_material_hidden_by_two_mods_is_given_back_when_the_last_stops() {
+    let s = Scratch::new("materials-owners");
+    let manifest = |id: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "{id}", "name": "M", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["actors.read", "actors.write", "state.read"] }}"#
+        ))
+    };
+    // (the tested mod: Mt_Face hidden when the stand-in's event is heard, in the together step)
+    s.write("t/mod.toml", manifest("local/t"));
+    s.write(
+        "t/src/main.js",
+        r#"import actors from "longshot/actors";
+import log from "longshot/log";
+import { event } from "longshot/mods";
+event("local/fake:hide").on(() => {
+  const k = actors.list({ file: "Npc_Kokiri_Boy" })[0]?.actor;
+  log.info(`hide ${k !== undefined && actors.setMaterialVisible(k, "Mt_Face", false)}`);
+});"#,
+    );
+    // (two mods beside it: each hides Mt_Hair at its update, once the Kokiri is there)
+    let hider = r#"import actors from "longshot/actors";
+import { update } from "longshot/game";
+let done = false;
+update.on(() => {
+  const k = done ? undefined : actors.list({ file: "Npc_Kokiri_Boy" })[0]?.actor;
+  if (k !== undefined)
+    done = actors.setMaterialVisible(k, "Mt_Hair", false);
+});"#;
+    for id in ["a", "b"] {
+        s.write(&format!("{id}/mod.toml"), manifest(&format!("local/{id}")));
+        s.write(&format!("{id}/src/main.js"), hider);
+    }
+    s.write(
+        "t/test/t.test.js",
+        r#"import actors from "longshot/actors";
+const shown = (a) => Object.fromEntries((actors.materials(a) ?? []).map((m) => [m.name, m.visible]));
+export default {
+  "two owners, and a hide from the together step": async (game, assert) => {
+    const fake = game.fakeMod("local/fake", {});
+    const a = game.addMod("../a");
+    const b = game.addMod("../b");
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    game.setActor("kokiri", { type: "NpcCommon", file: "Npc_Kokiri_Boy", position: { x: 2, y: 0, z: 0 } });
+    await game.frames(3);
+    const k = actors.list({ file: "Npc_Kokiri_Boy" })[0].actor;
+    assert.deepEqual(shown(k), { Mt_Body: true, Mt_Hair: false, Mt_Face: true }, "hidden by both");
+    a.stop();
+    await game.frames(2);
+    assert.equal(shown(k).Mt_Hair, false, "still hidden: the other mod holds it");
+    b.stop();
+    await game.frames(2);
+    assert.equal(shown(k).Mt_Hair, true, "given back when the last owner stops, the actor live");
+    fake.emit("hide", {});
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), ["hide true"]);
+    assert.equal(shown(k).Mt_Face, false, "asked in the together step: made at the same frame's update");
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
 #[test]
 fn links_speed_rate_is_held_by_one_mod_until_it_clears_or_stops() {
     let s = Scratch::new("speed-rate");
@@ -1142,6 +1264,51 @@ mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
     assert_eq!(status_of(&r, "flags").status, Status::Passed, "{r:#?}");
 }
 
+/// `game.ui.reachable()` goes into a `focusEnter` row to count its controls: a button there that takes no focus (in an
+/// inert Box) is missed though its neighbours are reached, a Slider's value and a List's item are not changed, and the row
+/// is left again.
+#[test]
+fn reachable_counts_the_controls_of_an_enter_row_the_focus_gets_to() {
+    let s = a_mod(
+        "enter-row",
+        r#"import { Box, List, Pressable, Text, Window, mount } from "longshot/ui";
+import { Choice, Field, Slider } from "longshot/ui/kit";
+import { jsx, jsxs } from "longshot/ui/jsx-runtime";
+import log from "longshot/log";
+const button = (name) => jsx(Pressable, { focusKey: name, onPress: () => log.info(name), children: jsx(Text, { children: name }) });
+const changed = () => log.info("changed");
+mount(jsxs(Window, { title: "W", children: [
+  button("over"),
+  jsx(Field, { label: "Row", enter: true, children: [
+    jsx(Choice, { focusKey: "choice", options: ["a", "b"], value: 0, onChange: changed }),
+    jsx(Slider, { focusKey: "slider", min: 0, max: 10, step: 1, value: 5, onChange: changed }),
+    jsx(List, { focusKey: "list", count: 3, itemSize: 20, selected: 0, onChange: changed, style: { size: { width: 80, height: 60 } },
+      render: (i) => jsx(Text, { children: `item ${i}` }) }),
+    jsx(Box, { inert: true, children: button("inert") }),
+    button("last"),
+  ] }),
+  button("under"),
+] }), { open: true });"#,
+        r#"export default {
+  "the row": async (game, assert) => {
+    await game.frames(3);
+    game.ui.click(game.ui.find({ focusKey: "over" }).id);   // (the window given the focus)
+    await game.frames(2);
+    const before = game.logs.length;
+    const { reached, missed } = game.ui.reachable({ focusKeyOnly: true });
+    const keys = (nodes) => nodes.map((n) => n.props.focusKey).sort();
+    assert.deepEqual([keys(reached), keys(missed)], [["choice", "last", "list", "over", "slider", "under"], ["inert"]]);
+    assert.equal(game.ui.focused().entered, null, "the row left");
+    await game.frames(2);
+    assert.equal(game.logs.length, before, "nothing pressed or changed");
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace("\"ui.hud\"", "\"ui.window\"")));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the row").status, Status::Passed, "{r:#?}");
+}
+
 /// The kit's `Link` in a row starts its label where the rows beside it start theirs, in a theme whose spacing is its own
 /// too, and adds no fill to the focused row's.
 #[test]
@@ -1403,6 +1570,70 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
     s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#)));
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
+}
+
+/// `game.ui.wheel` turns the mouse wheel as the renderer gives it to the UI: over a node it scrolls the Scroll under
+/// it, a notch's fling gliding about 100 virtual px; a fraction is a touchpad's move, followed at once; with no target it
+/// turns where the pointer was left, and it says why when the pointer is off the picture or the notches are none.
+#[test]
+fn the_wheel_scrolls_the_scroll_under_the_pointer() {
+    let s = a_mod(
+        "wheel",
+        r#"import { Scroll, Text, Window, mount, styles } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const st = styles({ box: { size: { height: 200 } } });
+const lines = Array.from({ length: 60 }, (_, i) => jsx(Text, { children: `Line ${i}` }, i));
+mount(jsx(Window, { title: "W", children: jsx(Scroll, { style: st.box, children: lines }) }), { open: true });"#,
+        r#"export default {
+  "the wheel": async (game, assert) => {
+    await game.frames(2);
+    const box = game.ui.find({ kind: "Scroll" });
+    const at = () => game.ui.scroll(box).offset;
+    assert.equal(at(), 0, "at the top");
+    // (two notches over a line of it, given with the next frame: a fling, which glides 100 px a notch)
+    game.ui.wheel("Line 1", 1);
+    game.ui.wheel(null, 1);   // (the same place before the frame: they add up)
+    assert.equal(at(), 0, "nothing until the next frame's present");
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 200) < 1, `two notches down: ${at()}`);
+    // (half a unit where the pointer is: a touchpad's move, 20 px at once, then its glide reckoned over the frame's
+    //  dt (1/60 s): half of half its speed, 15 px more)
+    game.ui.wheel(null, 0.5);
+    await game.frames(1);
+    assert.ok(Math.abs(at() - 220) < 1, `a touchpad's half unit, with the frame that takes it: ${at()}`);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 235) < 1, `a touchpad's half unit and its glide: ${at()}`);
+    // (up, the default one notch, over the Scroll itself)
+    game.ui.wheel(box, -1);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 135) < 1, `a notch up: ${at()}`);
+    game.ui.wheel(box, -100);
+    await game.frames(60);
+    assert.equal(at(), 0, "never past the top");
+    // (what it refuses: no notches, not a number, a fraction the UI takes as whole notches, two places in one frame)
+    assert.throws(() => game.ui.wheel(box, 0), /not 0/);
+    assert.throws(() => game.ui.wheel(box, null), /a number/);
+    assert.throws(() => game.ui.wheel(box, 1.0005), /0\.001/);
+    // (more than 0.001 as given, less once in f32, as the UI gets it)
+    assert.throws(() => game.ui.wheel(box, 64.001001), /0\.001/);
+    // (a turn at another place before the frame is refused and moves nothing: the pointer stays where the first
+    //  one turned, and the wheel there adds to it)
+    game.ui.wheel(box, 1);
+    assert.throws(() => game.ui.wheel("Line 1", 1), /another place/);
+    game.ui.wheel(null, 1);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 200) < 1, `the two turns over the Scroll, the refused one not: ${at()}`);
+    // (the pointer off the picture: moved off it, or a drag that ended there)
+    game.ui.hover(null);
+    assert.throws(() => game.ui.wheel(null), /off the picture/);
+    game.ui.move(game.ui.window("W"), -3000, 0);
+    assert.throws(() => game.ui.wheel(null), /off the picture/);
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.window"]"#)));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the wheel").status, Status::Passed, "{r:#?}");
 }
 
 #[test]
