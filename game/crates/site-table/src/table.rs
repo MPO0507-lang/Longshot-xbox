@@ -403,6 +403,11 @@ pub enum Rule {
     ActorBinds,
     /// An actor's frame flags just rebuilt, their skip test next: hos_actor_hold(table, actor).
     ActorHold,
+    /// An actor about to be updated: hos_actor_materials(table, actor).
+    ActorMaterials,
+    /// A model unit's material about to be set by its own setter: hos_material_set(table, unit, index, shown), the
+    /// answer the value set.
+    MaterialSet,
     /// A skeleton about to make its world matrices: hos_actor_pose(table, skeleton).
     SkeletonPose,
     /// An actor about to be updated: hos_actor_animate(table, actor).
@@ -413,6 +418,8 @@ pub enum Rule {
     QueryAnswer,
     /// A placement's drop just read: hos_rewards_drop(table, drop, info).
     RewardRulesDrop,
+    /// An AI's actor holder about to make an actor by its file name: hos_rewards_content(table, node, frame).
+    RewardRulesContent,
     /// An event about to give an item: hos_rewards_gift(table, frame, node).
     RewardRulesGift,
     /// That event's count: count = hos_rewards_gift_count(table, frame, count).
@@ -429,19 +436,22 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, by name.
-    pub const ALL: [Rule; 21] = [
+    pub const ALL: [Rule; 24] = [
         Rule::ActorAnimate,
         Rule::ActorBinds,
         Rule::ActorHold,
         Rule::ActorLights,
+        Rule::ActorMaterials,
         Rule::ActorWrites,
         Rule::AnimAdvance,
         Rule::BottleRules,
         Rule::LifeRulesHit,
+        Rule::MaterialSet,
         Rule::MulF32,
         Rule::NoteU64,
         Rule::PriceRules,
         Rule::QueryAnswer,
+        Rule::RewardRulesContent,
         Rule::RewardRulesCount,
         Rule::RewardRulesDrop,
         Rule::RewardRulesGift,
@@ -466,11 +476,14 @@ impl Rule {
             Rule::SpawnRulesLife => "spawn_rules_life",
             Rule::ActorBinds => "actor_binds",
             Rule::ActorHold => "actor_hold",
+            Rule::ActorMaterials => "actor_materials",
+            Rule::MaterialSet => "material_set",
             Rule::SkeletonPose => "skeleton_pose",
             Rule::ActorAnimate => "actor_animate",
             Rule::AnimAdvance => "anim_advance",
             Rule::QueryAnswer => "query_answer",
             Rule::RewardRulesDrop => "reward_rules_drop",
+            Rule::RewardRulesContent => "reward_rules_content",
             Rule::RewardRulesGift => "reward_rules_gift",
             Rule::RewardRulesCount => "reward_rules_count",
             Rule::PriceRules => "price_rules",
@@ -502,13 +515,17 @@ impl Rule {
             Rule::ScaleF32 => &[("out", S)],
             Rule::NoteU64 => &[("what", X)],
             Rule::LifeRulesHit => &[("target", X), ("life", X), ("old", W), ("next", W), ("hit", W)],
-            Rule::ActorWrites | Rule::ActorBinds | Rule::ActorHold | Rule::ActorAnimate => &[("actor", X)],
+            Rule::ActorWrites | Rule::ActorBinds | Rule::ActorHold | Rule::ActorAnimate | Rule::ActorMaterials => {
+                &[("actor", X)]
+            }
             Rule::AnimAdvance => &[("controller", X)],
+            Rule::MaterialSet => &[("unit", X), ("index", W), ("shown", W)],
             Rule::SkeletonPose => &[("skeleton", X)],
             Rule::ActorLights => &[("slot", X), ("state", W)],
             Rule::SpawnRulesMax | Rule::SpawnRulesLife => &[("target", X), ("cell", X), ("value", W)],
             Rule::QueryAnswer => &[("node", X), ("answer", W)],
             Rule::RewardRulesDrop => &[("drop", X), ("info", X)],
+            Rule::RewardRulesContent => &[("node", X), ("frame", X)],
             Rule::RewardRulesGift => &[("frame", X), ("node", X)],
             Rule::RewardRulesCount => &[("frame", X), ("count", W)],
             Rule::PriceRules => &[("node", X), ("shop", X), ("at", X), ("price", W)],

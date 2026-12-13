@@ -66,6 +66,7 @@ pub mod input;
 pub mod inspect;
 pub mod items;
 pub mod longshot;
+pub mod materials;
 pub mod memory;
 pub mod menu_flow;
 pub mod menu_input;
@@ -240,7 +241,11 @@ impl Services {
             cfg.save_profile.as_deref(),
             cfg.launcher_profile,
         );
-        let shots_dir = cfg.storage_root.parent().map(|user| user.join("screenshots"));
+        // Screenshots belong to the player even when a pack supplies its own mod store.
+        let shots_dir = host_sys::paths::dir(host_sys::paths::Dir::User)
+            .as_deref()
+            .or_else(|| cfg.storage_root.parent())
+            .map(|user| user.join("screenshots"));
         let storage = Storage::new(StorageConfig {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
