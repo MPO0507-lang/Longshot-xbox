@@ -31,6 +31,21 @@ static void check_buttons(Pop *p) {
     CHECK(got.lost == (LEFT | RIGHT) && !got.held && got.released == LEFT);
     mkw_vk_popout_read(&got, &p->b, p->x, p->y);
     CHECK(!got.lost && !got.released);
+    /* (the right button at one place, then the left pressed at another and let go at the first: the left's own press) */
+    mkw_vk_popout_button(&p->b, RIGHT, 1, 1, 1), mkw_vk_popout_button(&p->b, LEFT, 1, 50, 50);
+    mkw_vk_popout_button(&p->b, RIGHT, 0, 50, 50), mkw_vk_popout_button(&p->b, LEFT, 0, 1, 1);
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(got.pressed == (LEFT | RIGHT) && got.x == 50 && got.release_x == 1);
+    /* (two clicks between two reads: the newest, its press and its release; and one pressed again and held) */
+    mkw_vk_popout_button(&p->b, LEFT, 1, 1, 1), mkw_vk_popout_button(&p->b, LEFT, 0, 2, 2);
+    mkw_vk_popout_button(&p->b, LEFT, 1, 50, 50), mkw_vk_popout_button(&p->b, LEFT, 0, 51, 51);
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(got.x == 50 && got.release_x == 51);
+    mkw_vk_popout_button(&p->b, LEFT, 1, 1, 1), mkw_vk_popout_button(&p->b, LEFT, 0, 2, 2);
+    mkw_vk_popout_button(&p->b, LEFT, 1, 50, 50);
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(got.x == 50 && got.held == LEFT && !got.released);
+    mkw_vk_popout_button(&p->b, LEFT, 0, 50, 50), mkw_vk_popout_read(&got, &p->b, p->x, p->y);
 }
 static void check_keys(Pop *p) {
     check_buttons(p);

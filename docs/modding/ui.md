@@ -626,7 +626,7 @@ break the order, which is the layout's.
   dropdown from `MKW_UI_OUT_DROPDOWN`.
 - **Scrolling moves as a platform's does.** The focus moved past a `Scroll`'s or a `List`'s view springs it into view
   (critically damped, about 0.25 s), a row's room past the control too (`REVEAL_MARGIN`: the next row going down, the one
-  before going up); a new target while it moves (a held D-pad's repeats) keeps the speed it has, so
+  before going up); a control clicked is shown whole once the button is let go, and no more; a new target while it moves (a held D-pad's repeats) keeps the speed it has, so
   it scrolls steadily. A wheel notch flings it (its speed decaying with friction: a quick flick goes further); a
   touchpad's or a high-resolution wheel's fine deltas move it 1:1, then it glides. It never goes past an end: a
   glide stops there at once. Each step is the motion's exact solution over the present's real time, the same at 30 and 240 fps.

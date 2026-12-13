@@ -302,7 +302,7 @@ struct Img {
     users: u32,
 }
 
-/// What the left button went down on.
+/// What the left button went down on: it acts when the button is let go there, and not when it is let go elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PressOn {
     /// A control.
@@ -317,16 +317,6 @@ enum PressOn {
     PopOut(Key),
     /// The open dropdown's option (its Choice, the option).
     Pick(Key, usize),
-}
-
-/// The left button held: what it went down on acts when it is let go there, and not when it is let go elsewhere.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Press {
-    on: PressOn,
-    /// Where it went down (target px).
-    at: [f32; 2],
-    /// Its control's box then (target px): its focus may scroll it from under the pointer ([`Core::still_on`]).
-    rect: [f32; 4],
 }
 
 /// Enter or Space held: what it went down on is confirmed when it is let go, and the press is dropped once the focus,
@@ -344,9 +334,6 @@ struct Armed {
     /// The `focusEnter` row entered.
     entered: Option<Key>,
 }
-
-/// How far the pointer may move from a press and still let go of a control that scrolled from under it, virtual px.
-const CLICK_SLOP: f32 = 4.0;
 
 /// The UI, synchronous.
 pub struct Core {
@@ -388,7 +375,10 @@ pub struct Core {
     /// The control the left button is held on (its pressed look).
     press: Option<Key>,
     /// What the left button acts on once let go.
-    press_on: Option<Press>,
+    press_on: Option<PressOn>,
+    /// The control the left button gave the focus, scrolled into view once it is let go: what is clicked does not move
+    /// from under the pointer meanwhile.
+    press_focus: Option<Key>,
     /// What Enter or Space confirms once let go.
     armed: Option<Armed>,
     editor: Option<(Key, Editor, Arc<str>)>,
@@ -638,6 +628,7 @@ impl Core {
             canvas_over: None,
             press: None,
             press_on: None,
+            press_focus: None,
             armed: None,
             editor: None,
             widgets: Widgets::default(),
@@ -1484,7 +1475,7 @@ impl Core {
             if let Some(h) = hosted {
                 self.dirty_root_of(h);
             }
-            if let Some(f) = self.focus {
+            if let Some(f) = self.focus.filter(|_| self.press_focus.is_none()) {
                 self.reveal(f);
             }
         }
@@ -1854,6 +1845,7 @@ impl Core {
             self.end_drag();
             self.press = None;
             self.press_on = None;
+            self.press_focus = None;
         }
         // (the keys: a popped-out window's while its system window has the system's focus, and the game's once it is
         //  gone from it; while that system window is one just brought back, its keys are dropped: an Esc pressed there
@@ -3561,11 +3553,12 @@ impl Core {
     /// The focused control eased into view in its Scrolls (the least scroll that shows it, from where each is going:
     /// a held D-pad's repeats go on from the last one's target, not from where the easing is now).
     fn reveal(&mut self, k: Key) {
-        self.reveal_moved(k, 0.0);
+        self.reveal_moved(k, 0.0, crate::scroll::REVEAL_MARGIN);
     }
 
-    /// Control `k` scrolled into view as it will be once moved `by` virtual px down from where it was painted.
-    fn reveal_moved(&mut self, k: Key, by: f32) {
+    /// Control `k` scrolled into view, with `margin` more each way, as it will be once moved `by` virtual px down from
+    /// where it was painted.
+    fn reveal_moved(&mut self, k: Key, by: f32, margin: f32) {
         let Some(mut h) = self.hit(k).cloned() else { return };
         h.scrollers.extend(self.slot_scrollers(k));
         let s = self.scale_of(k);
@@ -3578,8 +3571,7 @@ impl Core {
             let top = h.rect[1] - (to - now) * s;
             // (a row's room more each way, so the row past the focused one shows too: the next going down, the one
             //  before going up; at the ends the offset's clamp leaves it at the end)
-            let m =
-                (crate::scroll::REVEAL_MARGIN * s).min(((view[3] - view[1]) - (h.rect[3] - h.rect[1])).max(0.0) * 0.5);
+            let m = (margin * s).min(((view[3] - view[1]) - (h.rect[3] - h.rect[1])).max(0.0) * 0.5);
             let d = nav::reveal_delta(top - m, h.rect[3] - h.rect[1] + 2.0 * m, view[1], view[3] - view[1]) / s;
             if d != 0.0 {
                 let most = self.scroll_most(sk);
@@ -4213,7 +4205,7 @@ impl Core {
         }
         if inp.pressed & button::LEFT != 0 {
             if let Some(i) = row_at(self.widgets.popup.map_or(0.0, |pp| pp.scroll) * s) {
-                self.press_on = Some(Press { on: PressOn::Pick(pk.key, i), at: p, rect: [0.0; 4] });
+                self.press_on = Some(PressOn::Pick(pk.key, i));
                 if let Some(pp) = self.widgets.popup.as_mut() {
                     pp.cursor = i;
                 }
@@ -4413,6 +4405,7 @@ impl Core {
         // (a click anywhere ends a hold of the keys')
         self.reorder_cancel_keys();
         self.press_on = None;
+        self.press_focus = None;
         match over_window {
             Some(w) => {
                 let s = self.scale_of(w);
@@ -4434,9 +4427,9 @@ impl Core {
                 // (a window with `titleBar={false}`: no close box or bar to drag, a click at its top is its contents')
                 let titled = chrome && self.has_title_bar(w);
                 if titled && inside(close, p) {
-                    self.press_on = Some(Press { on: PressOn::Close(w), at: p, rect: [0.0; 4] });
+                    self.press_on = Some(PressOn::Close(w));
                 } else if titled && self.pop_box(w).is_some_and(|b| inside(b, p)) {
-                    self.press_on = Some(Press { on: PressOn::PopOut(w), at: p, rect: [0.0; 4] });
+                    self.press_on = Some(PressOn::PopOut(w));
                 } else if titled
                     && inside(bar, p)
                     && !self.popped_out(w) // (its system window is moved by its host: `PopoutAsk::drag`)
@@ -4480,9 +4473,10 @@ impl Core {
                 } else if let Some(k) = self.labelled_at(w, p) {
                     // (a click on a row's name, a Field's label: its control takes the focus, as an HTML label's; a
                     //  Pressable beside it (a checkbox) is pressed too, as a label for a checkbox does)
-                    self.set_focus(Some(k));
-                    if let Some(rect) = self.hit(k).filter(|h| h.kind == Kind::Pressable).map(|h| h.rect) {
-                        self.press_on = Some(Press { on: PressOn::Label(k), at: p, rect });
+                    self.press_focus = Some(k);
+                    self.set_focus_still(k);
+                    if self.hit(k).is_some_and(|h| h.kind == Kind::Pressable) {
+                        self.press_on = Some(PressOn::Label(k));
                     }
                 }
             }
@@ -4499,7 +4493,7 @@ impl Core {
         let p = inp.pointer;
         let s = self.scale_of(k);
         self.press = Some(k);
-        self.press_on = Some(Press { on: PressOn::Control(k), at: p, rect: h.rect });
+        self.press_on = Some(PressOn::Control(k));
         self.tab_focus = None;
         if self.editor.as_ref().is_some_and(|e| e.0 != k) {
             self.end_edit(true);
@@ -4512,7 +4506,8 @@ impl Core {
             }
             return;
         }
-        self.set_focus(Some(k));
+        self.press_focus = Some(k);
+        self.set_focus_still(k);
         match h.kind {
             Kind::Slider => {
                 // (a press on the thumb keeps where on it it was grabbed; elsewhere the thumb jumps under the pointer)
@@ -4531,8 +4526,7 @@ impl Core {
             Kind::Compare => self.widgets.drag = Some(Drag::Compare(k)),
             Kind::List => {
                 // (the row under the pointer, selected and pressed as the button is let go on it)
-                self.press_on =
-                    self.list_row(k, h, p).map(|row| Press { on: PressOn::Row(k, row), at: p, rect: h.rect });
+                self.press_on = self.list_row(k, h, p).map(|row| PressOn::Row(k, row));
             }
             Kind::TextInput => {
                 if self.editor.is_none() {
@@ -4586,8 +4580,8 @@ impl Core {
     }
 
     /// What the left button went down on (`press`) acts, the button let go at `p`, when that is still it.
-    fn let_go(&mut self, press: Press, p: [f32; 2]) {
-        match press.on {
+    fn let_go(&mut self, press: PressOn, p: [f32; 2]) {
+        match press {
             PressOn::Pick(k, i) => {
                 if self.enabled(k)
                     && self.widgets.popup.is_some_and(|pk| pk.key == k)
@@ -4649,37 +4643,30 @@ impl Core {
     }
 
     /// Control `k`, shown and not disabled, that `press` went down on, when the button let go at `p` is still on it: on
-    /// the same part of it (a Choice's value, a List's row; its row's name, for a press there), or on where that part was
-    /// when the control scrolled from under a pointer that hardly moved (a press focuses it, which scrolls it into view).
-    fn still_on(&self, press: Press, k: Key, p: [f32; 2]) -> Option<Hit> {
+    /// the same part of it (a Choice's value, a List's row), or on its row's name for a press there.
+    fn still_on(&self, press: PressOn, k: Key, p: [f32; 2]) -> Option<Hit> {
         let w = self.window_at(p)?;
         let h = self.hits_of(w).into_iter().find(|h| (h.serial, h.id) == k && !h.props.disabled)?;
-        let same_part = |p: [f32; 2]| match press.on {
-            PressOn::Row(_, row) => self.list_row(k, &h, p) == Some(row),
-            _ => h.choice_part(p[0]).is_none_or(|part| part == paint::FieldPart::Value),
+        let over = self
+            .top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
+            .is_some_and(|t| (t.serial, t.id) == k);
+        let on = match press {
+            PressOn::Row(_, row) => over && self.list_row(k, &h, p) == Some(row),
+            PressOn::Label(_) => over || self.labelled_at(w, p) == Some(k),
+            _ => over && h.choice_part(p[0]).is_none_or(|part| part == paint::FieldPart::Value),
         };
-        let over = || {
-            self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
-                .is_some_and(|t| (t.serial, t.id) == k)
-                && same_part(p)
-                || matches!(press.on, PressOn::Label(_)) && self.labelled_at(w, p) == Some(k)
-        };
-        let by = [h.rect[0] - press.rect[0], h.rect[1] - press.rect[1]];
-        let went = (p[0] - press.at[0]).abs().max((p[1] - press.at[1]).abs());
-        let scrolled = || {
-            let was = [p[0] + by[0], p[1] + by[1]];
-            by != [0.0; 2]
-                && went <= CLICK_SLOP * self.scale_of(k)
-                && (matches!(press.on, PressOn::Label(_)) || inside(h.rect, was) && same_part(was))
-        };
-        (self.enabled(k) && (over() || scrolled())).then_some(h)
+        (on && self.enabled(k)).then_some(h)
     }
 
-    /// The left button let go: what it was pressed on, a drag's end.
+    /// The left button let go: what it was pressed on, a drag's end; then the control it focused scrolled into view.
     fn left_release(&mut self, p: [f32; 2]) {
         self.press = None;
         if let Some(press) = self.press_on.take() {
             self.let_go(press, p);
+        }
+        if let Some(k) = self.press_focus.take().filter(|k| self.focus == Some(*k)) {
+            // (itself alone: the pointer, not the arrows, goes on from it, and the click can take the row past it away)
+            self.reveal_moved(k, 0.0, 0.0);
         }
         match self.widgets.drag.take() {
             Some(Drag::Reorder) => self.reorder_drop(),

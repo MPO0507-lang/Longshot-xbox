@@ -226,7 +226,7 @@ impl Core {
             && let Some(f) = self.focus
         {
             let by = offsets(&spans, from, to).get(from).copied().unwrap_or(0.0) - now;
-            self.reveal_moved(f, by);
+            self.reveal_moved(f, by, crate::scroll::REVEAL_MARGIN);
         }
     }
 

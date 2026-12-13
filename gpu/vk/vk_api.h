@@ -171,7 +171,7 @@ typedef struct MkwVkPointer {
                             resized under a still mouse, which is no move of the player's; 0: the host does not count them */
     int32_t release_x, release_y, release_width, release_height;   /* (version 106) where the left button was let go, when
                             `released` has it (in that event's geometry): x and y are its press's when both came since the last
-                            read, else the pointer's since */
+                            read (the newest click's, both), else the pointer's since */
     uint32_t lost;       /* (version 106) the buttons held or pressed as the window lost the pointer (its focus) since the last
                             read: no release of theirs is a click */
 } MkwVkPointer;
@@ -215,16 +215,19 @@ typedef struct MkwVkPopout {
     float release_x, release_y;       /* (version 106) where the left button was let go, when `released` has it */
     uint32_t lost;                    /* (version 106) the buttons held as it lost the focus: let go, but no click */
 } MkwVkPopout;
-/* a button's event in a pop-out at x, y: what a read gives of its presses and releases, each where it was */
+/* a button's event in a pop-out at x, y: what a read gives of its presses and releases, each where it was. The left
+   button's are one gesture's, its newest: a press forgets the release before it, whatever else was pressed */
 typedef struct MkwVkPopoutButtons {
     uint32_t held, pressed, released, lost;
     float press_x, press_y, release_x, release_y;
 } MkwVkPopoutButtons;
 static inline void mkw_vk_popout_button(MkwVkPopoutButtons *b, uint32_t bit, int down, float x, float y) {
-    if (down && !b->pressed) b->press_x = x, b->press_y = y;
+    const int left = (bit & 1u) != 0;   /* (HOS_MOUSE_LEFT) */
+    if (down && (left || !b->pressed)) b->press_x = x, b->press_y = y;
+    if (down && left) b->released &= ~1u;
     if (down) b->held |= bit, b->pressed |= bit;
     else b->held &= ~bit, b->released |= bit;
-    if (!down && (bit & 1u)) b->release_x = x, b->release_y = y;   /* (HOS_MOUSE_LEFT) */
+    if (!down && left) b->release_x = x, b->release_y = y;
 }
 static inline void mkw_vk_popout_lost(MkwVkPopoutButtons *b) { b->lost |= b->held, b->held = 0; }   /* (its focus gone) */
 /* (read: told once) */

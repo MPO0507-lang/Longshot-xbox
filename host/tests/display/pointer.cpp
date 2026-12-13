@@ -901,6 +901,16 @@ int main() {
         hos_pointer_publish(&state, at(90, 0, 0, 0), 1);
         CHECK(hos_pointer_take(&state, &out) && out.x == 10 && out.release_x == 50 && out.release_width == 640 && !out.lost);
         CHECK(hos_pointer_take(&state, &out) && out.x == 90 && out.release_x == 90 && !out.released);
+        // (the right button first, then a left click: the left's own press; two left clicks: the newest's both)
+        hos_pointer_publish(&state, at(10, HOS_MOUSE_RIGHT, HOS_MOUSE_RIGHT, 0), 1);
+        hos_pointer_publish(&state, at(50, HOS_MOUSE_LEFT, HOS_MOUSE_LEFT, HOS_MOUSE_RIGHT), 1);
+        hos_pointer_publish(&state, at(10, 0, 0, HOS_MOUSE_LEFT), 1);
+        CHECK(hos_pointer_take(&state, &out) && out.x == 50 && out.release_x == 10 && out.pressed == (HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT));
+        for (const int x : {10, 50}) {
+            hos_pointer_publish(&state, at(x, HOS_MOUSE_LEFT, HOS_MOUSE_LEFT, 0), 1);
+            hos_pointer_publish(&state, at(x + 1, 0, 0, HOS_MOUSE_LEFT), 1);
+        }
+        CHECK(hos_pointer_take(&state, &out) && out.x == 50 && out.release_x == 51);
         // (the focus lost with the button held, and back with it let go before a read: lost is told, once)
         hos_pointer_publish(&state, at(10, HOS_MOUSE_LEFT, HOS_MOUSE_LEFT, 0), 1);
         CHECK(hos_pointer_take(&state, &out) && out.held == HOS_MOUSE_LEFT);

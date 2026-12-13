@@ -8,7 +8,7 @@ typedef struct HosPointer {
     SRWLOCK lock;
     MkwVkPointer point;
     int active;
-    MkwVkPointer press;   /* first pending click, in the geometry of its event */
+    MkwVkPointer press;   /* the left button's newest pending press, else the first of another: in the geometry of its event */
     int64_t wheel;   /* 1/120 notches; a fractional notch survives a read */
     MkwVkPointer wheel_at;   /* where the pending notch turned, in the geometry of its event: the read's wheel_* */
     MkwVkPointer release;    /* the last pending left release, in the geometry of its event: the read's release_* */
@@ -18,9 +18,12 @@ typedef struct HosPointer {
 static inline void hos_pointer_publish(HosPointer *p, MkwVkPointer sample, int active) {
     AcquireSRWLockExclusive(&p->lock);
     active = active && sample.width > 0 && sample.height > 0;
-    const uint32_t pressed = p->point.pressed, released = p->point.released;
+    const uint32_t pressed = p->point.pressed;
+    /* (a left press forgets the release before it: what a read gives is one click's press and release, the newest's) */
+    const int left = (sample.pressed & HOS_MOUSE_LEFT) != 0;
+    const uint32_t released = p->point.released & ~(left ? (uint32_t)HOS_MOUSE_LEFT : 0u);
     const uint32_t lost = p->point.lost | (active ? 0 : p->point.held | pressed);
-    if (active && sample.pressed && !pressed) p->press = sample;
+    if (active && (left || (sample.pressed && !pressed))) p->press = sample;
     /* (the wheel's point kept as the press's: a move before the read must not carry the notch to another place) */
     if (active && sample.wheel && p->wheel / 120 == 0) p->wheel_at = sample;
     if (active && (sample.released & HOS_MOUSE_LEFT)) p->release = sample;

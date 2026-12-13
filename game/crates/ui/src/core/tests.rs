@@ -5801,31 +5801,80 @@ fn a_choices_value_pressed_and_let_go_on_an_arrow_opens_nothing() {
     assert!(u.core.dropdown().is_some(), "let go on the value");
 }
 
-/// A row half out of its Scroll's view: pressing it focuses it, which scrolls it under a pointer that hardly moves.
+/// A row half out of its Scroll's view: a press focuses it and leaves it under the pointer; once let go it is scrolled
+/// into view. So its edge is where the player sees it all along.
 #[test]
-fn a_click_acts_on_a_control_its_focus_scrolled_from_under_the_pointer() {
-    for (name, to) in [("still", [0.0, 0.0]), ("a pixel off", [0.0, 1.0])] {
+fn a_control_half_in_view_is_scrolled_to_once_the_button_is_let_go() {
+    let scrolled = |u: &Ui| u.core.scroll_of((1, 2)).1;
+    for (name, by, acts) in [("on it", 1.0, true), ("a pixel past its visible edge", -2.0, false)] {
         let mut u = Ui::new();
-        let mut b = json!([["create", 1, "Window", {"title": "W", "width": 400}],
-            ["style", 1, {"size": {"height": 100}}], ["style", 2, {"size": {"height": 60}, "flexShrink": 0}],
-            ["create", 2, "Scroll", {"style": 1}], ["insert", 1, 2, 0]]);
+        let mut b = vec![
+            json!(["create", 1, "Window", {"title": "W", "width": 400}]),
+            json!(["style", 1, {"size": {"height": 100}}]),
+            json!(["style", 2, {"size": {"height": 60}, "flexShrink": 0}]),
+            json!(["create", 2, "Scroll", {"style": 1}]),
+            json!(["insert", 1, 2, 0]),
+            json!(["create", 3, "Pressable", {"style": 2, "onPress": true}]),
+            json!(["insert", 1, 3, 0]),
+        ];
         for id in 10..16 {
-            b.as_array_mut().unwrap().push(json!(["create", id, "Pressable", {"style": 2, "onPress": true}]));
-            b.as_array_mut().unwrap().push(json!(["insert", 2, id, 0]));
+            b.push(json!(["create", id, "Pressable", {"style": 2, "onPress": true}]));
+            b.push(json!(["insert", 2, id, 0]));
         }
-        b.as_array_mut().unwrap().push(json!(["mount", 1, "window", {"focus": true}]));
-        u.commit(b);
+        b.push(json!(["mount", 1, "window", {"focus": true}]));
+        u.commit(Value::Array(b));
         u.tick(&Input::default());
         let r = u.core.hit((1, 11)).unwrap().visible;
-        let p = [(r[0] + r[2]) * 0.5, r[1] + 2.0];
+        assert!(r[3] - r[1] < 60.0, "half in view: {r:?}");
+        let p = [(r[0] + r[2]) * 0.5, r[3] - 1.0];
         u.tick(&button_at(p, button::LEFT, 0, button::LEFT));
         for _ in 0..30 {
             u.tick(&Input { dt: 0.05, ..button_at(p, 0, 0, button::LEFT) });
         }
+        assert_eq!(u.core.focused().1, Some((1, 11)), "{name}: focused");
+        assert!(scrolled(&u).abs() < 0.01, "{name}: not scrolled while held");
         u.core.take_events();
-        assert!(!inside(u.core.hit((1, 10)).unwrap().visible, p), "the row before scrolled out");
-        u.tick(&button_at([p[0] + to[0], p[1] + to[1]], 0, button::LEFT, 0));
-        assert!(u.core.take_events().iter().any(|e| e.node == 11 && e.kind == Ev::Press), "{name}");
+        u.tick(&button_at([p[0], p[1] - by], 0, button::LEFT, 0));
+        let pressed = u.core.take_events().iter().any(|e| e.node == 11 && e.kind == Ev::Press);
+        assert_eq!(pressed, acts, "{name}");
+        assert!(scrolled(&u) > 1.0, "{name}: then scrolled into view");
+    }
+}
+
+/// A row clicked half out of view that takes the row under it away (a checkbox that hides its option): the page goes to
+/// the row and stops there, never past it and back as the page gets shorter.
+#[test]
+fn a_clicked_row_that_shortens_its_page_is_scrolled_to_and_no_further() {
+    for frames in [1, 2, 4, 8] {
+        let mut u = Ui::new();
+        let mut b = vec![
+            json!(["create", 1, "Window", {"title": "W", "width": 400}]),
+            json!(["style", 1, {"size": {"height": 200}}]),
+            json!(["style", 2, {"size": {"height": 60}, "flexShrink": 0}]),
+            json!(["create", 2, "Scroll", {"style": 1}]),
+            json!(["insert", 1, 2, 0]),
+        ];
+        for id in 10..15 {
+            b.push(json!(["create", id, "Pressable", {"style": 2, "onPress": true}]));
+            b.push(json!(["insert", 2, id, 0]));
+        }
+        b.push(json!(["mount", 1, "window", {"focus": true}]));
+        u.commit(Value::Array(b));
+        u.tick(&Input::default());
+        let r = u.core.hit((1, 13)).unwrap().visible;
+        assert!(r[3] - r[1] < 60.0, "half in view: {r:?}");
+        click(&mut u, &Input::default(), middle(r));
+        let mut at = Vec::new();
+        for i in 0..40 {
+            if i == frames {
+                u.commit(json!([["remove", 14]]));
+            }
+            u.tick(&Input { dt: 1.0 / 60.0, ..Input::default() });
+            at.push(u.core.scroll_of((1, 2)).0);
+        }
+        // (the four rows left, 240 px, in a view of 200)
+        assert!((at[39] - 40.0).abs() < 0.5, "the row whole: {at:?}");
+        assert!(at.windows(2).all(|w| w[1] >= w[0] - 0.01), "the row gone after {frames} frames: never back: {at:?}");
     }
 }
 
