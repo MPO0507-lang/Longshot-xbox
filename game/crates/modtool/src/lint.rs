@@ -63,6 +63,7 @@ const JS_MEMBERS: &[(&str, &[(&str, &str)])] = &[
     (
         "longshot/ui",
         &[
+            ("PauseMenu", "ui.pausemenu"),
             ("createPausePage", "ui.pausemenu"),
             ("hideGameHud", "camera.write"),
             ("notify", "ui.hud"),
@@ -84,6 +85,7 @@ const JS_MEMBERS: &[(&str, &[(&str, &str)])] = &[
             ("setEnabled", "mods.control"),
         ],
     ),
+    ("longshot/ui/kit", &[("PauseMenu", "ui.pausemenu")]),
     ("longshot/net", &[("connect", "net"), ("fetch", "net")]),
 ];
 
@@ -787,6 +789,16 @@ createPausePage({ id: "journal", label: "Journal" });"#,
         let ok = test_mod("pause-perm", json!({"permissions": ["ui.pausemenu"]}), files);
         let findings = lint_of(ok.path());
         assert!(!findings.iter().any(|f| f.starts_with("error") || f.contains("does not seem to use")), "{findings:?}");
+    }
+
+    #[test]
+    fn jsx_pause_actions_require_the_pause_menu_permission_from_either_import() {
+        for module in ["longshot/ui", "longshot/ui/kit"] {
+            let source = format!(r#"import {{ PauseMenu }} from "{module}"; export const body = <PauseMenu />;"#);
+            let dir = test_mod("pause-jsx", json!({"entry": "main.tsx"}), &[("main.tsx", &source)]);
+            let findings = lint_of(dir.path());
+            assert!(has(&findings, &["error", "uses ui.pausemenu", "PauseMenu"]), "{module}: {findings:?}");
+        }
     }
 
     #[test]

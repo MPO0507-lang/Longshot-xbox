@@ -781,8 +781,9 @@ other than `"pause"`, `{ for: seconds }` unmounts the root after that long and p
 ### Pause page bodies
 
 [Register a page](pause-menu.md#adding-a-page) with `createPausePage` from `longshot/ui`.
-Use `page.mount(element)` for the body, or omit it for a blank page. Add footer actions
-with `page.addFooterButton(options)`.
+Use `page.mount(element)` for the body, or omit it for a blank page. Declare footer actions with
+the kit's [`<PauseMenu actions={actions}>`](pause-menu.md#declaring-actions-in-jsx) or register
+them independently with `page.addFooterButton(options)`.
 The game supplies the frame, font, scaling, slide and fade. The body clips content and input to its
 visible area. Keep `Window`, `World` and `Slot` outside the body.
 

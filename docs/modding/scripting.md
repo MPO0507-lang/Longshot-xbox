@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `0ca2ff0ad4c223e8`).
+This guide describes API **0.1** (schema sha256 `d9f8680c2bb0e6c3`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -389,7 +389,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
 | `longshot/ui` | Custom UI (spec 11) includes components and hooks over the game's primitives (Box, Text, Pressable, List, Slider, Window, World, Slot ...), interned styles with state blocks and the player's theme tokens. | [ui.md](ui.md) | (none) | [longshot/ui](reference.md#longshotui) |
 | `longshot/ui/jsx-runtime` | The JSX runtime TSX compiles to (`jsxImportSource: "longshot/ui"`, spec 11.2): jsx, jsxs and Fragment. | [ui.md](ui.md) | (none) | [longshot/ui/jsx-runtime](reference.md#longshotuijsx-runtime) |
-| `longshot/ui/kit` | The kit, where a mod takes its controls from: Button, Checkbox, Choice, Slider, Keybind, TextInput, Tabs, Row, Column, Card, Section, Badge, Progress, SettingRow and the rest, TypeScript Longshot ships over `longshot/ui`'s primitives and styles, compiled by the game at its first import. | [ui.md](ui.md) | (none) | [longshot/ui/kit](reference.md#longshotuikit) |
+| `longshot/ui/kit` | The kit, where a mod takes its controls from: Button, Checkbox, Choice, Slider, Keybind, TextInput, Tabs, Row, Column, Card, Section, Badge, Progress, SettingRow, PauseMenu and the rest, TypeScript Longshot ships over `longshot/ui`'s primitives and styles, compiled by the game at its first import. | [ui.md](ui.md) | (none) | [longshot/ui/kit](reference.md#longshotuikit) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save`, `saves` | `state.read`, `storage` | [longshot/storage](reference.md#longshotstorage) |
 | `longshot/items` | Items (spec 9.1): the places Link checks, the items that reach his inventory, and items a mod gives. | `grant`, `pending`, `held`, `remove`, `equipmentEligible`, `setEquipment`, `clearEquipment`, `equipmentWorn`, `setEquipmentWorn`, `setAccessoryWorn`, `nativeItemEligible`, `nativeItemSelected`, `selectNativeItem`, `setQuickSelectHidden`, `setUsableCount`, `registerUsable`, `isSelected`, `checked`, `granted`, `checksReset` | `input.write`, `items.grant`, `items.read`, `state.write` | [longshot/items](reference.md#longshotitems) |
 | `longshot/settings` | The mod's declared settings (spec 11.5): their values, which the player sets in the mod's page of the Mods tab (or the launcher), and `changed`. | `get`, `set`, `setHints`, `setLocked`, `changed`, `readChanged` | `none`, `settings.read` | [longshot/settings](reference.md#longshotsettings) |

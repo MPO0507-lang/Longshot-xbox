@@ -73,7 +73,10 @@ Keep the mod's folder under version control (`git init` in it).
 Use the [pause menu feature index](pause-menu.md#feature-index), [blank Test page](examples/pause-page/src/main.tsx)
 and [manifest](examples/pause-page/mod.toml).
 Register once with `createPausePage` from `longshot/ui`. Use `page.mount(element)` for the body and
-`page.addFooterButton(options)` for optional actions. The game supplies Back, layout, navigation and transitions.
+[`<PauseMenu actions={actions}>`](pause-menu.md#declaring-actions-in-jsx) from `longshot/ui/kit` for footer actions.
+Each action has a label, an `onPress` callback and an optional shortcut. Use `page.addFooterButton(options)`
+for independently managed buttons. Both require the `game.pauseMenu.addFooterButton` feature.
+The game supplies Back, layout, navigation and transitions.
 Keep the registration across menu closes. See [page lifetime](pause-menu.md#hiding-clearing-or-releasing-a-page).
 
 Use `ui.pausemenu` for the page and its contents. Check the [feature names](pause-menu.md#adding-a-page)

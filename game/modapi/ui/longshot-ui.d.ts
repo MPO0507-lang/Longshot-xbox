@@ -7,7 +7,7 @@ declare module "longshot/ui" {
   import type { Event, Frame, Handle, SettingId, SettingValue } from "longshot";
   import type { Actor, ActorEvent, ActorInfo } from "longshot";
   import type { PauseMenuFooterButton, PauseMenuFooterOptions, PauseMenuPage, PauseMenuPageOptions,
-    PauseMenuPagePlacement } from "longshot";
+    PauseMenuPagePlacement, PauseMenuPress } from "longshot";
 
   // ---- what the Canvas, the icons and the world take ----
 
@@ -548,6 +548,16 @@ declare module "longshot/ui" {
     /** The same id passed to pauseMenu.addPage before mounting. */
     id: string;
   }
+  /** One footer action. Supply a stable key for actions that can move or be replaced. */
+  export interface PauseMenuAction extends PauseMenuFooterOptions {
+    readonly key?: Key;
+    readonly visible?: boolean;
+    readonly enabled?: boolean;
+    readonly onPress: (event: PauseMenuPress) => void;
+  }
+  /** Use once inside page.mount(). Its children fill the existing pane. Removing the component
+   *  releases only its own actions. Back is provided by the game. Also exported by longshot/ui/kit. */
+  export function PauseMenu(props: { actions?: readonly PauseMenuAction[]; children?: UiNode }): UiNode;
   /** A registered tab that owns its optional body and footer. Keep it across menu closes.
    *  Use isActive(), onEnter.on(listener) and onExit.on(listener) to follow the selected body.
    *  setVisible(false) keeps the registration and its state. release() or [Symbol.dispose]() unmounts the body,
@@ -564,8 +574,8 @@ declare module "longshot/ui" {
   /** Register a tab through game.pauseMenu.addPage with ui.pausemenu. Call once at startup, outside rendering.
    *  For example, createPausePage({ id: "journal", label: "Journal" }, { before: "items" }).
    *  Choose before or after a stock tab, or omit placement to append after System. The body starts blank
-   *  with Back in the footer. Use page.mount(element) for content and page.addFooterButton(options) for
-   *  extra actions. Check game.pauseMenu.addFooterButton separately when actions are optional. */
+   *  with Back in the footer. Mount <PauseMenu actions={...}> for declarative actions or call
+   *  page.addFooterButton(options). Both forms use game.pauseMenu.addFooterButton. */
   export function createPausePage(options: PauseMenuPageOptions, placement?: PauseMenuPagePlacement): PausePage;
   export interface Mounted {
     update(element: UiElement): void;
@@ -670,6 +680,7 @@ declare module "longshot/ui/jsx-runtime" {
 }
 
 declare module "longshot/ui/kit" {
+  export { PauseMenu, type PauseMenuAction } from "longshot/ui";
   import type { SettingId } from "longshot";
   import type { Hint, InputProps, StyleRef, UiNode } from "longshot/ui";
   import type { TabsBase } from "longshot/ui";

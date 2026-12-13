@@ -17,5 +17,7 @@ its owner, `local/pause-page-test`, and the **Back only** footer. **Jump** takes
 
 To extend the example, keep the page returned by `createPausePage`. Call `page.mount(element)` to
 fill the pane. For required footer actions, add `"game.pauseMenu.addFooterButton"` to `requires`
-and call `page.addFooterButton(options)`. See the [feature index](../../pause-menu.md#feature-index)
-and [Journal example](../../pause-menu.md#adding-a-page).
+and mount the kit's `<PauseMenu actions={actions}>` around the page contents.
+The [Journal example](../../pause-menu.md#declaring-actions-in-jsx) shows how the actions follow
+component state. The [JSX tests](test/actions.test.tsx) exercise updates and cleanup without changing
+the blank Test page. [Independent actions](../../pause-menu.md#adding-footer-buttons) are also supported.

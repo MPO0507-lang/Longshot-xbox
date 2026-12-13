@@ -2211,6 +2211,81 @@ notes.onEnter.on(() => log.info("mounted " + body.isMounted));"#,
 }
 
 #[test]
+fn jsx_pause_actions_recover_after_a_shortcut_conflict() {
+    let s = a_mod(
+        "pause-retry",
+        r#"import { createPausePage, PauseMenu, h } from "longshot/ui";
+import log from "longshot/log";
+const page = createPausePage({ id: "retry", label: "Retry" });
+const manual = page.addFooterButton({ label: "Manual", button: "y" });
+const one = { label: "One", button: "x", onPress: () => log.info("one") };
+const two = { label: "Two", button: "y", onPress: () => log.info("two") };
+const body = page.mount(h(PauseMenu, {}));
+page.onEnter.on(() => body.update(h(PauseMenu, { actions: [one, two] })));
+manual.pressed.on(() => body.update(h(PauseMenu, { actions: [one] })));"#,
+        r#"export default {
+  "retry": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    const menu = game.menu;
+    menu.openPause({ id: "retry" });
+    await assert.rejects(game.frames(3), /already has a footer button/);
+    assert.deepEqual(menu.pauseFooter.map(a => a.label), ["Manual"]);
+    menu.pressFooterButton("y");
+    await game.frames(2);
+    assert.deepEqual(menu.pauseFooter.map(a => a.label), ["Manual", "One"]);
+    menu.pressFooterButton("x");
+    await game.frames(2);
+    assert.deepEqual(game.logs.map(l => l.text), ["one"]);
+  },
+};"#,
+    );
+    let manifest = MANIFEST.replace("ui.hud", "ui.pausemenu");
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "retry").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn jsx_pause_actions_follow_the_latest_render_after_permission_returns() {
+    let s = a_mod(
+        "pause-regrant",
+        r#"import { createPausePage, PauseMenu, h } from "longshot/ui";
+import permissions from "longshot/permissions";
+import log from "longshot/log";
+const page = createPausePage({ id: "notes", label: "Notes" });
+const one = { key: 1, label: "One", button: "x", onPress: () => log.info("one") };
+const two = { key: 2, label: "Two", button: "y", onPress: () => log.info("two") };
+const body = page.mount(h(PauseMenu, { actions: [one, two] }));
+permissions.changed.on(({ granted }) => {
+  if (!granted) body.update(h(PauseMenu, { actions: [two, one] }));
+});"#,
+        r#"export default {
+  "regrant": async (game, assert) => {
+    game.grant("ui.pausemenu").enterMap("test-field");
+    await game.frames(2);
+    game.revoke("ui.pausemenu");
+    await game.frames(2);
+    game.grant("ui.pausemenu");
+    await game.frames(2);
+    const menu = game.menu;
+    menu.openPause({ id: "notes" });
+    await game.frames(1);
+    assert.deepEqual(menu.pauseFooter.map(a => a.label), ["Two", "One"]);
+    menu.pressFooter(0).pressFooterButton("x");
+    await game.frames(2);
+    assert.deepEqual(game.logs.map(l => l.text), ["two", "one"]);
+  },
+};"#,
+    );
+    let manifest =
+        MANIFEST.replace(r#""permissions": ["state.read", "ui.hud"]"#, r#""optionalPermissions": ["ui.pausemenu"]"#);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "regrant").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn a_ui_pause_page_owns_its_mount_and_delegates_to_the_native_page() {
     let s = a_mod(
         "pause-page-ui",

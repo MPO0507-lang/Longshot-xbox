@@ -4,7 +4,8 @@
 name = "game.pauseMenu"
 since = "0.1"
 doc = """For a tab with automatic body and footer cleanup, use `createPausePage` from `longshot/ui`. \
-The native calls are `addPage` and `addFooterButton`. All three use `ui.pausemenu`. \
+Mount the kit's `PauseMenu` component to declare actions alongside the page contents. \
+The native calls are `addPage` and `addFooterButton`. All forms use `ui.pausemenu`. \
 The separate `addButton` limit of two buttons across all mods applies only to the System page. \
 Check availability with `longshot.has("game.pauseMenu.addPage")` and `longshot.has("game.pauseMenu.addFooterButton")` separately."""
 

@@ -1715,8 +1715,12 @@
     r.dead = true;
     roots.delete(r);
     mountDirty.delete(r);
-    if (r.opts.surface === "pause" && pauseBodies.get(r.opts.id) === r)
+    if (r.opts.surface === "pause" && pauseBodies.get(r.opts.id) === r) {
       pauseBodies.delete(r.opts.id);
+      // Free shortcuts immediately, even when another body mounts before effect cleanup.
+      if (r.footer)
+        clearFooter(r, r.footer);
+    }
   }
 
   /** A root whose rendering threw: what it emitted this time dropped, the tree as the host has it removed, and the
@@ -1765,6 +1769,96 @@
     return h(E.Box, { style: { font: "game", size: { width: "100%", height: "100%" } } }, el);
   }
 
+  function clearFooter(root, footer) {
+    if (root.footer !== footer)
+      return;
+    root.footer = null;
+    // A failed effect can be retried on the same component. Never reuse a released handle.
+    while (footer.items.length)
+      footer.items.pop().handle.release();
+  }
+
+  // The host appends actions in registration order. Keep the matching prefix (including focus
+  // and held presses) and replace only the suffix whose keys or shortcuts changed.
+  function syncFooter(page, items, actions) {
+    let keep = 0;
+    while (keep < items.length && keep < actions.length &&
+           items[keep].key === actions[keep].key && items[keep].button === actions[keep].button)
+      keep++;
+    while (items.length > keep)
+      items.pop().handle.release();
+    for (let i = 0; i < actions.length; i++) {
+      const { key, label, button, onPress, visible = true, enabled = true } = actions[i];
+      let item = items[i];
+      if (!item) {
+        const handle = page.addFooterButton(button === undefined ? { label } : { label, button });
+        item = { handle, key, label, button, onPress, visible: true, enabled: true };
+        items.push(item);
+        handle.pressed.on((event) => {
+          const press = item.onPress;
+          press(event);
+        });
+      }
+      if (item.label !== label)
+        item.handle.setLabel(label);
+      if (item.visible !== visible)
+        item.handle.setVisible(visible);
+      if (item.enabled !== enabled)
+        item.handle.setEnabled(enabled);
+      item.label = label;
+      item.visible = visible;
+      item.enabled = enabled;
+      item.onPress = onPress;
+    }
+  }
+
+  // A transparent kit component. The enclosing page.mount supplies the registration privately.
+  function PauseMenu({ actions = [], children }) {
+    const root = current && current.root;
+    if (!root || !root.pausePage)
+      throw new TypeErrorC("Render <PauseMenu> inside a page mounted with createPausePage().mount()");
+    if (!isArray(actions))
+      throw new TypeErrorC("PauseMenu actions must be an array");
+    const keys = new SetC();
+    for (const action of actions) {
+      if (!action || typeof action.onPress !== "function")
+        throw new TypeErrorC("Each PauseMenu action needs an onPress function");
+      if (action.key !== undefined) {
+        if ((typeof action.key !== "string" && !finite(action.key)) || keys.has(action.key))
+          throw new TypeErrorC("PauseMenu action keys must be unique strings or numbers");
+        keys.add(action.key);
+      }
+    }
+    const footer = useRef({ items: [] }).current;
+    useEffect(() => () => clearFooter(root, footer), []);
+    useEffect(() => {
+      if (root.footer && root.footer !== footer)
+        throw new TypeErrorC("Use one <PauseMenu> per mounted page");
+      root.footer = footer;
+      function applyActions() {
+        try {
+          syncFooter(root.pausePage, footer.items, actions);
+        } catch (e) {
+          clearFooter(root, footer);
+          throw e;
+        }
+      }
+      // An existing body can still update while its optional permission is suspended. Only
+      // the most recent render should register actions when the page becomes available again.
+      if (P && !P.has(PERMISSION_OF.pause)) {
+        const sub = P.changed.on(({ permission, granted }) => {
+          if (permission === PERMISSION_OF.pause && granted && root.footer === footer && P.has(permission)) {
+            sub.off();
+            applyActions();
+          }
+        });
+        return () => sub.off();
+      }
+      applyActions();
+    });
+    return children;
+  }
+
   /** The native registration stays private. Both forms of mounting use the same body and the same cleanup. */
   function createPausePage(options, placement) {
     if (current)
@@ -1788,7 +1882,7 @@
       setVisible(visible) { live().setVisible(visible); },
       mount(element) {
         live();
-        return mount(element, { surface: "pause", id });
+        return mountRoot(element, { surface: "pause", id }, handle);
       },
       addFooterButton(options) {
         return game.pauseMenu.addFooterButton(live(), options);
@@ -1800,8 +1894,10 @@
         page = null;
         try {
           const body = pauseBodies.get(id);
-          if (body)
+          if (body) {
+            body.footer = null; // Release the whole footer with the page in one native operation.
             drop(body);
+          }
         } finally {
           old.release(); // The native page owns its footer actions.
         }
@@ -1816,6 +1912,10 @@
   }
 
   function mount(el, opts) {
+    return mountRoot(el, opts, null);
+  }
+
+  function mountRoot(el, opts, pausePage) {
     if (current)
       throw new ErrorC(LABEL + " mount(): not while a component renders (mount in an effect, a handler or at the top "
         + "of the module)");
@@ -1865,6 +1965,7 @@
     if (r.opts.surface === "pause") {
       if (pauseBodies.has(r.opts.id))
         throw new L.LimitError("This pause page already has a body. Use update() or unmount() first");
+      r.pausePage = pausePage;
       pauseBodies.set(r.opts.id, r);
     }
     roots.add(r);
@@ -2941,7 +3042,7 @@
 
   // (UI's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
   const ui = {
-    h, Fragment, mount, createPausePage, memo, share: shareValue, styles, measure, settingSpec,
+    h, Fragment, mount, createPausePage, PauseMenu, memo, share: shareValue, styles, measure, settingSpec,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useHost, useSyncExternalStore, useFrame,
     useCanvas, createCanvas, Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
     SliderBase: E.Slider, ChoiceBase: E.Choice, KeybindBase: E.Keybind, TextInputBase: E.TextInput, Scroll: E.Scroll,

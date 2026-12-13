@@ -181,6 +181,8 @@ To test a cached screen, open a page, then call `game.setGamePaused(false)` foll
 `await game.frames(1)`. Repeat with `true` to reopen the same page. Expect one `onExit` and one
 `onEnter`. Pending input from the earlier visit expires even when the same body stays mounted.
 If a footer listener leaves and reopens its page, the remaining presses from that visit expire too.
+The [JSX tests](examples/pause-page/test/actions.test.tsx) mount `PauseMenu`, update actions and verify
+shortcut cleanup. Advance the fake game after a render before inspecting the footer.
 See the [complete tests](examples/pause-page/test/page.test.ts) for cancellation, release
 and reusing an id across mods. Check animations, sounds and hit targets
 [in the running game](pause-menu.md#checking-a-page-in-the-game).

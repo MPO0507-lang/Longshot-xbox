@@ -12,7 +12,8 @@ Both use the `ui.pausemenu` permission. The System button limit applies only to 
 | [Update a tab](#when-a-page-becomes-active) | `page.setLabel(text)`, `page.setVisible(visible)` |
 | [Follow the active page](#when-a-page-becomes-active) | `page.isActive()`, `page.onEnter.on(listener)`, `page.onExit.on(listener)` |
 | [Fill or clear the centre pane](#filling-the-body) | `page.mount(element)` returns a `Mounted` body. Use `body.update(element)`, `body.isMounted` and `body.unmount()`. |
-| [Add a footer action](#adding-footer-buttons) | `page.addFooterButton({ label, button })` returns a `PauseMenuFooterButton`. The shortcut is optional. Subscribe with `action.pressed.on(listener)`. |
+| [Declare actions in JSX](#declaring-actions-in-jsx) | Import `PauseMenu` from `longshot/ui/kit` and mount `<PauseMenu actions={actions}>…</PauseMenu>` with `page.mount()`. |
+| [Add an action independently](#adding-footer-buttons) | `page.addFooterButton({ label, button })` returns a `PauseMenuFooterButton`. The shortcut is optional. Subscribe with `action.pressed.on(listener)`. |
 | [Change or remove an action](#adding-footer-buttons) | `action.setLabel(text)`, `action.setVisible(visible)`, `action.setEnabled(enabled)`, `action.release()` |
 | [Open a separate window or overlay](#opening-a-window-or-an-overlay) | Use `mount()` from `longshot/ui` with `ui.window` for a window or `ui.hud` for a display-only overlay. |
 | [Remove a page permanently](#hiding-clearing-or-releasing-a-page) | `page.release()` or `page[Symbol.dispose]()` |
@@ -33,6 +34,7 @@ arguments, return values and errors for each registration call.
 | Import from | Types |
 |---|---|
 | `longshot/ui` | `PausePage`, `Mounted`, `PauseMountOptions` |
+| `longshot/ui/kit` or `longshot/ui` | `PauseMenuAction` for the entries in `<PauseMenu actions={…}>` |
 | `longshot` for tabs | [`PauseMenuPageOptions`](reference.md#pausemenupageoptions-record), [`PauseMenuPagePlacement`](reference.md#pausemenupageplacement-record), [`PauseMenuStockTab`](reference.md#pausemenustocktab-enum), [`PauseMenuPage`](reference.md#pausemenupage-handle), [`PauseMenuPageEvent`](reference.md#pausemenupageevent-record) |
 | `longshot` for actions | [`PauseMenuFooterOptions`](reference.md#pausemenufooteroptions-record), [`PauseMenuFooterShortcut`](reference.md#pausemenufootershortcut-enum), [`PauseMenuFooterButton`](reference.md#pausemenufooterbutton-handle), [`PauseMenuPress`](reference.md#pausemenupress-record) |
 | `longshot` for System buttons | [`PauseMenuButtonOptions`](reference.md#pausemenubuttonoptions-record), [`PauseMenuButton`](reference.md#pausemenubutton-handle) |
@@ -143,7 +145,7 @@ if (longshot.has("game.pauseMenu.addPage")) {
 | Feature name for `longshot.has()` or `requires` | What it covers |
 |---|---|
 | `game.pauseMenu.addPage` | `createPausePage()` and `pauseMenu.addPage()` |
-| `game.pauseMenu.addFooterButton` | `page.addFooterButton()` and `pauseMenu.addFooterButton()` |
+| `game.pauseMenu.addFooterButton` | JSX actions on `PauseMenu`, `page.addFooterButton()` and `pauseMenu.addFooterButton()` |
 | `game.pauseMenu.addButton` or `game.pauseMenu` | Buttons on the stock System page only |
 
 ### When a page becomes active
@@ -253,6 +255,53 @@ the template, placement rules, events and setters. Use the calls from one column
 The native mount accepts only `surface` and `id`. Its id must belong to a page registered by the same
 mod. In both styles, `body.isOpen` stays true while mounted. Check `page.isActive()` for selection.
 
+### Declaring actions in JSX
+
+Use the kit's `PauseMenu` to keep the footer and body together. This standalone example needs
+`ui.pausemenu` and both [page and footer features](#adding-a-page). It adds two actions beside
+the game's Back prompt. Reading an entry updates the count and reveals Reset.
+
+```tsx
+import { createPausePage, Text, useState } from "longshot/ui";
+import { PauseMenu } from "longshot/ui/kit";
+
+const page = createPausePage({ id: "journal", label: "Journal" }, { after: "equipment" });
+
+function Journal() {
+  const [read, setRead] = useState(0);
+  return (
+    <PauseMenu actions={[
+      { label: "Read", button: "x", enabled: read < 3, onPress: () => setRead(n => n + 1) },
+      { label: "Reset", visible: read > 0, onPress: () => setRead(0) },
+    ]}>
+      <Text>{read} of 3 entries read</Text>
+    </PauseMenu>
+  );
+}
+
+page.mount(<Journal />);
+```
+
+Render one `PauseMenu` inside `page.mount()`, directly or through a component like `Journal`.
+Its children use the existing centre pane. Omit the children for an empty pane. Back is automatic.
+For a separate array, import `type PauseMenuAction` from `longshot/ui/kit`.
+
+- Each action needs a `label` and an `onPress` callback. The callback receives the same
+  `PauseMenuPress` event as a manually registered action. The optional `button` follows the
+  [shared shortcut rules](#adding-footer-buttons).
+- `visible` and `enabled` default to true. Hiding or disabling an action keeps its shortcut reserved.
+  Remove it from the array to free the shortcut. Use a stable, unique string or number `key`
+  when entries can move or be replaced. Unkeyed entries use their position.
+- Rerendering or calling `body.update()` updates the actions. Changing a label or callback keeps
+  the button in place. Switching pages or closing the menu preserves the mount.
+  If the player temporarily revokes optional `ui.pausemenu` access, the latest action list
+  takes effect when access returns.
+- Removing `PauseMenu` or unmounting its body releases its actions. Buttons registered separately
+  with `page.addFooterButton()` remain until released. Both styles share the page's shortcuts.
+  If registration fails, for example because a shortcut is already taken, render the corrected
+  list again. The failed list leaves no partial set of JSX actions behind.
+  For a separate low-level `mount()`, use `pauseMenu.addFooterButton()` instead.
+
 ### Adding footer buttons
 
 Back is automatic and always uses the player's general Back binding. Clicking the Back prompt
@@ -268,7 +317,7 @@ The available width determines how many actions fit. The next action starts a ne
 with the right edge of Back.
 Arrows let players switch between groups of actions only when there's no room for another row.
 
-Continue the Journal example by adding two actions. Only the first has a shortcut.
+Continue the [visit counter example](#adding-a-page) with two actions. Only the first has a shortcut.
 
 ```tsx
 const summary = page.addFooterButton({ button: "x", label: "Summary" });
