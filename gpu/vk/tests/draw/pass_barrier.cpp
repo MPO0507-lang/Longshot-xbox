@@ -163,7 +163,8 @@ static std::string code(const std::string& t, bool strings) {   // (comments bla
     return o;
 }
 static const char* kNgx = R"(\bNGX_(?:VULKAN_\w+_EXT|VK_\w+_DLSSG)\s*\()";
-static const std::string kLibrary = std::string(kNgx) + R"(|\bl\s*\.\s*(?:dispatch|execute)\s*\(|\bnr_(?:create|evaluate)_feature\s*\(|(?:^|[^\w.>:])(?:as_build|mm_build)\s*\()";
+static const char* kPrivateReplay = R"(\brec\s*::\s*post_private_work\s*\()";
+static const std::string kLibrary = std::string(kNgx) + "|" + kPrivateReplay + R"(|\bl\s*\.\s*(?:dispatch|execute)\s*\(|\bnr_(?:create|evaluate)_feature\s*\(|(?:^|[^\w.>:])(?:as_build|mm_build)\s*\()";
 static const std::regex kNoteOther(R"((?:^|[^\w:])(?:::\s*mkwvk\s*::\s*)?note_other_work\s*\(\s*\)\s*;)"),
     kNoteWork(R"((?:^|[^\w:])(?:::\s*mkwvk\s*::\s*)?note_work\s*\(\s*\)\s*;)");
 constexpr size_t kNear = 600;
@@ -245,7 +246,9 @@ TEST_CASE("every vkCmd* is counted, or known to need no count") {
         if (ext == ".cpp") {
             const char* call = name == "vk_dlss.cpp" ? kNgx : name == "vk_fsr4.cpp" ? R"(\bl\s*\.\s*dispatch\s*\()"
                              : name == "vk_xess.cpp" ? R"(\bl\s*\.\s*execute\s*\()"
-                             : name == "vk_rt_scene.cpp" ? R"((?:^|[^\w.>:])(?:as_build|mm_build)\s*\()" : nullptr;
+                             : name == "vk_rt_scene.cpp" ? R"((?:^|[^\w.>:])(?:as_build|mm_build)\s*\()"
+                             : name == "vk_draw.cpp" || name == "vk_temporal.cpp" ? kPrivateReplay
+                             : nullptr;
             for (const std::string& b : library_problems(raw, call)) FAIL_CHECK(b);
         }
     }
