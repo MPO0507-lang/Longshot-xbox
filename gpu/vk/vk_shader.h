@@ -60,11 +60,11 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
 inline constexpr uint8_t kFitCoverageType = 0xff;
 
 struct Program {
-    bool psycho_fit = false;      // the translated stock output uses the recognized PsychoV35 fit
-    bool fit_coverage = false;   // the separate, process-local shader also writes the wide attachment
     uint64_t key = 0;
     bool compute = false, failed = false;
     std::atomic<bool> ready{false};   // translated (graphics programs are translated on a worker: vk_jobs.h)
+    bool psycho_fit = false;      // the translated stock output uses the recognized PsychoV35 fit
+    bool fit_coverage = false;   // the separate, process-local shader also writes the wide attachment
     std::vector<Stage> stages;
     std::array<uint32_t, 3> workgroup{1, 1, 1};
     uint32_t shared_memory = 0;
