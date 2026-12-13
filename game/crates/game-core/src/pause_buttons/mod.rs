@@ -707,8 +707,9 @@ fn relabel_page(c: &mut impl Caller) -> Result<(), GameCallError> {
             }
             // (given: a replaced button shows now, if it is still the page's)
             let mut s = state();
-            if s.page.keys[slot] == button.key {
-                // (a press made while it was hidden is not its: counted as read, before it shows)
+            if s.page.keys[slot] == button.key && s.page.fresh[slot] {
+                // (only a button that was not showing yet: a press made while it was hidden is not its, counted as
+                // read before it shows. A button already visible keeps its presses, a relabel never swallows one)
                 s.taken[slot] = host_sys::input::pad_menu_presses(slot as i32 + 1);
                 s.page.fresh[slot] = false;
             }
