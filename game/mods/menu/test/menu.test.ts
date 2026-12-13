@@ -3307,6 +3307,15 @@ export default {
       game.ui.mouseUp(game.ui.find({ kind: "Tabs" }));
       await drawn(game);
       assert.ok(!did(), `${key}: the button let go elsewhere`);
+      for (const away of [game.ui.find({ kind: "Tabs" }), null]) {
+        await ready();
+        game.ui.mouseDown(input(game, key));
+        game.ui.hover(away);
+        await game.frames(5);
+        game.ui.mouseUp();
+        await drawn(game);
+        assert.ok(!did(), `${key}: the pointer moved ${away ? "away" : "off the picture"}, then let go there`);
+      }
       await ready();
       game.ui.nav("confirm");
       await drawn(game);

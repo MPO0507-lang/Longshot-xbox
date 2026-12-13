@@ -71,11 +71,16 @@ int main(void) {
     CHECK(state(VK_RETURN) == MKW_VK_KEY_UP && !take(VK_RETURN));
     key_down(44, 0, 0), key_down(88, 0, 0);     /* Space, and the keypad's Enter, which is Enter */
     CHECK(take(VK_SPACE) && take(VK_RETURN));
-    hos_vk_note_keys_lost();                    /* (the window lost the keyboard with both held) */
-    CHECK(state(VK_SPACE) == MKW_VK_KEY_LOST && state(VK_RETURN) == MKW_VK_KEY_LOST && state(VK_DOWN) == MKW_VK_KEY_LOST);
+    hos_vk_note_keys_lost();                    /* (the window lost the keyboard with both held: told once) */
+    CHECK(state(VK_SPACE) == MKW_VK_KEY_LOST && state(VK_RETURN) == MKW_VK_KEY_LOST && state(VK_RETURN) == MKW_VK_KEY_UP);
     CHECK(state('B') == MKW_VK_KEY_UP && state(-1) == MKW_VK_KEY_UP && state(256) == MKW_VK_KEY_UP);
-    key_up(44, 0), key_down(88, 0, 0);
-    CHECK(state(VK_SPACE) == MKW_VK_KEY_UP && state(VK_RETURN) == MKW_VK_KEY_HELD && take(VK_RETURN));
+    key_down(44, 0, 0), key_down(88, 0, 0);
+    hos_vk_note_keys_lost();                    /* (lost, then back in the window before a read: up there, or pressed anew) */
+    key_up(44, 0), key_up(88, 0), key_down(88, 0, 0);
+    CHECK(state(VK_SPACE) == MKW_VK_KEY_LOST && state(VK_RETURN) == (MKW_VK_KEY_LOST | MKW_VK_KEY_HELD));
+    CHECK(state(VK_SPACE) == MKW_VK_KEY_UP && state(VK_RETURN) == MKW_VK_KEY_HELD && take(VK_SPACE) && take(VK_RETURN));
+    key_event(40, 0, 0, 1), key_up(40, 1);      /* (the bridge's Enter let go: the player's stays held) */
+    CHECK(state(VK_RETURN) == MKW_VK_KEY_HELD && take(VK_RETURN) == MKW_VK_KEY_PRESS_BRIDGE);
     key_up(88, 0);
     key_event(40, 0, 0, 1);                     /* the bridge's: a tap, never held */
     CHECK(state(VK_RETURN) == MKW_VK_KEY_UP && take(VK_RETURN) == MKW_VK_KEY_PRESS_BRIDGE);

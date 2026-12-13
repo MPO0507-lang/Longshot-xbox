@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 16u
+#define MKW_UI_VERSION 17u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -52,6 +52,8 @@
 #define MKW_UI_IN_POPOUTS 256u   /* the host can pop a window out into a system window of its own: each window's title bar
                                     has a pop-out box (MkwUiOutput.popouts, MkwUiInput.popouts) */
 #define MKW_UI_IN_POINTER_STILL 1024u   /* the mouse did not move: a new pointer place is the window's (moved, resized) */
+#define MKW_UI_IN_RELEASE_AT 2048u   /* (version 17) release_at is where the left button was let go (else at the pointer) */
+#define MKW_UI_IN_PRESS_LOST 4096u   /* (version 17) the window lost the pointer with the left button held: no click of it */
 #define MKW_UI_IN_WHEEL_AT 512u  /* (version 16) wheel_at is where the wheel turned (else at the pointer) */
 /* a root group's kind */
 #define MKW_UI_ROOT_SCREEN 0u    /* over the picture: a HUD root, a window */
@@ -193,7 +195,7 @@ typedef struct MkwUiFrame {
     const MkwUiRoot *roots;  /* every batch in one root group, in order */
 } MkwUiFrame;
 
-/* One present's input (144 bytes on 64-bit). (version 14: a pop-out's navigation repeats are separate) */
+/* One present's input (168 bytes on 64-bit). (version 14: a pop-out's navigation repeats are separate) */
 typedef struct MkwUiInput {
     uint32_t version;         /* MKW_UI_VERSION */
     uint32_t flags;           /* MKW_UI_IN_* */
@@ -222,6 +224,7 @@ typedef struct MkwUiInput {
     float wheel_at[2];        /* (version 16) MKW_UI_IN_WHEEL_AT: where the wheel turned, the target's pixels: what it
                                  scrolls, wherever the pointer went since */
     uint64_t serial;          /* (version 16) this present's number, rising: MkwUiOutput.seen says the last one ticked */
+    float release_at[2];      /* (version 17) MKW_UI_IN_RELEASE_AT: where the left button was let go, as `pointer` is */
 } MkwUiInput;
 
 /* A window the host shows popped out (16 bytes) */
@@ -284,7 +287,7 @@ MKW_UI_ASSERT(sizeof(MkwUiFrame) == 144 && offsetof(MkwUiFrame, quads) == 24 && 
                offsetof(MkwUiFrame, nquads) == 96 && offsetof(MkwUiFrame, roots) == 136, "MkwUiFrame: draw.rs's FrameC");
 MKW_UI_ASSERT(sizeof(MkwUiRoot) == 88 && offsetof(MkwUiRoot, key) == 16 && offsetof(MkwUiRoot, pad) == 84,
                "MkwUiRoot: draw.rs's RootGroup");
-MKW_UI_ASSERT(sizeof(MkwUiInput) == 160 && offsetof(MkwUiInput, repeat_keys) == 136 && offsetof(MkwUiInput, wheel_at) == 144 &&
+MKW_UI_ASSERT(sizeof(MkwUiInput) == 168 && offsetof(MkwUiInput, release_at) == 160 && offsetof(MkwUiInput, repeat_keys) == 136 && offsetof(MkwUiInput, wheel_at) == 144 &&
                offsetof(MkwUiInput, serial) == 152 && offsetof(MkwUiInput, keys) == 48 && offsetof(MkwUiInput, nkeys) == 72 &&
                offsetof(MkwUiInput, compose_caret) == 84 && offsetof(MkwUiInput, taken) == 88 && offsetof(MkwUiInput, now_ns) == 96 &&
                offsetof(MkwUiInput, popouts) == 104 && offsetof(MkwUiInput, pointer_in) == 120 && offsetof(MkwUiInput, focus_in) == 128 &&

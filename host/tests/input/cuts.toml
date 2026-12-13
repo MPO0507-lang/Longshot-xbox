@@ -142,7 +142,7 @@ replace = [["const char *hos_options_file(void);", "/* (hos_options_file) */"]]
 
 [[kpq_queue.mutant]]
 name = "a key lost with the window's focus taken for one let go"
-replace = [["&held, MKW_VK_KEY_LOST", "&held, MKW_VK_KEY_UP"]]
+replace = [["&menu_key_state[key], MKW_VK_KEY_LOST, __ATOMIC_RELEASE", "&menu_key_state[key], MKW_VK_KEY_UP, __ATOMIC_RELEASE"]]
 
 [[kpq_queue.mutant]]
 name = "a key pressed not held"
@@ -162,7 +162,11 @@ replace = [["if (vk && e->bridge) hos_vk_note_bridge_key_press", "if (0) hos_vk_
 
 [[kpq_keys.mutant]]
 name = "a key let go still held"
-replace = [["if (vk) hos_vk_note_key_up((unsigned)vk);", "(void)vk;"]]
+replace = [["if (vk && !e->bridge) hos_vk_note_key_up((unsigned)vk);", "(void)vk;"]]
+
+[[kpq_keys.mutant]]
+name = "the bridge's let go taken for the player's"
+replace = [["if (vk && !e->bridge) hos_vk_note_key_up", "if (vk) hos_vk_note_key_up"]]
 
 [kpq_key_down]
 source = "host/posix/display_sdl.c"

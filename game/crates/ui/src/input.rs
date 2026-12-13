@@ -58,6 +58,11 @@ pub mod flag {
     /// The mouse did not move (over the window or not, [`POINTER_IN`]): a new [`super::Input::pointer`] is the window's
     /// doing (moved, resized, made fullscreen).
     pub const POINTER_STILL: u32 = 1024;
+    /// (version 17) [`super::InputC::release_at`] is where the left button was let go (else at the pointer).
+    pub const RELEASE_AT: u32 = 2048;
+    /// (version 17) The window lost the pointer with the left button held: what it was pressed on is dropped, and a
+    /// release beside it is no click.
+    pub const PRESS_LOST: u32 = 4096;
 }
 
 /// A window the host shows popped out, in a window of the system's own, this present.
@@ -246,6 +251,8 @@ pub struct InputC {
     pub wheel_at: [f32; 2],
     /// (version 16) this present's number, rising ([`OutputC::seen`]).
     pub serial: u64,
+    /// (version 17) [`flag::RELEASE_AT`]: where the left button was let go, pixels of what `pointer` is in.
+    pub release_at: [f32; 2],
 }
 
 /// `MkwUiPopoutIn`: a window the host shows popped out ([`Popout`]).
@@ -484,6 +491,9 @@ pub struct Input {
     pub early: Typed,
     /// Where the wheel turned (`None`: at `pointer`): what it scrolls, wherever the pointer went since.
     pub wheel_at: Option<[f32; 2]>,
+    /// Where the left button was let go (`None`: at `pointer`, which is where it was pressed when both came in one
+    /// present, or where it went since).
+    pub release_at: Option<[f32; 2]>,
     /// The present's number ([`Output::seen`] says the newest one ticked).
     pub serial: u64,
 }
@@ -550,8 +560,12 @@ impl Input {
         if self.wheel == [0.0, 0.0] && earlier.wheel != [0.0, 0.0] && earlier.pointer_in == self.pointer_in {
             self.wheel_at = Some(earlier.wheel_point());
         }
-        // (a release is kept wherever it was: a press held must still end)
+        // (a release is kept wherever it was, at its own place: a press held must still end)
+        if earlier.released & !self.released & button::LEFT != 0 {
+            self.release_at = Some(earlier.release_point());
+        }
         self.released |= earlier.released;
+        self.flags |= earlier.flags & flag::PRESS_LOST;
         if earlier.pointer_in == self.pointer_in {
             self.pressed |= earlier.pressed;
             self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
@@ -618,6 +632,12 @@ impl Input {
         self.wheel_at.unwrap_or(self.pointer)
     }
 
+    /// Where the left button was let go: [`Self::release_at`], else the pointer.
+    #[must_use]
+    pub fn release_point(&self) -> [f32; 2] {
+        self.release_at.unwrap_or(self.pointer)
+    }
+
     /// This one and `earlier` both turned the wheel, at two points: each scrolls what it turned over, so they are not
     /// taken as one ([`Self::absorb`]).
     #[must_use]
@@ -626,21 +646,23 @@ impl Input {
     }
 
     /// `earlier` took hold of something or let it go (the left button, Enter or Space), and this one is elsewhere or does
-    /// something more: what it took or let go is told by where the pointer and the focus were then, so they are not taken
-    /// as one ([`Self::absorb`]).
+    /// something more; or `earlier` moved and this one lets go: what is taken or let go is told by where the pointer and
+    /// the focus were then, so they are not taken as one ([`Self::absorb`]).
     #[must_use]
     pub fn acts_apart(&self, earlier: &Input) -> bool {
         let took = earlier.pressed & button::LEFT != 0
             || earlier.nav & (nav::ENTER | nav::SPACE) != 0
             || earlier.keys.contains(&vk::SPACE);
-        let let_go = earlier.released & (button::LEFT | button::KEYS) != 0;
-        (took || let_go)
-            && (self.pressed != 0
-                || self.nav != 0
-                || !self.keys.is_empty()
-                || self.pointer != earlier.pointer
-                || self.pointer_in != earlier.pointer_in
-                || self.focus_in != earlier.focus_in)
+        let edges = button::LEFT | button::KEYS;
+        let let_go = earlier.released & edges != 0 || earlier.has(flag::PRESS_LOST);
+        let moves = |i: &Input| i.nav != 0 || !i.keys.is_empty() || !i.repeat_keys.is_empty();
+        (!took && moves(earlier) && self.released & edges != 0)
+            || (took || let_go)
+                && (self.pressed != 0
+                    || moves(self)
+                    || self.pointer != earlier.pointer
+                    || self.pointer_in != earlier.pointer_in
+                    || self.focus_in != earlier.focus_in)
     }
 
     /// Nothing at all happened: no tick is needed for it.

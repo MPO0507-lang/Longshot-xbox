@@ -1282,7 +1282,7 @@ typedef struct Pop {
     /* what it did since the last hos_display_popouts */
     int focused, pointer_in;
     float x, y;
-    uint32_t held, pressed, released;
+    MkwVkPopoutButtons b;
     int wheel;   /* 1/120 notches */
     uint32_t nkeys, ntext;
     uint16_t keys[MKW_VK_POPOUT_KEYS];
@@ -1357,14 +1357,14 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         g->key = p->key, g->scale = pop_scale(p->w), g->close = (uint32_t)p->close;
         /* (a button pressed or let go in it since the last report was over it, whatever came after: a quick click's
            WM_MOUSELEAVE, posted as its capture ended, would otherwise lose the click) */
-        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->pressed || p->released);
-        g->x = p->x, g->y = p->y, g->held = p->held, g->pressed = p->pressed, g->released = p->released;
+        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->b.pressed || p->b.released || p->b.lost);
+        mkw_vk_popout_read(g, &p->b, p->x, p->y);
         g->wheel = p->wheel / 120, p->wheel %= 120;
         g->nkeys = p->nkeys, g->ntext = p->ntext, g->nrepeats = p->nrepeats;
         memcpy(g->keys, p->keys, sizeof g->keys);
         memcpy(g->repeats, p->repeats, sizeof g->repeats);
         memcpy(g->text, p->text, sizeof g->text);
-        p->pressed = p->released = 0, p->nkeys = p->ntext = p->nrepeats = 0;
+        p->nkeys = p->ntext = p->nrepeats = 0;
     }
     if (sync) pop_sync_asked = 1;
     const int post = pop_sync_asked && !pop_sync_queued && hwnd;
@@ -1536,14 +1536,13 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         Pop *p = pop_of_window(w);
         if (p) {
             p->x = (float)(SHORT)LOWORD(lp), p->y = (float)(SHORT)HIWORD(lp), p->pointer_in = 1;
-            if (bit && down) p->held |= bit, p->pressed |= bit;
-            else if (bit) p->held &= ~bit, p->released |= bit;
+            if (bit) mkw_vk_popout_button(&p->b, bit, down, p->x, p->y);
             if (!p->tracking) {
                 TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, w, 0};
                 p->tracking = TrackMouseEvent(&t) != 0;
             }
         }
-        const uint32_t held = p ? p->held : 0;
+        const uint32_t held = p ? p->b.held : 0;
         ReleaseSRWLockExclusive(&pop_lock);
         if (bit && down) SetCapture(w);
         else if (bit && !held && GetCapture() == w) ReleaseCapture();
@@ -1621,7 +1620,7 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         Pop *p = pop_of_window(w);
         if (p) {
             p->focused = msg == WM_SETFOCUS;
-            if (!p->focused) p->released |= p->held, p->held = 0, hos_vk_note_keys_lost();
+            if (!p->focused) mkw_vk_popout_lost(&p->b), hos_vk_note_keys_lost();
         }
         ReleaseSRWLockExclusive(&pop_lock);
         hos_background_focus_changed();   /* (it is the game's: Pause in background holds nothing while it is in front) */
@@ -1655,7 +1654,7 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: {   /* (the player closed it: hidden now, UI puts the window back in the picture and stops asking for it) */
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(w);
-        if (p) p->close = 1, p->focused = 0, p->pointer_in = 0, p->held = 0;
+        if (p) p->close = 1, p->focused = 0, p->pointer_in = 0, p->b.held = 0;
         ReleaseSRWLockExclusive(&pop_lock);
         ShowWindow(w, SW_HIDE);
         return 0;

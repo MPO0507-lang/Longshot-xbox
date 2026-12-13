@@ -699,8 +699,8 @@ declare module "longshot/testing" {
      *  (nav("confirm") is the controller's, which confirms as it is pressed). */
     keyDown(key: "enter" | "space"): void;
     keyUp(): void;
-    /** The left button pressed on `target`'s middle and held until mouseUp, which lets it go there, or on another node's
-     *  middle: a control acts as the button is let go on it. */
+    /** The left button pressed on `target`'s middle and held until mouseUp, which lets it go where the pointer is then (a
+     *  hover moves it), or on another node's middle: a control acts as the button is let go on it. */
     mouseDown(target: UiTarget): void;
     mouseUp(target?: UiTarget): void;
     /** The player moves the item `target` is in to place `to` (from 0) of its list (a Box with onReorder, the kit's

@@ -82,8 +82,11 @@ int main(void) {
         static const uint8_t sdl2[] = {13, 11, 14};
         game_id = 3;
         for (int i = 0; i < 3; i++) CHECK(routed(sdl3[i], sdl2[i], 9) == 1 && routed(sdl3[i], sdl2[i], 3) == 0);
+        p->b.held = HOS_MOUSE_LEFT;
         keys_lost = 0;   /* (the shown pop-out's own: its held keys' ups go to another window, so the menu is told) */
         CHECK(routed(0x20f, 13, 7) == 1 && keys_lost == 1);
+        CHECK(p->b.lost == HOS_MOUSE_LEFT && !p->b.held && !p->b.released);   /* (nor its button's: no click) */
+        p->b.lost = 0;
         CHECK(routed(0x100, 0, 0) == 0);   /* (quit: the game's) */
         game_id = 0;   /* (its own window id unknown: an unknown window's event is the game's) */
         CHECK(routed(0x20f, 13, 9) == 0);

@@ -3,19 +3,22 @@
 // the menu when it opens again; a press as the menu takes the keyboard is kept.
 #include "check.h"
 #include "source_text.h"
+#include <algorithm>
 #include <atomic>
+#include <utility>
 #include <vector>
 enum { VK_UP = 0x26, VK_DOWN = 0x28, VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_RETURN = 0x0D, VK_SPACE = 0x20, VK_ESCAPE = 0x1B, VK_PRIOR = 0x21, VK_NEXT = 0x22, VK_DELETE = 0x2E };
 enum { MKW_UI_NAV_UP = 1, MKW_UI_NAV_DOWN = 2, MKW_UI_NAV_LEFT = 4, MKW_UI_NAV_RIGHT = 8, MKW_UI_NAV_CONFIRM = 16, MKW_UI_NAV_BACK = 32,
        MKW_UI_NAV_TAB_PREV = 64, MKW_UI_NAV_TAB_NEXT = 128, MKW_UI_NAV_RESET = 256, MKW_UI_NAV_ENTER = 1024 };
 enum : uint32_t { MKW_UI_BUTTON_ENTER = 256, MKW_UI_BUTTON_SPACE = 512 };
+enum { MKW_VK_KEY_PRESS_OWN = 1, MKW_VK_KEY_PRESS_BRIDGE = 2 };
 enum { MKW_VK_KEY_UP = 0, MKW_VK_KEY_HELD = 1, MKW_VK_KEY_LOST = 2 };
 enum : uint32_t { MKW_UI_IN_POINTER_IN = 2, MKW_UI_IN_POINTER_STILL = 1024 };
 struct MkwUiInput { uint32_t nav, buttons, released; };
 static int queue[256];   // (the window's latched presses)
 static int take(int vk) { const int g = queue[vk]; return queue[vk] = 0, g; }
 static int state_of[256];   // (the window's keys as its events left them)
-static int state(int vk) { return state_of[vk]; }
+static int state(int vk) { return std::exchange(state_of[vk], state_of[vk] & 1); }   // (MKW_VK_KEY_LOST told once)
 static struct { int (*take_key_press)(int); uint32_t version; int (*key_state)(int); } host_v{take, 106, state}, *host = &host_v;
 static bool pad_last = true;
 static uint32_t reserved_keys[8];   // (the game's keys of this present, ui_begin)
@@ -23,6 +26,7 @@ static void reserve(int vk, bool on) { reserved_keys[vk >> 5] = on ? reserved_ke
 #define MKW_UI_OUT_LISTENS 2048u
 std::atomic<uint32_t> asked{0};
 static bool keys_taken;
+static uint32_t bridge_taps;
 #include "cut/ui_take_keys.inc"
 static std::vector<uint16_t> present(bool takes) {   // (as ui_tick: take_keys while the keys are UI's, then the drop)
   keys_taken = false;
@@ -86,6 +90,18 @@ TEST_CASE("Enter and Space are told held, then let go; dropped with the window's
     CHECK(tick(1, vk, MKW_VK_KEY_HELD) == Told{nav, bit, 0});
     CHECK(tick(0, vk, MKW_VK_KEY_LOST) == Told{0, 0, 0});   // (the window lost the keyboard: not let go)
     CHECK(tick(0, vk, MKW_VK_KEY_UP) == Told{0, 0, 0});
+    CHECK(tick(1, vk, MKW_VK_KEY_HELD) == Told{nav, bit, 0});   // (lost and back before the present: let go there...)
+    CHECK(tick(0, vk, MKW_VK_KEY_LOST) == Told{0, 0, 0});
+    CHECK(tick(1, vk, MKW_VK_KEY_HELD) == Told{nav, bit, 0});   // (... or pressed anew: that press alone is held)
+    CHECK(tick(1, vk, MKW_VK_KEY_HELD | MKW_VK_KEY_LOST) == Told{nav, bit, 0});
+    CHECK(tick(0, vk, MKW_VK_KEY_UP) == Told{0, 0, bit});
+    CHECK(tick(1, vk, MKW_VK_KEY_LOST) == Told{nav, 0, 0});   // (pressed and lost since the last present)
+    CHECK(tick(0, vk, MKW_VK_KEY_LOST) == Told{0, 0, 0});   // (one of play's: read, and forgotten)
+    CHECK(tick(1, vk, MKW_VK_KEY_UP) == Told{nav, 0, bit});
+    CHECK(tick(MKW_VK_KEY_PRESS_BRIDGE, vk, MKW_VK_KEY_LOST) == Told{nav, 0, bit});   // (the bridge's, whatever the keyboard does)
+    CHECK(tick(1, vk, MKW_VK_KEY_HELD) == Told{nav, bit, 0});
+    CHECK(tick(MKW_VK_KEY_PRESS_BRIDGE, vk, MKW_VK_KEY_HELD) == Told{nav, bit, bit});
+    CHECK(tick(0, vk, MKW_VK_KEY_UP) == Told{0, 0, bit});
     host_v.version = 105;   // (a host that does not say: let go at once)
     CHECK(tick(1, vk, MKW_VK_KEY_HELD) == Told{nav, 0, bit});
     host_v.version = 106;

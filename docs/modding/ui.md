@@ -642,7 +642,7 @@ break the order, which is the layout's.
 | `layout(target)` | a node's laid-out box (`{ x, y, width, height }`, virtual px): what its `onLayout` hears |
 | `press(target)` | the player presses a `Pressable` (or a kit control) by its text or a query |
 | `nav(dir)` | the player's arrow or D-pad (`"up"`, `"down"`, `"left"`, `"right"`): the focus moves as in the game; `"confirm"`, `"back"` and `"compact"` its A, B and Y |
-| `keyDown(key)`, `keyUp()`, `mouseDown(target)`, `mouseUp(target?)` | the player holds Enter or Space (`"enter"`, `"space"`), or the left button on a node, through the frames that follow, and lets it go (the button there, or on another node): a control acts as it is let go, unless the focus or the pointer went elsewhere |
+| `keyDown(key)`, `keyUp()`, `mouseDown(target)`, `mouseUp(target?)` | the player holds Enter or Space (`"enter"`, `"space"`), or the left button on a node, through the frames that follow, and lets it go (the button where the pointer is then, which `hover` moves, or on another node): a control acts as it is let go, unless the focus or the pointer went elsewhere |
 | `reorder(target, to)` | the player moves the list item `target` is in to place `to` (from 0), drawn or not |
 | `drag(target, onto)` | the player presses the left button on `target` (a list's handle), drags to `onto` and lets go |
 | `nodes(surface?)`, `find(query)`, `findAll(query)`, `query(query)`, `text(node?)` | every node shown (each with its `mod`, `root`, `surface` and `parent`), those a query matches (a text, a RegExp, or `{ kind, text, focusKey, label, title, name, of, props }`; `within` a node), and the text under a node or of every root |

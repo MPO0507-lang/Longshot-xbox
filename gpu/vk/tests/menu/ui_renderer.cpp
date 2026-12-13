@@ -7,7 +7,7 @@
 #include "vk_host.h"
 #include <algorithm>
 #include <regex>
-static_assert(MKW_UI_VERSION == 16u, "draw.rs VERSION");
+static_assert(MKW_UI_VERSION == 17u, "draw.rs VERSION");
 extern "C" int ui_on_top_run(void);
 
 static std::string from_to(const std::string& s, const std::string& a, const std::string& b) {
@@ -18,7 +18,7 @@ static std::string from_to(const std::string& s, const std::string& a, const std
 TEST_CASE("ui_draw.h's numbers are draw.rs's") {
     const std::string draw = read_repo_file("game/crates/ui/src/draw.rs"), header = read_repo_file("gpu/vk/ui_draw.h");
     src_has_all(draw, {"size_of::<Quad>(), 112", "size_of::<Vertex>(), 24", "size_of::<Clip>(), 48", "size_of::<Batch>(), 20",
-                       "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 16;",
+                       "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 17;",
                        "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8"});
     src_has_all(header, {"sizeof(MkwUiFrame) == 144", "#define MKW_UI_QUAD_SHAPE 0u", "#define MKW_UI_QUAD_SHADOW 1u",
                          "#define MKW_UI_QUAD_MASK 2u", "#define MKW_UI_QUAD_IMAGE 3u", "#define MKW_UI_QUAD_GRADIENT 4u"});

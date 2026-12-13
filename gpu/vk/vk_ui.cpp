@@ -32,6 +32,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "ui_draw.h"
@@ -586,6 +587,12 @@ static void to_image(const MkwVkPointer& p, int* x, int* y) {
     *y = p.height > 0 ? (int)((long long)p.y * (int)dev.swap_extent.height / p.height) : p.y;
 }
 
+/// Where the left button was let go, the target's pixels
+static void release_at(MkwUiInput& in, float x, float y) {
+    in.flags |= MKW_UI_IN_RELEASE_AT;
+    in.release_at[0] = x, in.release_at[1] = y;
+}
+
 static uint32_t nav_of(int vk) {
     switch (vk) {
     case VK_UP: return MKW_UI_NAV_UP;
@@ -611,6 +618,7 @@ static void repeat_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool front,
 }
 
 static bool keys_taken = false;   // (whether this present's take_keys ran: ui_drop_untaken_keys)
+static uint32_t bridge_taps = 0;   // (Enter and Space as the control bridge pressed them this present: confirm_keys)
 
 /// Whether key vk is the game's this present (ui_begin)
 static bool reserved(int vk) { return (reserved_keys[(vk >> 5) & 7] >> (vk & 31)) & 1u; }
@@ -674,26 +682,31 @@ static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys) {
     const bool listens = (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_LISTENS) != 0;
     for (int vk = 0x08; vk <= 0xFE; vk++) {
         if (!ui_hears(vk, listens)) continue;
-        if (!host->take_key_press(vk)) continue;
+        const int press = host->take_key_press(vk);
+        if (!press) continue;
+        if (press == MKW_VK_KEY_PRESS_BRIDGE) bridge_taps |= vk == VK_RETURN ? MKW_UI_BUTTON_ENTER : vk == VK_SPACE ? MKW_UI_BUTTON_SPACE : 0u;
         put_key(in, keys, vk);
     }
 }
 
 /// Enter and Space confirm as they are let go: those of them UI was given the press of, held (in.buttons) or let go
-/// (in.released), by the window's events (MkwVkHost.key_state). One the control bridge pressed is let go at once. One held
-/// as the window lost the keyboard is neither: what it would have confirmed is dropped
+/// (in.released), by the window's events (MkwVkHost.key_state, read every present: it tells a lost key once). One the
+/// control bridge pressed is let go at once, whatever the keyboard does. One held as the window lost the keyboard is
+/// neither: what it would have confirmed is dropped, also when it came up or was pressed again since
 static void confirm_keys(MkwUiInput& in, const std::vector<uint16_t>& keys) {
     static uint32_t held;
+    const uint32_t taps = std::exchange(bridge_taps, 0u);
     const struct { int vk; uint32_t button; bool pressed; } both[] = {
         {VK_RETURN, MKW_UI_BUTTON_ENTER, (in.nav & MKW_UI_NAV_ENTER) != 0},
         {VK_SPACE, MKW_UI_BUTTON_SPACE, std::find(keys.begin(), keys.end(), (uint16_t)VK_SPACE) != keys.end()}};
     for (const auto& k : both) {
-        const bool was = (held & k.button) != 0;
-        if (!was && !k.pressed) continue;
         const int now = host->version >= 106 && host->key_state ? host->key_state(k.vk) : MKW_VK_KEY_UP;
+        const bool down = (now & MKW_VK_KEY_HELD) != 0, lost = (now & MKW_VK_KEY_LOST) != 0;
+        const bool tap = (taps & k.button) != 0, pressed = k.pressed && !tap, was = (held & k.button) != 0 && !lost;
         held &= ~k.button;
-        if (now == MKW_VK_KEY_HELD) in.buttons |= k.button, held |= k.button;
-        if (now == MKW_VK_KEY_UP || (was && k.pressed)) in.released |= k.button;   // (pressed again: let go between)
+        if (down && (was || pressed)) in.buttons |= k.button, held |= k.button;
+        // (let go; or pressed again, so let go between; one pressed and lost since the last present is neither)
+        if (tap || (was && (!down || pressed)) || (pressed && !down && !lost)) in.released |= k.button;
     }
 }
 
@@ -834,6 +847,7 @@ void ui_tick() {
     } else {
         // the mouse, read once a present (its read clears its presses)
         MkwVkPointer ptr{};
+        uint32_t lost = 0;   // (the buttons held as the window lost the pointer)
         const bool in_game = host->pointer && host->pointer(&ptr);   // (read all the same: its presses cleared)
         if (!pop_ptr) in.flags |= pointer_flags(in_game, ptr.moves);
         if (pop_ptr) {   // (over a popped-out window: its pixels, its buttons; the game picture's pointer is nowhere)
@@ -843,6 +857,8 @@ void ui_tick() {
             in.buttons = pop_ptr->held & MKW_UI_BUTTONS;
             in.pressed = pop_ptr->pressed & MKW_UI_BUTTONS;
             in.wheel[1] = (float)pop_ptr->wheel;
+            lost = pop_ptr->lost;
+            if (pop_ptr->released & MKW_UI_BUTTON_LEFT) release_at(in, pop_ptr->release_x, pop_ptr->release_y);
             if (in.pressed || pop_ptr->wheel) pad_last = false;
         } else if (in_game) {
             int mx = 0, my = 0;
@@ -854,6 +870,14 @@ void ui_tick() {
             in.buttons = ptr.held & MKW_UI_BUTTONS;   // (HOS_MOUSE_* are MKW_UI_BUTTON_*)
             in.pressed = ptr.pressed & MKW_UI_BUTTONS;
             in.wheel[1] = (float)ptr.wheel;
+            lost = ptr.lost;
+            if (ptr.released & MKW_UI_BUTTON_LEFT) {
+                MkwVkPointer at = ptr;
+                at.x = ptr.release_x, at.y = ptr.release_y, at.width = ptr.release_width, at.height = ptr.release_height;
+                int rx = 0, ry = 0;
+                to_image(at, &rx, &ry);
+                release_at(in, (float)rx, (float)ry);
+            }
             if (ptr.wheel) {   // (where it turned: what it scrolls, wherever the pointer went since)
                 MkwVkPointer at = ptr;
                 at.x = ptr.wheel_x, at.y = ptr.wheel_y, at.width = ptr.wheel_width, at.height = ptr.wheel_height;
@@ -863,8 +887,9 @@ void ui_tick() {
                 in.wheel_at[0] = (float)wx, in.wheel_at[1] = (float)wy;
             }
             if (in.pressed || ptr.wheel) pad_last = false;
-        }
-        in.released = (held_buttons & ~in.buttons) | (pop_ptr ? pop_ptr->released & MKW_UI_BUTTONS & ~in.buttons : 0u) |
+        } else lost = held_buttons;
+        if (lost & MKW_UI_BUTTON_LEFT) in.flags |= MKW_UI_IN_PRESS_LOST;
+        in.released = (lost & MKW_UI_BUTTONS & ~in.buttons) | (held_buttons & ~in.buttons) | (pop_ptr ? pop_ptr->released & MKW_UI_BUTTONS & ~in.buttons : 0u) |
                       (!pop_ptr && in_game ? ptr.released & MKW_UI_BUTTONS & ~in.buttons : 0u);   // (a tap's release too)
         held_buttons = in.buttons;
         // (the keyboard's state as the system has it)

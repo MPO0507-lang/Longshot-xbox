@@ -23,7 +23,7 @@ overlays' own. A coverage page is an R8 texture seen as white with its coverage 
 RGBA8 one (sRGB for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas
 below may replace the tessellation later, against the same frames.
 
-`MKW_UI_VERSION` is 16 (16: the output's `hits` and `seen`, the input's `wheel_at` and `serial`; 15: the pop-out ask's `flags`, `MKW_UI_POPOUT_ON_TOP`, where its padding was; 14: separate pop-out navigation repeats in the input; 13: no `host_rect`, `host_mod`, `host_surface`, `bar_rect` or `menu_*` in the input: what is hosted is the game's; 2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad; 9: the input's `now_ns`; 10: the output's `cursor`; 11: the input's `menu_share`; 12: the windows popped out, the input's `popouts`, `pointer_in` and `focus_in` and the output's `popouts`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI_VERSION` is 17 (17: Enter and Space confirm as they are let go, `MKW_UI_NAV_ENTER`, `MKW_UI_BUTTON_ENTER` and `_SPACE`, and the input's `release_at`, `MKW_UI_IN_PRESS_LOST`; 16: the output's `hits` and `seen`, the input's `wheel_at` and `serial`; 15: the pop-out ask's `flags`, `MKW_UI_POPOUT_ON_TOP`, where its padding was; 14: separate pop-out navigation repeats in the input; 13: no `host_rect`, `host_mod`, `host_surface`, `bar_rect` or `menu_*` in the input: what is hosted is the game's; 2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad; 9: the input's `now_ns`; 10: the output's `cursor`; 11: the input's `menu_share`; 12: the windows popped out, the input's `popouts`, `pointer_in` and `focus_in` and the output's `popouts`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -258,7 +258,7 @@ drawn with a white texel or skipped; say so in the log once.
 
 ## Input, and what the UI asks
 
-`MkwUiInput` (160 bytes, `gpu/vk/ui_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI_IN_*`: the
+`MkwUiInput` (168 bytes, `gpu/vk/ui_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI_IN_*`: the
 pointer in the window, the last input the controller's, Shift, Ctrl, `taken`, pop-outs), `pointer` (the target's
 pixels), `buttons`, `pressed`, `released` (`MKW_UI_BUTTON_*`), `nav` (the arrows and the D-pad, the left stick too while the Insert menu is open, confirm and back as the
 player's A and B are bound, the shoulders, Delete; the keyboard's tab and page keys are `keys`: `Core::menu_keys`,
@@ -267,7 +267,8 @@ codes pressed), `text` (typed UTF-8), `compose` and `compose_caret` (an input me
 bytes: the Vulkan renderer's from `MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text
 editing events or Windows' `WM_IME_COMPOSITION`), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose
 texture changes the renderer took), `now_ns`, the pop-out windows, `wheel_at` (with `MKW_UI_IN_WHEEL_AT`: where the
-wheel turned, which it scrolls wherever the pointer went since) and `serial` (the present's number, rising: the
+wheel turned, which it scrolls wherever the pointer went since), `release_at` (with `MKW_UI_IN_RELEASE_AT`: where the
+left button was let go, `pointer` being where it was pressed when both came in one present) and `serial` (the present's number, rising: the
 output's `seen` names the newest one it answers).
 
 - `MKW_UI_IN_POINTER_STILL`: the mouse did not move since the last present (`MkwVkPointer.moves`). A new `pointer` is then
@@ -276,7 +277,8 @@ output's `seen` names the newest one it answers).
   `MKW_UI_BUTTON_ENTER` and `MKW_UI_BUTTON_SPACE`, in `buttons` and `released` alone, whether each is held or was let go
   (`vk_ui.cpp` `confirm_keys`, by the window's events: `MkwVkHost.key_state`, version 106). The UI holds the press for the
   control with the focus, and drops it when the focus, the dropdown's cursor or the window changes (`Core::key_confirms`).
-  A key in neither is one held as the window lost the keyboard: dropped. A press let go in the same present, as the
+  A key in neither is one held as the window lost the keyboard: dropped, as the left button's press is with
+  `MKW_UI_IN_PRESS_LOST`. A press let go in the same present, as the
   control bridge's are, confirms at once, and so does `MKW_UI_NAV_CONFIRM`, the controller's. The left button is held the
   same way (`Core::let_go`). Presents the UI's thread is behind for are not taken as one across a press or a release
   (`Input::acts_apart`).

@@ -11,7 +11,29 @@ static void hos_vk_note_key_up(unsigned vk) { if (key_held == vk) key_held = 0; 
 static void key(int vk, int repeat);   /* (repeat -1: let go) */
 static MkwVkPopout read_pop(Pop *p);
 #define REP(vk) (MKW_VK_POPOUT_REPEAT | (vk))
+/* its buttons: a press and a release between two reads each where they were, and none of a button held as the focus goes */
+static void check_buttons(Pop *p) {
+    enum { LEFT = HOS_MOUSE_LEFT, RIGHT = HOS_MOUSE_RIGHT };
+    p->x = 90, p->y = 91;
+    mkw_vk_popout_button(&p->b, LEFT, 1, 1, 2), mkw_vk_popout_button(&p->b, LEFT, 0, 30, 40);
+    MkwVkPopout got;
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(got.pressed == LEFT && got.released == LEFT && !got.held && !got.lost);
+    CHECK(got.x == 1 && got.y == 2 && got.release_x == 30 && got.release_y == 40);
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(!got.pressed && !got.released && got.x == 90 && got.y == 91);
+    mkw_vk_popout_button(&p->b, LEFT, 1, 1, 2), mkw_vk_popout_button(&p->b, RIGHT, 1, 5, 6);
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(got.held == (LEFT | RIGHT) && got.x == 1);
+    mkw_vk_popout_lost(&p->b);
+    mkw_vk_popout_button(&p->b, LEFT, 0, 1, 2);   /* (let go back in it before the read: lost still) */
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(got.lost == (LEFT | RIGHT) && !got.held && got.released == LEFT);
+    mkw_vk_popout_read(&got, &p->b, p->x, p->y);
+    CHECK(!got.lost && !got.released);
+}
 static void check_keys(Pop *p) {
+    check_buttons(p);
     key(VK_DOWN, 0), key(VK_DOWN, 1), key(VK_DOWN, 1), key(VK_RETURN, 0), key(VK_RETURN, 1);
     MkwVkPopout got = read_pop(p);
     CHECK(got.nkeys == 2 && got.keys[0] == VK_DOWN && got.keys[1] == VK_RETURN);

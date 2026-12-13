@@ -167,6 +167,8 @@ unsafe fn input_of(c: &InputC) -> Input {
         // (version 14: where the wheel turned, and the present's number the output answers with)
         wheel_at: (c.version >= 16 && c.flags & game_ui::input::flag::WHEEL_AT != 0).then_some(c.wheel_at),
         serial: if c.version >= 16 { c.serial } else { 0 },
+        // (version 17: where the left button was let go)
+        release_at: (c.version >= 17 && c.flags & game_ui::input::flag::RELEASE_AT != 0).then_some(c.release_at),
     }
 }
 

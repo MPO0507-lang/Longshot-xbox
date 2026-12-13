@@ -406,10 +406,11 @@ static void key_press(const HosSdlEvent *e) {
     else if (vk) hos_vk_note_key_press((unsigned)vk);
 }
 
-/* a key let go, in the game's window or a pop-out one: the menu confirms as Enter or Space is (MkwVkHost.key_state) */
+/* a key let go, in the game's window or a pop-out one: the menu confirms as Enter or Space is (MkwVkHost.key_state). Not
+   the control bridge's: the player can hold that key */
 static void key_release(const HosSdlEvent *e) {
     const int vk = ui_key_vk(e->key, e->scancode);
-    if (vk) hos_vk_note_key_up((unsigned)vk);
+    if (vk && !e->bridge) hos_vk_note_key_up((unsigned)vk);
 }
 
 /* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (MkwVkHost.take_text): SDL's text input on
@@ -855,7 +856,7 @@ typedef struct Pop {
     float scale, density;   /* (this thread's reading, for the renderer's thread) */
     int focused, pointer_in;
     float x, y;
-    uint32_t held, pressed, released;
+    MkwVkPopoutButtons b;
     int wheel;   /* 1/120 notches */
     uint32_t nkeys, ntext;
     uint16_t keys[MKW_VK_POPOUT_KEYS];
@@ -953,14 +954,14 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         g->key = p->key, g->scale = p->scale > 0 ? p->scale : 1.0f, g->close = (uint32_t)p->close;
         /* (a button pressed or let go in it since the last report was over it, whatever came after: a leave queued
            behind a quick click would otherwise lose the click) */
-        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->pressed || p->released);
-        g->x = p->x, g->y = p->y, g->held = p->held, g->pressed = p->pressed, g->released = p->released;
+        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->b.pressed || p->b.released || p->b.lost);
+        mkw_vk_popout_read(g, &p->b, p->x, p->y);
         g->wheel = p->wheel / 120, p->wheel %= 120;
         g->nkeys = p->nkeys, g->ntext = p->ntext, g->nrepeats = p->nrepeats;
         memcpy(g->keys, p->keys, sizeof g->keys);
         memcpy(g->repeats, p->repeats, sizeof g->repeats);
         memcpy(g->text, p->text, sizeof g->text);
-        p->pressed = p->released = 0, p->nkeys = p->ntext = p->nrepeats = 0;
+        p->nkeys = p->ntext = p->nrepeats = 0;
     }
     ReleaseSRWLockExclusive(&pop_lock);
     if (sync) __atomic_store_n(&pop_sync_asked, 1, __ATOMIC_RELEASE);
@@ -1033,18 +1034,17 @@ static int popout_event(const HosSdlEvent *e) {
         ours = 1, w = p->w;
         const float d = p->density > 0 ? p->density : 1.0f;   /* (the mouse in window units: its pixels) */
         switch (e->type) {
-        case HOS_SDL_EV_CLOSE: p->close = 1, p->focused = 0, p->pointer_in = 0, p->held = 0; hos_vk_note_keys_lost(); break;
+        case HOS_SDL_EV_CLOSE: p->close = 1, p->focused = 0, p->pointer_in = 0, p->b.held = 0; hos_vk_note_keys_lost(); break;
         case HOS_SDL_EV_FOCUS_GAINED: p->focused = 1, text = 1; break;
-        case HOS_SDL_EV_FOCUS_LOST: p->focused = 0, p->released |= p->held, p->held = 0, text = 0; hos_vk_note_keys_lost(); break;
+        case HOS_SDL_EV_FOCUS_LOST: p->focused = 0, text = 0; mkw_vk_popout_lost(&p->b); hos_vk_note_keys_lost(); break;
         case HOS_SDL_EV_MOUSE_ENTER: p->pointer_in = 1; break;
-        case HOS_SDL_EV_MOUSE_LEAVE: p->pointer_in = p->held != 0; break;
+        case HOS_SDL_EV_MOUSE_LEAVE: p->pointer_in = p->b.held != 0; break;
         case HOS_SDL_EV_MOUSE_MOTION: p->x = e->x * d, p->y = e->y * d, p->pointer_in = 1; break;
         case HOS_SDL_EV_MOUSE_DOWN:
         case HOS_SDL_EV_MOUSE_UP: {
             const uint32_t bit = sdl_button_bit(e->button);
             p->x = e->x * d, p->y = e->y * d, p->pointer_in = 1;
-            if (e->type == HOS_SDL_EV_MOUSE_DOWN) p->held |= bit, p->pressed |= bit;
-            else p->held &= ~bit, p->released |= bit;
+            mkw_vk_popout_button(&p->b, bit, e->type == HOS_SDL_EV_MOUSE_DOWN, p->x, p->y);
             break;
         }
         case HOS_SDL_EV_MOUSE_WHEEL: p->wheel += (int)(e->wheel * 120); break;

@@ -41,9 +41,8 @@ struct Inner {
     /// The Menu themes there are (the built-in three, then the tested mod's), and its asks for Modern dark back.
     themes: i32,
     theme_resets: u32,
-    /// What the player holds ([`button`]: `keyDown`, `mouseDown`), and where the left button went down.
+    /// What the player holds ([`button`]: `keyDown`, `mouseDown`).
     held: u32,
-    held_at: Option<[f32; 2]>,
     /// Each mod's batches kept (by its id): how many, and the last one's changes as `Change::summary` gives them.
     batches: std::collections::HashMap<String, (u64, J)>,
     /// Each World root's place as the main thread last told it (none: not shown), by its mod's serial and its id.
@@ -70,7 +69,6 @@ impl Default for Inner {
             themes: 3,
             theme_resets: 0,
             held: 0,
-            held_at: None,
             batches: std::collections::HashMap::new(),
             worlds: std::collections::HashMap::new(),
             pointer: None,
@@ -78,6 +76,9 @@ impl Default for Inner {
         }
     }
 }
+
+/// Where the pointer is off the picture.
+const OFF: [f32; 2] = [-100.0, -100.0];
 
 /// The Insert menu's parts on a target of `size`, at the Medium Menu size (`game_ui::menu_layout`).
 fn menu_screen(size: [u32; 2], compact: bool) -> Screen {
@@ -146,9 +147,10 @@ impl FakeUi {
             let mut input = input.clone();
             // (what the player holds, in every present until it is let go: keyDown, mouseDown)
             input.buttons |= g.held & !input.released;
-            if let Some(p) = g.held_at.filter(|_| input.flags & flag::POINTER_IN == 0) {
-                input.flags |= flag::POINTER_IN;
-                input.pointer = p;
+            // (the button held: the pointer stays where it was last put, or off the picture)
+            if input.flags & flag::POINTER_IN == 0 && g.held & button::LEFT != 0 {
+                input.pointer = g.pointer.unwrap_or(OFF);
+                input.flags |= g.pointer.map_or(0, |_| flag::POINTER_IN);
             }
             if let Some(h) = &g.host {
                 input.flags |= flag::MENU_OPEN | flag::HOSTED;
@@ -336,17 +338,20 @@ impl FakeUi {
                 self.tick(&Input { released, ..Input::default() });
                 Ok(J::Null)
             }
-            // (the left button pressed on a node's middle and held, until mouseUp: there, or on another node's middle)
+            // (the left button pressed on a node's middle and held, until mouseUp: where the pointer is then, or on another
+            //  node's middle)
             "mouseDown" | "mouseUp" => {
+                if op == "mouseUp" && with(|g| g.held & button::LEFT == 0) {
+                    return Err("game.ui.mouseUp: the left button is not held (mouseDown)".into());
+                }
                 let to = if a.is_null() {
-                    with(|g| g.held_at)
-                        .ok_or_else(|| format!("game.ui.{op}: the left button is not held (mouseDown)"))?
+                    with(|g| g.pointer).unwrap_or(OFF)
                 } else {
                     let key = self.target(a)?;
                     with(|g| g.core.middle_of(key)).ok_or_else(|| format!("game.ui.{op}: it is not drawn"))?
                 };
                 let at = |pressed, released| Input {
-                    flags: flag::POINTER_IN,
+                    flags: if to == OFF { 0 } else { flag::POINTER_IN },
                     pointer: to,
                     pressed,
                     released,
@@ -354,13 +359,10 @@ impl FakeUi {
                 };
                 self.tick(&at(0, 0));
                 if op == "mouseDown" {
-                    with(|g| (g.held, g.held_at) = (g.held | button::LEFT, Some(to)));
+                    with(|g| g.held |= button::LEFT);
                     self.tick(&at(button::LEFT, 0));
                 } else {
-                    if with(|g| g.held & button::LEFT == 0) {
-                        return Err("game.ui.mouseUp: the left button is not held (mouseDown)".into());
-                    }
-                    with(|g| (g.held, g.held_at) = (g.held & !button::LEFT, None));
+                    with(|g| g.held &= !button::LEFT);
                     self.tick(&at(0, button::LEFT));
                 }
                 Ok(J::Null)
@@ -441,7 +443,7 @@ impl FakeUi {
                 let (p, flags) = match a {
                     J::Null => {
                         with(|g| g.pointer = None);
-                        ([-100.0, -100.0], 0)
+                        (OFF, 0)
                     }
                     t => {
                         let key = self.target(t)?;

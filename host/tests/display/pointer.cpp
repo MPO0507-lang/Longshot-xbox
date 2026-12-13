@@ -60,6 +60,7 @@ static int toggle_clears;
 static void hos_input_clear_toggles(void) { ++toggle_clears; }
 [[maybe_unused]] static void hos_fast_forward_key_down(void) {}   // (nn_hid.c: Fast-forward toggle's presses and focus losses)
 [[maybe_unused]] static void hos_fast_forward_focus_lost(void) {}
+[[maybe_unused]] static void hos_vk_note_keys_lost(void) {}
 #include <atomic>
 #include <cmath>
 #include <climits>
@@ -887,6 +888,27 @@ int main() {
     hos_pointer_publish(&state, p, 1); p.pressed = HOS_MOUSE_RIGHT; hos_pointer_publish(&state, p, 1);
     CHECK(hos_pointer_take(&state, &out) && out.pressed == (HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT) && out.wheel == 1);
     CHECK(hos_pointer_take(&state, &out) && !out.pressed && !out.wheel);
+    // (a press and a release between two reads, each where it was; the pointer gone on since)
+    {
+        const auto at = [](int x, uint32_t held, uint32_t pressed, uint32_t released) {
+            MkwVkPointer s{};
+            s.x = x, s.y = x, s.width = 640, s.height = 480, s.held = held, s.pressed = pressed, s.released = released;
+            return s;
+        };
+        hos_pointer_reset(&state), hos_pointer_take(&state, &out);
+        hos_pointer_publish(&state, at(10, HOS_MOUSE_LEFT, HOS_MOUSE_LEFT, 0), 1);
+        hos_pointer_publish(&state, at(50, 0, 0, HOS_MOUSE_LEFT), 1);
+        hos_pointer_publish(&state, at(90, 0, 0, 0), 1);
+        CHECK(hos_pointer_take(&state, &out) && out.x == 10 && out.release_x == 50 && out.release_width == 640 && !out.lost);
+        CHECK(hos_pointer_take(&state, &out) && out.x == 90 && out.release_x == 90 && !out.released);
+        // (the focus lost with the button held, and back with it let go before a read: lost is told, once)
+        hos_pointer_publish(&state, at(10, HOS_MOUSE_LEFT, HOS_MOUSE_LEFT, 0), 1);
+        CHECK(hos_pointer_take(&state, &out) && out.held == HOS_MOUSE_LEFT);
+        hos_pointer_reset(&state);
+        hos_pointer_publish(&state, at(10, 0, 0, HOS_MOUSE_LEFT), 1);
+        CHECK(hos_pointer_take(&state, &out) && out.lost == HOS_MOUSE_LEFT && out.released == HOS_MOUSE_LEFT);
+        CHECK(hos_pointer_take(&state, &out) && !out.lost);
+    }
     hos_pointer_publish(&state, p, 1); hos_pointer_reset(&state);
     int w, h; hos_pointer_size(&state, &w, &h); CHECK(w == 3440 && h == 1440);
     CHECK(!hos_pointer_take(&state, &out) && !out.pressed && !out.wheel && !out.held);
