@@ -17,6 +17,13 @@
 //!   [`PART_BYTES`](api::services::host::PART_BYTES) ([`ContentReader::read_parts`]), as the C delivered it: the
 //!   service's thread waits while the mods have not taken what was sent, and the read stops when its promise is let
 //!   go.
+//! - **Map frames**: the map screen's places and captures (`content::read::MAP_MENU_FILE`, `MAP_CAPTURE_FILE`, not
+//!   compressed, read at each call) and the size of the map's picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`);
+//!   a dungeon's floors are the pictures the game serves (`UI/CustomTex/Map/Dungeon/<dungeon>_<floor>_...`), their
+//!   heights, places and rooms the dungeons' maps file's (`content::read::MAP_PARAM_FILE`, read at each call).
+//! - **Map pages**: a page of the maps file (`content::read::MAP_PARAM_FILE`, read at each call), with the map
+//!   screen's place and capture of it and the dungeon its map's game parameters name (`Banc/GameBancParam/`,
+//!   `Scene/Component/DungeonParam/`, not compressed).
 //!
 //! The cache keeps every file read, [`CACHE_BYTES`] at most (the least recently used let go past it); a file that
 //! cannot be read is told once and read as null for the session, as the C did.
@@ -24,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use api::disk::Disk;
 use api::error::ErrorClass;
 use api::services::host::{ContentReader, PART_BYTES, PartSink, PartStop, ReadJob};
 use content::read::{PartEnd, PlacementQuery, Table, Texts};
@@ -89,6 +97,14 @@ fn read_served(rel: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// A file the RomFS serves as it is, not compressed (the map screen's `.bgyml`), at most [`FILE_MAX`] bytes.
+fn read_served_raw(rel: &str) -> Option<Vec<u8>> {
+    match content::layers::LAYERS.file(rel) {
+        Some(path) => api::disk::OsDisk.read(&path, FILE_MAX).ok(),
+        None => host_sys::romfs::read(rel, FILE_MAX),
+    }
+}
+
 /// Whether the RomFS serves a file at `rel` (a layer's, or the game's own).
 fn served_exists(rel: &str) -> bool {
     content::layers::LAYERS.file(rel).is_some() || host_sys::romfs::stat(rel).is_some()
@@ -104,13 +120,13 @@ fn listing(dir: &str, tail: &str) -> Vec<String> {
         .collect()
 }
 
-/// The file of `name` among `list` (`"<dir>/<name>.Product.<n>..."`), the last by its name where there are several (the
+/// The file of `name` among `list` (`"<dir>/<name>.Product.<n>..."`, `<dir>` of any depth), the last by its name where there are several (the
 /// highest version).
 #[must_use]
 pub fn file_of<'a>(list: &'a [String], name: &str) -> Option<&'a str> {
     list.iter()
         .filter(|f| {
-            let base = f.split_once('/').map_or(f.as_str(), |(_, b)| b);
+            let base = f.rsplit_once('/').map_or(f.as_str(), |(_, b)| b);
             base.strip_prefix(name).is_some_and(|rest| rest.starts_with(".Product."))
         })
         .max()
@@ -339,6 +355,117 @@ impl RomfsReader {
         ));
         Ok(Some(json))
     }
+
+    /// What a map's picture on the map screen shows of the world: the map screen's two files (served as they are,
+    /// not compressed, read at each call: a few KiB), the picture's size from its BNTX and the part the map is drawn on
+    /// from its pixels (`content::read::drawn_part`); a dungeon's floors from the pictures the game serves
+    /// (`content::read::dungeon_floors`), their heights, places and rooms from the dungeons' maps file (decompressed at
+    /// each call, `content::read::floor_params`), its size and drawn part from its whole's picture, else its first
+    /// floor's. Null when no place names the map, it has no picture of its own, or the game serves no file of that
+    /// picture.
+    fn map_frame(map: &str) -> Result<Option<String>, Failure> {
+        let host = |m: String| (ErrorClass::Host, m);
+        let read = |rel: &str| read_served_raw(rel).ok_or_else(|| host(format!("{rel}: it cannot be read")));
+        let (menu, capture) = (read(content::read::MAP_MENU_FILE)?, read(content::read::MAP_CAPTURE_FILE)?);
+        let frame =
+            content::read::map_frame(&menu, &capture, map).map_err(|e| host(format!("map {map}'s frame: {e}")))?;
+        let Some(frame) = frame else { return Ok(None) };
+        let file = |name: &str| content::read::map_picture_files(name).into_iter().find(|rel| served_exists(rel));
+        let (all, mut floors) = if frame.dungeon {
+            content::read::dungeon_floors(&frame.picture, |n| file(n).is_some())
+        } else {
+            (None, Vec::new())
+        };
+        if frame.dungeon {
+            // (without the dungeons' maps file, floors of no height, places or rooms)
+            let rel = content::read::MAP_PARAM_FILE;
+            match read_served(rel).map(|b| content::read::floor_params(&b, map, &mut floors)) {
+                Some(Ok(())) => {}
+                Some(Err(e)) => warn(&format!("{rel}: {e}")),
+                None => warn(&format!("{rel}: it cannot be read or decompressed")),
+            }
+        }
+        let sized = if frame.dungeon {
+            let first = floors.iter().flat_map(|f| [f.back.as_deref(), f.main.as_deref()]).flatten().next();
+            all.as_deref().or(first)
+        } else {
+            Some(frame.picture.as_str())
+        };
+        let Some(rel) = sized.and_then(file) else { return Ok(None) };
+        let b = read_served(&rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
+        let (t, px) = crate::textures::map_picture_now(&b)
+            .ok_or_else(|| host(format!("{rel}: it holds no picture Longshot reads")))?;
+        // (where the map is drawn on it: all of it when its pixels are not to be had now)
+        let drawn = px.and_then(|px| content::read::drawn_part(t.width, t.height, &px));
+        frame
+            .json(t.width, t.height, drawn, all.as_deref(), &floors)
+            .map(Some)
+            .ok_or_else(|| host(format!("{rel}: its picture has no pixels")))
+    }
+
+    /// A page of the maps file (decompressed at each call, some 120 KiB), with its map screen's place and capture (the
+    /// map screen's two files, as `map_menu` and `map_frame` read them: a place with no capture keeps its place) and
+    /// its dungeon (its map's game parameters, through their `$parent`s, naming a DungeonParam). Null when the RomFS
+    /// serves no such maps file or it has no such page.
+    fn map_param(page: &str) -> Result<Option<String>, Failure> {
+        let host = |m: String| (ErrorClass::Host, m);
+        let rel = content::read::MAP_PARAM_FILE;
+        if !served_exists(rel) {
+            return Ok(None);
+        }
+        let t0 = host_sys::time::now_ns();
+        let data = read_served(rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
+        // (no such page: nothing else read)
+        let found = content::read::has_map_page(&data, page).map_err(|e| match e {
+            e @ content::read::ReadError::MapPageTooLong => (ErrorClass::Limit, format!("map page {page}: {e}")),
+            e => host(format!("{rel}: {e}")),
+        })?;
+        if !found {
+            return Ok(None);
+        }
+        let map = page;
+        let read = |rel: &str| read_served_raw(rel).ok_or_else(|| host(format!("{rel}: it cannot be read")));
+        let (menu, capture) = (read(content::read::MAP_MENU_FILE)?, read(content::read::MAP_CAPTURE_FILE)?);
+        let place = content::read::map_menu(&menu, map).map_err(|e| host(format!("map {map}'s place: {e}")))?;
+        let frame =
+            content::read::map_frame(&menu, &capture, map).map_err(|e| host(format!("map {map}'s frame: {e}")))?;
+        // (the map's game parameters, then those it inherits, until one names a DungeonParam)
+        let mut dungeon = None;
+        let mut at = Some(map.to_owned());
+        for _ in 0..4 {
+            let Some(name) = at.take() else { break };
+            let rel = content::read::game_banc_param_file(&name);
+            if !served_exists(&rel) {
+                break;
+            }
+            let (param, parent) =
+                content::read::game_banc_links(&read(&rel)?).map_err(|e| host(format!("{rel}: {e}")))?;
+            if let Some(param) = param {
+                let rel = content::read::dungeon_param_file(&param);
+                if served_exists(&rel) {
+                    let d =
+                        content::read::map_dungeon(&read(&rel)?, &param).map_err(|e| host(format!("{rel}: {e}")))?;
+                    dungeon = Some(d);
+                }
+                break;
+            }
+            at = parent;
+        }
+        let at = content::read::MapPage { menu: place.as_ref(), frame: frame.as_ref(), dungeon: dungeon.as_ref() };
+        let json = content::read::map_param(&data, page, &at).map_err(|e| match e {
+            content::read::ReadError::DocTooLarge { .. } => {
+                (ErrorClass::Limit, format!("map page {page}: it is over {} KiB as JSON", content::read::JSON >> 10))
+            }
+            e @ content::read::ReadError::MapPageTooLong => (ErrorClass::Limit, format!("map page {page}: {e}")),
+            e => host(format!("{rel}: {e}")),
+        })?;
+        host_sys::log::info(&format!(
+            "mods: content.read: map page {page} of {rel}: {} ({:.1} ms)",
+            if json.is_some() { "read" } else { "none" },
+            (host_sys::time::now_ns() - t0) as f64 / 1e6
+        ));
+        Ok(json)
+    }
 }
 
 /// One part sent: `members` (comma-separated) as an array. `false`: its promise is gone, the read stops.
@@ -446,6 +573,8 @@ impl ContentReader for RomfsReader {
             ReadJob::Placements { map, param, actor, whole } => {
                 Self::placements(map, param.as_deref(), actor.as_deref(), *whole)
             }
+            ReadJob::MapFrame { map } => Self::map_frame(map),
+            ReadJob::MapParam { page } => Self::map_param(page),
         }
     }
 
@@ -469,6 +598,9 @@ mod tests {
         ];
         assert_eq!(file_of(&list, "ActorInfo"), Some("RSDB/ActorInfo.Product.110.rstbl.byml.zs"));
         assert_eq!(file_of(&list, "Actor"), None);
+        // (a folder deeper than one: the name is the path's last part)
+        let deep = vec!["UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs".to_owned()];
+        assert_eq!(file_of(&deep, "Common"), Some(deep[0].as_str()));
     }
 
     #[test]
