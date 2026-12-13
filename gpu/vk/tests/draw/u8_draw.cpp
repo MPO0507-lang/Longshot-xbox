@@ -292,8 +292,7 @@ int main(int argc, char** argv) {
     dev.index_uint8 = true;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true));
     CHECK(ib.buffer == kGame && ib.type == VK_INDEX_TYPE_UINT8_EXT && stream_allocs == 0);
-    if (rebase) CHECK(ib.offset == 0 && dc.first == 0x100);
-    else CHECK(ib.offset == 0x100 && dc.first == 0);
+    CHECK(ib.offset == 0x100 && dc.first == 0);   // (8-bit indices keep their offset in the bind, rebased or not: index8_size)
     for (uint32_t i = 0; i < 256; i++) CHECK(index_at(i) == i);
     dev.index_uint8 = false;
 
