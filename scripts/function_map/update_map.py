@@ -145,6 +145,8 @@ def main():
                     "folders, or their sample files): measured CPU time per function, per thread and per layer of overhead")
     ap.add_argument("--maps", help="the linker maps of the build that ran (longshot-game.map, longshot_vk.map); default: "
                     "the work folder's build/")
+    ap.add_argument("--rewrite-maps", metavar="DIR", help="the linker maps of another build whose native rewrites (lift_direct_<entry>.o) "
+                    "the Code sizes view compares with --maps' compiled code; default: --maps' own")
     ap.add_argument("--readobj", help="llvm-readobj, to name system DLLs' frames (as perf.py cpu --readobj)")
     ap.add_argument("--demo", action="store_true", help="write made-up data of the same shape (for pictures and tests)")
     a = ap.parse_args()
@@ -552,6 +554,15 @@ def main():
     # ---- measured: sampled runs, by function, thread and layer ----
     smp = read_samples(a.samples, a.maps or W / "build", a.readobj, fn_of, gaps, part=part) if a.samples else None
 
+    # ---- code sizes: the lift's compiled code of each function, and the native code of the ones rewritten in a build ----
+    comp, rew = code_sizes(a.maps or W / "build", fn_of)
+    if a.rewrite_maps:
+        rew = code_sizes(a.rewrite_maps, fn_of)[1]
+        if not rew:
+            gaps.append(f"--rewrite-maps {a.rewrite_maps}: no native rewrite (lift_direct_<entry>.o) in its maps")
+    if not comp:
+        gaps.append("no linker map of the game (--maps): the Code sizes view has no compiled sizes")
+
     # ---- write ----
     libs = sorted(set(lib))
     li = {x: k for k, x in enumerate(libs)}
@@ -569,7 +580,40 @@ def main():
         "prs": [{k: p[k] for k in ("n", "title", "author", "state", "funcs")} for p in sorted(prs.values(), key=lambda p: p["n"]) if p["open"]],
         "samples": smp,
     }
+    if comp:
+        out["csize"] = [comp.get(i, 0) for i in range(N)]
+        out["rsize"] = {str(i): b for i, b in rew.items()}
+        out["meta"]["sizes"] = {"compiled": str(a.maps or W / "build"), "rewritten": str(a.rewrite_maps or a.maps or W / "build")}
     write(out, OUT, time.time() - t0)
+
+
+LIFTED_SYM = re.compile(r"f_([0-9a-f]{8,16})(?:__s\d+)?(?:\.\w+)*")   # (a lifted function's body, wrapped body, mod's body or split piece)
+DIRECT_OBJ = re.compile(r"lift_direct_([0-9a-f]{8,16})\.o")   # (a function rewritten natively in place of its lifted body)
+
+
+def code_sizes(maps, fn_of):
+    """From a build's linker maps ({}, {} without one): {function: bytes} of each lifted function's compiled code (all
+    its bodies and cold parts), and of each function rewritten natively in that build (all code of its
+    lift_direct_<entry>.o). A symbol's size is the distance to the next symbol, alignment padding included"""
+    from profiling import symbols as psym
+    comp, rew = collections.Counter(), collections.Counter()
+    for mp in ("longshot-game.map", "longshot.map", "game.so.map"):
+        p = Path(maps) / mp
+        if not p.exists():
+            continue
+        rows = psym.read_map(p)[1]
+        for (x, sym, obj, sec), nxt in zip(rows, rows[1:]):
+            if sec not in ("0001", ".text"):
+                continue
+            if (d := DIRECT_OBJ.fullmatch(obj)) and (i := fn_of(int(d.group(1), 16))) is not None:
+                rew[i] += nxt[0] - x
+            elif m := LIFTED_SYM.fullmatch(sym):
+                h = m.group(1)
+                if fn_of(int(h, 16)) is None and len(h) == 9 and h[0] == "1":   # (f_1<entry>: the wrapped body)
+                    h = h[1:]
+                if (i := fn_of(int(h, 16))) is not None:
+                    comp[i] += nxt[0] - x
+    return dict(comp), dict(rew)
 
 
 def outside(f):
@@ -1060,6 +1104,7 @@ def demo(n=24000, seed=7):
             prs.append({"n": pr, "title": f"perf(native): demo rewrite {k}", "author": dev, "state": "open", "funcs": cnt})
     for i in [i for i in order if i not in status and risk[i] < 50][:10]:
         status[i] = {"status": "target", "note": "next target (demo)", "src": "demo"}
+    csize = (4 * ninsn * rng.lognormal(1.2, 0.5, n)).astype(np.int64)   # (made-up compiled code: about 3.7 times the original)
     # made-up sampled runs: threads, layers and their categories, overhead functions with made-up names
     threads = [("Main thread", {"game": 55, "runtime": 12, "os": 18, "render": 6, "system": 4}),
                ("Renderer thread", {"render": 58, "driver": 22, "os": 6, "system": 2}),
@@ -1111,13 +1156,15 @@ def demo(n=24000, seed=7):
                "specs": {"cpu": "Demo CPU (made up)", "cores": "8 cores, 16 logical", "gpu": "Demo GPU (made up)", "ram_mb": "32768", "os": "Demo OS"}}
     return {"meta": {"made": time.strftime("%Y-%m-%d %H:%M"), "demo": True, "base": "demo", "main": "demo", "functions": n,
                      "profile": "made up (demo)", "forge": "not read (demo)", "claims": 0, "work": "none (demo)",
-                     "gaps": ["Synthetic demo data: every function, name and number here is made up."]},
+                     "gaps": ["Synthetic demo data: every function, name and number here is made up."],
+                     "sizes": {"compiled": "demo", "rewritten": "demo"}},
             "modules": ["main", "sdk"], "kinds": KINDS, "libs": libs, "units": units,
             "addr": [f"{x:08x}" for x in addr.tolist()], "size": (4 * ninsn).tolist(), "module": module.tolist(),
             "kind": kind.tolist(), "ksrc": ksrc.tolist(), "lib": lib.tolist(), "unit": unit.tolist(), "cpu": cpu.tolist(),
             "risk": risk.tolist(), **{f"f_{k}": v.tolist() for k, v in feat.items()},
             "name": {str(i): v for i, v in name.items()}, "status": {str(i): v for i, v in status.items()}, "prs": prs,
-            "samples": samples}
+            "samples": samples, "csize": csize.tolist(),
+            "rsize": {str(i): int(csize[i] * rng.uniform(0.1, 0.5)) for i, s in status.items() if s["status"] in ("done", "pr")}}
 
 
 GAME_FN = re.compile(r"(?:f_[0-9a-f]{8,16}|0x[0-9a-f]{4,16})\w*(?:\.\w+)*", re.I | re.A)   # (a lifted function's symbol, in any of its bodies, or an address)
@@ -1270,6 +1317,7 @@ def report(o, top=30):
                     [(fn(i), pc(cpu[i]), kb(size[i]), o["risk"][i], why(i), o["kinds"][o["kind"][i]],
                       f"{o['modules'][o['module'][i]]}, {o['libs'][o['lib'][i]]}", (o["name"].get(str(i)) or "")[:70].replace("|", "/"),
                       "yes" if str(i) in st else "") for i in nxt])
+            + code_sizes_md(o)
             + measured(o.get("samples"))
             + "\n## What the map can't see\n\n" + "".join(f"- {g}\n" for g in m["gaps"])
             + "\n## Update it, claim work\n\n"
@@ -1277,6 +1325,42 @@ def report(o, top=30):
             "`--work DIR` takes another build). Open `map.html` beside this file.\n"
             "- Claim a function, mark one done or list targets: edit `claims.json` beside this file (its `_help` says how; "
             "`--add-targets N` lists the N busiest open ones of low or medium risk), then run the update again.\n")
+
+
+def code_sizes_md(o, top=20):
+    """REPORT.md's Code sizes: the game's code (original), what the lift compiled it to, and the native rewrites"""
+    if not o.get("csize"):
+        return "\n## Code sizes\n\nNo linker map of the game (`--maps`): no compiled sizes.\n"
+    size, comp, cpu = o["size"], o["csize"], o["cpu"]
+    rew = {int(k): v for k, v in o["rsize"].items()}
+    tot_c = sum(cpu) or 1
+    kb = lambda b: f"{b / 1024:,.1f} KB"
+    x = lambda a, b: f"{a / b:.2f}x" if b else "-"
+    row = lambda r: "| " + " | ".join(map(str, r)) + " |\n"
+    known = [i for i, c in enumerate(comp) if c]
+    busy = [i for i in known if cpu[i] > 0]
+    s = lambda v, ii: sum(v[i] for i in ii)
+    by = collections.defaultdict(list)
+    for i in known:
+        by[o["kinds"][o["kind"][i]]].append(i)
+    out = ["\n## Code sizes\n\nOriginal: the game's own code (AArch64, 4 bytes an instruction). Compiled: what the lift made of it in "
+           f"the build of `{o['meta'].get('sizes', {}).get('compiled', '?')}` (every body and cold part, to the next symbol). "
+           f"Of {len(known):,} functions with compiled code: {kb(s(size, known))} original, {kb(s(comp, known))} compiled "
+           f"({x(s(comp, known), s(size, known))}). The {len(busy):,} with CPU work: {kb(s(size, busy))} original, "
+           f"{kb(s(comp, busy))} compiled ({x(s(comp, busy), s(size, busy))}).\n\n"
+           "| what it does | functions | original | compiled | compiled / original | CPU work |\n|---|---:|---:|---:|---:|---:|\n"]
+    out += [row((k, len(ii), kb(s(size, ii)), kb(s(comp, ii)), x(s(comp, ii), s(size, ii)), f"{100 * s(cpu, ii) / tot_c:.2f} %"))
+            for k, ii in sorted(by.items(), key=lambda kv: -s(comp, kv[1]))]
+    out.append(f"\nThe {top} largest compiled functions with CPU work:\n\n| function | original | compiled | compiled / original | CPU work |\n|---|---:|---:|---:|---:|\n")
+    out += [row((f"f_{o['addr'][i]}", kb(size[i]), kb(comp[i]), x(comp[i], size[i]), f"{100 * cpu[i] / tot_c:.3f} %"))
+            for i in sorted(busy, key=lambda i: -comp[i])[:top]]
+    if rew:
+        out.append(f"\nRewritten natively (lift_direct_<entry>.o) in the build of `{o['meta']['sizes']['rewritten']}`: {len(rew)} functions, "
+                   f"{kb(sum(rew.values()))} native for {kb(s(comp, rew))} compiled lifted code ({x(sum(rew.values()), s(comp, rew))}).\n\n"
+                   "| function | original | compiled | rewritten | rewritten / compiled | CPU work |\n|---|---:|---:|---:|---:|---:|\n")
+        out += [row((f"f_{o['addr'][i]}", kb(size[i]), kb(comp[i]) if comp[i] else "-", kb(b), x(b, comp[i]), f"{100 * cpu[i] / tot_c:.3f} %"))
+                for i, b in sorted(rew.items(), key=lambda kv: -cpu[kv[0]])]
+    return "".join(out)
 
 
 def measured(S):

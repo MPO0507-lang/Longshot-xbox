@@ -102,13 +102,13 @@ class FunctionMap(unittest.TestCase):
             um.write(o, Path(t), 0)
             m = json.loads((Path(t) / "map.json").read_text(encoding="utf-8"))
             n = m["meta"]["functions"]
-            for k in ("addr", "size", "cpu", "risk", "kind", "ksrc", "lib", "module", "unit", *("f_" + f for f in um.FEATS)):
+            for k in ("addr", "size", "csize", "cpu", "risk", "kind", "ksrc", "lib", "module", "unit", *("f_" + f for f in um.FEATS)):
                 assert len(m[k]) == n, (k, len(m[k]), n)
             assert all(0 <= int(i) < n for i in m["status"]), "a status names no function"
             assert (Path(t) / "map.data.js").read_text(encoding="utf-8").startswith("window.MAP={")
             assert (Path(t) / "map.html").read_bytes() == (ROOT / "scripts/function_map/map.html").read_bytes()
             rep = (Path(t) / "REPORT.md").read_text(encoding="utf-8")
-            assert "Synthetic demo data" in rep and "Local only" not in rep, rep[:300]
+            assert "Synthetic demo data" in rep and "Local only" not in rep and "## Code sizes" in rep, rep[:300]
             assert m["samples"]["threads"] and m["samples"]["frames"] and m["samples"]["specs"] and "## Measured time: game code" in rep
             targets = [s for s in m["status"].values() if s["status"] == "target"]
             listed = rep.split("## Next targets")[1].split("## What the map")[0].count("| yes |")
@@ -122,6 +122,23 @@ class FunctionMap(unittest.TestCase):
                 assert got_, (st, rep[:1500])
                 want = (len(idx), round(100 * sum(m["cpu"][i] for i in idx) / tot, 2))
                 assert (int(got_.group(1)), float(got_.group(2))) == want, (st, got_.groups(), want)
+
+    def test_code_sizes(self):
+        # (code_sizes: a lifted function's bodies and cold parts add up, its wrapped body f_1<entry> counts for it, a rewrite's
+        # whole lift_direct_<entry>.o counts as rewritten; host symbols and an object for no function count for nothing)
+        rows = [("f_80001000", "lifted_hot_1.o", 0x100), ("f_180001000", "lifted_hot_1.o", 0x40), ("a64_lookup", "a64_rt.o", 0x80),
+                ("f_80001000.cold.1", "lifted_80001000.o", 0x20), ("f_80002000", "lift_direct_80002000.o", 0x30),
+                ("helper", "lift_direct_80002000.o", 0x10), ("f_90000000", "lift_direct_90000000.o", 0x10), ("end", "x.o", 0)]
+        with tempfile.TemporaryDirectory() as t:
+            at, lines = 0x140001000, []
+            for k, (sym, obj, size) in enumerate(rows):
+                lines.append(f" 0001:{at - 0x140001000:08x}       {sym:26} {at:016x}     {obj}\n")
+                at += size
+            (Path(t) / "longshot-game.map").write_text(" longshot-game\n\n Preferred load address is 0000000140000000\n\n Start Length Name Class\n"
+                                                       + "".join(lines), encoding="utf-8")
+            comp, rew = um.code_sizes(t, {0x80001000: 7, 0x80002000: 9}.get)
+            assert comp == {7: 0x100 + 0x40 + 0x20} and rew == {9: 0x30 + 0x10}, (comp, rew)
+            assert um.code_sizes(Path(t) / "none", {}.get) == ({}, {}), "no maps: no sizes"
 
     def test_read_samples(self):
         # (read_samples: each sample in its frame (presents and samples on one clock), the frames sampled whole, by thread, layer and function; frames in a pause of the sampler left out; the run's PC specs without paths)

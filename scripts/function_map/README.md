@@ -34,6 +34,16 @@ folder, `--index FILE` another code index, `--ref` another commit as main. It re
 (offline, the sign-in run out), it goes on with the pull requests read last time and says so. Run it again whenever
 main, the pull requests or `claims.json` change: the same inputs give the same output.
 
+### Code sizes: original, compiled, rewritten
+
+With the build's linker maps (`--maps DIR`, by default the work folder's `build/`), the *Code sizes* view and
+`REPORT.md` compare each function's own code (AArch64, 4 bytes an instruction) with what the lift compiled it to (every
+body and cold part, to the next symbol) and, for a function rewritten natively in place of its lifted body
+(`lift_direct_<entry>.o`), with its native code. `--rewrite-maps DIR` takes the rewrites from another build's maps, so
+a lifted build and one with rewrites compare side by side. Filter by who has a function, what it does, module, CPU work
+or a name, and sort by any size or ratio; the table by what it does filters on a click. A rewrite wired through a hook
+site keeps its lifted body and has no rewritten size.
+
 ### Measured time: overhead, threads and frames
 
 Add sampled runs of the same build to see where the time really goes, game code and everything around it, and on
@@ -165,6 +175,7 @@ raster 60.
 | Data | Source |
 |---|---|
 | Functions, sizes, lift units | the work folder's `gen/functions.txt` |
+| Compiled and rewritten sizes | the linker maps (`--maps`, `--rewrite-maps`): each `f_<entry>` symbol's code, wrapped bodies and cold parts with it, and all code of `lift_direct_<entry>.o` |
 | Modules, SDK names, HLE'd imports | `image/image.json` |
 | Names | `__PRETTY_FUNCTION__` strings a function uses (when at most two functions use the string), SDK exports, site and location names in `game/sites/sites.toml` |
 | Kind | the strings each function references (ADRP+ADD pairs in `image/image.bin`, keywords per kind, source paths weigh more), SDK namespaces, site names, a library's kind; then guessed from neighbours of the same kind (one source file's functions sit together) |
