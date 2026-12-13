@@ -856,6 +856,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
     let fx_darwin = bridge.join("fx_from_chars_darwin.h");
     if tc.macos {
         fx_vendor.extend([String::from("-include"), fx_darwin.to_string_lossy().into_owned()]);
+        fx_vendor.push(inc(&bridge.join("darwin_shim"))); // (macOS has no <malloc.h>: the symbol table's alloca)
     }
     for name in ["codegen_spirv", "expression", "lexer", "parser_exp", "parser_stmt", "preprocessor", "symbol_table"] {
         let (src, kind, tp) = if name == "preprocessor" {

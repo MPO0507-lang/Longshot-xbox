@@ -5,12 +5,7 @@
 
 #include "effect_symbol_table.hpp"
 #include <cassert>
-#if defined(__APPLE__)
-#include <alloca.h>
-#include <stdlib.h>
-#else
 #include <malloc.h> // alloca
-#endif
 #include <algorithm> // std::upper_bound, std::sort
 #include <functional> // std::greater
 
