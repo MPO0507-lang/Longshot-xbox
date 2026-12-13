@@ -437,6 +437,8 @@ void fg_run() {
     d3d::xefg_presented();
     expect(mkwvk::made_last == 2, "the FPS counter: a present's two made frames not noted");
     d3d::status_frames = 1;
+    d3d::xefg_presented();
+    expect(mkwvk::made_last == 0, "the FPS counter: a present with none made keeps the count of the one before");
     for (int i = 0; i < d3d::kReportEvery; i++) present(), d3d::xefg_presented();
     expect(d3d::said("over the game's last 600 frames, 2 made between them"), "frames made: the log's report does not count them");
     // Off: none made, said why, the count left as it was

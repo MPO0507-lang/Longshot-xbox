@@ -319,7 +319,11 @@ bool xefg_swap_make(HWND window, const DXGI_SWAP_CHAIN_DESC1& d, IDXGISwapChain3
     const xefg_swapchain_result_t s = g.swapchain(g.h, IID_PPV_ARGS(out));
     if (s < 0 || !*out) {
         logf("d3d12: Intel XeSS-FG: no swapchain from it (%d, %s): no frame generation from now on", (int)s, result_name(s));
-        g.ok = false;   // (its context kept: its swapchain may hold the window)
+        // (its swapchain holds the window, which takes one flip-model swapchain at a time: with it kept, the plain one made next
+        // was refused, and the game left with no picture. Any reference it gave goes first, then the context and its swapchain)
+        if (IDXGISwapChain3* got = std::exchange(*out, nullptr)) got->Release();
+        if (g.destroy) g.destroy(std::exchange(g.h, nullptr));
+        g.ok = false;
         return false;
     }
     g.proxy = true;
@@ -448,13 +452,13 @@ void xefg_presented() {
     std::lock_guard<std::mutex> lk(g.mu);
     if (!g.proxy) return;
     xefg_swapchain_present_status_t s{};
+    int made = 0;
     if (g.status(g.h, &s) >= 0) {
-        if (s.framesPresented > 1) {
-            g.made += s.framesPresented - 1;
-            options_note_made_frames((int)s.framesPresented - 1);   // (the FPS counter's shown frames, beside the game's)
-        }
+        made = s.framesPresented > 1 ? (int)s.framesPresented - 1 : 0;
+        g.made += (uint64_t)made;
         if (s.isFrameGenEnabled && s.frameGenResult < 0) g.failed++, g.last_failure = (int)s.frameGenResult;
     }
+    options_note_made_frames(made);   // (the FPS counter's shown frames, beside the game's: none is said too)
     if (++g.presents % kReportEvery) return;
     if (g.made || g.off || g.failed)   // (nothing to say while the row is Off: no line every 600 frames for it)
         logf("d3d12: Intel XeSS-FG: over the game's last %d frames, %llu made between them; %llu asked for with none made (the "

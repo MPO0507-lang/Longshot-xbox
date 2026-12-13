@@ -46,6 +46,15 @@ std::mutex ring_mu;
 fs::Ring<fs::kRing> ring;   // (ring_mu)
 std::atomic<int64_t> render_ns{0};   // (the game's thread's time in the renderer's entries so far: FpsRender)
 std::atomic<int> made_last{0};       // (XeSS-FG's made frames at the last present: shown beside the game's)
+uint8_t made_of[fs::kRing];          // (ring_mu) those of each frame of the ring, at the frame's place in it
+
+/// (ring_mu held) The frames made beside the newest `frames` of the ring: counted over the window the game's are, as a present
+/// XeSS-FG makes none for (no depth and motion, a camera cut) shows the game's alone
+int made_beside(int frames) {
+    int n = 0;
+    for (int i = 0; i < std::min(frames, ring.size()); i++) n += made_of[(ring.pushed - 1 - (uint64_t)i) & (fs::kRing - 1)];
+    return n;
+}
 thread_local int render_depth = 0;
 std::atomic<int64_t> waited_ns[fps_stats::kParts] = {};   // (FpsWait's waits so far by part: the present's, d3d_present.cpp)
 }  // namespace
@@ -65,7 +74,9 @@ void fps_presented() {
         fs::split(f, (now - last_at) / 1e6, std::max(0.0, (r - last_render) / 1e6 - waits), waited[fs::kGpuWait],
                   waited[fs::kPace], waited[fs::kWaitRender], waited[fs::kWaitGpu], 0, 0, waited[fs::kWaitMain]);
         f.gpu_ms = (float)std::max(0.0, (g - last_gpu) / 1e6);
+        const int made = d3d::xefg_making() ? made_last.load(std::memory_order_relaxed) : 0;
         std::lock_guard<std::mutex> lk(ring_mu);
+        made_of[ring.pushed & (fs::kRing - 1)] = (uint8_t)std::min(made, 255);
         ring.push(f);
     }
     last_at = now, last_render = r, last_gpu = g;
@@ -209,10 +220,10 @@ int stats_fill(LsFrameStats* out, int detail) {
     mkwvk::fps_level_now.store(level, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(mkwvk::ring_mu);
     const fs::Summary half = fs::summarize(mkwvk::ring, now, fs::kSecond / 2, level >= fs::kFrameTime ? fs::kLowWindow : 0);
-    const int made = xefg_making() ? mkwvk::made_last.load(std::memory_order_relaxed) : 0;
+    const int made = mkwvk::made_beside(half.frames);
     out->framegen = made > 0;
     out->game_fps = half.frames / 0.5;
-    out->fps = out->game_fps * (1 + made);
+    out->fps = (half.frames + made) / 0.5;
     if (out->framegen) put(out->framegen_by, sizeof out->framegen_by, "XeSS FG");
     out->target_ms = target_ms();
     if (level >= fs::kFrameTime) {
