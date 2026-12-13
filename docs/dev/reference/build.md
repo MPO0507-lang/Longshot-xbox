@@ -1162,6 +1162,10 @@ leaves the game on Vulkan. The record says what came of it (`longshot_build.json
 `d3d12_skipped`: the game is built and plays on Vulkan). After the last two a Rebuild tries again; a play does not.
 Turned off, the next build takes the DLLs out and prepares the Vulkan shaders.
 
+With the game folder on a hard drive the first play after a build lags: on a SATA one the save took 8 minutes to load and the
+forest ran mostly under 10 frames a second for about a minute and a half, then at full speed. Wait a minute or two before
+judging or measuring it, or keep the folder on an SSD.
+
 ## The compiler memory gate
 
 `build_core::memory::Gate` starts each compiler by the memory there is, not only by `--jobs`:
