@@ -44,9 +44,6 @@ static void logf(const char*, ...) {}
 // (RX_VK_PART_ADAPTIVE, the run's: 0 off, 1 on, 2 on and checked)
 static int part_adaptive_mode() { static const int m = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE")); return m; }
 struct Recording { VkCommandBuffer cmd = 0; uint64_t part = 0; int adaptive_mode = 1, slot = 0; };
-namespace rec { bool parts_wanted() { return false; } }
-bool batch_on() { return false; }
-void draw_carry_private_wide_aa(int, VkCommandBuffer) { std::abort(); }
 static std::vector<std::vector<uint32_t>> parts;   // (the ops each part recorded)
 static Recording recs[64];
 static Recording& begin_recording(uint64_t) {
@@ -87,6 +84,11 @@ template <class... A> static void plan_at(A&&...) {}
 namespace rec {
 static bool threaded = false;
 static bool parts_wanted() { return threaded; }
+}
+static bool batch_on() { return false; }
+static void draw_carry_private_wide_aa(int, VkCommandBuffer) {
+    // The threaded replay here has no private fit images to carry.
+    if (!rec::threaded) std::abort();
 }
 static uint64_t rec_seq = 10;
 static std::atomic<uint64_t> rec_seq_sent{0};
