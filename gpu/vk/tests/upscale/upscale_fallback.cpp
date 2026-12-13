@@ -1,6 +1,8 @@
 // The generic upscale fallback without Vulkan (vk_draw.cpp upscale_stub, cut): fixed shares, the typed RGB9E5 fallback, the
-// blit, movies, RGBA16F scenes; Skip Upscaler Wait noting a stand-in's program, and finish_upscale_picture's takers by the
-// input/output format pair. Each case is its own process (the stubs' globals; the asserts end it).
+// blit, movies, RGBA16F scenes; Skip Upscaler Wait noting the gameplay upscale's program whichever path draws it here (a
+// stand-in, the typed fallback, a fixed share's own upscale, the blit; never another program's pass or a movie's), and
+// finish_upscale_picture's takers by the input/output format pair. Each case is its own process (the stubs' globals; the
+// asserts end it).
 #undef NDEBUG
 #include "self_run.h"
 #include "std_all.h"
@@ -301,6 +303,11 @@ static int run_case(const std::string &mode) {
     NvnState state;
     state.tex[5][0] = 1;
     state.img[5][0] = 2;
+    // (Skip Upscaler Wait's row off, or no program bound: nothing to note, whichever path draws the upscale)
+    if (mode.find("row-off") != std::string::npos)
+        row_on = false;
+    if (mode.find("no-prog") != std::string::npos)
+        state.has_prog = false;
     if (mode.rfind("stand-in", 0) == 0) {
         temporal_draws = true;
         row_on = mode != "stand-in-row-off";
@@ -380,7 +387,11 @@ static int run_case(const std::string &mode) {
         assert(upscale_stub((VkCommandBuffer)5,state,key)==success);
         assert(blits==0 && writes==(success?1u:0u));
         assert(typed_calls==((success || mode=="psycho-pipeline-failure")?1u:0u));
-        assert(notes==0);
+        if (notes != (success ? 1u : 0u)) {   // (the RGBA16F fallback's upscale is the gameplay upscale too)
+            printf("RED: %s: the gameplay upscale drawn by the RGBA16F fallback is %snoted for Skip Upscaler Wait\n",
+                   mode.c_str(), notes ? "" : "not ");
+            return 13;
+        }
         printf("PASS: %s\n",mode.c_str());return 0;
     }
     if (mode == "same" || mode == "9dc-smaller") {   // (no upscale: left to the caller, nothing written)
@@ -393,7 +404,8 @@ static int run_case(const std::string &mode) {
         printf("RED: %s: upscale_stub turned the pass away, its output never written\n", mode.c_str());
         return 8;
     }
-    assert(full_size_logs == (mode == "9dc" || mode == "9dc-same" ? 1u : 0u));
+    const bool full_size = mode == "9dc" || mode == "9dc-same" || mode == "9dc-row-off" || mode == "9dc-no-prog";
+    assert(full_size_logs == (full_size ? 1u : 0u));
     assert(world_depth_calls == (mode == "world-depth" ? 1u : 0u));
     const bool fixed_share_path = mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" ||
                                   mode == "k50" || mode == "aa-failure" || mode == "pipeline-failure";
@@ -403,8 +415,7 @@ static int run_case(const std::string &mode) {
     }
     if (mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" || mode == "k50") {
         assert(typed_calls == 0 && views == 2 && blits == 0 && writes == 1 && gameplay_logs == 0 && gameplay_warnings == 0);
-    } else if (mode == "aa-failure" || mode == "other" || mode == "near50" || mode == "fd" || mode == "9dc" || mode == "9dc-same" ||
-               mode == "same-fd") {
+    } else if (mode == "aa-failure" || mode == "other" || mode == "near50" || mode == "fd" || full_size || mode == "same-fd") {
         if (typed_calls != 1 || views != 2 || blits != 0) {
             puts("RED: RGB9E5 input still used physical-format blit");
             return 7;
@@ -424,9 +435,20 @@ static int run_case(const std::string &mode) {
         mode == "fd-no-e5-sample" || mode == "fd-no-e5-linear" ||
         mode == "fd-null-input-view" || mode == "fd-null-output-view" || mode == "9dc-same-no-storage")
         assert(gameplay_warnings == 1 && gameplay_logs == 0);
-    if (mode == "fd-r11" || mode == "9dc" || mode == "9dc-same" || mode == "9dc-same-r11")
+    if (mode == "fd-r11" || full_size || mode == "9dc-same-r11")
         assert(gameplay_warnings == 0 && gameplay_logs == 0);
-    assert(notes == 0);   // (a blit, a typed fallback or a movie's upscale is no gameplay upscale of the row's)
+    // (HOS_FRAME_SKIP_TAIL: the gameplay upscale is noted for the frame limiter's part whichever path draws it here, as the
+    // stand-in above is: the typed fallback (the full-size pass at 100% Render resolution on a GPU without f16 shaders, a GTX
+    // 10), a fixed share's own upscale, or the blit where those cannot. A gameplay network's key or a fixed share's; not
+    // another program's pass, nor a movie's upscale, nor with the row off or no program bound)
+    const bool upscale_key = key == 0xfd029a317a9a4b94ull || key == 0x9dc98871eb7fc101ull || key == 0x6676619641320ba7ull ||
+                             key == 0xf10782f9e58b6a7cull || key == 0x72ba090c70fe2614ull || key == 0x0775215f8da720e6ull;
+    const unsigned want = upscale_key && mode != "movie" && row_on && state.has_prog ? 1u : 0u;
+    if (notes != want) {
+        printf("RED: %s: the gameplay upscale drawn here is %snoted for Skip Upscaler Wait\n", mode.c_str(), notes ? "" : "not ");
+        return 13;
+    }
+    assert(!want || (noted_serial == 7 && noted_code == 9));
     printf("PASS: %s\n", mode.c_str());
     return 0;
 }
@@ -435,7 +457,7 @@ TEST_CASE("each upscale case") {
     for (const char *c : {"captured", "world-depth", "k67", "k58", "k50", "near50", "aa-failure", "other", "r11", "movie", "view",
                           "skip", "mip", "swizzle", "fd", "fd-r11", "fd-view", "fd-pipeline-failure", "fd-no-storage",
                           "fd-no-e5-sample", "fd-no-e5-linear", "fd-null-input-view", "fd-null-output-view", "9dc", "9dc-same",
-                          "9dc-same-r11", "9dc-same-no-storage", "9dc-smaller", "same-fd", "same", "pipeline-failure", "no-storage",
+                          "9dc-same-r11", "9dc-same-no-storage", "9dc-smaller", "9dc-row-off", "9dc-no-prog", "same-fd", "same", "pipeline-failure", "no-storage",
                           "no-e5-sample", "no-e5-linear", "null-input-view", "null-output-view", "psycho", "psycho-mixed",
                           "psycho-view", "psycho-mip", "psycho-swizzle", "psycho-no-storage", "psycho-pipeline-failure",
                           "psycho-null-input", "psycho-null-output", "stand-in", "stand-in-row-off", "stand-in-no-prog",
