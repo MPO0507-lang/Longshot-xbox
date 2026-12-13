@@ -51,10 +51,6 @@ def run(cmd, source, env, out, name, timeout=60):
 def check(args, out):
     source = args.source.resolve()
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SDKROOT", "DEVELOPER_DIR") if k in os.environ}
-    # kit.py consults OOT_WORK/dump.txt at import time. A new empty directory rules out reading a user's dump path.
-    empty = out / "empty-work"
-    empty.mkdir()
-    env["OOT_WORK"] = str(empty)
     generated = out / "generated"
     generated.mkdir()
     emitter = generated / "liba64emit.dylib"

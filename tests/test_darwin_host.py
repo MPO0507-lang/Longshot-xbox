@@ -49,7 +49,6 @@ def check(args, out):
         return 1
     generated = cpu_out / "generated"
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SDKROOT", "DEVELOPER_DIR") if k in os.environ}
-    env["OOT_WORK"] = str(cpu_out / "empty-work")
     helper_names = ("darwin_wait", "darwin_mem", "darwin_fault", "darwin_process", "darwin_prof", "win32_posix")
     inputs = [source / "host" / "posix" / (name + suffix)
               for name in (*helper_names, "darwin_cpu", "darwin_fiber") for suffix in (".c", ".h")
