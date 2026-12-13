@@ -7,8 +7,10 @@ use api::disk::MemDisk;
 use api::manifest::{Reader, file, parse};
 use api::perms::Grants;
 use api::services::Services;
-use api::services::host::{GameMemory, Hosts, MemPart};
+use api::services::gfx_programs::{HOOKS_MAX, HOOKS_PER_MOD};
+use api::services::host::{GameMemory, Hosts, MemPart, ProgramHook, ProgramSink};
 use api::settings::{SettingValue, Store};
+use game_core::locations::{Location, fake as locations};
 use game_sites::MainThread;
 
 use super::*;
@@ -17,6 +19,17 @@ const ROOT: u64 = 0x1000_0000;
 const EFFECTS: u64 = ROOT + 0x1000;
 const MANAGER: u64 = ROOT + 0x2000;
 const REPLACEMENT: u64 = ROOT + 0x3000;
+const ROOT_SLOT: u64 = ROOT + 0x4000;
+const MANAGER_VTABLE: u64 = ROOT + 0x5000;
+
+fn start_fluid_mod(services: &mut Services, main: &MainThread) -> (ModId, Grants) {
+    let json = file::to_value(include_bytes!("../mod.toml")).unwrap().to_string();
+    let manifest = Arc::new(parse(json.as_bytes(), Reader::System).unwrap());
+    let id = ModId::new(manifest.id.as_str());
+    let grants = Grants::default();
+    services.mod_starting(main, &id, &manifest, &grants, true);
+    (id, grants)
+}
 
 #[derive(Default)]
 struct Memory {
@@ -96,21 +109,18 @@ fn the_two_settings_keep_their_saved_keys_and_default_off() {
 
 #[test]
 fn the_live_setting_stops_and_resumes_a_valid_manager() {
+    locations::reset();
     let memory = Arc::new(Memory::default());
-    memory.set_pointer(layout::EFFECT_ROOT, ROOT);
+    memory.set_pointer(ROOT_SLOT, ROOT);
     memory.set_pointer(ROOT + layout::EFFECTS, EFFECTS);
     memory.set_pointer(EFFECTS + layout::MANAGER, MANAGER);
-    memory.set_pointer(MANAGER, layout::MANAGER_VTABLE);
+    memory.set_pointer(MANAGER, MANAGER_VTABLE);
     memory.put(MANAGER + layout::ENABLED, &[1]);
 
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::new(MemDisk::new()));
     services.set_hosts(Hosts { memory: Some(memory.clone()), ..Hosts::default() });
-    let json = file::to_value(include_bytes!("../mod.toml")).unwrap().to_string();
-    let manifest = Arc::new(parse(json.as_bytes(), Reader::System).unwrap());
-    let id = ModId::new(manifest.id.as_str());
-    let grants = Grants::default();
-    services.mod_starting(&main, &id, &manifest, &grants, true);
+    let (id, grants) = start_fluid_mod(&mut services, &main);
     let mut cx = services.cx(&main, &id, grants);
     let mut fluid = FluidEffects::default();
     fluid.start(&mut cx).unwrap();
@@ -119,6 +129,12 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     assert_eq!(memory.enabled(MANAGER), 1);
 
     fluid.simulation_off = true;
+    fluid.frame(&mut cx);
+    assert_eq!(memory.enabled(MANAGER), 1, "the build has no effects root yet");
+    locations::set(Location::fluidEffects_root, ROOT_SLOT);
+    fluid.frame(&mut cx);
+    assert_eq!(memory.enabled(MANAGER), 1, "the build has no fluid manager class yet");
+    locations::set(Location::fluidEffects_managerVtable, MANAGER_VTABLE);
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(MANAGER), 0);
     fluid.simulation_off = false;
@@ -136,7 +152,7 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(REPLACEMENT), 0, "a different object is never written");
 
-    memory.set_pointer(REPLACEMENT, layout::MANAGER_VTABLE);
+    memory.set_pointer(REPLACEMENT, MANAGER_VTABLE);
     memory.fail_write.store(true, Ordering::Relaxed);
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(REPLACEMENT), 0);
@@ -145,4 +161,53 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     memory.put(REPLACEMENT + layout::ENABLED, &[0]);
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(REPLACEMENT), 0, "a completed resume is applied once");
+}
+
+struct HookSink;
+
+impl ProgramSink for HookSink {
+    fn publish(&self, _: &[ProgramHook]) {}
+
+    fn seen(&self, _: u64) -> Option<u64> {
+        None
+    }
+}
+
+#[test]
+fn ground_mist_hides_when_hook_slots_become_free() {
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::new(MemDisk::new()));
+    services.set_hosts(Hosts { programs: Some(Arc::new(HookSink)), ..Hosts::default() });
+    let (id, grants) = start_fluid_mod(&mut services, &main);
+    let holders: Vec<_> = (0..HOOKS_MAX.div_ceil(HOOKS_PER_MOD))
+        .map(|n| ModId::new(format!("tests/hook-holder-{n}")))
+        .collect();
+    let put_watch = |services: &Services, n: usize| {
+        services.program_watch(&main, &holders[n / HOOKS_PER_MOD], "0000000000000010").unwrap()
+    };
+    let mut handles: Vec<_> = (0..HOOKS_MAX - 1).map(|n| put_watch(&services, n)).collect();
+
+    let mut fluid = FluidEffects::default();
+    {
+        let mut cx = services.cx(&main, &id, grants.clone());
+        fluid.start(&mut cx).unwrap();
+        cx.settings().set(GROUND_MIST_OFF, &SettingValue::Bool(true)).unwrap();
+        fluid.setting_changed(&mut cx, GROUND_MIST_OFF);
+        assert!(fluid.mist_hooks.is_empty(), "one spare slot cannot hold all the mist hooks");
+    }
+    let spare = put_watch(&services, HOOKS_MAX - 1);
+    services.program_hook_release(&holders[(HOOKS_MAX - 1) / HOOKS_PER_MOD], spare);
+    for _ in 1..GROUND_MIST_PROGRAMS.len() {
+        let n = handles.len() - 1;
+        services.program_hook_release(&holders[n / HOOKS_PER_MOD], handles.pop().unwrap());
+    }
+
+    let mut cx = services.cx(&main, &id, grants);
+    fluid.frame(&mut cx);
+    assert_eq!(fluid.mist_hooks.len(), GROUND_MIST_PROGRAMS.len(), "a frame retries without changing the setting");
+    cx.settings().set(GROUND_MIST_OFF, &SettingValue::Bool(false)).unwrap();
+    fluid.setting_changed(&mut cx, GROUND_MIST_OFF);
+    fluid.frame(&mut cx);
+    assert!(fluid.mist_hooks.is_empty(), "clearing the setting releases the hooks");
+    put_watch(&services, HOOKS_MAX - 1);
 }
