@@ -26,6 +26,8 @@ void *window = &pop_lock;
 static uint32_t game_id = 3;
 uint32_t hos_sdl_window_id(void *w) { return w == window ? game_id : 0; }
 static void pop_focus_publish(void) {}
+static int keys_lost;
+static void hos_vk_note_keys_lost(void) { keys_lost++; }
 static void hos_background_focus_changed(void) {}
 static uint32_t sdl_button_bit(int b) { return 1u << (b - 1); }
 static void pop_text_utf8(Pop *p, const char *utf8, int first_line) { (void)p, (void)utf8, (void)first_line; }
@@ -47,18 +49,18 @@ static void key(int vk, int repeat) {
     default: CHECK(!"a key the check maps"); return;
     }
     uint8_t raw[128] = {0};
-    const uint32_t type = 0x300, id = 7;
+    const uint32_t type = repeat < 0 ? 0x301 : 0x300, id = 7;
     memcpy(raw, &type, 4);
     if (version == 3) {
         memcpy(raw + 16, &id, 4), memcpy(raw + 24, &scancode, 4), memcpy(raw + 28, &keycode, 4);
-        raw[36] = 1, raw[37] = (uint8_t)repeat;
+        raw[36] = 1, raw[37] = (uint8_t)(repeat > 0);
     } else {
         memcpy(raw + 8, &id, 4), memcpy(raw + 16, &scancode, 4), memcpy(raw + 20, &keycode, 4);
-        raw[12] = 1, raw[13] = (uint8_t)repeat;
+        raw[12] = 1, raw[13] = (uint8_t)(repeat > 0);
     }
     HosSdlEvent e;
     read_event(raw, &e);
-    CHECK(e.type == HOS_SDL_EV_KEY_DOWN && e.window == id && e.repeat == repeat);
+    CHECK(e.type == (repeat < 0 ? HOS_SDL_EV_KEY_UP : HOS_SDL_EV_KEY_DOWN) && e.window == id && e.repeat == (repeat > 0));
     CHECK(popout_event(&e) == 1);
 }
 static int routed(uint32_t sdl3_type, uint8_t sdl2_event, uint32_t id) {
@@ -80,6 +82,8 @@ int main(void) {
         static const uint8_t sdl2[] = {13, 11, 14};
         game_id = 3;
         for (int i = 0; i < 3; i++) CHECK(routed(sdl3[i], sdl2[i], 9) == 1 && routed(sdl3[i], sdl2[i], 3) == 0);
+        keys_lost = 0;   /* (the shown pop-out's own: its held keys' ups go to another window, so the menu is told) */
+        CHECK(routed(0x20f, 13, 7) == 1 && keys_lost == 1);
         CHECK(routed(0x100, 0, 0) == 0);   /* (quit: the game's) */
         game_id = 0;   /* (its own window id unknown: an unknown window's event is the game's) */
         CHECK(routed(0x20f, 13, 9) == 0);

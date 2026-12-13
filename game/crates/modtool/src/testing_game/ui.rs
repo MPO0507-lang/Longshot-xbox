@@ -41,6 +41,9 @@ struct Inner {
     /// The Menu themes there are (the built-in three, then the tested mod's), and its asks for Modern dark back.
     themes: i32,
     theme_resets: u32,
+    /// What the player holds ([`button`]: `keyDown`, `mouseDown`), and where the left button went down.
+    held: u32,
+    held_at: Option<[f32; 2]>,
     /// Each mod's batches kept (by its id): how many, and the last one's changes as `Change::summary` gives them.
     batches: std::collections::HashMap<String, (u64, J)>,
     /// Each World root's place as the main thread last told it (none: not shown), by its mod's serial and its id.
@@ -66,6 +69,8 @@ impl Default for Inner {
             compacts: 0,
             themes: 3,
             theme_resets: 0,
+            held: 0,
+            held_at: None,
             batches: std::collections::HashMap::new(),
             worlds: std::collections::HashMap::new(),
             pointer: None,
@@ -139,6 +144,12 @@ impl FakeUi {
     fn tick(&self, input: &Input) {
         with(|g| {
             let mut input = input.clone();
+            // (what the player holds, in every present until it is let go: keyDown, mouseDown)
+            input.buttons |= g.held & !input.released;
+            if let Some(p) = g.held_at.filter(|_| input.flags & flag::POINTER_IN == 0) {
+                input.flags |= flag::POINTER_IN;
+                input.pointer = p;
+            }
             if let Some(h) = &g.host {
                 input.flags |= flag::MENU_OPEN | flag::HOSTED;
                 input.host = Some(h.clone());
@@ -293,7 +304,65 @@ impl FakeUi {
                     .and_then(J::as_u64)
                     .and_then(|v| u16::try_from(v).ok())
                     .ok_or("game.ui.key(vk): a virtual-key code")?;
-                self.tick(&Input { keys: vec![vk], flags, ..Input::default() });
+                // (Enter and Space pressed and let go: they confirm as they are let go)
+                let (nav, released) = match vk {
+                    game_ui::input::vk::RETURN => (nav::ENTER, button::ENTER),
+                    game_ui::input::vk::SPACE => (0, button::SPACE),
+                    _ => (0, 0),
+                };
+                self.tick(&Input { keys: vec![vk], flags, nav, released, ..Input::default() });
+                Ok(J::Null)
+            }
+            // (the player presses Enter or Space and holds it, until keyUp)
+            "keyDown" => {
+                let (nav, vk, bit) = match a.as_str() {
+                    Some("enter") => (nav::ENTER, game_ui::input::vk::RETURN, button::ENTER),
+                    Some("space") => (0, game_ui::input::vk::SPACE, button::SPACE),
+                    _ => return Err("game.ui.keyDown(key): \"enter\" or \"space\"".into()),
+                };
+                with(|g| g.held |= bit);
+                self.tick(&Input { nav, keys: vec![vk], ..Input::default() });
+                Ok(J::Null)
+            }
+            "keyUp" => {
+                let released = with(|g| {
+                    let keys = g.held & button::KEYS;
+                    g.held &= !button::KEYS;
+                    keys
+                });
+                if released == 0 {
+                    return Err("game.ui.keyUp: no key held (keyDown)".into());
+                }
+                self.tick(&Input { released, ..Input::default() });
+                Ok(J::Null)
+            }
+            // (the left button pressed on a node's middle and held, until mouseUp: there, or on another node's middle)
+            "mouseDown" | "mouseUp" => {
+                let to = if a.is_null() {
+                    with(|g| g.held_at)
+                        .ok_or_else(|| format!("game.ui.{op}: the left button is not held (mouseDown)"))?
+                } else {
+                    let key = self.target(a)?;
+                    with(|g| g.core.middle_of(key)).ok_or_else(|| format!("game.ui.{op}: it is not drawn"))?
+                };
+                let at = |pressed, released| Input {
+                    flags: flag::POINTER_IN,
+                    pointer: to,
+                    pressed,
+                    released,
+                    ..Input::default()
+                };
+                self.tick(&at(0, 0));
+                if op == "mouseDown" {
+                    with(|g| (g.held, g.held_at) = (g.held | button::LEFT, Some(to)));
+                    self.tick(&at(button::LEFT, 0));
+                } else {
+                    if with(|g| g.held & button::LEFT == 0) {
+                        return Err("game.ui.mouseUp: the left button is not held (mouseDown)".into());
+                    }
+                    with(|g| (g.held, g.held_at) = (g.held & !button::LEFT, None));
+                    self.tick(&at(0, button::LEFT));
+                }
                 Ok(J::Null)
             }
             // (the player presses on one node, drags to another's middle and lets go: { target, onto })

@@ -58,7 +58,8 @@ enum {
     HOS_SDL_EV_OTHER, HOS_SDL_EV_QUIT, HOS_SDL_EV_CLOSE, HOS_SDL_EV_RESIZED, HOS_SDL_EV_FOCUS_GAINED,
     HOS_SDL_EV_FOCUS_LOST, HOS_SDL_EV_MOUSE_LEAVE, HOS_SDL_EV_KEY_DOWN, HOS_SDL_EV_MOUSE_DOWN, HOS_SDL_EV_MOUSE_MOTION,
     HOS_SDL_EV_MOUSE_UP, HOS_SDL_EV_MOUSE_WHEEL, HOS_SDL_EV_MOUSE_ENTER, HOS_SDL_EV_TEXT, HOS_SDL_EV_EDIT,
-    HOS_SDL_EV_EXPOSED   /* (longshot: a window to draw again: a pop-out window's surface) */
+    HOS_SDL_EV_EXPOSED,  /* (longshot: a window to draw again: a pop-out window's surface) */
+    HOS_SDL_EV_KEY_UP    /* (longshot: scancode, key, mod and bridge, as key down) */
 };
 typedef struct {
     int type;

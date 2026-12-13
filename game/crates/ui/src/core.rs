@@ -302,6 +302,47 @@ struct Img {
     users: u32,
 }
 
+/// What the left button went down on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PressOn {
+    /// A control.
+    Control(Key),
+    /// A row's name: its control, a Pressable.
+    Label(Key),
+    /// A window's close box.
+    Close(Key),
+    /// A window's pop-out box.
+    PopOut(Key),
+    /// The open dropdown's option (its Choice, the option).
+    Pick(Key, usize),
+}
+
+/// The left button held: what it went down on acts when it is let go there, and not when it is let go elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Press {
+    on: PressOn,
+    /// Where it went down (target px).
+    at: [f32; 2],
+}
+
+/// Enter or Space held: what it went down on is confirmed when it is let go, and the press is dropped once the focus,
+/// the dropdown's cursor or the window with the input is another (a move, a click, Back).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Armed {
+    /// [`button::ENTER`] or [`button::SPACE`].
+    key: u32,
+    window: Option<Key>,
+    focus: Option<Key>,
+    /// The open dropdown's Choice and its cursor.
+    popup: Option<(Key, usize)>,
+    /// The `focusEnter` row entered.
+    entered: Option<Key>,
+}
+
+/// How far the pointer may move before a release no longer counts as where the press was, virtual px: the control the
+/// press focused may have scrolled from under it.
+const CLICK_SLOP: f32 = 4.0;
+
 /// The UI, synchronous.
 pub struct Core {
     theme: Theme,
@@ -339,7 +380,12 @@ pub struct Core {
     bar_to: f32,
     /// The Canvas with `onPointer` the pointer is over: told "move" as the pointer moves over it, "leave" as it goes.
     canvas_over: Option<Key>,
+    /// The control the left button is held on (its pressed look).
     press: Option<Key>,
+    /// What the left button acts on once let go.
+    press_on: Option<Press>,
+    /// What Enter or Space confirms once let go.
+    armed: Option<Armed>,
     editor: Option<(Key, Editor, Arc<str>)>,
     widgets: Widgets,
     events: Vec<Event>,
@@ -586,6 +632,8 @@ impl Core {
             bar_to: 0.0,
             canvas_over: None,
             press: None,
+            press_on: None,
+            armed: None,
             editor: None,
             widgets: Widgets::default(),
             events: Vec::new(),
@@ -1496,6 +1544,8 @@ impl Core {
                     None => self.input(inp),
                 }
             }
+        } else {
+            self.arm(None);
         }
         self.caret_t += input.dt.max(0.0);
         let blink_was = self.caret_on_at(self.caret_t - input.dt.max(0.0));
@@ -1605,7 +1655,7 @@ impl Core {
             0x44 => navb::RIGHT,
             0x51 => navb::TAB_PREV,
             0x45 => navb::TAB_NEXT,
-            0x20 => navb::CONFIRM,
+            vk::SPACE => navb::SPACE,
             _ => 0,
         }
     }
@@ -1796,6 +1846,7 @@ impl Core {
         if self.stray_pointer {
             self.end_drag();
             self.press = None;
+            self.press_on = None;
         }
         // (the keys: a popped-out window's while its system window has the system's focus, and the game's once it is
         //  gone from it; while that system window is one just brought back, its keys are dropped: an Esc pressed there
@@ -2798,13 +2849,14 @@ impl Core {
         let bar_tabs = self.bar_of(k).map(|b| b.0);
         let density = self.roots.get(&k).map_or(1.0, |r| r.density);
         self.fonts.set_density(density);
+        // (Enter or Space held on a control looks as the button held on it does)
+        let press = self.press.or_else(|| self.held_control());
         let Some(doc) = self.mods.get_mut(&k.0) else { return };
         let serial = doc.serial;
         let hover = self.hover;
         // (the focus's look is the keys' and the pad's, and a field's typed into: a click's is the pointer's)
         let editing = self.editor.as_ref().map(|e| e.0);
         let focus = self.focus.filter(|f| self.window_focus.is_some() && (self.ring || editing == Some(*f)));
-        let press = self.press;
         let keys = if self.ring { state::KEYS } else { 0 };
         let widgets = &self.widgets;
         let state = move |id: u32| {
@@ -2978,6 +3030,7 @@ impl Core {
         });
         let caret_on = self.caret_on();
         let popup_room = self.widgets.popup.map(|pp| self.popup_room(pp.key));
+        let held = self.held_control().filter(|h| h.0 == k.0).map(|h| h.1);
         let editor = match &mut self.editor {
             Some((ek, e, _)) if ek.0 == k.0 => Some((ek.1, e)),
             _ => None,
@@ -3014,6 +3067,7 @@ impl Core {
             looks: &self.anims,
             hover: Self::visual_hover(doc, self.hover).map(|h| (h.1, self.hover_tab)),
             pointer: !self.ring,
+            held,
             field_hover: self.hover.filter(|h| h.0 == k.0).map(|h| (h.1, self.hover_part)),
             popup: self.widgets.popup.filter(|pp| pp.key.0 == k.0).map(|pp| paint::PopupPaint {
                 id: pp.key.1,
@@ -3718,6 +3772,8 @@ impl Core {
         };
         self.set_ring(ring);
         self.pointer_at = p;
+        let confirmed = self.key_confirms(inp);
+        let inp = confirmed.as_ref().unwrap_or(inp);
         // (a Keybind that listened before this tick takes a mouse button pressed now as its key, and the click does
         //  nothing else; the click that started it is never its key: it began in an earlier tick's pointer)
         if let Some(k) = self.widgets.listening
@@ -3885,13 +3941,111 @@ impl Core {
         }
         let menu = inp.host.as_ref().is_some_and(|h| h.surface == 1) && self.hosted.is_some();
         // (nor while the pointer holds something: a thumb would follow the page moving under it)
-        let held = self.widgets.drag.is_some() || self.press.is_some();
+        let held = self.widgets.drag.is_some() || self.press_on.is_some();
         if menu && !held && self.editor.is_none() && self.widgets.listening.is_none() {
             self.compacts = self.compacts.wrapping_add(1);
             self.close_popup();
             self.serial += 1;
         }
         Some(Input { nav: inp.nav & !navb::COMPACT, ..inp.clone() })
+    }
+
+    /// Enter and Space confirm as they are let go: `inp` with [`navb::CONFIRM`] in the tick that confirms, and without
+    /// their presses (`None`: as it is). A press is held for what it went down on ([`Armed`]); one let go in the same
+    /// tick confirms at once. What [`Self::confirms_on_press`] says acts as the key goes down.
+    fn key_confirms(&mut self, inp: &Input) -> Option<Input> {
+        let keys = navb::ENTER | navb::SPACE;
+        let pressed = inp.nav & keys;
+        let typing = self.editor.is_some() || self.widgets.listening.is_some();
+        if self.armed.is_some_and(|a| typing || inp.pressed != 0 || a != self.armed_now(a.key)) {
+            self.arm(None);
+        }
+        if pressed == 0 && self.armed.is_none() {
+            return None;
+        }
+        let moves = navb::UP
+            | navb::DOWN
+            | navb::LEFT
+            | navb::RIGHT
+            | navb::BACK
+            | navb::TAB_PREV
+            | navb::TAB_NEXT
+            | navb::RESET;
+        let mut act = false;
+        for (press, key) in [(navb::ENTER, button::ENTER), (navb::SPACE, button::SPACE)] {
+            let (up, held) = (inp.released & key != 0, inp.buttons & key != 0);
+            if self.armed.is_some_and(|a| a.key == key) {
+                if up {
+                    // (a move in the same tick: which came first is not known, so it is taken as the cancel)
+                    act |= inp.nav & moves == 0;
+                } else if held {
+                    continue;
+                }
+                self.arm(None); // (neither: the window lost the keyboard with it held)
+            }
+            if pressed & press == 0 || typing || self.armed.is_some() {
+                continue;
+            }
+            if self.confirms_on_press(inp, key) || up && !held {
+                act = true;
+            } else if held {
+                self.arm(Some(self.armed_now(key)));
+            }
+        }
+        if pressed == 0 && !act {
+            return None;
+        }
+        let nav = inp.nav & !keys | if act { navb::CONFIRM } else { 0 };
+        // (a queued repeat does not move off the row the key went down on)
+        Some(Input { nav, repeat_keys: Vec::new(), ..inp.clone() })
+    }
+
+    /// Whether Enter (`key`, or Space) acts here as it goes down: on a text field, which it starts to type into, on a tab
+    /// title, and for a reorderable list's item grabbed or to grab.
+    fn confirms_on_press(&self, inp: &Input, key: u32) -> bool {
+        if self.widgets.popup.is_some() {
+            return false;
+        }
+        let Some(f) = self.focus else { return true };
+        if self.reorder_held().is_some() || key == button::SPACE && inp.has(flag::CTRL) && self.reorder_of(f).is_some()
+        {
+            return true;
+        }
+        if self.enter_row(f).is_some_and(|row| self.entered != Some(row)) {
+            return false;
+        }
+        let kind = self.mods.get(&f.0).and_then(|d| d.nodes.get(&f.1)).map(|n| n.kind);
+        !matches!(kind, Some(Kind::Pressable | Kind::Choice | Kind::List | Kind::Keybind))
+    }
+
+    /// What `key` going down now would confirm.
+    fn armed_now(&self, key: u32) -> Armed {
+        Armed {
+            key,
+            window: self.window_focus,
+            focus: self.focus,
+            popup: self.widgets.popup.map(|p| (p.key, p.cursor)),
+            entered: self.entered,
+        }
+    }
+
+    /// The control Enter or Space is held on, for its look: not a dropdown's option, nor a `focusEnter` row's control
+    /// while the key would only enter the row.
+    fn held_control(&self) -> Option<Key> {
+        // (moved on this tick: the next one drops it)
+        let a = self.armed.filter(|a| a.popup.is_none() && *a == self.armed_now(a.key))?;
+        a.focus.filter(|f| self.enter_row(*f).is_none_or(|row| a.entered == Some(row)))
+    }
+
+    /// The held key's confirm set, or dropped: its control's look drawn again.
+    fn arm(&mut self, to: Option<Armed>) {
+        if self.armed == to {
+            return;
+        }
+        for k in [self.armed, to].into_iter().flatten().filter_map(|a| a.focus) {
+            self.dirty_root_of(k);
+        }
+        self.armed = to;
     }
 
     /// The open dropdown's box and row height (target px), from its Choice as painted.
@@ -3919,10 +4073,22 @@ impl Core {
         self.drawn_cut(k).map_or(card, |c| crate::draw::intersect(card, c))
     }
 
-    /// The open dropdown takes the input it is for: a click on an option chooses it and closes it, a click elsewhere
-    /// only closes it, the wheel over it scrolls it, the pointer over a row puts the cursor there; Up and Down move
-    /// the cursor, Confirm (Enter, A) chooses its row and closes it, Back (Esc, B) closes it, Left and Right are eaten,
-    /// the other keys and buttons close it and go on. Whether it took the press, the wheel and the keys.
+    /// The open dropdown's option under `p` (target px), where the list is drawn and no other window is over it.
+    fn popup_option(&self, p: [f32; 2]) -> Option<usize> {
+        let pk = self.widgets.popup?;
+        let (r, row) = self.popup_at()?;
+        let n = self.hit(pk.key)?.props.options.len();
+        if self.window_at(p).is_some_and(|w| !self.shows(w, pk.key)) || !inside(self.popup_hit_at()?, p) {
+            return None;
+        }
+        popup_row_at(r, row, pk.scroll * self.scale_of(pk.key), n, p)
+    }
+
+    /// The open dropdown takes the input it is for: a click on an option (pressed and let go on it: [`PressOn::Pick`])
+    /// chooses it and closes it, a press elsewhere only closes it, the wheel over it scrolls it, the pointer over a row
+    /// puts the cursor there; Up and Down move the cursor, Confirm (Enter, A) chooses its row and closes it, Back (Esc,
+    /// B) closes it, Left and Right are eaten, the other keys and buttons close it and go on. Whether it took the press,
+    /// the wheel and the keys.
     fn popup_input(&mut self, inp: &Input) -> (bool, bool, bool) {
         let Some(pk) = self.widgets.popup else { return (false, false, false) };
         let Some((r, row)) = self.popup_at().filter(|_| self.hit(pk.key).is_some_and(|h| !h.props.disabled)) else {
@@ -4008,10 +4174,14 @@ impl Core {
         }
         if inp.pressed & button::LEFT != 0 {
             if let Some(i) = row_at(self.widgets.popup.map_or(0.0, |pp| pp.scroll) * s) {
-                #[allow(clippy::cast_precision_loss)]
-                self.post_if(pk.key, want::CHANGE, Ev::Change, Payload::Number(i as f64));
+                self.press_on = Some(Press { on: PressOn::Pick(pk.key, i), at: p });
+                if let Some(pp) = self.widgets.popup.as_mut() {
+                    pp.cursor = i;
+                }
+                self.dirty_root_of(pk.key);
+            } else {
+                self.close_popup();
             }
-            self.close_popup();
             took.0 = true;
         }
         if inp.repeat_keys.is_empty() {
@@ -4197,11 +4367,13 @@ impl Core {
     }
 
     /// The left button pressed: a window raised and given the focus, then its close box, its title bar (a move), its
-    /// grip (a resize) or the control under the pointer; outside every window, the input back to the game.
+    /// grip (a resize) or the control under the pointer; outside every window, the input back to the game. A box, a
+    /// button or a Choice acts as the button is let go ([`Self::let_go`]).
     fn left_press(&mut self, inp: &Input, over_window: Option<Key>) {
         let p = inp.pointer;
         // (a click anywhere ends a hold of the keys')
         self.reorder_cancel_keys();
+        self.press_on = None;
         match over_window {
             Some(w) => {
                 let s = self.scale_of(w);
@@ -4223,9 +4395,9 @@ impl Core {
                 // (a window with `titleBar={false}`: no close box or bar to drag, a click at its top is its contents')
                 let titled = chrome && self.has_title_bar(w);
                 if titled && inside(close, p) {
-                    self.close_box(w);
+                    self.press_on = Some(Press { on: PressOn::Close(w), at: p });
                 } else if titled && self.pop_box(w).is_some_and(|b| inside(b, p)) {
-                    self.toggle_pop(w);
+                    self.press_on = Some(Press { on: PressOn::PopOut(w), at: p });
                 } else if titled
                     && inside(bar, p)
                     && !self.popped_out(w) // (its system window is moved by its host: `PopoutAsk::drag`)
@@ -4271,7 +4443,7 @@ impl Core {
                     //  Pressable beside it (a checkbox) is pressed too, as a label for a checkbox does)
                     self.set_focus(Some(k));
                     if self.hit(k).is_some_and(|h| h.kind == Kind::Pressable) {
-                        self.post_if(k, want::PRESS, Ev::Press, Payload::None);
+                        self.press_on = Some(Press { on: PressOn::Label(k), at: p });
                     }
                 }
             }
@@ -4288,6 +4460,7 @@ impl Core {
         let p = inp.pointer;
         let s = self.scale_of(k);
         self.press = Some(k);
+        self.press_on = Some(Press { on: PressOn::Control(k), at: p });
         self.tab_focus = None;
         if self.editor.as_ref().is_some_and(|e| e.0 != k) {
             self.end_edit(true);
@@ -4340,13 +4513,13 @@ impl Core {
                     e.click(fonts, (p[0] - h.rect[0]) / s - 12.0, (p[1] - h.rect[1]) / s, inp.has(flag::SHIFT));
                 }
             }
-            Kind::Keybind => self.set_listening(Some(k)),
             Kind::Choice => {
                 let step = match h.choice_part(p[0]) {
                     Some(paint::FieldPart::Left) => -1,
                     Some(paint::FieldPart::Right) => 1,
-                    _ => return self.open_popup(k, h),
+                    _ => return, // (its list opens as the button is let go)
                 };
+                self.press_on = None; // (an arrow steps as it is pressed)
                 self.post_if(
                     k,
                     want::CHANGE,
@@ -4382,22 +4555,71 @@ impl Core {
             .any(|h| (h.serial, h.id) == f)
     }
 
-    /// The left button let go: a press over its control, a drag's end.
+    /// What the left button went down on (`press`) acts, the button let go at `p`, when that is still it.
+    fn let_go(&mut self, press: Press, p: [f32; 2]) {
+        match press.on {
+            PressOn::Pick(k, i) => {
+                if self.widgets.popup.is_some_and(|pk| pk.key == k) && self.popup_option(p) == Some(i) {
+                    #[allow(clippy::cast_precision_loss)]
+                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(i as f64));
+                    self.close_popup();
+                }
+            }
+            PressOn::Close(w) => {
+                let close = self.window_frame(w).map(|f| {
+                    let bar = TITLE_BAR * self.scale_of(w);
+                    [f[2] - bar, f[1], f[2], f[1] + bar]
+                });
+                if self.window_at(p) == Some(w) && self.has_title_bar(w) && close.is_some_and(|r| inside(r, p)) {
+                    self.close_box(w);
+                }
+            }
+            PressOn::PopOut(w) => {
+                if self.window_at(p) == Some(w)
+                    && self.has_title_bar(w)
+                    && self.pop_box(w).is_some_and(|b| inside(b, p))
+                {
+                    self.toggle_pop(w);
+                }
+            }
+            PressOn::Control(k) | PressOn::Label(k) => {
+                let Some(h) = self.still_on(press, k, p) else { return };
+                match h.kind {
+                    Kind::Pressable => self.post_if(k, want::PRESS, Ev::Press, Payload::None),
+                    // (a List's row: the one selected as it was pressed)
+                    Kind::List => {
+                        if let Some(n) = self.widgets.selected_of(k, &h.props) {
+                            self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
+                        }
+                    }
+                    Kind::Choice => self.open_popup(k, &h),
+                    Kind::Keybind => self.set_listening(Some(k)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Control `k`, shown and not disabled, that `press` went down on, when the button let go at `p` is still on it: over
+    /// it (or its row's name, for a press there), or where it was pressed (its focus may have scrolled it from under the
+    /// pointer).
+    fn still_on(&self, press: Press, k: Key, p: [f32; 2]) -> Option<Hit> {
+        let w = self.window_at(p)?;
+        let h = self.hits_of(w).into_iter().find(|h| (h.serial, h.id) == k && !h.props.disabled)?;
+        let moved = (p[0] - press.at[0]).abs().max((p[1] - press.at[1]).abs());
+        let over = || {
+            self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
+                .is_some_and(|h| (h.serial, h.id) == k)
+                || matches!(press.on, PressOn::Label(_)) && self.labelled_at(w, p) == Some(k)
+        };
+        (moved <= CLICK_SLOP * self.scale_of(k) || over()).then_some(h)
+    }
+
+    /// The left button let go: what it was pressed on, a drag's end.
     fn left_release(&mut self, p: [f32; 2]) {
-        if let Some(k) = self.press.take() {
-            let still = self.hit(k).is_some_and(|h| inside(h.visible, p));
-            let kind = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| n.kind);
-            if still && kind == Some(Kind::Pressable) {
-                self.post_if(k, want::PRESS, Ev::Press, Payload::None);
-            }
-            // (a List's row: the one selected as it was pressed)
-            if still
-                && kind == Some(Kind::List)
-                && let Some(props) = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| Arc::clone(&n.props))
-                && let Some(n) = self.widgets.selected_of(k, &props)
-            {
-                self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
-            }
+        self.press = None;
+        if let Some(press) = self.press_on.take() {
+            self.let_go(press, p);
         }
         match self.widgets.drag.take() {
             Some(Drag::Reorder) => self.reorder_drop(),

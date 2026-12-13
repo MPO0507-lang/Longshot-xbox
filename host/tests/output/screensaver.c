@@ -141,6 +141,9 @@ static void rx_close_asked(void) {
     if (!close_testing) { unexpected(); return; }
     record_close_ev(EV_RX_CLOSE);
 }
+void hos_vk_note_key_down(unsigned key) { (void)key; }
+void hos_vk_note_key_up(unsigned key) { (void)key; }
+void hos_vk_note_keys_lost(void) {}
 void hos_vk_note_key_press(unsigned key) { (void)key; }   /* (host/rx_backend.c: the menu notes key presses; nothing here) */
 void hos_keyboard_note_dropped(void) {}   /* (nn_hid.c: Auto's once-a-run note; no policy here) */
 /* (the Insert menu's text fields, host/rx_backend.c MkwVkHost.take_text: none has the keyboard here, nothing is typed) */

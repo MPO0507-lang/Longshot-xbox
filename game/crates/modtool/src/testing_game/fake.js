@@ -657,6 +657,12 @@
       nav: (dir) => { call("ui.nav", dir); },
       type: (text) => { call("ui.type", text); },
       key: (vk, held) => { call("ui.key", held?.ctrl ? { vk, ctrl: true } : vk); },
+      /** Enter or Space pressed and held, then let go: they confirm as they are let go. */
+      keyDown: (key) => { call("ui.keyDown", key); },
+      keyUp: () => { call("ui.keyUp"); },
+      /** The left button pressed on a node and held, then let go there or on another. */
+      mouseDown: (target) => { call("ui.mouseDown", uiTarget(target)); },
+      mouseUp: (target) => { call("ui.mouseUp", target === undefined ? null : uiTarget(target)); },
       /** The player moves the item target is in to place `to` (from 0) of its list, as a grab and a drop do. */
       reorder: (target, to) => { call("ui.reorder", { target: uiTarget(target), to }); },
       /** The player presses the left button on target's middle, drags to onto's and lets go. */

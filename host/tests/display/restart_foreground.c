@@ -18,6 +18,8 @@ static DWORD GetCurrentProcessId(void) { return GAME_PID; }
 static DWORD foreground_pid(void) { return front; }
 static short GetKeyState(int key) { CHECK(key == VK_RETURN); return enter_down ? -1 : 0; }
 static void hos_background_focus_changed(void) {}
+static unsigned key_up;   /* (the key the menu was told is let go) */
+static void hos_vk_note_key_up(unsigned key) { key_up = key; }
 static DWORD hos_restart_window(int foreground) {
     call(foreground ? "request_handoff" : "request_restart");
     if (switch_during_request) front = OTHER_PID;
@@ -43,7 +45,7 @@ int main(void) {
     CHECK(calls_were("request_handoff allow_builder " CLOSE));
     enter_down = 1;   /* (Enter held: wait for its key-up, other keys ignored) */
     CHECK(proc(w, WM_APP + 9, 0) == 0);
-    CHECK(proc(w, WM_KEYUP, 'X') == -1);
+    CHECK((proc(w, WM_KEYUP, 'X') == -1 && key_up == 'X'));   /* (told either way: the menu's keys) */
     CHECK(calls[0] == 0);
     enter_down = 0;
     CHECK(proc(w, WM_KEYUP, VK_RETURN) == 0);

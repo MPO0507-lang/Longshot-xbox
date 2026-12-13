@@ -35,6 +35,7 @@ void rx_close_asked(void);   /* host/rx_backend.c */
 
 uint32_t hos_restart_window(int foreground);   /* (host/hos_close.c) */
 void hos_window_closed_exit(void);
+void hos_vk_note_key_down(unsigned key), hos_vk_note_key_up(unsigned key), hos_vk_note_keys_lost(void);   /* (host/rx_backend.c: MkwVkHost.key_state) */
 int hos_text_focus(void);          /* (host/rx_backend.c: the Insert menu's text fields, MkwVkHost.take_text) */
 void hos_text_put(uint32_t c);
 #ifndef WM_DPICHANGED
@@ -1068,6 +1069,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KILLFOCUS:
         gm_focus_changed(0);
         hos_fast_forward_focus_lost();
+        hos_vk_note_keys_lost();
         /* fall through */
     case WM_CANCELMODE:
         hos_input_clear_toggles();
@@ -1116,8 +1118,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         launcher_game_ready();
         return 0;
     case WM_APP + 9:   /* (the Insert menu's Restart now: closed as by the player, then started again by the builder: host/hos_close.c) */
-        /* Enter confirms on key-down. Wait for its key-up while we still own the foreground, since input
-           delivered elsewhere after hiding can revoke the grant. GetKeyState follows this thread's queue. */
+        /* The menu confirms as Enter is let go, but one can be held still (a controller confirmed). Wait for its key-up
+           while we still own the foreground, since input delivered elsewhere after hiding can revoke the grant.
+           GetKeyState follows this thread's queue. */
         if (GetKeyState(VK_RETURN) < 0 && foreground_pid() == GetCurrentProcessId()) {
             restart_waiting_for_enter = 1;
             return 0;
@@ -1129,6 +1132,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         goto restart;
     case WM_KEYUP:
     case WM_SYSKEYUP:
+        hos_vk_note_key_up((unsigned)wp);   /* (the Insert menu confirms as Enter or Space is let go) */
         if (wp != VK_RETURN || !restart_waiting_for_enter) break;
     restart: {
         restart_waiting_for_enter = 0;
@@ -1565,6 +1569,7 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_KEYUP:
     case WM_SYSKEYUP:
+        hos_vk_note_key_up((unsigned)wp);
         /* The pop-out shares the game window's thread and may have received the confirming Enter. */
         if (wp == VK_RETURN && hwnd) wndproc(hwnd, msg, wp, lp);
         break;
@@ -1582,7 +1587,7 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         Pop *p = pop_of_window(w);
         if (p) {
             if (!first) mkw_vk_popout_repeat(p->repeats, &p->nrepeats, (uint16_t)wp);
-            else if (p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)wp;
+            else if (p->nkeys < MKW_VK_POPOUT_KEYS) hos_vk_note_key_down((unsigned)wp), p->keys[p->nkeys++] = (uint16_t)wp;
         }
         if (p && edit && p->ntext < MKW_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)wp;   /* (repeats too) */
         for (uint32_t i = 0; p && i < npaste && p->ntext < MKW_VK_POPOUT_TEXT; i++) p->text[p->ntext++] = paste[i];
@@ -1616,7 +1621,7 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         Pop *p = pop_of_window(w);
         if (p) {
             p->focused = msg == WM_SETFOCUS;
-            if (!p->focused) p->released |= p->held, p->held = 0;
+            if (!p->focused) p->released |= p->held, p->held = 0, hos_vk_note_keys_lost();
         }
         ReleaseSRWLockExclusive(&pop_lock);
         hos_background_focus_changed();   /* (it is the game's: Pause in background holds nothing while it is in front) */

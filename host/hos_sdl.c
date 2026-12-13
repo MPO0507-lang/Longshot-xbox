@@ -649,8 +649,9 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
         case 0x20e: e->type = HOS_SDL_EV_FOCUS_GAINED; break;
         case 0x20f: e->type = HOS_SDL_EV_FOCUS_LOST; break;
         case 0x210: e->type = HOS_SDL_EV_CLOSE; break;
-        case 0x300:   /* (SDL_KeyboardEvent: scancode at 24, keycode at 28, mod at 32, repeat at 37) */
-            e->type = HOS_SDL_EV_KEY_DOWN;
+        case 0x300:
+        case 0x301:   /* (SDL_KeyboardEvent: scancode at 24, keycode at 28, mod at 32, repeat at 37) */
+            e->type = type == 0x300 ? HOS_SDL_EV_KEY_DOWN : HOS_SDL_EV_KEY_UP;
             memcpy(i, raw + 24, 8), e->scancode = i[0], e->key = i[1];
             memcpy(&e->mod, raw + 32, 2), e->repeat = raw[37];
             {
@@ -705,8 +706,9 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
                 : raw[12] == 12 ? HOS_SDL_EV_FOCUS_GAINED : raw[12] == 13 ? HOS_SDL_EV_FOCUS_LOST
                 : raw[12] == 14 ? HOS_SDL_EV_CLOSE : raw[12] == 3 ? HOS_SDL_EV_EXPOSED : HOS_SDL_EV_OTHER;
         break;
-    case 0x300:   /* (SDL_KeyboardEvent: repeat at 13, scancode at 16, keycode at 20, mod at 24) */
-        e->type = HOS_SDL_EV_KEY_DOWN;
+    case 0x300:
+    case 0x301:   /* (SDL_KeyboardEvent: repeat at 13, scancode at 16, keycode at 20, mod at 24) */
+        e->type = type == 0x300 ? HOS_SDL_EV_KEY_DOWN : HOS_SDL_EV_KEY_UP;
         memcpy(i, raw + 16, 8), e->scancode = i[0], e->key = i[1];
         memcpy(&e->mod, raw + 24, 2), e->repeat = raw[13];
         e->bridge = raw[15] == HOS_SDL_BRIDGE_PAD2;   /* (padding3: hos_sdl_push_key's mark) */

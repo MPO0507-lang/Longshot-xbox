@@ -39,6 +39,8 @@
 #define MKW_UI_NAV_TAB_NEXT 128u
 #define MKW_UI_NAV_RESET 256u
 #define MKW_UI_NAV_COMPACT 512u      /* Right Shift, the pad's Y: the Insert menu compact or full */
+#define MKW_UI_NAV_ENTER 1024u       /* Enter went down: it confirms as it is let go (MKW_UI_BUTTON_ENTER); CONFIRM at once */
+/* (2048: Space, which the UI makes of the key itself) */
 /* the input's switches */
 #define MKW_UI_IN_MENU_OPEN 1u   /* the Insert menu is open: it has every input */
 #define MKW_UI_IN_POINTER_IN 2u  /* the pointer is over the window's client area */
@@ -94,6 +96,8 @@
 #define MKW_UI_BUTTON_X1 8u       /* the side buttons: Mouse 4 */
 #define MKW_UI_BUTTON_X2 16u      /* Mouse 5 */
 #define MKW_UI_BUTTONS 31u        /* every one of them */
+#define MKW_UI_BUTTON_ENTER 256u  /* Enter and Space, in buttons and released alone: they confirm as they are let go. One no */
+#define MKW_UI_BUTTON_SPACE 512u  /* longer held and not in released went with the window's focus: its confirm is dropped */
 
 /* One quad (112 bytes) */
 typedef struct MkwUiQuad {

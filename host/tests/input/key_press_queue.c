@@ -38,12 +38,14 @@ static int focus_reported;   /* (display_sdl.c's: SDL has said the window has th
 static void key_event(int scancode, int repeat, int mod, int bridge) {
     HosSdlEvent e;
     memset(&e, 0, sizeof e);
-    e.type = HOS_SDL_EV_KEY_DOWN, e.scancode = scancode, e.repeat = repeat, e.mod = (uint16_t)mod, e.bridge = bridge;
+    e.type = repeat < 0 ? HOS_SDL_EV_KEY_UP : HOS_SDL_EV_KEY_DOWN;
+    e.scancode = scancode, e.repeat = repeat > 0, e.mod = (uint16_t)mod, e.bridge = bridge;
     switch (e.type) {
 #include "cut/kpq_key_down.inc"
     }
 }
 static void key_down(int scancode, int repeat, int mod) { key_event(scancode, repeat, mod, 0); }
+static void key_up(int scancode, int bridge) { key_event(scancode, -1, 0, bridge); }
 
 int main(void) {
     int (*take)(int) = host_take_key_press;
@@ -60,6 +62,24 @@ int main(void) {
     CHECK(take('A'));
     key_down(40, 0, 0), key_down(41, 0, 0);     /* Enter, Esc */
     CHECK(take(VK_RETURN) && take(VK_ESCAPE) && !esc_had_capture);   /* (the mouse was free: none to give back) */
+    /* a key as the events left it (MkwVkHost.key_state): the menu confirms as Enter or Space is let go */
+    int (*state)(int) = host_key_state;
+    CHECK(state(VK_RETURN) == MKW_VK_KEY_HELD && state(VK_SPACE) == MKW_VK_KEY_UP);
+    key_down(40, 1, 0);
+    CHECK(state(VK_RETURN) == MKW_VK_KEY_HELD);
+    key_up(40, 0);
+    CHECK(state(VK_RETURN) == MKW_VK_KEY_UP && !take(VK_RETURN));
+    key_down(44, 0, 0), key_down(88, 0, 0);     /* Space, and the keypad's Enter, which is Enter */
+    CHECK(take(VK_SPACE) && take(VK_RETURN));
+    hos_vk_note_keys_lost();                    /* (the window lost the keyboard with both held) */
+    CHECK(state(VK_SPACE) == MKW_VK_KEY_LOST && state(VK_RETURN) == MKW_VK_KEY_LOST && state(VK_DOWN) == MKW_VK_KEY_LOST);
+    CHECK(state('B') == MKW_VK_KEY_UP && state(-1) == MKW_VK_KEY_UP && state(256) == MKW_VK_KEY_UP);
+    key_up(44, 0), key_down(88, 0, 0);
+    CHECK(state(VK_SPACE) == MKW_VK_KEY_UP && state(VK_RETURN) == MKW_VK_KEY_HELD && take(VK_RETURN));
+    key_up(88, 0);
+    key_event(40, 0, 0, 1);                     /* the bridge's: a tap, never held */
+    CHECK(state(VK_RETURN) == MKW_VK_KEY_UP && take(VK_RETURN) == MKW_VK_KEY_PRESS_BRIDGE);
+    key_up(40, 1);
     key_down(229, 0, 3);                        /* right Shift: VK_SHIFT, as Windows' WM_KEYDOWN gives it */
     CHECK(take(VK_SHIFT));
     key_down(40, 0, 0x100);                     /* Alt+Enter: fullscreen, not Enter (Windows: WM_SYSKEYDOWN) */

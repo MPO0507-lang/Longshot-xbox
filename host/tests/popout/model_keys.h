@@ -4,7 +4,11 @@
 static int pop_lock;
 static void AcquireSRWLockExclusive(void *l) { (void)l; }
 static void ReleaseSRWLockExclusive(void *l) { (void)l; }
-static void key(int vk, int repeat);
+/* (host/rx_backend.c: the key last down, 0 once let go: what the menu confirms by, MkwVkHost.key_state) */
+static unsigned key_held;
+static void hos_vk_note_key_down(unsigned vk) { key_held = vk; }
+static void hos_vk_note_key_up(unsigned vk) { if (key_held == vk) key_held = 0; }
+static void key(int vk, int repeat);   /* (repeat -1: let go) */
 static MkwVkPopout read_pop(Pop *p);
 #define REP(vk) (MKW_VK_POPOUT_REPEAT | (vk))
 static void check_keys(Pop *p) {
@@ -24,4 +28,12 @@ static void check_keys(Pop *p) {
     key(VK_PRIOR, 1), key(VK_NEXT, 1);
     got = read_pop(p);
     CHECK(got.nkeys == 0 && got.nrepeats == 2 && got.repeats[0] == REP(VK_PRIOR) && got.repeats[1] == REP(VK_NEXT));
+    key(VK_RETURN, 0);   /* held, through its repeats, until it is let go */
+    CHECK(key_held == VK_RETURN);
+    key(VK_RETURN, 1);
+    CHECK(key_held == VK_RETURN);
+    key(VK_RETURN, -1);
+    CHECK(key_held == 0);
+    got = read_pop(p);
+    CHECK(got.nkeys == 1 && got.nrepeats == 1);
 }

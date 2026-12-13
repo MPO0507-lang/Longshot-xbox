@@ -505,7 +505,27 @@ const char *hos_options_file(void);   /* options_path.c */
    (MKW_VK_KEY_PRESS_BRIDGE): the menu takes it whatever has the desktop's focus; the window's own need the focus. */
 static unsigned char menu_key_press[256];
 static unsigned char game_key_press[256];   /* (the game's own latch, the mods' actions': hos_key_take_presses) */
+/* Each key as the window's events left it (MKW_VK_KEY_UP, _HELD or _LOST, MkwVkHost.key_state): the Insert menu confirms
+   as Enter or Space is let go. By the events and not the keyboard's state now, so a press taken from the queue above is
+   never read as let go already. The pop-out windows' keys too; a bridge press is a tap, up at once. */
+static unsigned char menu_key_state[256];
+void hos_vk_note_key_down(unsigned key) {
+    if (key < sizeof menu_key_state) __atomic_store_n(&menu_key_state[key], MKW_VK_KEY_HELD, __ATOMIC_RELEASE);
+}
+void hos_vk_note_key_up(unsigned key) {
+    if (key < sizeof menu_key_state) __atomic_store_n(&menu_key_state[key], MKW_VK_KEY_UP, __ATOMIC_RELEASE);
+}
+void hos_vk_note_keys_lost(void) {   /* (the window lost the keyboard: the held keys' ups go elsewhere) */
+    for (unsigned key = 0; key < sizeof menu_key_state; key++) {
+        unsigned char held = MKW_VK_KEY_HELD;
+        __atomic_compare_exchange_n(&menu_key_state[key], &held, MKW_VK_KEY_LOST, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    }
+}
+static int host_key_state(int key) {
+    return (unsigned)key < sizeof menu_key_state ? __atomic_load_n(&menu_key_state[key], __ATOMIC_ACQUIRE) : MKW_VK_KEY_UP;
+}
 void hos_vk_note_key_press(unsigned key) {
+    hos_vk_note_key_down(key);
     if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_OWN, __ATOMIC_RELAXED);
     if (key < sizeof game_key_press) __atomic_store_n(&game_key_press[key], 1, __ATOMIC_RELAXED);
 }
@@ -805,6 +825,7 @@ static const MkwVkHost vk_host = {
     .ui_hits = hos_display_ui_hits,   /* (version 100, longshot: a click over a UI window is the UI's, the same files) */
     .nvn_program_bound = nvn_program_bound,   /* (version 103, longshot: a released program's code kept while a recording binds it) */
     .nvn_gpu_snapshot = nvn_gpu_snapshot,   /* (version 103, longshot: and read by a copy that holds the mapping, commits nothing) */
+    .key_state = host_key_state,   /* (version 106, longshot: the menu confirms as Enter or Space is let go) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

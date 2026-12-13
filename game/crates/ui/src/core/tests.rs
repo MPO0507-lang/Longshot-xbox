@@ -1227,8 +1227,10 @@ fn wasd_are_the_arrows_on_a_hosted_page_but_not_in_a_text_field() {
     assert_eq!(u.core.focused().1, Some((1, 3)), "S: down");
     u.tick(&menu(vec![0x57]));
     assert_eq!(u.core.focused().1, Some((1, 2)), "W: up");
-    u.tick(&menu(vec![0x20]));
-    assert!(u.core.take_events().iter().any(|e| e.node == 2 && e.kind == Ev::Press), "Space: pressed, as Enter");
+    u.tick(&Input { buttons: button::SPACE, ..menu(vec![vk::SPACE]) });
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Press), "Space held: nothing yet");
+    u.tick(&Input { released: button::SPACE, ..menu(vec![]) });
+    assert!(u.core.take_events().iter().any(|e| e.node == 2 && e.kind == Ev::Press), "Space let go: pressed, as Enter");
     u.core.set_focus(Some((1, 4)));
     u.tick(&Input { nav: navb::CONFIRM, ..menu(vec![]) });
     assert!(u.core.editor.is_some(), "typing into it");
@@ -1956,8 +1958,11 @@ fn choice_arrows_step_and_only_the_value_opens_the_list() {
     for (x, expected) in [(l + 10.0, Some(2.0)), (r - 10.0, Some(1.0)), ((l + r) * 0.5, None)] {
         let at = Input { pointer: [x, (t + b) * 0.5], flags: flag::POINTER_IN, ..Input::default() };
         u.tick(&Input { pressed: button::LEFT, buttons: button::LEFT, ..at.clone() });
-        u.tick(&Input { released: button::LEFT, ..at });
+        // (an arrow steps as it is pressed; the value opens its list as the button is let go)
         let events = u.core.take_events();
+        assert!(u.core.dropdown().is_none());
+        u.tick(&Input { released: button::LEFT, ..at });
+        assert!(!u.core.take_events().iter().any(|e| e.node == 2 && e.kind == Ev::Change));
         let mut changes = events.iter().filter(|e| e.node == 2 && e.kind == Ev::Change);
         assert_eq!(changes.next().map(|e| &e.payload), expected.map(Payload::Number).as_ref());
         assert!(changes.next().is_none());
@@ -3520,9 +3525,11 @@ fn a_popout_repeat_cannot_bind_a_key_on_the_click_that_starts_listening() {
         repeat_keys: vec![vk::DOWN],
         ..shown.clone()
     });
+    assert_eq!(u.core.output().flags & out::LISTENS, 0, "held: not yet");
+    u.tick(&Input { pointer, released: button::LEFT, repeat_keys: vec![vk::DOWN], ..shown.clone() });
     assert_ne!(u.core.output().flags & out::LISTENS, 0);
     assert!(changes(&mut u).is_empty());
-    u.tick(&Input { pointer, released: button::LEFT, keys: vec![vk::X], repeat_keys: vec![vk::DOWN], ..shown });
+    u.tick(&Input { pointer, keys: vec![vk::X], repeat_keys: vec![vk::DOWN], ..shown });
     assert_eq!(changes(&mut u), [Payload::Text("X".into())]);
     assert_eq!(u.core.output().flags & out::LISTENS, 0);
 }
@@ -5343,4 +5350,353 @@ fn a_scrolled_thumb_uses_the_scaled_parents_unscrolled_centre() {
     let [l, t, r, b] = thumb;
     u.tick(&Core::pointer_input([(l + r) * 0.5, (t + b) * 0.5]));
     assert_eq!(u.core.hover_part, Some(paint::FieldPart::Thumb));
+}
+
+// ---- Enter, Space and the left button act as they are let go (#3901) ----
+
+/// Enter going down, held, then let go, as the renderer says them.
+fn enter_down() -> Input {
+    Input { nav: navb::ENTER, keys: vec![vk::RETURN], buttons: button::ENTER, ..Input::default() }
+}
+fn enter_held() -> Input {
+    Input { buttons: button::ENTER, ..Input::default() }
+}
+fn enter_up() -> Input {
+    Input { released: button::ENTER, ..Input::default() }
+}
+
+/// A window with one control of each kind down it: 2 a Pressable, 3 a Choice, 4 a Keybind, 5 a List, 6 a TextInput, 7 a
+/// Tabs, 8 a Pressable.
+fn every_control(u: &mut Ui) {
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600, "onClose": true}],
+        ["style", 1, {"size": {"width": 500, "height": 60}}],
+        ["create", 2, "Pressable", {"style": 1, "onPress": true}],
+        ["create", 3, "Choice", {"style": 1, "options": ["A", "B", "C"], "value": 1, "onChange": true}],
+        ["create", 4, "Keybind", {"style": 1, "onChange": true}],
+        ["create", 5, "List", {"style": 1, "count": 2, "itemSize": 30, "selected": 0, "onPress": true}],
+        ["create", 6, "TextInput", {"style": 1, "onChange": true}],
+        ["create", 7, "Tabs", {"style": 1, "titles": ["One", "Two"], "onChange": true}],
+        ["create", 8, "Pressable", {"style": 1, "onPress": true}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["insert", 1, 5, 0], ["insert", 1, 6, 0],
+        ["insert", 1, 7, 0], ["insert", 1, 8, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.tick(&Input::default());
+    u.core.take_events();
+}
+
+/// What control `id` did since the last look: pressed, changed, opened its list, listens, or is typed into.
+fn did(u: &mut Ui, id: u32) -> bool {
+    u.core.take_events().iter().any(|e| e.node == id && matches!(e.kind, Ev::Press | Ev::Change))
+        || u.core.dropdown().is_some_and(|d| d.0 == (1, id))
+        || u.core.widgets.listening == Some((1, id))
+        || u.core.editor.as_ref().is_some_and(|e| e.0 == (1, id))
+}
+
+fn at_control(u: &Ui, id: u32) -> [f32; 2] {
+    middle(u.core.hit((1, id)).unwrap().visible)
+}
+
+fn button_at(p: [f32; 2], pressed: u32, released: u32, buttons: u32) -> Input {
+    Input { flags: flag::POINTER_IN, pointer: p, pressed, released, buttons, ..Input::default() }
+}
+
+#[test]
+fn enter_acts_as_it_is_let_go_and_the_controller_as_it_is_pressed() {
+    for (id, name) in [(2, "Pressable"), (3, "Choice"), (4, "Keybind"), (5, "List")] {
+        let mut u = Ui::new();
+        every_control(&mut u);
+        u.core.set_focus(Some((1, id)));
+        u.core.take_events();
+        u.tick(&enter_down());
+        for _ in 0..5 {
+            u.tick(&enter_held());
+        }
+        assert!(!did(&mut u, id), "{name}: nothing while Enter is held");
+        u.tick(&enter_up());
+        assert!(did(&mut u, id), "{name}: Enter let go");
+
+        let mut u = Ui::new();
+        every_control(&mut u);
+        u.core.set_focus(Some((1, id)));
+        u.core.take_events();
+        u.tick(&Input { nav: navb::CONFIRM, flags: flag::PAD, ..Input::default() });
+        assert!(did(&mut u, id), "{name}: the controller's button pressed");
+
+        // (a tap between two presents)
+        let mut u = Ui::new();
+        every_control(&mut u);
+        u.core.set_focus(Some((1, id)));
+        u.core.take_events();
+        u.tick(&Input { buttons: 0, released: button::ENTER, ..enter_down() });
+        assert!(did(&mut u, id), "{name}: Enter tapped");
+    }
+}
+
+#[test]
+fn enter_starts_typing_and_chooses_a_tab_title_again_as_it_goes_down() {
+    for id in [6, 7] {
+        let mut u = Ui::new();
+        every_control(&mut u);
+        u.core.set_focus(Some((1, id)));
+        u.core.take_events();
+        u.tick(&enter_down());
+        assert!(did(&mut u, id), "{id}: as it goes down");
+        u.tick(&enter_up());
+        assert!(!u.core.take_events().iter().any(|e| matches!(e.kind, Ev::Press | Ev::Change | Ev::Submit)));
+    }
+}
+
+#[test]
+fn a_move_a_click_or_back_before_enter_is_let_go_cancels_it() {
+    let moves: [(&str, Input); 4] = [
+        ("Up, then back down", Input { nav: navb::UP, ..enter_held() }),
+        ("Down", Input { nav: navb::DOWN, ..enter_held() }),
+        ("the next tab", Input { nav: navb::TAB_NEXT, ..enter_held() }),
+        ("the keyboard's focus lost with it held", Input::default()),
+    ];
+    for (name, other) in moves {
+        let mut u = Ui::new();
+        every_control(&mut u);
+        u.core.set_focus(Some((1, 3)));
+        u.tick(&enter_down());
+        u.tick(&other);
+        if name.starts_with("Up") {
+            u.tick(&Input { nav: navb::DOWN, ..enter_held() });
+            assert_eq!(u.core.focused().1, Some((1, 3)), "the focus back where Enter went down");
+        }
+        u.core.take_events();
+        u.tick(&enter_up());
+        assert!(u.core.dropdown().is_none(), "{name}");
+        assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Press), "{name}");
+    }
+    // (a click while Enter is held, on the control it is held on)
+    let mut u = Ui::new();
+    every_control(&mut u);
+    u.core.set_focus(Some((1, 2)));
+    let p = at_control(&u, 2);
+    u.tick(&enter_down());
+    u.tick(&button_at(p, button::LEFT, 0, button::LEFT | button::ENTER));
+    u.tick(&button_at(p, 0, button::LEFT, button::ENTER));
+    u.tick(&Input { pointer: p, ..enter_up() });
+    let presses = u.core.take_events().iter().filter(|e| e.kind == Ev::Press).count();
+    assert_eq!(presses, 1, "the click alone");
+}
+
+#[test]
+fn a_key_held_since_before_its_page_confirms_nothing() {
+    let mut u = Ui::new();
+    every_control(&mut u);
+    u.core.set_focus(Some((1, 2)));
+    u.core.take_events();
+    u.tick(&enter_held());
+    u.tick(&enter_up());
+    assert!(!did(&mut u, 2));
+}
+
+#[test]
+fn enter_picks_the_dropdowns_option_as_it_is_let_go_and_a_move_cancels() {
+    let mut u = Ui::new();
+    every_control(&mut u);
+    u.core.set_focus(Some((1, 3)));
+    u.tick(&enter_down());
+    u.tick(&enter_up());
+    assert_eq!(u.core.dropdown_cursor(), Some(1));
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    u.core.take_events();
+    u.tick(&enter_down());
+    assert_eq!(u.core.dropdown_cursor(), Some(2), "open while Enter is held");
+    u.tick(&Input { nav: navb::UP, ..enter_held() });
+    u.tick(&enter_up());
+    assert_eq!(u.core.dropdown_cursor(), Some(1), "moved before it was let go: still open");
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Change));
+    u.tick(&enter_down());
+    u.tick(&enter_up());
+    assert!(u.core.dropdown().is_none(), "chosen");
+    let picked: Vec<_> = u.core.take_events().into_iter().filter(|e| e.kind == Ev::Change).map(|e| e.payload).collect();
+    assert_eq!(picked, [Payload::Number(1.0)]);
+    // (Back with Enter held on an option: the list closes, and the release opens or chooses nothing)
+    u.tick(&enter_down());
+    u.tick(&enter_up());
+    u.tick(&enter_down());
+    u.tick(&Input { nav: navb::BACK, ..enter_held() });
+    u.tick(&enter_up());
+    assert!(u.core.dropdown().is_none());
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Change));
+}
+
+#[test]
+fn a_click_acts_as_the_button_is_let_go_on_every_control_and_elsewhere_cancels() {
+    for (id, name) in [(2, "Pressable"), (3, "Choice"), (4, "Keybind"), (5, "List")] {
+        let mut u = Ui::new();
+        every_control(&mut u);
+        let p = at_control(&u, id);
+        u.tick(&button_at(p, button::LEFT, 0, button::LEFT));
+        u.tick(&button_at(p, 0, 0, button::LEFT));
+        assert_eq!(u.core.focused().1, Some((1, id)), "{name}: the focus as it is pressed");
+        assert!(!did(&mut u, id), "{name}: nothing while the button is held");
+        u.tick(&button_at(p, 0, button::LEFT, 0));
+        assert!(did(&mut u, id), "{name}: let go on it");
+
+        let mut u = Ui::new();
+        every_control(&mut u);
+        let away = at_control(&u, 8);
+        u.tick(&button_at(p, button::LEFT, 0, button::LEFT));
+        u.tick(&button_at(away, 0, 0, button::LEFT));
+        u.core.take_events();
+        u.tick(&button_at(away, 0, button::LEFT, 0));
+        assert!(!did(&mut u, id) && !did(&mut u, 8), "{name}: let go on another control");
+    }
+}
+
+#[test]
+fn a_dropdowns_option_is_chosen_as_the_button_is_let_go_on_it() {
+    let mut u = Ui::new();
+    every_control(&mut u);
+    let p = at_control(&u, 3);
+    click(&mut u, &Input::default(), p);
+    u.core.take_events();
+    let (first, last) = (u.core.dropdown_option_at(0).unwrap(), u.core.dropdown_option_at(2).unwrap());
+    u.tick(&button_at(first, button::LEFT, 0, button::LEFT));
+    u.tick(&button_at(last, 0, 0, button::LEFT));
+    u.tick(&button_at(last, 0, button::LEFT, 0));
+    assert!(u.core.dropdown().is_some(), "let go on another option: still open");
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Change));
+    u.tick(&button_at(last, button::LEFT, 0, button::LEFT));
+    assert!(u.core.dropdown().is_some(), "open while the button is held");
+    u.tick(&button_at(last, 0, button::LEFT, 0));
+    assert!(u.core.dropdown().is_none());
+    assert!(u.core.take_events().iter().any(|e| e.node == 3 && e.payload == Payload::Number(2.0)));
+    // (a press elsewhere closes it at once, and its release opens nothing)
+    click(&mut u, &Input::default(), p);
+    assert!(u.core.dropdown().is_some());
+    u.tick(&button_at(p, button::LEFT, 0, button::LEFT));
+    assert!(u.core.dropdown().is_none());
+    u.tick(&button_at(p, 0, button::LEFT, 0));
+    assert!(u.core.dropdown().is_none());
+}
+
+#[test]
+fn a_windows_close_box_closes_it_as_the_button_is_let_go_on_it() {
+    let mut u = Ui::new();
+    every_control(&mut u);
+    let close = u.core.window_handles((1, 1)).unwrap()[1];
+    let closed = |u: &mut Ui| u.core.take_events().iter().any(|e| e.kind == Ev::Close);
+    let away = at_control(&u, 8);
+    u.tick(&button_at(close, button::LEFT, 0, button::LEFT));
+    assert!(!closed(&mut u), "held");
+    u.tick(&button_at(away, 0, button::LEFT, 0));
+    assert!(!closed(&mut u), "let go elsewhere");
+    click(&mut u, &Input::default(), close);
+    assert!(closed(&mut u));
+}
+
+#[test]
+fn a_rows_name_presses_its_button_as_the_mouse_is_let_go() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 700}],
+        ["style", 1, {"flexDirection": "row", "size": {"width": 600, "height": 60}}],
+        ["style", 2, {"size": {"width": 300, "height": 60}}],
+        ["create", 2, "Box", {"style": 1}], ["create", 3, "Text", {"style": 2}], ["text", 3, "Name"],
+        ["create", 4, "Pressable", {"style": 2, "onPress": true}],
+        ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let r = u.core.hit((1, 4)).unwrap().rect;
+    let name = [r[0] - 150.0, (r[1] + r[3]) * 0.5];
+    let pressed = |u: &mut Ui| u.core.take_events().iter().any(|e| e.kind == Ev::Press);
+    u.tick(&button_at(name, button::LEFT, 0, button::LEFT));
+    assert!(!pressed(&mut u), "held");
+    u.tick(&button_at(name, 0, button::LEFT, 0));
+    assert!(pressed(&mut u), "let go on the name");
+    u.tick(&button_at(name, button::LEFT, 0, button::LEFT));
+    u.tick(&button_at([name[0], name[1] + 300.0], 0, button::LEFT, 0));
+    assert!(!pressed(&mut u), "let go elsewhere");
+}
+
+#[test]
+fn enter_enters_a_row_of_controls_as_it_is_let_go() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 900}],
+        ["style", 2, {"size": {"width": 300, "height": 80}}],
+        ["create", 3, "Box", {"focusRow": true, "focusEnter": true}],
+        ["create", 4, "Pressable", {"style": 2, "onPress": true}],
+        ["insert", 3, 4, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.core.set_focus(Some((1, 4)));
+    u.tick(&enter_down());
+    assert_eq!(u.core.entered(), None);
+    u.tick(&enter_up());
+    assert_eq!(u.core.entered(), Some((1, 3)));
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Press), "entered, not pressed");
+    u.tick(&enter_down());
+    u.tick(&enter_up());
+    assert!(u.core.take_events().iter().any(|e| e.kind == Ev::Press));
+}
+
+/// Enter held fills a row that is its control (a checkbox's) and a Choice's value as the pointer over them does, until it
+/// is let go or the focus moves on; the focus alone fills nothing.
+#[test]
+fn enter_held_fills_its_control_as_the_pointer_over_it_does() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600}],
+        ["style", 1, {"flexDirection": "row", "size": {"width": 360, "height": 60}}],
+        ["style", 2, {"size": {"width": 50}}], ["style", 3, {"flexGrow": 1}],
+        ["create", 2, "Pressable", {"style": 1, "focusRow": true, "onPress": true}],
+        ["create", 3, "Choice", {"style": 1, "options": ["A", "B"], "value": 0, "onChange": true}],
+        ["create", 4, "Box", {"style": 2}], ["create", 5, "Text", {"part": "value", "style": 3}], ["text", 5, "A"],
+        ["create", 6, "Box", {"style": 2}], ["insert", 3, 4, 0], ["insert", 3, 5, 0], ["insert", 3, 6, 0],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let fill = u.core.color("$hover").unwrap();
+    let fills = |f: Option<Frame>| -> Vec<[f32; 4]> {
+        f.expect("painted again").list.quads.iter().filter(|q| q.color == fill).map(|q| q.rect).collect()
+    };
+    for id in [2, 3] {
+        let p = middle(u.core.hit((1, id)).unwrap().rect);
+        let pointed = fills(u.tick(&Core::pointer_input(p)));
+        assert_eq!(pointed.len(), 1, "{id}: under the pointer");
+        u.core.set_focus(Some((1, if id == 2 { 3 } else { 2 })));
+        let on = u.tick(&Input { nav: if id == 2 { navb::UP } else { navb::DOWN }, ..Input::default() });
+        assert_eq!(u.core.focused().1, Some((1, id)));
+        assert!(fills(on).is_empty(), "{id}: the focus alone");
+        assert_eq!(fills(u.tick(&enter_down())), pointed, "{id}: Enter held");
+        let moved = u.tick(&Input { nav: if id == 2 { navb::DOWN } else { navb::UP }, ..enter_held() });
+        assert!(fills(moved).is_empty(), "{id}: moved on");
+        u.tick(&enter_up());
+        u.core.set_focus(Some((1, id)));
+        u.tick(&enter_down());
+        assert!(fills(u.tick(&enter_up())).is_empty(), "{id}: let go");
+    }
+}
+
+#[test]
+fn enter_drops_a_held_item_as_it_goes_down_and_presses_nothing_after() {
+    let mut u = reorderable();
+    u.tick(&Input { keys: vec![vk::SPACE], flags: flag::CTRL, ..Input::default() });
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    moves(&mut u);
+    u.tick(&enter_down());
+    let evs = u.core.take_events();
+    assert!(evs.iter().any(|e| e.kind == Ev::Reorder), "dropped");
+    u.tick(&enter_up());
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Press));
+}
+
+/// Presents the thread was behind for: what was pressed or let go is told by where the pointer and the focus were then.
+#[test]
+fn a_press_and_a_release_are_never_taken_as_one_with_what_came_after() {
+    let (a, b) = ([10.0, 10.0], [50.0, 50.0]);
+    let at = |p, pressed, released, buttons| button_at(p, pressed, released, buttons);
+    let down = at(a, button::LEFT, 0, button::LEFT);
+    assert!(at(b, 0, 0, button::LEFT).acts_apart(&down), "pressed at one place, dragged to another");
+    assert!(!at(a, 0, button::LEFT, 0).acts_apart(&down), "a click in one place is one tick");
+    assert!(at(b, 0, 0, 0).acts_apart(&at(a, 0, button::LEFT, 0)), "let go, then moved");
+    assert!(!at(b, 0, 0, 0).acts_apart(&at(a, 0, 0, 0)), "moves alone are one");
+    let moved = Input { nav: navb::DOWN, ..Input::default() };
+    assert!(moved.acts_apart(&enter_up()), "Enter let go, then Down");
+    assert!(Input { nav: navb::DOWN, ..enter_held() }.acts_apart(&enter_down()), "Enter pressed, then Down");
+    assert!(enter_down().acts_apart(&enter_up()), "let go, then pressed again");
+    assert!(!enter_up().acts_apart(&enter_down()), "a tap is one tick");
+    let mut tap = enter_up();
+    tap.absorb(enter_down());
+    assert_eq!((tap.nav, tap.released, tap.buttons), (navb::ENTER, button::ENTER, 0));
 }

@@ -37,7 +37,7 @@ between = ["g->nkeys = p->nkeys", "\n    }"]
 
 [popout_win_keydown]
 source = "host/display.c"
-between = ["    case WM_KEYDOWN:\n    case WM_SYSKEYDOWN: {", "    case WM_SYSCHAR:   /* (as the game window's"]
+between = ["    case WM_KEYUP:\n    case WM_SYSKEYUP:\n        hos_vk_note_key_up((unsigned)wp);\n        /* The pop-out", "    case WM_SYSCHAR:   /* (as the game window's"]
 
 [popout_sdl_top]
 source = "host/posix/display_sdl.c"
@@ -53,7 +53,8 @@ between = ["g->nkeys = p->nkeys", "\n    }"]
 
 [popout_sdl_keys]
 source = "host/posix/display_sdl.c"
-parts = [{block = "static int scancode_vk(int sc) {"}, {block = "static int ui_key_vk(int keycode, int scancode) {"}]
+parts = [{block = "static int scancode_vk(int sc) {"}, {block = "static int ui_key_vk(int keycode, int scancode) {"},
+         {block = "static void key_release(const HosSdlEvent *e) {"}]
 
 [popout_sdl_decoder]
 source = "host/hos_sdl.c"

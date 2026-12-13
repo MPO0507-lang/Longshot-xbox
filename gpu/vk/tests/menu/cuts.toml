@@ -52,7 +52,12 @@ replace = [["colours.image_tint(vout[v].col)", "colours(vout[v].col)"]]
 source = "gpu/vk/vk_ui.cpp"
 parts = [{block = "static bool menu_pointer_moved(bool reset, int x, int y)"}, {block = "static bool pointer_still(uint32_t moves)"}, {block = "static uint32_t pointer_flags(bool inside, uint32_t moves)"}, {block = "static uint32_t nav_of(int vk)"}, {block = "static bool reserved(int vk)"}, {block = "static bool ui_hears(int vk, bool listens)"},
          {block = "static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk)"},
-         {block = "static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys)"}, {block = "static void drop_untaken_keys()"}]
+         {block = "static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys)"}, {block = "static void confirm_keys(MkwUiInput& in, const std::vector<uint16_t>& keys)"},
+         {block = "static void drop_untaken_keys()"}]
+
+[[ui_take_keys.mutant]]
+name = "a key lost with the window's focus said to be let go"
+replace = [["if (now == MKW_VK_KEY_UP ||", "if (now != MKW_VK_KEY_HELD ||"]]
 
 [[ui_take_keys.mutant]]
 name = "the game's reserved keys taken by the page"

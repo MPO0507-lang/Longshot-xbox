@@ -3248,6 +3248,122 @@ export default {
     assert.equal(game.ui.dropdown(), null, "Back closes it");
     assert.deepEqual(asked(), ["set msaa 2"], "and chooses nothing");
   },
+  "Enter, Space and a click act as they are let go on a checkbox, a button, a choice and a link, the controller as it is pressed":
+  async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "display", label: "Display", opens: "" },
+      { page: "display", kind: "toggle", key: "fullscreen", label: "Fullscreen", opens: "" },
+      { page: "display", kind: "choice", key: "msaa", label: "Anti-aliasing", opens: "", lo: 0, hi: 3, step: 1,
+        choices: ["Off", "2x", "4x", "8x"] },
+      { page: "display", kind: "button", key: "reshade_rescan", label: "Rescan ReShade presets", opens: "" },
+      { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
+      { page: "controls_page", section: "bindings", kind: "binding", key: "sprint", label: "Sprint", opens: "" },
+    ]);
+    // (what each row did: asked of the game, its list open, its page shown; each puts itself back. Down the page: the
+    //  focus only walks down to them)
+    let before = 0;
+    const asks = (key: string) => () => (game.menu.asked as string[]).slice(before).some((a) => a.split(" ")[1] === key);
+    const rows: { tab: string; key: string; did: () => boolean; undo?: () => Promise<void> }[] = [
+      { tab: "display", key: "fullscreen", did: asks("fullscreen") },
+      { tab: "display", key: "msaa", did: () => game.ui.dropdown() !== null, undo: async () => { game.ui.nav("back"); } },
+      { tab: "display", key: "reshade_rescan", did: asks("reshade_rescan") },
+      { tab: "controls", key: "controls_page", did: () => !game.ui.query({ focusKey: "controls_page" }),
+        undo: async () => { game.ui.nav("back"); await drawn(game); } },
+    ];
+    for (const { tab, key, did, undo } of rows) {
+      const ready = async () => {
+        if (did() && undo)
+          await undo();
+        await showTabOf(game, tab);
+        await focusOn(game, key);
+        before = game.menu.asked.length;
+        assert.ok(!did(), `${key}: nothing done yet`);
+      };
+      for (const k of ["enter", "space"]) {
+        await ready();
+        game.ui.keyDown(k);
+        await game.frames(30);
+        assert.ok(!did(), `${key}: ${k} held`);
+        game.ui.keyUp();
+        await drawn(game);
+        assert.ok(did(), `${key}: ${k} let go`);
+        await ready();
+        game.ui.keyDown(k);
+        game.ui.nav("up");
+        await game.frames(2);
+        game.ui.keyUp();
+        await drawn(game);
+        assert.ok(!did(), `${key}: ${k} let go after a move`);
+      }
+      await ready();
+      game.ui.mouseDown(input(game, key));
+      await game.frames(30);
+      assert.ok(!did(), `${key}: the button held`);
+      game.ui.mouseUp();
+      await drawn(game);
+      assert.ok(did(), `${key}: the button let go`);
+      await ready();
+      game.ui.mouseDown(input(game, key));
+      game.ui.mouseUp(game.ui.find({ kind: "Tabs" }));
+      await drawn(game);
+      assert.ok(!did(), `${key}: the button let go elsewhere`);
+      await ready();
+      game.ui.nav("confirm");
+      await drawn(game);
+      assert.ok(did(), `${key}: the controller's button pressed`);
+      await undo?.();
+    }
+  },
+
+  "the power menu opens, and Quit is chosen, as Enter or the mouse is let go": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
+      { page: "gameplay", kind: "button", key: "save", label: "Save", opens: "" },
+      { page: "gameplay", kind: "button", key: "restart", label: "Restart", opens: "", confirm: "Restart the game?" },
+      { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
+    ]);
+    const power = game.ui.find({ focusKey: "@power" });
+    game.ui.change(game.ui.find({ kind: "Tabs" }), (game.ui.find({ kind: "Tabs" }).props?.options as string[]).length - 1);
+    await drawn(game);
+    game.ui.nav("tabNext");
+    await game.frames(2);
+    assert.equal(game.ui.focused().control, power.id, "the power menu");
+    game.ui.keyDown("enter");
+    await game.frames(10);
+    assert.equal(game.ui.dropdown(), null, "Enter held: no list yet");
+    game.ui.keyUp();
+    assert.equal(game.ui.dropdown()?.control, power.id, "let go: its list");
+    game.ui.nav("down");
+    game.ui.nav("down");
+    game.ui.keyDown("enter");
+    await game.frames(10);
+    assert.ok(!shows(game, "Quit the game?"), "Enter held on Quit: not asked yet");
+    game.ui.keyUp();
+    await game.frames(3);
+    assert.ok(shows(game, "Quit the game?"), "let go: asked");
+    // (the question's own buttons: the game quits with the key up already)
+    const yes = input(game, "@yes");
+    const seen = [focusedKey(game)];
+    for (const way of ["right", "right", "down", "down", "down", "left", "left", "up", "up", "up"]) {
+      if (game.ui.focused().control === yes.id)
+        break;
+      game.ui.nav(way);
+      await game.frames(1);
+      seen.push(focusedKey(game));
+    }
+    assert.equal(game.ui.focused().control, yes.id, `on Quit: ${seen.join(", ")}`);
+    game.ui.keyDown("enter");
+    await game.frames(10);
+    assert.deepEqual(game.menu.asked, [], "held: not quit");
+    game.ui.keyUp();
+    await game.frames(3);
+    assert.deepEqual(game.menu.asked, ["press quit"]);
+    game.ui.mouseDown(game.ui.find({ focusKey: "@power" }));
+    await game.frames(10);
+    assert.equal(game.ui.dropdown(), null, "the mouse held: no list yet");
+    game.ui.mouseUp();
+    assert.equal(game.ui.dropdown()?.control, power.id, "let go: its list");
+  },
   "Up from a tab's first row reaches its title in the tab bar, and Down comes back": async (game: Game, assert: Assert) => {
     await started(game, menuDecls(game));
     const tabs = game.ui.find({ kind: "Tabs" });

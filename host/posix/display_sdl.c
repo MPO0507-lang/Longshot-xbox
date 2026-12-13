@@ -46,6 +46,9 @@ void hos_text_put(uint32_t c);
 void hos_text_put_utf8(const char *s, int first_line);
 void hos_vk_note_key_press(unsigned key);   /* (host/rx_backend.c: the renderer's single key presses) */
 void hos_vk_note_bridge_key_press(unsigned key);   /* (the same, a press the control bridge sent: hos_display_push_key) */
+void hos_vk_note_key_down(unsigned key);   /* (a pop-out window's key held, its press its own: MkwVkHost.key_state) */
+void hos_vk_note_key_up(unsigned key);
+void hos_vk_note_keys_lost(void);   /* (a window lost the keyboard) */
 
 volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
 __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
@@ -401,6 +404,12 @@ static void key_press(const HosSdlEvent *e) {
     if (vk && e->bridge) hos_log("input: the control bridge pressed key 0x%02x", vk);   /* (tests only: why a press went) */
     if (vk && e->bridge) hos_vk_note_bridge_key_press((unsigned)vk);
     else if (vk) hos_vk_note_key_press((unsigned)vk);
+}
+
+/* a key let go, in the game's window or a pop-out one: the menu confirms as Enter or Space is (MkwVkHost.key_state) */
+static void key_release(const HosSdlEvent *e) {
+    const int vk = ui_key_vk(e->key, e->scancode);
+    if (vk) hos_vk_note_key_up((unsigned)vk);
 }
 
 /* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (MkwVkHost.take_text): SDL's text input on
@@ -1024,9 +1033,9 @@ static int popout_event(const HosSdlEvent *e) {
         ours = 1, w = p->w;
         const float d = p->density > 0 ? p->density : 1.0f;   /* (the mouse in window units: its pixels) */
         switch (e->type) {
-        case HOS_SDL_EV_CLOSE: p->close = 1, p->focused = 0, p->pointer_in = 0, p->held = 0; break;
+        case HOS_SDL_EV_CLOSE: p->close = 1, p->focused = 0, p->pointer_in = 0, p->held = 0; hos_vk_note_keys_lost(); break;
         case HOS_SDL_EV_FOCUS_GAINED: p->focused = 1, text = 1; break;
-        case HOS_SDL_EV_FOCUS_LOST: p->focused = 0, p->released |= p->held, p->held = 0, text = 0; break;
+        case HOS_SDL_EV_FOCUS_LOST: p->focused = 0, p->released |= p->held, p->held = 0, text = 0; hos_vk_note_keys_lost(); break;
         case HOS_SDL_EV_MOUSE_ENTER: p->pointer_in = 1; break;
         case HOS_SDL_EV_MOUSE_LEAVE: p->pointer_in = p->held != 0; break;
         case HOS_SDL_EV_MOUSE_MOTION: p->x = e->x * d, p->y = e->y * d, p->pointer_in = 1; break;
@@ -1045,7 +1054,7 @@ static int popout_event(const HosSdlEvent *e) {
             if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
             if (vk && !(e->mod & 0x300)) {
                 if (e->repeat) mkw_vk_popout_repeat(p->repeats, &p->nrepeats, (uint16_t)vk);
-                else if (p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)vk;
+                else if (p->nkeys < MKW_VK_POPOUT_KEYS) hos_vk_note_key_down((unsigned)vk), p->keys[p->nkeys++] = (uint16_t)vk;
             }
             /* (a text field's editing keys, repeats too; UI's select all, copy, cut) */
             int edit = 0;
@@ -1059,6 +1068,7 @@ static int popout_event(const HosSdlEvent *e) {
             paste = !e->repeat && ((e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3)));
             break;
         }
+        case HOS_SDL_EV_KEY_UP: key_release(e); break;
         case HOS_SDL_EV_TEXT: pop_text_utf8(p, e->text, 0); break;
         case HOS_SDL_EV_EXPOSED:
             pop_expose(p);
@@ -1295,6 +1305,7 @@ void hos_display_loop(void) {
                 case HOS_SDL_EV_FOCUS_LOST:
                     gm_focus_changed(0);
                     focus_reported = 0;
+                    hos_vk_note_keys_lost();
                     hos_fast_forward_focus_lost();
                     hos_input_clear_toggles();
                     __atomic_store_n(&hos_posix_window[0], 0, __ATOMIC_RELEASE);
@@ -1342,6 +1353,7 @@ void hos_display_loop(void) {
                     if (hos_text_focus()) text_key(&e);   /* (a text field of the Insert menu has the keyboard) */
                     break;
                 }
+                case HOS_SDL_EV_KEY_UP: key_release(&e); break;
                 case HOS_SDL_EV_MOUSE_DOWN: {
                     game_menu_take();   /* (a screen opened or closed since the last turn: before this press is routed) */
                     const uint32_t bit = sdl_button_bit(e.button);

@@ -13,6 +13,8 @@ which settings to start with on your PC, and what every row does.
 
 - <kbd>F1</kbd> always opens the menu. **Controls → Menu shortcut** can take <kbd>Esc</kbd> or <kbd>Insert</kbd> off
   the list.
+- <kbd>Enter</kbd>, <kbd>Space</kbd> and a click act when you let go. To take one back, move to another row before you
+  let go. A controller's button acts as you press it.
 - Each row's help, beside the list, says what the row does and what the chosen value does.
 - **Search settings**, at the top of every tab, finds a row by its name, its choices or its help, on any tab and on the
   Mods tab. Press <kbd>Enter</kbd> to type (with a controller, the **ABC** button opens keys on the screen), then pick a

@@ -133,7 +133,7 @@ impl Core {
     }
 
     /// A hold of the item control `k` is in; none while a drop still waits for its mod, or with one item alone.
-    fn reorder_of(&self, k: Key) -> Option<Reorder> {
+    pub(super) fn reorder_of(&self, k: Key) -> Option<Reorder> {
         if self.widgets.reorder.as_ref().is_some_and(|r| r.released.is_none() || r.from != r.to) {
             return None;
         }
@@ -163,7 +163,7 @@ impl Core {
     }
 
     /// An item is held (by the pointer or the keys).
-    fn reorder_held(&self) -> Option<&Reorder> {
+    pub(super) fn reorder_held(&self) -> Option<&Reorder> {
         self.widgets.reorder.as_ref().filter(|r| r.released.is_none())
     }
 

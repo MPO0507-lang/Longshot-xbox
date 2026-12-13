@@ -517,6 +517,12 @@ What each part gives, and where it lives:
   as the page scrolls) and has the focus, so the arrows go on from it. A shut section counts, and stays shut; the rows
   before the first title are one too. A page with no sections scrolls by a view. **Home and End** are the previous and
   the next tab, as Q and E. Not while a text field is typed into, a `Keybind` listens or a dropdown is open.
+- **Enter, Space and a click act as they are let go** (engine), on every control of the menu, of a mod's page and of a
+  mod's window, a window's close and pop-out boxes and a dropdown's options too. Moving the focus or the pointer away
+  first cancels: no `onPress` or `onChange` comes and no list opens. A control a key is held on has its `press` look, and
+  its row (a checkbox's) or its value (a `Choice`'s) is filled as under the pointer. The controller's Confirm acts as it
+  is pressed, and so do the keys that move or repeat, a `Choice`'s arrows, a `Slider`, a drag, a `Tabs`' titles, a
+  `TextInput` and a `Keybind` waiting for its key. In a mod's window Enter confirms and Space does not.
 - **Keys on a hosted page** (engine): W, A, S and D are the arrows, Q and E the tab keys, Space is Enter, by the
   keys' places (AZERTY's Z, Q, S, D and A, E), except while a text field is typed into or a Keybind listens.
 - **The frame** (host): a page hosted in the Insert menu (`surface: "settings"`; a mod's page in the Mods tab is a
@@ -636,6 +642,7 @@ break the order, which is the layout's.
 | `layout(target)` | a node's laid-out box (`{ x, y, width, height }`, virtual px): what its `onLayout` hears |
 | `press(target)` | the player presses a `Pressable` (or a kit control) by its text or a query |
 | `nav(dir)` | the player's arrow or D-pad (`"up"`, `"down"`, `"left"`, `"right"`): the focus moves as in the game; `"confirm"`, `"back"` and `"compact"` its A, B and Y |
+| `keyDown(key)`, `keyUp()`, `mouseDown(target)`, `mouseUp(target?)` | the player holds Enter or Space (`"enter"`, `"space"`), or the left button on a node, through the frames that follow, and lets it go (the button there, or on another node): a control acts as it is let go, unless the focus or the pointer went elsewhere |
 | `reorder(target, to)` | the player moves the list item `target` is in to place `to` (from 0), drawn or not |
 | `drag(target, onto)` | the player presses the left button on `target` (a list's handle), drags to `onto` and lets go |
 | `nodes(surface?)`, `find(query)`, `findAll(query)`, `query(query)`, `text(node?)` | every node shown (each with its `mod`, `root`, `surface` and `parent`), those a query matches (a text, a RegExp, or `{ kind, text, focusKey, label, title, name, of, props }`; `within` a node), and the text under a node or of every root |

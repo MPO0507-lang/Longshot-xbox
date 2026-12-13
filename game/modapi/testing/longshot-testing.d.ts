@@ -693,8 +693,16 @@ declare module "longshot/testing" {
     color(text: string): number[];
     nav(dir: "up" | "down" | "left" | "right" | "confirm" | "back" | "tabPrev" | "tabNext" | "reset" | "compact"): void;
     type(text: string): void;
-    /** A key pressed: a Windows virtual-key code; `ctrl`: with Ctrl held. */
+    /** A key pressed and let go: a Windows virtual-key code; `ctrl`: with Ctrl held. */
     key(vk: number, held?: { ctrl?: boolean }): void;
+    /** Enter or Space pressed and held until keyUp. They confirm as they are let go, and a move before that cancels it
+     *  (nav("confirm") is the controller's, which confirms as it is pressed). */
+    keyDown(key: "enter" | "space"): void;
+    keyUp(): void;
+    /** The left button pressed on `target`'s middle and held until mouseUp, which lets it go there, or on another node's
+     *  middle: a control acts as the button is let go on it. */
+    mouseDown(target: UiTarget): void;
+    mouseUp(target?: UiTarget): void;
     /** The player moves the item `target` is in to place `to` (from 0) of its list (a Box with onReorder, the kit's
      *  ReorderList), as a grab and a drop do, drawn or not. */
     reorder(target: UiTarget, to: number): void;

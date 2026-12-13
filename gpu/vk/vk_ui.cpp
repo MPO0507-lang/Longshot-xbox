@@ -627,7 +627,7 @@ static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk) {
     pad_last = false;
     in.nav |= nav_of(vk);
     switch (vk) {
-    case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
+    case VK_RETURN: in.nav |= MKW_UI_NAV_ENTER; break;   // (confirms as it is let go: confirm_keys)
     case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
     case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
     // (Q and E, Home and End, the menu's tab keys, W, A, S and D (Core::menu_keys), Page Up and Page Down
@@ -676,6 +676,24 @@ static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys) {
         if (!ui_hears(vk, listens)) continue;
         if (!host->take_key_press(vk)) continue;
         put_key(in, keys, vk);
+    }
+}
+
+/// Enter and Space confirm as they are let go: those of them UI was given the press of, held (in.buttons) or let go
+/// (in.released), by the window's events (MkwVkHost.key_state). One the control bridge pressed is let go at once. One held
+/// as the window lost the keyboard is neither: what it would have confirmed is dropped
+static void confirm_keys(MkwUiInput& in, const std::vector<uint16_t>& keys) {
+    static uint32_t held;
+    const struct { int vk; uint32_t button; bool pressed; } both[] = {
+        {VK_RETURN, MKW_UI_BUTTON_ENTER, (in.nav & MKW_UI_NAV_ENTER) != 0},
+        {VK_SPACE, MKW_UI_BUTTON_SPACE, std::find(keys.begin(), keys.end(), (uint16_t)VK_SPACE) != keys.end()}};
+    for (const auto& k : both) {
+        const bool was = (held & k.button) != 0;
+        if (!was && !k.pressed) continue;
+        const int now = host->version >= 106 && host->key_state ? host->key_state(k.vk) : MKW_VK_KEY_UP;
+        held &= ~k.button;
+        if (now == MKW_VK_KEY_HELD) in.buttons |= k.button, held |= k.button;
+        if (now == MKW_VK_KEY_UP || (was && k.pressed)) in.released |= k.button;   // (pressed again: let go between)
     }
 }
 
@@ -908,6 +926,7 @@ void ui_tick() {
             if ((in.nav & pair) == pair) in.nav &= ~pair;
         if (pad_last) in.flags |= MKW_UI_IN_PAD;
     }
+    confirm_keys(in, keys);
     // (the window takes text only for a field)
     if (host->take_text && !ui_owns_text()) {
         uint32_t typed_before[64];

@@ -10,7 +10,7 @@ typedef intptr_t LPARAM;
 typedef intptr_t LRESULT;
 typedef unsigned UINT;
 typedef void *HBITMAP;
-enum { WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104 };
+enum { WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105 };
 #include "cut/popout_win_pop.inc"
  Pop;
 #include "model_keys.h"
@@ -25,6 +25,8 @@ static HWND const the = (HWND)&pop;
 static Pop *pop_of_window(HWND w) { return w == the ? &pop : NULL; }
 static short GetKeyState(int vk) { (void)vk; return 0; }
 static uint32_t clipboard_line(HWND w, uint32_t *out, uint32_t max) { (void)w, (void)out, (void)max; return 0; }
+static HWND hwnd;   /* (the game's window: none here) */
+static LRESULT wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) { (void)w, (void)msg, (void)wp, (void)lp; return 0; }
 static LRESULT key_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
 #include "cut/popout_win_keydown.inc"
@@ -32,7 +34,10 @@ static LRESULT key_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return -1;
 }
-static void key(int vk, int repeat) { key_message(the, WM_KEYDOWN, (WPARAM)vk, 1 | ((LPARAM)repeat << 30)); }
+static void key(int vk, int repeat) {
+    if (repeat < 0) key_message(the, WM_KEYUP, (WPARAM)vk, 1);
+    else key_message(the, WM_KEYDOWN, (WPARAM)vk, 1 | ((LPARAM)repeat << 30));
+}
 int main(void) {
     check_keys(&pop);
     return LS_DONE();

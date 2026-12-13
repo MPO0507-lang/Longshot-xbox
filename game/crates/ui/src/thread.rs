@@ -19,7 +19,7 @@ struct Shared {
     /// The main thread's messages ([`UiThread::send`]), applied at the next tick.
     msgs: Vec<Msg>,
     /// The presents not ticked yet, each with its own messages: one as a rule (a later one absorbs it, its messages
-    /// after the earlier one's), two where both turned the wheel at two points.
+    /// after the earlier one's), more where both turned the wheel at two points, or a press or a release came before another act.
     input: std::collections::VecDeque<Present>,
     /// The newest finished frame, not yet taken.
     done: Option<Frame>,
@@ -127,8 +127,11 @@ struct Present {
 /// its presses and moves in this one, not dropped, and its messages before this one's.
 fn hand_in(g: &mut Shared, msgs: Vec<Msg>, input: Input, width: u32, height: u32) {
     let mut p = Present { input, width, height, msgs };
-    // (wheels at two points are two ticks, each with its own present's messages: each scrolls what it turned over)
-    if g.input.back().is_some_and(|earlier| !p.input.wheels_apart(&earlier.input))
+    // (wheels at two points are two ticks, each with its own present's messages: each scrolls what it turned over; so are
+    //  a press or a release and what came after it, which tells whether it acts and on what)
+    if g.input
+        .back()
+        .is_some_and(|earlier| !p.input.wheels_apart(&earlier.input) && !p.input.acts_apart(&earlier.input))
         && let Some(earlier) = g.input.pop_back()
     {
         p.input.absorb(earlier.input);

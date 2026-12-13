@@ -15,7 +15,7 @@ pub mod nav {
     pub const LEFT: u32 = 4;
     /// Right.
     pub const RIGHT: u32 = 8;
-    /// Confirm (Enter, the button A is bound to).
+    /// Confirm, at once (the button A is bound to).
     pub const CONFIRM: u32 = 16;
     /// Back (Esc, B's button, a right click).
     pub const BACK: u32 = 32;
@@ -27,6 +27,11 @@ pub mod nav {
     pub const RESET: u32 = 256;
     /// Right Shift, the pad's Y: the hosted settings page's compact toggled (the Insert menu's: [`Output::compacts`]).
     pub const COMPACT: u32 = 512;
+    /// Enter went down (the game's window's, or a popped-out one's). It confirms once let go, and a move before that
+    /// cancels it ([`super::button::ENTER`]); [`CONFIRM`] acts at once, as the controller's button does.
+    pub const ENTER: u32 = 1024;
+    /// Likewise Space, on a hosted page (`Core::menu_keys` makes it of the key).
+    pub const SPACE: u32 = 2048;
 }
 
 /// `MKW_UI_IN_*`: the input's own switches.
@@ -161,7 +166,7 @@ pub mod cursor {
     ];
 }
 
-/// `MKW_UI_BUTTON_*`: the mouse's buttons.
+/// `MKW_UI_BUTTON_*`: the mouse's buttons, and the keys that confirm when let go.
 pub mod button {
     /// The left one.
     pub const LEFT: u32 = 1;
@@ -173,6 +178,13 @@ pub mod button {
     pub const X1: u32 = 8;
     /// The second side button (Mouse 5, Windows' XBUTTON2).
     pub const X2: u32 = 16;
+    /// Enter, in `buttons` and `released` alone (its press is [`super::nav::ENTER`]): no longer held and not in
+    /// `released`, it went with the window's focus, and what it would have confirmed is dropped.
+    pub const ENTER: u32 = 256;
+    /// Likewise Space ([`super::nav::SPACE`]).
+    pub const SPACE: u32 = 512;
+    /// The keys among them.
+    pub const KEYS: u32 = ENTER | SPACE;
 }
 
 /// `MkwUiInput`: one present's input, the renderer's.
@@ -613,6 +625,24 @@ impl Input {
         self.wheel != [0.0, 0.0] && earlier.wheel != [0.0, 0.0] && self.wheel_point() != earlier.wheel_point()
     }
 
+    /// `earlier` took hold of something or let it go (the left button, Enter or Space), and this one is elsewhere or does
+    /// something more: what it took or let go is told by where the pointer and the focus were then, so they are not taken
+    /// as one ([`Self::absorb`]).
+    #[must_use]
+    pub fn acts_apart(&self, earlier: &Input) -> bool {
+        let took = earlier.pressed & button::LEFT != 0
+            || earlier.nav & (nav::ENTER | nav::SPACE) != 0
+            || earlier.keys.contains(&vk::SPACE);
+        let let_go = earlier.released & (button::LEFT | button::KEYS) != 0;
+        (took || let_go)
+            && (self.pressed != 0
+                || self.nav != 0
+                || !self.keys.is_empty()
+                || self.pointer != earlier.pointer
+                || self.pointer_in != earlier.pointer_in
+                || self.focus_in != earlier.focus_in)
+    }
+
     /// Nothing at all happened: no tick is needed for it.
     #[must_use]
     pub fn is_idle(&self, last: &Input) -> bool {
@@ -651,6 +681,8 @@ pub mod vk {
     pub const RETURN: u16 = 0x0D;
     /// Esc.
     pub const ESCAPE: u16 = 0x1B;
+    /// Space.
+    pub const SPACE: u16 = 0x20;
     /// Page Up.
     pub const PRIOR: u16 = 0x21;
     /// Page Down.

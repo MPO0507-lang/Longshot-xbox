@@ -1,5 +1,5 @@
 // gpu/vk/vk_ui.cpp popout_keys: the hosts' marked Page Up/Down and list-key repeats reach the UI as navigation repeats,
-// Enter confirms once and never repeats, a rejected repeat or text leaves the controller prompts alone.
+// Enter goes down once (it confirms as it is let go: confirm_keys) and never repeats, a rejected repeat or text leaves the controller prompts alone.
 #include "check.h"
 #include "gpu/vk/vk_api.h"
 #include "gpu/vk/ui_draw.h"
@@ -23,7 +23,7 @@ TEST_CASE("pop-out keys through the renderer") {
     REQUIRE(in.nrepeat_keys == std::size(expected));
     CHECK(std::equal(std::begin(expected), std::end(expected), in.repeat_keys));
     CHECK(keys == std::vector<uint16_t>({VK_RETURN}));
-    CHECK(in.nav == MKW_UI_NAV_CONFIRM);
+    CHECK(in.nav == MKW_UI_NAV_ENTER);
     keys.clear(), repeats.clear();
     in = {};
     popout_keys(in, keys, repeats, typed, pop, MKW_UI_OUT_LISTENS);   // (a Keybind listening: the fresh press only)

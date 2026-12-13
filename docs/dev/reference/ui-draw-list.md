@@ -272,6 +272,14 @@ output's `seen` names the newest one it answers).
 
 - `MKW_UI_IN_POINTER_STILL`: the mouse did not move since the last present (`MkwVkPointer.moves`). A new `pointer` is then
   the window's doing (moved, resized, made fullscreen), and the keys' focus ring stays.
+- **Enter and Space confirm as they are let go.** `MKW_UI_NAV_ENTER` says Enter went down (Space is in `keys`), and
+  `MKW_UI_BUTTON_ENTER` and `MKW_UI_BUTTON_SPACE`, in `buttons` and `released` alone, whether each is held or was let go
+  (`vk_ui.cpp` `confirm_keys`, by the window's events: `MkwVkHost.key_state`, version 106). The UI holds the press for the
+  control with the focus, and drops it when the focus, the dropdown's cursor or the window changes (`Core::key_confirms`).
+  A key in neither is one held as the window lost the keyboard: dropped. A press let go in the same present, as the
+  control bridge's are, confirms at once, and so does `MKW_UI_NAV_CONFIRM`, the controller's. The left button is held the
+  same way (`Core::let_go`). Presents the UI's thread is behind for are not taken as one across a press or a release
+  (`Input::acts_apart`).
 - `repeat_keys` and `nrepeat_keys` carry the focused pop-out's navigation repeats. The UI applies them after
   pointer dispatch, so a click that starts a Keybind listening leaves it waiting for a fresh press.
 - **The renderer says nothing of the Insert menu.** Whether it is open, what it hosts and its size are the game's: it

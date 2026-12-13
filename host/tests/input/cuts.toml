@@ -133,12 +133,20 @@ parts = [{between = ["static volatile LONG toggle_reset, hud_bind_generation;", 
 # (batch 31-32: an SDL key-down reaches the key press queue on Linux)
 [kpq_api]
 source = "gpu/vk/vk_api.h"
-parts = [{between = ["enum { MKW_VK_KEY_PRESS_OWN", "\n"]}, {block = "static inline int mkw_vk_key_press_counts("}]
+parts = [{between = ["enum { MKW_VK_KEY_PRESS_OWN", "\n"]}, {between = ["enum { MKW_VK_KEY_UP", "\n"]}, {block = "static inline int mkw_vk_key_press_counts("}]
 
 [kpq_queue]
 source = "host/rx_backend.c"
 between = ["const char *hos_options_file(void);", "/* (longshot) the FPS counter's Breakdown"]
 replace = [["const char *hos_options_file(void);", "/* (hos_options_file) */"]]
+
+[[kpq_queue.mutant]]
+name = "a key lost with the window's focus taken for one let go"
+replace = [["&held, MKW_VK_KEY_LOST", "&held, MKW_VK_KEY_UP"]]
+
+[[kpq_queue.mutant]]
+name = "a key pressed not held"
+replace = [["    hos_vk_note_key_down(key);\n", ""]]
 
 [kpq_keys]
 source = "host/posix/display_sdl.c"
@@ -151,6 +159,10 @@ replace = [["if (e->repeat || (e->mod & 0x300)", "if ((e->mod & 0x300)"]]
 [[kpq_keys.mutant]]
 name = "the bridge's key noted as the keyboard's"
 replace = [["if (vk && e->bridge) hos_vk_note_bridge_key_press", "if (0) hos_vk_note_bridge_key_press"]]
+
+[[kpq_keys.mutant]]
+name = "a key let go still held"
+replace = [["if (vk) hos_vk_note_key_up((unsigned)vk);", "(void)vk;"]]
 
 [kpq_key_down]
 source = "host/posix/display_sdl.c"

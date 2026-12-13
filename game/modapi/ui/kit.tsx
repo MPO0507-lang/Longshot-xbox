@@ -162,6 +162,7 @@ const s = styles({
     borderRadius: "$radius.small",
     border: 2, borderColor: "$border", background: "$surfaceSunken",
     hover: { borderColor: "$muted", background: "$selected" },
+    press: { borderColor: "$muted", background: "$selected" },
     selected: { borderColor: "$good", background: "$good" },
     disabled: { opacity: 0.45 },
   },

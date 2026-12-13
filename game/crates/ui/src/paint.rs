@@ -184,6 +184,8 @@ pub struct PaintCx<'a> {
     pub pointer: bool,
     /// The hovered field control and its active part, separate from hover outlines and styles.
     pub field_hover: Option<(u32, Option<FieldPart>)>,
+    /// The control Enter or Space is held on: filled as under the pointer (a Choice's value).
+    pub held: Option<u32>,
     /// The Choice open as a dropdown in this root, its list drawn over everything: its id, its list's scroll (virtual
     /// px), the screen's size and the pointer (target px).
     pub popup: Option<PopupPaint>,
@@ -1124,9 +1126,10 @@ impl P<'_, '_> {
         {
             h.span = choice;
         }
-        if self.cx.pointer
-            && !props.disabled
-            && let Some((_, part)) = self.cx.field_hover.filter(|(h, _)| *h == id)
+        let held = (self.cx.held == Some(id)).then_some(Some(FieldPart::Value));
+        let hovered = self.cx.field_hover.filter(|(h, _)| self.cx.pointer && *h == id).map(|(_, part)| part);
+        if !props.disabled
+            && let Some(part) = held.or(hovered)
         {
             let target = match (choice, part) {
                 (Some([l, _]), Some(FieldPart::Left)) => Some(rect(r[0], r[1], l, r[3])),
