@@ -116,9 +116,8 @@ fn index_name(name: &str) -> bool {
 
 /// The index of `image` and its discovery `plan` (the image read from `image_dir`, whose [`image_digest`] is
 /// `digest`), written whole as a new folder `<root>/<build prefix>-<generation>` and then named in `<root>/current`
-/// (replaced at once). An index folder is never changed once written: a query that opened one reads it to its end.
-/// Of the same build's older ones, the one `current` named before is kept (a query may be reading it) and the rest are
-/// removed.
+/// (replaced at once). An index folder is never changed once written: a query that opened one reads it to its end,
+/// and the same build's older ones are removed but for those a query holds open ([`Index::open`]).
 pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &Path) -> Result<Made> {
     let build = build_id(image);
     let prefix = build_prefix(&build);
@@ -150,21 +149,28 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
     // (one index made at a time from here: its folder put in place, which one is current, and what goes, decided under
     // the root's lock, so two made at once never remove the one the other put in place or named current)
     let lock_file = root.join(".lock");
-    let lock = std::fs::File::create(&lock_file).map_err(|e| io(&lock_file, e))?;
-    lock.lock().map_err(|e| io(&lock_file, e))?;
-    if let Err(e) = std::fs::rename(&part, &dest) {
-        let _ = std::fs::remove_dir_all(&part);
-        return Err(io(&dest, e));
-    }
-    let before = std::fs::read_to_string(root.join(CURRENT)).ok().map(|n| n.trim().to_owned());
+    let lock = std::fs::File::create(&lock_file).and_then(|f| f.lock().map(|()| f));
+    let lock = match lock.and_then(|l| std::fs::rename(&part, &dest).map(|()| l)) {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&part);
+            return Err(io(&dest, e));
+        }
+    };
     // (current replaced by a rename: a query reads the old name or the new one, never half of one)
     let next = root.join(format!(".{CURRENT}-{name}"));
     std::fs::write(&next, &name).map_err(|e| io(&next, e))?;
     std::fs::rename(&next, root.join(CURRENT)).map_err(|e| io(&root.join(CURRENT), e))?;
+    // (the same build's older indexes go, but for one a query holds open: [`Index::open`] holds its index.json
+    // shared, so the exclusive try fails and that one is kept, for a later index to remove)
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let old = entry.file_name().to_string_lossy().into_owned();
         let same_build = old.strip_prefix(&prefix).is_some_and(|rest| rest.starts_with('-'));
-        if same_build && index_name(&old) && old != name && before.as_deref() != Some(old.as_str()) {
+        if !same_build || !index_name(&old) || old == name {
+            continue;
+        }
+        let free = std::fs::File::open(entry.path().join(META)).is_ok_and(|f| f.try_lock().is_ok());
+        if free {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -401,6 +407,8 @@ fn lazy<T>(cell: &OnceCell<T>, load: impl FnOnce() -> Result<T>) -> Result<&T> {
 pub struct Index {
     dir: PathBuf,
     meta: Value,
+    /// Its `index.json`, held shared while the index is open, so [`make`] never removes it under a query.
+    _held: Option<std::fs::File>,
     functions: OnceCell<Vec<Function>>,
     calls: OnceCell<Calls>,
     refs: OnceCell<Vec<Ref>>,
@@ -423,17 +431,29 @@ impl Index {
             return Err(format!("{}: no index there", dir.display()));
         }
         let meta_file = dir.join(META);
-        let meta = match std::fs::read_to_string(&meta_file) {
-            Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| format!("{}: {e}", meta_file.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        let (meta, held) = match std::fs::File::open(&meta_file) {
+            Ok(mut f) => {
+                f.lock_shared().map_err(|e| format!("{}: {e}", meta_file.display()))?;
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut f, &mut text)
+                    .map_err(|e| format!("{}: {e}", meta_file.display()))?;
+                let meta = serde_json::from_str::<Value>(&text).map_err(|e| format!("{}: {e}", meta_file.display()))?;
+                (meta, Some(f))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Value::Null, None),
             Err(e) => return Err(format!("{}: {e}", meta_file.display())),
         };
         if !meta.is_null() && meta["re_index"].as_u64() != Some(FORMAT) {
             return Err(format!("{}: an index of another format: index again", dir.display()));
         }
+        if !dir.join("functions.tsv").is_file() {
+            // (removed by a newer index between the look above and the hold)
+            return Err(format!("{}: no index there", dir.display()));
+        }
         Ok(Index {
             dir: dir.to_path_buf(),
             meta,
+            _held: held,
             functions: OnceCell::new(),
             calls: OnceCell::new(),
             refs: OnceCell::new(),
@@ -446,12 +466,19 @@ impl Index {
     /// The index `<root>/current` names: the one made last.
     pub fn current(root: &Path) -> Result<Index> {
         let current = root.join(CURRENT);
-        let name = std::fs::read_to_string(&current).map_err(|_| "no index yet".to_string())?;
-        let name = name.trim();
-        if !index_name(name) {
-            return Err(format!("{}: not an index's name", current.display()));
+        let mut tries = 0;
+        loop {
+            let name = std::fs::read_to_string(&current).map_err(|_| "no index yet".to_string())?;
+            let name = name.trim();
+            if !index_name(name) {
+                return Err(format!("{}: not an index's name", current.display()));
+            }
+            match Index::open(&root.join(name)) {
+                // (a newer index named and this one removed between the read and the hold: read current again)
+                Err(_) if tries < 3 && std::fs::read_to_string(&current).is_ok_and(|n| n.trim() != name) => tries += 1,
+                other => return other,
+            }
         }
-        Index::open(&root.join(name))
     }
 
     /// Its folder.

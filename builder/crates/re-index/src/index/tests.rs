@@ -61,17 +61,24 @@ fn an_index_is_made_whole_and_named_current() {
     assert_eq!(meta["image_sha256"], image_digest(&d.join("image")).unwrap());
     assert_eq!(meta["counts"]["functions"], 2);
     assert_eq!(indexes(&root), std::slice::from_ref(&first), "the index and current, nothing else left");
-    // (made again: a new folder named current, the one a query may still read kept; made a third time, the first goes)
+    // (made again: a new folder named current; the one a query holds open kept, however many come after; once let
+    // go, the next index removes it)
     let (image, plan) = fixture();
     let digest = image_digest(&d.join("image")).unwrap();
-    let second = make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
-    assert_eq!(indexes(&root).len(), 2);
-    assert!(ix.calls(F2, true, 1).is_ok(), "the index opened before still reads");
-    let third = make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
     let names = |m: &Made| m.dir.file_name().unwrap().to_string_lossy().into_owned();
-    let mut want = vec![names(&second), names(&third)];
+    let second = make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
+    let mut want = vec![first.clone(), names(&second)];
     want.sort();
     assert_eq!(indexes(&root), want);
+    let third = make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
+    let mut want = vec![first.clone(), names(&third)];
+    want.sort();
+    assert_eq!(indexes(&root), want, "the held one kept, the second (held by nobody) gone");
+    assert!(ix.calls(F2, true, 1).is_ok() && ix.constants("0x123").is_ok(), "the index opened first still reads");
+    drop(ix);
+    let fourth = make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
+    assert_eq!(indexes(&root), [names(&fourth)], "let go: removed");
+    let third = fourth;
     assert_eq!(Index::current(&root).unwrap().dir(), third.dir);
     assert!(Index::current(&d).unwrap_err().contains("no index yet"));
     let _ = std::fs::remove_dir_all(&d);
@@ -95,6 +102,22 @@ fn indexes_made_at_once_leave_current_naming_one_that_is_there() {
         assert!(ix.dir().join("functions.tsv").is_file(), "current names an index that is there");
         assert!(indexes(&root).iter().filter(|n| !n.starts_with('.')).count() <= 2, "{:?}", indexes(&root));
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_lock_that_fails_leaves_no_staged_index() {
+    let (d, root) = indexed("lock-fails");
+    let before = indexes(&root);
+    std::fs::remove_file(root.join(".lock")).unwrap();
+    std::fs::create_dir(root.join(".lock")).unwrap();
+    let (image, plan) = fixture();
+    let digest = image_digest(&d.join("image")).unwrap();
+    assert!(make(&image, &plan, &d.join("image"), &digest, &root).is_err());
+    let all: Vec<String> =
+        std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!all.iter().any(|n| n.starts_with(".part-")), "{all:?}");
+    assert_eq!(indexes(&root), before, "the index there before is current still");
     let _ = std::fs::remove_dir_all(&d);
 }
 
