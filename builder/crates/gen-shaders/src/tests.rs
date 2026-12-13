@@ -857,6 +857,26 @@ fn a_claim_holds_the_paths_bytes_and_not_a_spelling_of_them() {
     assert_eq!(fs::read(at(&out, OWNER)).unwrap(), claim_bytes(&absolute(&odd).unwrap()).as_slice());
 }
 
+/// The same on Windows, where a name is UTF-16 and may hold a lone surrogate: its lossy spelling is the replacement
+/// character, which another folder can be named with, so the claim holds the name's own encoding.
+#[cfg(windows)]
+#[test]
+fn a_claim_holds_the_paths_own_encoding_on_windows_too() {
+    use std::os::windows::ffi::OsStringExt as _;
+    let s = Scratch::new().unwrap();
+    let out = s.0.join("out");
+    fs::create_dir_all(at(&out, "gen/shaders")).unwrap();
+    let odd =
+        s.0.join(OsString::from_wide(&[u16::from(b't'), u16::from(b'r'), u16::from(b'e'), u16::from(b'e'), 0xD800]));
+    let twin = s.0.join(format!("tree{}", std::char::REPLACEMENT_CHARACTER));
+    fs::create_dir_all(&odd).unwrap();
+    fs::create_dir_all(&twin).unwrap();
+    claim(&out, &odd).unwrap();
+    let e = claim(&out, &twin).unwrap_err();
+    assert!(e.contains("belongs to the tree"), "{e}");
+    claim(&out, &odd).unwrap();
+}
+
 /// A `STAMP.part` left as a link elsewhere is replaced, not written through: `fs::write` follows a link, and the bytes
 /// of a build beside a tree would land in one of the tree's own files.
 #[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
