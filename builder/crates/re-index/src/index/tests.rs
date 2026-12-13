@@ -117,12 +117,13 @@ fn queries_racing_removals_always_read_a_whole_index() {
     let digest = image_digest(&image_dir).unwrap();
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
-        s.spawn(|| {
+        // (the writer says it is done whether it made all its indexes or failed, so the queries stop either way, and
+        // its result is checked once they have)
+        let writer = s.spawn(|| {
             let (image, plan) = fixture();
-            for _ in 0..40 {
-                make(&image, &plan, &image_dir, &digest, &root).unwrap();
-            }
+            let made = (0..40).try_for_each(|_| make(&image, &plan, &image_dir, &digest, &root).map(drop));
             done.store(true, std::sync::atomic::Ordering::Relaxed);
+            made
         });
         for _ in 0..3 {
             s.spawn(|| {
@@ -137,12 +138,32 @@ fn queries_racing_removals_always_read_a_whole_index() {
                 }
             });
         }
+        writer.join().unwrap().unwrap();
     });
     // (one a query held during the last make is kept by it; the next make, with nothing held, removes it)
     assert!(indexes(&root).len() <= 4, "at most the current one and those held: {:?}", indexes(&root));
     let (image, plan) = fixture();
     make(&image, &plan, &image_dir, &digest, &root).unwrap();
     assert_eq!(indexes(&root).len(), 1, "every older one removed once let go");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_read_only_lock_file_still_lets_queries_read() {
+    let (d, root) = indexed("lock-read-only");
+    let lock = root.join(".lock");
+    let mut perms = std::fs::metadata(&lock).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&lock, perms.clone()).unwrap();
+    let ix = Index::current(&root).unwrap();
+    assert_eq!(rows(&ix.calls(F2, true, 1).unwrap()).len(), 1);
+    drop(ix);
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&lock, perms).unwrap();
+    // (no lock file at all: read all the same)
+    std::fs::remove_file(&lock).unwrap();
+    assert!(Index::current(&root).is_ok());
     let _ = std::fs::remove_dir_all(&d);
 }
 

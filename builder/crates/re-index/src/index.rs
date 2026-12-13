@@ -475,27 +475,32 @@ impl Index {
         let current = root.join(CURRENT);
         // (`current` read and the index it names held under the root's lock, shared: [`make`] puts an index in place,
         // renames `current` and removes the old ones under it, exclusive, so it either finishes removing one before
-        // this reads `current`, or finds this one's hold on the index and keeps it. With no lock file there, no index
-        // was ever made by `make` in this root: nothing removes one)
+        // this reads `current`, or finds this one's hold on the index and keeps it)
         let lock_file = root.join(".lock");
-        let root_lock =
-            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_file);
-        let root_lock = match root_lock {
-            Ok(f) => {
-                f.lock_shared().map_err(|e| format!("{}: {e}", lock_file.display()))?;
-                Some(f)
+        loop {
+            // (opened to read: a shared lock needs no more, and a cache mounted read-only is still read)
+            let root_lock = match std::fs::File::open(&lock_file) {
+                Ok(f) => {
+                    f.lock_shared().map_err(|e| format!("{}: {e}", lock_file.display()))?;
+                    Some(f)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("{}: {e}", lock_file.display())),
+            };
+            let name = std::fs::read_to_string(&current).map_err(|_| "no index yet".to_string())?;
+            let name = name.trim();
+            if !index_name(name) {
+                return Err(format!("{}: not an index's name", current.display()));
             }
-            Err(_) if !lock_file.exists() => None,
-            Err(e) => return Err(format!("{}: {e}", lock_file.display())),
-        };
-        let name = std::fs::read_to_string(&current).map_err(|_| "no index yet".to_string())?;
-        let name = name.trim();
-        if !index_name(name) {
-            return Err(format!("{}: not an index's name", current.display()));
+            // (no lock file when looked: `make` makes it before it names anything current, so if one is there now, a
+            // `make` started since: read again, under it)
+            if root_lock.is_none() && lock_file.exists() {
+                continue;
+            }
+            let index = Index::open(&root.join(name));
+            drop(root_lock);
+            return index;
         }
-        let index = Index::open(&root.join(name));
-        drop(root_lock);
-        index
     }
 
     /// Its folder.
