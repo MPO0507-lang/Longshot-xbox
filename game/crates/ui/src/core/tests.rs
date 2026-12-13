@@ -3439,17 +3439,9 @@ fn a_reveal_keeps_the_next_row_in_view_too() {
 /// The Insert menu's host on a 1920 x 1080 target, full size or compact (`menu_layout`).
 fn menu_of(compact: bool) -> Host {
     let m = crate::menu_layout::Screen { w: 1920.0, h: 1080.0, unit: 1.35, safe: 27.0, compact, bar: false };
-    Host {
-        rect: m.page(),
-        mod_id: "test".into(),
-        surface: 1,
-        bar: Some(m.tabs()),
-        action: Some(m.action()),
-        hint_bar: m.hint_bar(),
-        lift: compact,
-        density: m.density(),
-        ..Host::default()
-    }
+    let mut host = Host { mod_id: "test".into(), surface: 1, ..Host::default() };
+    m.place_page(&mut host, 1.0);
+    host
 }
 
 fn menu_input(compact: bool, nav: u32) -> Input {

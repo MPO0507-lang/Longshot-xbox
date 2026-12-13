@@ -564,8 +564,13 @@ impl Default for Core {
 pub fn screen_for(w: u32, h: u32) -> (f32, [f32; 2]) {
     #[allow(clippy::cast_precision_loss)]
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-    let scale = if w / h >= 16.0 / 9.0 { h / 1080.0 } else { w / 1920.0 };
+    let scale = screen_scale(w, h);
     (scale, [w / scale, h / scale])
+}
+
+/// Target pixels per virtual pixel, for the screen and its hosted menu banner.
+pub(crate) fn screen_scale(w: f32, h: f32) -> f32 {
+    if w / h >= 16.0 / 9.0 { h / 1080.0 } else { w / 1920.0 }
 }
 
 /// The picture the UI was last laid out for, pixels (width in the high half, height in the low; 0: none yet): what
