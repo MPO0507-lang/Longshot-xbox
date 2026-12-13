@@ -1275,7 +1275,9 @@ update.on(() => {
     await game.frames(2);
     // (the pause screen still updating, its pause over: not looked for until it has gone a moment)
     game.setScreenUp("pause");
+    const looked = game.fadeLookups;
     await game.frames(2);
+    assert.equal(game.fadeLookups, looked, "the fade looked up with the pause screen up");
     game.setScreenUp(null);
     await game.frames(60);
     // (an event: no fade of a mod's, but it is read)

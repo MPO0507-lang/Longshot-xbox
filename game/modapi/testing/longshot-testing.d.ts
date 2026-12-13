@@ -824,6 +824,9 @@ declare module "longshot/testing" {
     readonly claims: { readonly [claim: string]: string };
     /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
     readonly paused: boolean;
+    /** How many times the game's screen fade has been looked up so far (fadeState, fadeOut / fadeIn, the frame step's
+     *  watch): two readings show whether the fade was looked for between them. */
+    readonly fadeLookups: number;
     readonly hudHidden: boolean;
     /** The marks the game's marker reader takes now (longshot/mods' registry `markers`): the running mods' entries on
      *  the map Link is in or on every map. An entry the reader refuses (a key it does not know, a label past 64 UTF-8
@@ -849,8 +852,9 @@ declare module "longshot/testing" {
      *  frame. state().mode is the test's to set (setState). */
     setGamePaused(on?: boolean): this;
     /** A game screen held up, updating each frame from the next on, as the game's own screens do: the title's ("title")
-     *  or the pause screen ("pause"), whatever state().mode reads; null lets it go. Longshot counts a screen as up for a
-     *  moment after its last update (the pause screen about 0.2 s, the title's about 0.5 s of game time). */
+     *  or the pause screen ("pause"), whatever state().mode reads; null lets it go. It holds no pause (setGamePaused
+     *  does). Longshot counts a screen as up for a moment after its last update: the pause screen (or a page of the
+     *  menus) about 0.2 s, the title's about 0.5 s, by the fake game's clock (the frames' dt). */
     setScreenUp(screen: "title" | "pause" | null): this;
     /** The game shows or hides its own HUD (a cutscene's): HUD roots mounted with hideWithGame (the default) are hidden
      *  while it is hidden (ui.hud() leaves them out). */

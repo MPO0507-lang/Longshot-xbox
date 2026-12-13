@@ -374,7 +374,7 @@
     "storageSnapshot", "addMod", "fakeMod", "mod", "allowPause", "allowHideHud", "allowActionPrompt", "setGamePaused", "setGameHudShown", "setScreenUp",
     "ui", "input", "camera", "memory", "romfs", "stats", "sites", "audio", "net", "gfx", "content", "writes",
     "actorWrites", "lights", "rules", "rulesPublished", "speedRate", "rewards", "texts", "grants", "prompts", "controls", "claims",
-    "saveSlot", "reloads", "turnedOff", "paused", "hudHidden", "actionPrompt", "granted", "system", "devMode", "manifest", "modDir"]);
+    "saveSlot", "reloads", "turnedOff", "paused", "fadeLookups", "hudHidden", "actionPrompt", "granted", "system", "devMode", "manifest", "modDir"]);
 
   // ---- the run, in the real game ----
 

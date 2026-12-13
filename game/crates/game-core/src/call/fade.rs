@@ -37,6 +37,7 @@ pub enum Cover {
 pub fn cover(caller: &mut impl Caller) -> Result<Cover, GameCallError> {
     #[cfg(feature = "fake")]
     if FAKE_STATE.get().is_some() {
+        FAKE_LOOKUPS.set(FAKE_LOOKUPS.get() + 1);
         return Ok(if FAKE_PENDING.get() == Some(true) {
             Cover::Asked
         } else if matches!(FAKE_STATE.get(), Some(1 | 2)) {
@@ -161,6 +162,16 @@ thread_local! {
     static FAKE_PENDING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// Whether the fake game's fade takes requests at its next update ([`fake_update`]) instead of at once.
     static FAKE_DEFER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many times the fake game's fade was looked up ([`cover`], [`state`], [`fade`]): the game's own look-up is a
+    /// guest call.
+    static FAKE_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the fake game's fade has been looked up on this thread, ever (a test compares two counts).
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_lookups() -> u64 {
+    FAKE_LOOKUPS.get()
 }
 
 /// The fake game's fade now: its state and colour (0 black, 1 white: the last fade's that set one); `None` with no
@@ -214,6 +225,7 @@ pub fn fake_game_fade(out: bool) {
 pub fn state(caller: &mut impl Caller) -> Result<Option<State>, GameCallError> {
     #[cfg(feature = "fake")]
     if let Some(b) = FAKE_STATE.get() {
+        FAKE_LOOKUPS.set(FAKE_LOOKUPS.get() + 1);
         return Ok(State::of(b));
     }
     let Some(o) = find(caller)? else { return Ok(None) };
@@ -225,6 +237,7 @@ pub fn state(caller: &mut impl Caller) -> Result<Option<State>, GameCallError> {
 pub fn fade(caller: &mut impl Caller, f: Fade) -> Result<bool, GameCallError> {
     #[cfg(feature = "fake")]
     if FAKE_STATE.get().is_some() {
+        FAKE_LOOKUPS.set(FAKE_LOOKUPS.get() + 1);
         if FAKE_DEFER.get() {
             FAKE_PENDING.set(Some(f.out)); // (the last request asked is the one taken, as the game's setters do here)
         } else {
