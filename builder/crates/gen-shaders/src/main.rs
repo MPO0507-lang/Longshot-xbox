@@ -27,7 +27,11 @@ const NO_PINNED: u8 = 3;
 fn main() -> ExitCode {
     let (mut sets, mut check, mut only_pinned) = (Set::ALL.to_vec(), false, false);
     let (mut glslang, mut spirv_val, mut root, mut out) = (None, None, PathBuf::from("."), None);
-    let mut args = std::env::args().skip(1);
+    // (an argument that is not UTF-8 is a usage error, not a panic: a path on this system can hold bytes that no
+    //  string of this program can spell)
+    let mut args = std::env::args_os().skip(1).map(|arg| {
+        arg.into_string().unwrap_or_else(|bad| usage(&format!("{}: not a UTF-8 argument", bad.to_string_lossy())))
+    });
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| usage(&format!("{arg} needs a value")));
         match arg.as_str() {

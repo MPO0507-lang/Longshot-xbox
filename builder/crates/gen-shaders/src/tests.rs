@@ -615,6 +615,83 @@ fn trees_whose_names_differ_only_in_a_trailing_space_keep_their_own_claims() {
     assert_eq!(fs::read(at(&out, OWNER)).unwrap(), claim_bytes(&absolute(&a).unwrap()).as_slice());
 }
 
+/// A tree made read-only for one test, and writable again afterwards. Where the seal does not take (a run as root
+/// ignores permission bits) the test says nothing rather than pretending, so CI's root run skips it and a developer's
+/// own run does not.
+#[cfg(unix)]
+struct Sealed(PathBuf);
+
+#[cfg(unix)]
+impl Sealed {
+    fn new(dir: &Path) -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).ok()?;
+        if fs::File::create(dir.join(".longshot-seal-probe")).is_ok() {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+            return None;
+        }
+        Some(Self(dir.to_path_buf()))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A tree that already holds current shaders, and the lock a run leaves, is left alone when it is sealed: nothing is
+/// written beside it, and the build's own folder stays empty.
+#[cfg(unix)]
+#[test]
+fn a_sealed_tree_with_current_shaders_is_left_alone() {
+    let s = Scratch::new().unwrap();
+    let tree = s.0.join("tree");
+    let glslang = made_up_tree(&tree, "9.9.9");
+    assert_eq!(make(&tree, &glslang, &Set::ALL), Ok(2));
+    assert!(at(&tree, "gen/shaders.lock").is_file(), "the lock is there before the seal");
+    let out = s.0.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let Some(_sealed) = Sealed::new(&tree) else { return };
+    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
+    assert_eq!(made.at, absolute(&tree).unwrap(), "the tree's own shaders are read");
+    assert_eq!(made.made, 0);
+    assert_eq!(made.why, None);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "nothing is written to the build's folder");
+}
+
+/// A sealed tree keeps the bytes it holds, and the folder beside it loses the outputs this run no longer makes: the
+/// stale clean-up runs in the output folder, never in the tree. The reason names the OS error, not only the folder.
+#[cfg(unix)]
+#[test]
+fn a_sealed_tree_keeps_its_bytes_and_the_fallback_folder_loses_stale_outputs() {
+    let s = Scratch::new().unwrap();
+    let tree = s.0.join("tree");
+    let glslang = made_up_tree(&tree, "9.9.9");
+    write(&tree, "gpu/vk/shaders/a_comp_spv.h", "stale tree header");
+    let out = s.0.join("out");
+    assert_eq!(make_into(&out, &tree, &glslang, &Set::ALL), Ok(2), "the folder is claimed while the tree is writable");
+    write(&out, "gpu/vk/shaders/old_comp_spv.h", "stale output header");
+    write(&tree, "game/mods/m/effects/e.glsl", "e changed");
+    let Some(_sealed) = Sealed::new(&tree) else { return };
+    let made = make_for_build(&tree, &out, &glslang, &Set::ALL).unwrap();
+    assert_eq!(made.at, absolute(&out).unwrap(), "made beside the tree");
+    assert!(
+        made.why.as_deref().is_some_and(|w| w.contains("Permission denied")),
+        "the OS error is named: {:?}",
+        made.why
+    );
+    assert_eq!(
+        read_text(&at(&tree, "gpu/vk/shaders/a_comp_spv.h")).unwrap(),
+        "stale tree header",
+        "the tree keeps its bytes"
+    );
+    assert!(!at(&out, "gpu/vk/shaders/old_comp_spv.h").exists(), "the stale header is swept from the output folder");
+    assert!(at(&out, "gen/shaders/STAMP").is_file(), "and the new stamp is there");
+}
+
 /// A hard link shares the inode of the file it points at, so writing through a part file in the output folder changes
 /// the tree's own file. The part file is removed before it is written, not opened.
 #[cfg(unix)]

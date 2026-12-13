@@ -253,7 +253,8 @@ pub fn shipped(f: &Folder) -> Result<Vec<(String, PathBuf)>, SchemaError> {
                     format!("{}/{rel}", f.rel),
                     format!(
                         "its compiled effect {} is missing: make the generated shaders with `mise run shaders` \
-                         (cargo run -q --locked -p gen-shaders -- all --pinned)",
+                         (cargo run -q --locked -p gen-shaders -- all --pinned); a tree that cannot be written has \
+                         them made before it is sealed, or is copied to one that can",
                         spv.display()
                     ),
                 );

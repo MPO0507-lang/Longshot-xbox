@@ -62,7 +62,8 @@ fn main() {
     if !left.is_empty() {
         println!(
             "cargo::warning=no glslang {}: the system mods {} are left out of the table (not trusted) in this build; \
-             `mise run tools` then `mise run shaders` compiles their screen effects",
+             `mise run tools` then `mise run shaders` compiles their screen effects; a tree that cannot be written \
+             has them made before it is sealed, or is copied to one that can",
             gen_shaders::pinned_version(&root).unwrap_or_else(|| "pinned in tools.lock".into()),
             left.join(", ")
         );

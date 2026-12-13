@@ -1577,6 +1577,7 @@ mod tests {
         std::fs::remove_dir_all(d.join("gen")).unwrap();
         let e = tree_entries(&d, &tracked, "v", None, &[]).unwrap_err();
         assert!(e.contains("mise run shaders"), "{e}");
+        assert!(e.contains("before it is sealed"), "the sealed-tree remedy is part of the advice: {e}");
         // (a source from before they were compiled at build time tracks its headers)
         let mut old = tracked.clone();
         old.push("gpu/vk/shaders/clear_vert_spv.h".into());
