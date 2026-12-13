@@ -1648,6 +1648,93 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
 }
 
 #[test]
+fn banner_extra_titles_stay_between_the_original_prompts() {
+    let mut titles = vec!["Display", "Graphics", "Gameplay", "Audio", "Controls", "NFC", "Mods", "Debug"];
+    for compact in [false, true] {
+        titles.truncate(8);
+        let mut u = Ui::new();
+        u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {"titles": titles}],
+            ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+        let m = crate::menu_layout::Screen { w: 3440.0, h: 1440.0, unit: 1.8, safe: 36.0, compact, bar: false };
+        let mut input = menu_input(compact, 0);
+        m.place_page(input.host.as_mut().unwrap(), 1.0);
+        let bounds = |u: &mut Ui| {
+            u.core.tick(&input, 3440, 1440).unwrap();
+            u.core.hit((1, 2)).unwrap().visible
+        };
+        let before = bounds(&mut u);
+        titles.extend(["Additional page"; 8]);
+        u.commit(json!([["set", 2, {"titles": titles}]]));
+        let after = bounds(&mut u);
+        assert!(after[0] >= before[0] - 0.01 && after[2] <= before[2] + 0.01, "{before:?} grew to {after:?}");
+        assert!(u.core.widgets.banner.as_ref().unwrap().cells.last().unwrap()[1] > after[2]);
+    }
+}
+
+#[test]
+fn banner_wheel_keeps_key_capture_on_its_visible_page() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null],
+        ["create", 2, "Tabs", {"titles": ["Controls", "Audio"], "onChange": true}],
+        ["create", 3, "Keybind", {"onChange": true}],
+        ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    u.core.set_focus(Some((1, 3)));
+    u.tick(&menu_input(false, navb::CONFIRM));
+    assert_ne!(u.core.output().flags & out::LISTENS, 0);
+    let wheel = Input { wheel_at: Some([960.0, 36.0]), wheel: [0.0, -1.0], ..menu_input(false, 0) };
+    u.tick(&wheel);
+    assert!(changes(&mut u).is_empty(), "the active binding must stay visible");
+    assert_eq!(u.core.focused().1, Some((1, 3)));
+    assert_ne!(u.core.output().flags & out::LISTENS, 0);
+    u.tick(&menu_input(false, navb::BACK));
+    u.tick(&wheel);
+    assert_eq!(changes(&mut u), [Payload::Number(1.0)]);
+}
+
+#[test]
+fn banner_wheel_keeps_the_latest_request_across_intermediate_selections() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
+        "titles": ["Display", "Graphics", "Gameplay", "Audio"], "selected": 0, "onChange": true
+    }], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    let wheel = Input { wheel_at: Some([960.0, 36.0]), wheel: [0.0, -1.0], ..menu_input(false, 0) };
+    // Input still sees the previous paint on the tick a reply arrives.
+    for i in 1..=3 {
+        u.tick(&wheel);
+        assert_eq!(changes(&mut u), [Payload::Number(f64::from(i))]);
+        u.commit(json!([["set", 2, {"selected": i}]]));
+    }
+    u.tick(&wheel);
+    assert!(changes(&mut u).is_empty(), "already requested the last tab");
+}
+
+#[test]
+fn banner_input_during_resize_uses_the_last_painted_titles() {
+    for wheel in [false, true] {
+        let mut u = Ui::new();
+        u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
+            "titles": vec!["WWWW"; 7], "selected": 3, "onChange": true
+        }], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+        let mut input = menu_input(false, 0);
+        input.flags |= flag::POINTER_IN;
+        input.host.as_mut().unwrap().bar = Some([720.0, 0.0, 1200.0, 80.0]);
+        u.tick(&input);
+        let [left, right] = u.core.widgets.banner.as_ref().unwrap().cells[4];
+        input.pointer = [f32::midpoint(left, right), 40.0];
+        input.host.as_mut().unwrap().bar = Some([721.0, 0.0, 1201.0, 80.0]);
+        if wheel {
+            input.wheel[1] = -1.0;
+        } else {
+            input.pressed = button::LEFT;
+        }
+        u.core.tick(&input, 1922, 1080);
+        assert_eq!(changes(&mut u), [Payload::Number(4.0)], "wheel {wheel}");
+    }
+}
+
+#[test]
 fn fitting_banner_keeps_its_title_spacing_while_only_the_side_space_changes() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
