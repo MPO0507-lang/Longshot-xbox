@@ -1159,6 +1159,7 @@
       setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },
       setScreenUp(screen) { call("setScreenUp", screen ?? null); return self(); },
       get paused() { return call("paused"); },
+      get messageLookups() { return call("messageLookups"); },
       get watched() { return call("watched"); },
       get hudHidden() { return call("hudHidden"); },
       get markers() { return call("markers"); },

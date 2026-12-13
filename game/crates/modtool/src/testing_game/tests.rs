@@ -1356,15 +1356,19 @@ update.on(() => {
     await game.frames(2);
     game.showText("Hey");
     await game.frames(2);
-    // (the pause screen still updating, its pause over)
+    // (the pause screen still updating, its pause over: messageShown and closeMessage each frame, no look-up)
     game.setScreenUp("pause");
+    let looked = game.messageLookups;
     await game.frames(2);
+    assert.equal(game.messageLookups, looked, "the box looked up with the pause screen up");
     game.setScreenUp(null);
     await game.frames(60);
     // (the title's screen up while the mode reads an event)
     game.setState({ mode: "movie" });
     game.setScreenUp("title");
+    looked = game.messageLookups;
     await game.frames(2);
+    assert.equal(game.messageLookups, looked, "the box looked up with the title's screen up");
     game.setScreenUp(null);
     game.setState({ mode: "play" });
     await game.frames(120);

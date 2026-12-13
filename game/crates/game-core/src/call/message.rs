@@ -84,6 +84,15 @@ pub fn available() -> bool {
 thread_local! {
     /// The fake game's box: whether it is up, `None` until the fake game makes one ([`fake_box`]).
     static FAKE_BOX: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// How many times the fake game's box was looked up ([`shown`], [`close`]): the game's own look-up is a guest call.
+    static FAKE_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the fake game's box has been looked up on this thread, ever (a test compares two counts).
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_lookups() -> u64 {
+    FAKE_LOOKUPS.get()
 }
 
 /// The fake game has a message box (`Some(up)`) or no box layout at all (`None`).
@@ -96,6 +105,7 @@ pub fn fake_box(up: Option<bool>) {
 pub fn shown(caller: &mut impl Caller) -> Result<bool, GameCallError> {
     #[cfg(feature = "fake")]
     if let Some(up) = FAKE_BOX.get() {
+        FAKE_LOOKUPS.set(FAKE_LOOKUPS.get() + 1);
         return Ok(up);
     }
     Ok(find(caller)?.is_some_and(up))
@@ -106,6 +116,7 @@ pub fn shown(caller: &mut impl Caller) -> Result<bool, GameCallError> {
 pub fn close(caller: &mut impl Caller, instant: bool) -> Result<bool, GameCallError> {
     #[cfg(feature = "fake")]
     if let Some(up) = FAKE_BOX.get() {
+        FAKE_LOOKUPS.set(FAKE_LOOKUPS.get() + 1);
         FAKE_BOX.set(Some(false));
         return Ok(up);
     }

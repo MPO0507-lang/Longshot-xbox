@@ -805,11 +805,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "setScreenUp" => {
-            let screen = match a.as_str() {
-                Some("title") => Some(true),
-                Some("pause") => Some(false),
-                None => None,
-                Some(other) => return Err(format!("setScreenUp: \"title\", \"pause\" or null, not {other:?}")),
+            let screen = match a {
+                J::String(s) if s == "title" => Some(true),
+                J::String(s) if s == "pause" => Some(false),
+                J::Null => None,
+                other => return Err(format!("setScreenUp: \"title\", \"pause\" or null, not {other}")),
             };
             g.world.set_screen_up(screen);
             Ok(J::Null)
@@ -819,6 +819,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "paused" => Ok(json!(game_core::pause::held())),
+        "messageLookups" => Ok(json!(game_core::call::message::fake_lookups())),
         // (what the game reads each frame for the running mods: their cost to its frame while they only wait)
         "watched" => Ok(json!({
             "flags": game_core::watch::flags_count(main.ok_or("watched: off the main thread")?),
