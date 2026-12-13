@@ -425,6 +425,9 @@ std::atomic<bool> start_over{false};
 // (a start the marker took, not program_load's: what of the RAM's room its loads may take before programs_start_over says so)
 uint32_t start_room_mb = 0;
 bool start_by_marker = false;
+// (the start's render thread probes the system/cgroup at most once per 100 ms; the callback also runs for each cached program)
+int64_t start_next_ram_probe_ns = 0;
+uint64_t start_low_ram_mb = UINT64_MAX;
 // (a start the marker took that has not reached the title: its 0 is on file, and the cost it found there, to put back if the
 // game is closed before the title in order: programs_start_closed)
 // (longshot_load_start_cost.txt has one lock: programs_load_decide arms it, programs_start_brake and programs_start_measure
@@ -481,9 +484,30 @@ bool programs_start_over() {
     if (!start_by_marker) return false;
     if (start_over.load(std::memory_order_relaxed)) return true;
     const uint64_t before = start_before_mb.load(std::memory_order_relaxed), now = before ? private_mb() : 0;
-    if (!(now > before && now - before > start_room_mb)) return false;
-    start_over.store(true, std::memory_order_relaxed);
-    return true;
+    if (now > before && now - before > start_room_mb) {
+        start_over.store(true, std::memory_order_relaxed);
+        return true;
+    }
+    // Linux can run out of system or cgroup memory before the process's own growth reaches the nominal room.
+    // Leave the same 4 GB reserve as the compiler gates for the desktop and compiles already in flight.
+    // A missing sample is not a reason to stop; the private-memory brake still applies.
+    if (!on_windows && before) {
+        const int64_t t = now_ns();
+        if (t >= start_next_ram_probe_ns) {
+            start_next_ram_probe_ns = t + 100000000;
+            uint64_t avail = UINT64_MAX;
+            try {
+                const NewNothrow nothrow;
+                avail = probe_load_ram_mb();
+            } catch (const std::bad_alloc&) {}
+            if (avail < 4096) {
+                start_low_ram_mb = avail;
+                start_over.store(true, std::memory_order_relaxed);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 void programs_start_brake() {
     const uint64_t before = start_before_mb.exchange(0, std::memory_order_relaxed), now = before ? private_mb() : 0;
@@ -497,7 +521,11 @@ void programs_start_brake() {
         start_open = false;
         wrote = load_default::start_cost_write(load_default::start_cost_path(load_fallback_path()), mb);
     }
-    logf("vk: programs before the title stopped at %u MB of private memory, past the %u MB this PC's RAM has room for "
+    if (start_low_ram_mb != UINT64_MAX)
+        logf("vk: programs before the title stopped with %llu MB of RAM available (4 GB reserve): the rest are made when "
+             "first drawn, and the next starts load programs when the game makes them%s",
+             (unsigned long long)start_low_ram_mb, wrote ? "" : " (longshot_load_start_cost.txt did not write: they try start again)");
+    else logf("vk: programs before the title stopped at %u MB of private memory, past the %u MB this PC's RAM has room for "
          "(ram_budget.h): the pipelines not made yet are made when first drawn, and the next starts load programs when the game "
          "makes them%s", mb, start_room_mb, wrote ? "" : " (longshot_load_start_cost.txt did not write: they try start again)");
 }
@@ -506,6 +534,8 @@ void programs_start_measure(bool begin) {
     if (programs_load_at_create() || env_on("LONGSHOT_PREPARE_ONLY")) return;
     if (begin) {
         start_over.store(false, std::memory_order_relaxed);
+        start_next_ram_probe_ns = 0;
+        start_low_ram_mb = UINT64_MAX;
         start_before_mb.store(std::max<uint64_t>(1, private_mb()), std::memory_order_relaxed);
         return;
     }
