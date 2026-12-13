@@ -961,6 +961,27 @@ fn a_full_run_writes_the_outputs_and_the_stamp_once_and_removes_what_no_set_make
     assert_eq!(check(root, &glslang, &Set::ALL, None), Ok(2));
 }
 
+/// The stale-output sweep leaves another run's probe and claim files alone: a folder being asked whether it can hold a
+/// file holds one for a moment, and a sweep that removes it makes the other run fail at giving it back, or report a
+/// file it never made.
+#[cfg(unix)] // (the stand-in glslang is a shell script: see `made_up_tree`)
+#[test]
+fn a_full_run_leaves_another_runs_probe_and_claim_files_alone() {
+    let s = Scratch::new().unwrap();
+    let root = &s.0;
+    let glslang = made_up_tree(root, "9.9.9");
+    let kept = ["gen/shaders/mods/m/effects/.longshot-writable-1-0", "gen/shaders/mods/.longshot-claim-1-0-0"];
+    for rel in kept {
+        write(root, rel, "");
+    }
+    write(root, "gen/shaders/mods/gone/e.glsl.spv", "stale");
+    assert_eq!(make(root, &glslang, &Set::ALL), Ok(2));
+    for rel in kept {
+        assert!(at(root, rel).is_file(), "{rel} is another run's, and is left");
+    }
+    assert!(!at(root, "gen/shaders/mods/gone/e.glsl.spv").exists(), "a stale output is still swept");
+}
+
 #[cfg(unix)]
 #[test]
 fn only_a_glslang_of_the_pinned_version_is_taken() {
