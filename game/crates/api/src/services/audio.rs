@@ -375,7 +375,9 @@ impl Services {
         let mut own = game_core::call::OwnThread;
         match (want, told) {
             (true, None) => {
-                if now.is_some() && game_core::call::music::stop(&mut own, fade_out).unwrap_or(false) {
+                if let Some(m) = now
+                    && game_core::call::music::stop(&mut own, m, fade_out).unwrap_or(false)
+                {
                     self.audio.borrow_mut().music_told = now;
                 }
             }
@@ -383,7 +385,7 @@ impl Services {
                 let released = self.audio.borrow_mut().music_released.take();
                 let fade = released.as_ref().map_or(0.0, |r| r.1);
                 // (the manager the stop was made on is gone: nothing to take back)
-                if now == Some(m) && !game_core::call::music::start(&mut own, fade).unwrap_or(false) {
+                if now == Some(m) && !game_core::call::music::start(&mut own, m, fade).unwrap_or(false) {
                     host_sys::log::warn("mods: the game's music could not be let play again (its start call failed)");
                 } else if now == Some(m) {
                     let after = game_core::call::music::suspended();

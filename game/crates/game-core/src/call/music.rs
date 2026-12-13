@@ -91,29 +91,38 @@ pub fn mods_count() -> Option<i16> {
     layout::COUNT_MODS.read(manager()?)
 }
 
-/// One more stop of the music, faded out over `fade` seconds (0: at once). `false` with no sound manager.
-pub fn stop(caller: &mut impl Caller, fade: f32) -> Result<bool, GameCallError> {
-    call(caller, Location::music_stop, true, fade)
+/// One more stop of the music on `manager` (a [`manager_now`]), faded out over `fade` seconds (0: at once). `false`,
+/// no call, when the slot no longer holds that manager.
+pub fn stop(caller: &mut impl Caller, manager: u64, fade: f32) -> Result<bool, GameCallError> {
+    call(caller, Location::music_stop, manager, true, fade)
 }
 
-/// One stop fewer, the music faded back in over `fade` seconds once no stop is left. `false` with no sound manager.
-pub fn start(caller: &mut impl Caller, fade: f32) -> Result<bool, GameCallError> {
-    call(caller, Location::music_start, false, fade)
+/// One stop fewer on `manager` (the one the stop was made on), the music faded back in over `fade` seconds once no
+/// stop is left. `false`, no call, when the slot no longer holds that manager.
+pub fn start(caller: &mut impl Caller, manager: u64, fade: f32) -> Result<bool, GameCallError> {
+    call(caller, Location::music_start, manager, false, fade)
 }
 
-fn call(caller: &mut impl Caller, at: Location, stop: bool, fade: f32) -> Result<bool, GameCallError> {
+/// The call on the manager the caller checked, the slot read once more just before it, on the main thread after the
+/// frame's listeners. The game owns the slot and its manager: no instruction stores to the slot by its address (build
+/// e0f3ccfa's four that address it, at 0x82707860, 0x8296d50c in `OneShotSoundStartInGameBgm`, 0x82b08754 in
+/// `QuerySoundIsInGameBgmSuspend` and 0x832125c0, all read it and use the manager they read, without a lock of the
+/// manager's), as this does.
+fn call(caller: &mut impl Caller, at: Location, mgr: u64, stop: bool, fade: f32) -> Result<bool, GameCallError> {
     let fade = fade.clamp(0.0, FADE_MAX);
     #[cfg(feature = "fake")]
     if let Some((m, e)) = FAKE.get() {
         FAKE.set(Some((if stop { m + 1 } else { (m - 1).max(0) }, e)));
-        let _ = (caller, at, fade);
+        let _ = (caller, at, fade, mgr);
         return Ok(true);
     }
     let f = super::func(at)?;
-    let Some(m) = manager() else { return Ok(false) };
+    if manager() != Some(mgr) {
+        return Ok(false);
+    }
     let opts = CallOpts { floats: Some([fade, 0.0, 0.0, 0.0]), ..CallOpts::default() };
     // (the stop takes a fifth argument, 0 as the flows' commonest; the start reads four)
-    let args: &[u64] = if stop { &[m, 2, 0, layout::WHICH_MODS, 0] } else { &[m, 2, 0, layout::WHICH_MODS] };
+    let args: &[u64] = if stop { &[mgr, 2, 0, layout::WHICH_MODS, 0] } else { &[mgr, 2, 0, layout::WHICH_MODS] };
     caller.call_with(f, opts, args)?;
     Ok(true)
 }
@@ -160,8 +169,10 @@ mod tests {
         }
         let mut raw = guest::Ctx::zeroed();
         let mut g = guest::GuestCtx::new(&mut raw);
-        assert_eq!(stop(&mut g, 2.0), Ok(true));
-        assert_eq!(start(&mut g, 50.0), Ok(true));
+        assert_eq!(stop(&mut g, MGR, 2.0), Ok(true));
+        assert_eq!(start(&mut g, MGR, 50.0), Ok(true));
+        // (a manager the slot no longer holds: no call)
+        assert_eq!(start(&mut g, MGR + 0x1000, 0.0), Ok(false));
         let seen = seen.borrow();
         assert_eq!(seen[0], ("stop", vec![MGR, 2, 0, 0, 0], vec![2.0, 0.0, 0.0, 0.0]));
         // (the fade held to FADE_MAX)
@@ -183,7 +194,7 @@ mod tests {
         assert_eq!(mods_count(), None);
         let mut raw = guest::Ctx::zeroed();
         let mut g = guest::GuestCtx::new(&mut raw);
-        assert_eq!(stop(&mut g, 0.0), Ok(false), "no manager: no call");
+        assert_eq!(stop(&mut g, MGR, 0.0), Ok(false), "no manager: no call");
         // (a build that names no music locations: not available, and a stop is no call)
         manager_up();
         assert!(available() && manager_up_now());
