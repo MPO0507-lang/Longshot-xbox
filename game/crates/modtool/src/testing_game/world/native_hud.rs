@@ -19,9 +19,9 @@ const GEAR: &[(&str, usize, Option<bool>)] = &[
     ("Armor_Adult_Goron", 2, Some(false)),
     ("Armor_Adult_Zora", 2, Some(false)),
     ("Armor_Child_Mask_Keaton", 3, None),
-    ("Armor_Adult_HeavyBoot", 4, Some(false)),
-    ("Armor_Adult_HoverBoot", 4, Some(false)),
 ];
+const BOOTS: &[(&str, usize, Option<bool>)] =
+    &[("Armor_Adult_HeavyBoot", 4, Some(false)), ("Armor_Adult_HoverBoot", 4, Some(false))];
 
 const SLOTS: [&str; 5] = [
     "PlayerStatus.EquipWeapon",
@@ -30,12 +30,21 @@ const SLOTS: [&str; 5] = [
     "PlayerStatus.EquipHeadArmor",
     "PlayerStatus.EquipBoot",
 ];
+// Separate from World::alloc, so these added fixtures leave existing actor addresses in place.
+const BOOTS_BASE: u64 = 0x50_0000_0000;
+const BOOTS_WORN: u64 = BOOTS_BASE + 0x100;
 const WORN: &str = "PlayerStatus.IsActiveHeadArmor";
 const MP: &str = "PlayerStatus.MP";
 const CAPACITY: &str = "PlayerStatus.MPMax";
 
 fn read_int(addr: u64) -> i32 {
     game_core::mem::read(addr, 0).unwrap_or_default()
+}
+
+fn write_actor_wrapper(wrapper: u64, name: &str) -> u64 {
+    fake::write_u64(wrapper, wrapper + 8);
+    fake::write(wrapper + 8, name.as_bytes());
+    wrapper
 }
 
 fn owns(name: &str) -> bool {
@@ -50,6 +59,7 @@ fn allowed(name: &str, child: bool) -> bool {
         return !*adult || !child;
     }
     GEAR.iter()
+        .chain(BOOTS)
         .find(|(actor, _, _)| *actor == name)
         .is_some_and(|(_, _, age)| age.is_none_or(|expected| expected == child))
 }
@@ -74,26 +84,19 @@ impl World {
     }
 
     fn actor_wrapper(&mut self, name: &str) -> u64 {
-        let wrapper = self.alloc(8 + 64);
-        fake::write_u64(wrapper, wrapper + 8);
-        fake::write(wrapper + 8, name.as_bytes());
-        wrapper
+        write_actor_wrapper(self.alloc(8 + 64), name)
     }
 
-    fn shortcut_list(&mut self, names: &[&str]) -> (u64, Vec<u64>) {
-        let entries = self.alloc(names.len() as u64 * 8);
+    fn shortcut_list(&mut self, names: &[&str], extra: &[u64]) -> (u64, Vec<u64>) {
+        let len = names.len() + extra.len();
+        let entries = self.alloc(len as u64 * 8);
         let header = self.alloc(li::SHORTCUT_GROUPS.offset() + 8);
-        fake::write_u32(header + li::SHORTCUT_GROUP_COUNT.offset(), names.len() as u32);
+        fake::write_u32(header + li::SHORTCUT_GROUP_COUNT.offset(), len as u32);
         fake::write_u64(header + li::SHORTCUT_GROUPS.offset(), entries);
-        let list = names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let wrapper = self.actor_wrapper(name);
-                fake::write_u64(entries + i as u64 * 8, wrapper);
-                wrapper
-            })
-            .collect();
+        let list: Vec<_> = names.iter().map(|name| self.actor_wrapper(name)).chain(extra.iter().copied()).collect();
+        for (i, &wrapper) in list.iter().enumerate() {
+            fake::write_u64(entries + i as u64 * 8, wrapper);
+        }
         (header, list)
     }
 
@@ -104,8 +107,14 @@ impl World {
     }
 
     fn make_shortcuts(&mut self, state: u64) {
-        let (items, usable) = self.shortcut_list(&ITEMS.iter().map(|row| row.0).collect::<Vec<_>>());
-        let (gear, equipment) = self.shortcut_list(&GEAR.iter().map(|row| row.0).collect::<Vec<_>>());
+        fake::map(BOOTS_BASE, 0x1000);
+        let boots: Vec<_> = BOOTS
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _, _))| write_actor_wrapper(BOOTS_BASE + i as u64 * 0x80, name))
+            .collect();
+        let (items, usable) = self.shortcut_list(&ITEMS.iter().map(|row| row.0).collect::<Vec<_>>(), &[]);
+        let (gear, equipment) = self.shortcut_list(&GEAR.iter().map(|row| row.0).collect::<Vec<_>>(), &boots);
         self.native_function(Location::items_shortcutGroups, move |args| if args[1] == 0 { items } else { gear });
         self.native_function(Location::items_shortcutEntry, move |args| {
             fake::write_u32(args[3], 0);
@@ -157,7 +166,7 @@ impl World {
 
     fn make_equipment(&mut self, pouch: u64) {
         let names = SLOTS.map(|flag| self.native_flag(flag, FlagKind::Text, FlagValue::Text(String::new())));
-        let worn = [self.native_flag(WORN, FlagKind::Bool, FlagValue::Bool(false)), self.alloc(8)];
+        let worn = [self.native_flag(WORN, FlagKind::Bool, FlagValue::Bool(false)), BOOTS_WORN];
         let members = SLOTS.map(|name| hash(name.trim_start_matches("PlayerStatus.").as_bytes()));
         self.native_function(Location::items_readEquipment, move |args| {
             let Some(slot) = members.iter().position(|&member| u64::from(member) == args[3]) else { return 0 };
@@ -173,7 +182,7 @@ impl World {
         });
         self.native_function(Location::items_equipByName, move |args| {
             let name = mem_text(read_u64(args[1]));
-            if let Some((_, slot, _)) = GEAR.iter().find(|row| row.0 == name) {
+            if let Some((_, slot, _)) = GEAR.iter().chain(BOOTS).find(|row| row.0 == name) {
                 let mut value = [0; 64];
                 value[..name.len()].copy_from_slice(name.as_bytes());
                 fake::write(names[*slot], &value);
@@ -185,7 +194,7 @@ impl World {
         });
         self.native_function(Location::items_clearEquipment, move |args| {
             let name = mem_text(read_u64(args[1]));
-            if let Some((_, slot, _)) = GEAR.iter().find(|row| row.0 == name) {
+            if let Some((_, slot, _)) = GEAR.iter().chain(BOOTS).find(|row| row.0 == name) {
                 fake::write(names[*slot], &[0; 64]);
                 if let Some(&addr) = worn.get(slot.wrapping_sub(3)) {
                     fake::write(addr, &[0]);
