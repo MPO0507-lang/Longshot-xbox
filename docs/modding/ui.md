@@ -825,7 +825,8 @@ game's rules.
 To replace a picture, hold a hide handle for that direction and read `dpadIconAnchor(element)` when drawing
 your mod's HUD. It gives the centre in HUD virtual pixels from the top left of the screen, including the player's
 HUD placement. Centre an `Icon`, an `Image` or another HUD node on that point. The anchor is `null` before the
-game draws the shortcut layout, or when that direction is no longer hidden.
+game draws the shortcut layout, or when that direction is no longer hidden. The example uses `ui.hud` for the
+replacement and `state.read` for `useGame` to follow the anchor.
 
 ```tsx
 import { Box, Icon, dpadIconAnchor, mount, setHudVisibility, useGame } from "longshot/ui";

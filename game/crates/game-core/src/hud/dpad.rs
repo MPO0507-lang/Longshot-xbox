@@ -1,6 +1,6 @@
 //! Visual overrides of the four shortcut pictures in the player's D-pad layout.
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use game_sites::{Handler, SiteCx, SiteId};
 
@@ -17,6 +17,7 @@ const RESOURCE_NAME: Field<u64> = Field::new(0x18);
 const RESOURCE_NAMES: Field<u64> = Field::new(0x20);
 const GUIDE: &[u8] = b"PaGuideCross_00\0";
 const VISIBLE: u32 = 1;
+const DIRECTION_MASK: u64 = 0xf;
 
 /// A position around the gameplay D-pad.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,9 +72,71 @@ struct Anchor {
     drawn_ns: i64,
 }
 
-// Main-thread handles publish the hidden slots. Render workers only read the mask and publish anchors.
-static HIDDEN: AtomicU8 = AtomicU8::new(0);
-static ANCHORS: Mutex<[Option<Anchor>; 4]> = Mutex::new([None; 4]);
+struct Overrides {
+    // The low four bits are the hidden slots. The high bits change whenever a slot's visibility changes.
+    request: AtomicU64,
+    anchors: Mutex<[Option<Anchor>; 4]>,
+}
+
+impl Overrides {
+    const fn new() -> Self {
+        Self { request: AtomicU64::new(0), anchors: Mutex::new([None; 4]) }
+    }
+
+    fn anchors(&self) -> MutexGuard<'_, [Option<Anchor>; 4]> {
+        self.anchors.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // Report the first hide or final release so the main thread can attach or detach the draw hook.
+    fn set_visible(&self, direction: Direction, visible: bool) -> Option<bool> {
+        let mut anchors = self.anchors();
+        let request = self.request.load(Ordering::Relaxed);
+        let before = request & DIRECTION_MASK;
+        let bit = 1 << direction as u8;
+        let after = if visible { before & !bit } else { before | bit };
+        if before == after {
+            return None;
+        }
+        let generation = (request & !DIRECTION_MASK).wrapping_add(DIRECTION_MASK + 1);
+        self.request.store(generation | after, Ordering::Relaxed);
+        anchors[direction as usize] = None;
+        ((before != 0) != (after != 0)).then_some(after != 0)
+    }
+
+    fn publish(&self, direction: Direction, request: u64, anchor: Anchor) {
+        let mut anchors = self.anchors();
+        // A draw already in flight must not refill a cleared anchor, even if the same slot is hidden again.
+        if self.request.load(Ordering::Relaxed) == request {
+            anchors[direction as usize] = Some(anchor);
+        }
+    }
+
+    fn anchor(&self, direction: Direction) -> Option<Anchor> {
+        if self.request.load(Ordering::Relaxed) & (1 << direction as u8) == 0 {
+            return None;
+        }
+        self.anchors()[direction as usize]
+    }
+
+    fn draw_flags(&self, pane: u64, flags: u32) -> u32 {
+        let request = self.request.load(Ordering::Relaxed);
+        let mask = (request & DIRECTION_MASK) as u8;
+        if mask == 0 {
+            return flags;
+        }
+        let Some((direction, picture)) = shortcut_at(pane, mask) else { return flags };
+        if let Some(picture) = picture
+            && let [Some(x), Some(y)] = PANE_POS.map(|position| position.read(picture))
+            && x.is_finite()
+            && y.is_finite()
+        {
+            self.publish(direction, request, Anchor { xy: [x, y], drawn_ns: host_sys::time::now_ns() });
+        }
+        flags & !VISIBLE
+    }
+}
+
+static OVERRIDES: Overrides = Overrides::new();
 static PROJECTION: AtomicU64 = AtomicU64::new(0x3f80_0000_3f80_0000);
 
 /// Whether the game's build places the draw hook.
@@ -83,16 +146,10 @@ pub fn available() -> bool {
 
 /// Publish the newest request for this direction. Install the hot site's owner only while an icon is hidden.
 pub fn visible(direction: Direction, visible: bool) {
-    let bit = 1 << (direction as u8);
-    let old = if visible { HIDDEN.fetch_and(!bit, Ordering::Relaxed) } else { HIDDEN.fetch_or(bit, Ordering::Relaxed) };
-    let new = if visible { old & !bit } else { old | bit };
-    if (old == 0) != (new == 0)
+    if let Some(active) = OVERRIDES.set_visible(direction, visible)
         && let Some(site) = SiteId::by_name(DRAW)
     {
-        let _ = game_sites::chain::set_owner(site, (new != 0).then_some(Handler::Fn(on_draw)));
-    }
-    if visible {
-        ANCHORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[direction as usize] = None;
+        let _ = game_sites::chain::set_owner(site, active.then_some(Handler::Fn(on_draw)));
     }
 }
 
@@ -105,10 +162,10 @@ pub fn projection(x: f32, y: f32) {
 
 /// The last drawn anchor, in the same virtual pixels as a mod HUD. The inactive HUD has no anchor.
 pub fn anchor(direction: Direction, w: f32, h: f32) -> Option<[f32; 2]> {
-    if HIDDEN.load(Ordering::Relaxed) & (1 << direction as u8) == 0 || crate::pause::hud_hidden() {
+    if crate::pause::hud_hidden() {
         return None;
     }
-    let a = ANCHORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[direction as usize]?;
+    let a = OVERRIDES.anchor(direction)?;
     if host_sys::time::now_ns().saturating_sub(a.drawn_ns) > 100_000_000 {
         return None;
     }
@@ -153,21 +210,11 @@ fn shortcut_at(pane: u64, mask: u8) -> Option<(Direction, Option<u64>)> {
 /// The native draw iterator will skip an invisible pane's entire subtree. Change the tested register alone, so
 /// releasing a request reveals the current native state, including changes made while the picture was hidden.
 fn on_draw(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let mask = HIDDEN.load(Ordering::Relaxed);
     let g = cx.guest();
-    let pane = g.x(0);
-    if mask != 0
-        && let Some((direction, picture)) = shortcut_at(pane, mask)
-    {
-        if let Some(picture) = picture
-            && let [Some(x), Some(y)] = PANE_POS.map(|position| position.read(picture))
-            && x.is_finite()
-            && y.is_finite()
-        {
-            ANCHORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[direction as usize] =
-                Some(Anchor { xy: [x, y], drawn_ns: host_sys::time::now_ns() });
-        }
-        g.set_w(8, g.w(8) & !VISIBLE);
+    let before = g.w(8);
+    let after = OVERRIDES.draw_flags(g.x(0), before);
+    if before != after {
+        g.set_w(8, after);
     }
     cx.next()
 }
@@ -213,7 +260,45 @@ mod tests {
         fake::write_u64(names + 6 * 8, glyph_name);
         let right = panes + PANE_SIZE * 3;
         assert_eq!(shortcut_at(right, 0xf), Some((Direction::Right, Some(panes + PANE_SIZE * 6))));
+        let picture = panes + PANE_SIZE * 6;
+        assert!(PANE_POS[0].write(picture, -320.0));
+        assert!(PANE_POS[1].write(picture, 240.0));
+        let overrides = Overrides::new();
+        assert_eq!(overrides.set_visible(Direction::Right, false), Some(true));
+        assert_eq!(overrides.draw_flags(right, 0b111), 0b110, "only the visible bit is cleared");
+        assert_eq!(overrides.draw_flags(glyph, 0b111), 0b111);
+        assert_eq!(overrides.draw_flags(panes, 0b111), 0b111);
+        assert_eq!(overrides.anchor(Direction::Right).map(|a| a.xy), Some([-320.0, 240.0]));
+        assert_eq!(overrides.set_visible(Direction::Right, true), Some(false));
+        assert_eq!(overrides.draw_flags(right, 0b111), 0b111);
+        assert!(overrides.anchor(Direction::Right).is_none());
         fake::write(layout_name, b"AnotherLayout_0\0");
         assert_eq!(shortcut_at(panes, 0xf), None);
+    }
+
+    #[test]
+    fn a_late_draw_cannot_publish_an_anchor_for_a_new_hide() {
+        let overrides = Overrides::new();
+        let direction = Direction::Down;
+        assert_eq!(overrides.set_visible(Direction::Up, false), Some(true));
+        let other_request = overrides.request.load(Ordering::Relaxed);
+        let other = Anchor { xy: [5.0, 10.0], drawn_ns: 0 };
+        overrides.publish(Direction::Up, other_request, other);
+
+        assert_eq!(overrides.set_visible(direction, false), None);
+        let first = overrides.request.load(Ordering::Relaxed);
+        assert_eq!(overrides.set_visible(direction, true), None);
+        assert_eq!(overrides.set_visible(direction, false), None);
+
+        let stale = Anchor { xy: [12.0, 24.0], drawn_ns: 1 };
+        overrides.publish(direction, first, stale);
+        assert!(overrides.anchor(direction).is_none());
+
+        let current = overrides.request.load(Ordering::Relaxed);
+        let fresh = Anchor { xy: [36.0, 48.0], drawn_ns: 2 };
+        overrides.publish(direction, current, fresh);
+        overrides.publish(direction, first, stale);
+        assert_eq!(overrides.anchor(direction).map(|a| a.xy), Some(fresh.xy));
+        assert_eq!(overrides.anchor(Direction::Up).map(|a| a.xy), Some(other.xy));
     }
 }
