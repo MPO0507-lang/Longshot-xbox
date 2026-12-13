@@ -1648,6 +1648,40 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
 }
 
 #[test]
+fn fitting_banner_keeps_its_title_spacing_while_only_the_side_space_changes() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
+        "titles": ["Display", "Graphics", "Gameplay", "Audio", "Controls", "NFC", "Mods", "Debug"]
+    }], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    let mut positions = |width: u16| {
+        let w = f32::from(width);
+        let m = crate::menu_layout::Screen { w, h: 1440.0, unit: 1.8, safe: 36.0, ..Default::default() };
+        let mut input = menu_input(false, 0);
+        m.place_page(input.host.as_mut().unwrap(), 1.0);
+        u.core.tick(&input, u32::from(width), 1440).unwrap();
+        let strip = u.core.widgets.banner.as_ref().unwrap();
+        let hit = u.core.hit((1, 2)).unwrap();
+        assert!(!strip.moving());
+        strip
+            .cells
+            .iter()
+            .map(|&[left, right]| {
+                assert!(left >= hit.visible[0] - 0.01 && right <= hit.visible[2] + 0.01);
+                [left - w * 0.5, right - w * 0.5]
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = positions(3440);
+    for w in [3000, 2560, 5120, 3440] {
+        let cells = positions(w);
+        assert_eq!(cells.len(), original.len());
+        for (now, before) in cells.iter().flatten().zip(original.iter().flatten()) {
+            assert!((now - before).abs() < 0.01, "title moved relative to centre at {w}");
+        }
+    }
+}
+
+#[test]
 fn wheel_on_fitting_banner_changes_controlled_tabs_and_respects_prompts_and_popups() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {

@@ -52,6 +52,10 @@ pub fn dp(unit: f32) -> f32 {
 /// power menu's "Exit" in every language the menu has: "Afsluiten" the longest).
 const ACTION_WORD: f32 = 112.0;
 
+/// Preferred span of the titles and both prompts at 1080 lines.
+/// This preserves the 1,720 px allowance at 1440 lines as the window changes width.
+const TAB_SPAN: f32 = 1290.0;
+
 /// The controller bar's height when it shows, pixels (vk_paint.h `prompt_bar_top`).
 #[must_use]
 pub fn bar_h(unit: f32) -> f32 {
@@ -171,8 +175,8 @@ impl Screen {
         host.density = self.density() * share;
     }
 
-    /// Reserve the fixed ends first. The tab strip stays centred, at most half the
-    /// pane, and the build text gets the space left between its right end and Exit.
+    /// Centre the strip at its preferred width until one of the ends needs more
+    /// space. Within that span the measured titles use only their natural width.
     #[must_use]
     pub fn banner(&self) -> Banner {
         let unit = self.banner_unit();
@@ -183,9 +187,16 @@ impl Screen {
         let right = self.w - self.safe;
         let y = ((height - side) * 0.5).round();
         let action = [right - side - word, y, right, y + side];
-        let build_right = action[0] - 20.0 * dp(unit);
-        let gap = 60.0 * unit;
-        let inset = (self.w * 0.25).max(self.safe + logo_size + gap).max(self.w - build_right).min(self.w * 0.5);
+        let gap = 20.0 * dp(unit);
+        let build_right = action[0] - gap;
+        // Allow five em each for the Longshot wordmark and a short build ID,
+        // plus the gap between the logo and wordmark. Longer run names wrap.
+        let brand = logo_size + gap + 5.0 * text_px(24.0 * unit, self.compact);
+        let build = 5.0 * text_px(15.0 * unit, self.compact);
+        let ends = (self.safe + brand + gap).max(self.w - build_right + build);
+        let preferred = TAB_SPAN * (self.h / 1080.0);
+        let width = preferred.min((self.w - 2.0 * ends).max(0.0));
+        let inset = (self.w - width) * 0.5;
         let tabs = [inset, 0.0, self.w - inset, height];
         let brand_width = (inset - gap - self.safe).max(logo_size);
         Banner { unit, height, logo_size, brand_width, tabs, action, build_right }
@@ -209,20 +220,32 @@ mod tests {
     }
 
     #[test]
-    fn banner_never_grows_or_covers_the_logo_or_exit() {
+    fn banner_keeps_its_span_until_the_ends_need_the_space() {
+        let span = |w| {
+            let m = Screen { w, h: 1440.0, unit: 1.8, safe: 36.0, ..Screen::default() };
+            let [left, _, right, _] = m.banner().tabs;
+            right - left
+        };
+        for w in [5120.0, 3440.0, 3000.0, 2560.0] {
+            assert!((span(w) - 1720.0).abs() < 0.01, "window width {w}");
+        }
+        assert!(span(1920.0) < span(2560.0));
+        assert!(span(1440.0) < span(1920.0));
+    }
+
+    #[test]
+    fn banner_preserves_the_logo_build_and_exit_at_every_size() {
         for mut m in screens() {
-            for ratio in [21.0 / 9.0, 16.0 / 9.0, 1.6, 4.0 / 3.0, 1.25, 1.0] {
+            for ratio in [32.0 / 9.0, 21.0 / 9.0, 16.0 / 9.0, 1.6, 4.0 / 3.0, 1.25, 1.0, 0.75] {
                 m.w = m.h * ratio;
                 let b = m.banner();
                 let [left, _, right, _] = b.tabs;
-                assert!(left >= m.safe + b.brand_width && right <= b.build_right + 0.01, "{m:?}");
-                assert!(b.brand_width >= b.logo_size && b.build_right < b.action[0], "{m:?}");
-                assert!((b.action[2] - (m.w - m.safe)).abs() < 0.01, "{m:?}");
-                assert!(right - left <= m.w * 0.5 + 0.01 && right >= left, "{m:?}");
+                assert!(left >= m.safe + b.brand_width && right < b.build_right, "{m:?}");
+                assert!(b.brand_width >= b.logo_size + 5.0 * text_px(24.0 * b.unit, m.compact), "{m:?}");
+                assert!(b.build_right - right + 0.01 >= 5.0 * text_px(15.0 * b.unit, m.compact), "{m:?}");
+                assert!(b.build_right < b.action[0] && (b.action[2] - (m.w - m.safe)).abs() < 0.01, "{m:?}");
+                assert!(right - left <= TAB_SPAN * (m.h / 1080.0) + 0.01 && right > left, "{m:?}");
                 assert!((left + right - m.w).abs() < 0.01);
-                if ratio > 2.0 {
-                    assert_eq!(left, m.w * 0.25);
-                }
             }
         }
     }
