@@ -227,8 +227,9 @@ any id: that is how a mod you are making, or one you unpacked by hand, sits. A f
 ## Versions
 
 A mod's `version` is exactly three whole numbers, `major.minor.patch`, each from 0 to 65535, with no leading zeros:
-`1.2.0`, `0.10.3`. Not `1.2`, `01.2.0` or `1.2.0-beta`: there are no pre-release tags; a test build is a lower number
-or a separate id.
+`1.2.0`, `0.10.3`. Not `1.2`, `01.2.0` or `1.2.0-beta`: there are no pre-release tags. A test build is a release of
+its own number that the repository marks a beta ([betas](publishing.md#betas-and-what-a-release-needs)): players get it
+when they ask for the mod's betas. Never ship it as a second id.
 
 Versions compare number by number: `1.10.0` is newer than `1.9.0`, and `2.0.0` is newer than `1.99.99`.
 
@@ -266,7 +267,15 @@ Each entry of `dependencies` is one string, in Factorio's notation:
 Operators: `<`, `<=`, `=`, `>=`, `>`. Without an operator any version will do. Spaces around the prefix and the
 operator are optional: `? ana/minimap >= 1.1.0` and `?ana/minimap>=1.1` are the same.
 
-`longshot` (without an owner) names the Longshot release: `longshot >= 0.9.0`. It takes no prefix.
+`longshot` (without an owner) names the Longshot release: `longshot >= 0.9.0`. It takes no prefix. A Longshot that
+is no release (a nightly, a build of a checkout) counts as newer than every release, so `longshot >= x.y.z` loads on a
+nightly; a `<`, `<=` or `=` on `longshot` does not.
+
+**Prefer `requires` to `longshot >= ...`** when the mod needs an API feature: `requires` is checked against what the
+running build has, a nightly's included, while a release number only says when a feature was first shipped. Keep
+`longshot >= ...` for a fix or a behaviour that no feature names. Either way, an install or an update takes the newest
+release of the mod that loads on the player's Longshot ([betas and what a release
+needs](publishing.md#betas-and-what-a-release-needs)).
 
 Refused, with the field `dependencies`: an id that is not `owner/name`; the mod's own id; the same id twice;
 a version on `!`; a prefix on `longshot`; `==` or any other operator; an operator without a version; a version of four

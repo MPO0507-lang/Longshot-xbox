@@ -24,6 +24,7 @@ pub(crate) enum Op {
     Installed,
     Pin,
     Unpin,
+    Beta,
     Tags,
     Enable,
     Disable,
@@ -213,6 +214,22 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             let id = one(&a, "unpin", "id")?;
             let r = perform(cx, ops::Op::Unpin(ops::IdArgs { id: id.clone() }))?;
             out.line(format!("{id} unpinned: updates move it again"));
+            out.result(r);
+        }
+        Op::Beta => {
+            let a = Args::parse("beta", args, &[], &[])?;
+            let (id, on) = match a.at_most("beta", 2)? {
+                [id, w] if w == "on" || w == "off" => (id.clone(), w == "on"),
+                _ => return Err(Error::Usage("mod beta <id> on|off".into())),
+            };
+            let r = perform(cx, ops::Op::Beta(ops::BetaArgs { id: id.clone(), on }))?;
+            out.line(if on {
+                format!(
+                    "{id}: betas on (an install or an update takes the newest release that loads here, beta or not)"
+                )
+            } else {
+                format!("{id}: betas off (stable releases only)")
+            });
             out.result(r);
         }
         Op::Installed => {
