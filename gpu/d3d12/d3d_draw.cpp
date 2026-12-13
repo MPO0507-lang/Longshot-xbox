@@ -6385,13 +6385,13 @@ bool mesh_batchable(const Program& p) {
 }
 
 /// The payload bytes a member's task stage writes (mesh_task: its map, then a payload a task workgroup that starts a slot;
-/// emit_spirv_mesh.cpp TaskEpilogue): a direct draw's task workgroups only; 0 with no task stage
+/// emit_spirv_mesh.cpp TaskEpilogue): a direct draw's task workgroups only, an indirect one's as many as that stage keeps
+/// (emit_spirv.h MeshFallbackTaskGroups: more than the map's slots / threads); 0 with no task stage
 uint64_t member_payload(const Program& p, bool indirect, uint32_t task_groups) {
     using namespace Shader::Backend::SPIRV;
     if (!p.mesh_task) return 0;
-    const uint64_t threads = std::max<uint64_t>(p.mesh_task_threads, 1);
-    const uint64_t tasks = indirect ? (MESH_FALLBACK_CAPACITY + threads - 1) / threads : task_groups;
-    return ((uint64_t)MESH_FALLBACK_CAPACITY + tasks * p.mesh_payload_words) * 4;
+    if (indirect) return MeshFallbackPayloadBytes(p.mesh_task_threads, p.mesh_payload_words);
+    return ((uint64_t)MESH_FALLBACK_PAYLOAD_BASE + (uint64_t)task_groups * p.mesh_payload_words) * 4;
 }
 
 /// Slot k's records (their view at kBatchViews + k): made the first time a batch has k + 1 members. null: the device made none
@@ -6414,7 +6414,8 @@ ID3D12Resource* batch_slot(uint32_t k) {
 /// the GPU is idle (the batch waiting recorded first, cmd_flush). Before a draw's take: that sends the open list
 bool batch_payload_ready(uint64_t bytes) {
     if (batch_payload_bytes >= bytes) return true;
-    const uint64_t want = std::max<uint64_t>((bytes + (1ull << 20) - 1) & ~((1ull << 20) - 1), 64ull << 20);
+    // (72 MB: four indirect members, a batch's default most, at the most a payload budget gives one, ~16.3 MB)
+    const uint64_t want = std::max<uint64_t>((bytes + (1ull << 20) - 1) & ~((1ull << 20) - 1), 72ull << 20);
     if (batch_payload) {
         const int64_t t0 = work_clock();
         gpu_wait(cmd_flush(), true);
@@ -6779,7 +6780,7 @@ static bool mesh_one(const State& s, const Attachment color[8], const Attachment
     for (size_t k = 0; k < p->mesh_cs.size(); k++)
         if (!(cs[k] = cpipe[k]->pso.get())) return left(st_no_pipeline, "no pipeline for its task or mesh stage");
     const uint64_t threads = p->mesh_task_threads;
-    const uint64_t payload = p->mesh_task ? (uint64_t)capacity * 4 + (capacity + threads - 1) / threads * p->mesh_payload_words * 4 : 4;
+    const uint64_t payload = p->mesh_task ? MeshFallbackPayloadBytes(p->mesh_task_threads, p->mesh_payload_words) : 4;
     if (!fallback_ready(payload)) return left(st_other, "no records or payload buffer");
     // (RX_D3D12_MESH_BATCH: recorded with the mesh draws in a row around it, mesh_batch_join; its part of the batch's payloads
     // made room for before its take, which that may send the list before)

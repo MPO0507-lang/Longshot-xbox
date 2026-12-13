@@ -11,7 +11,7 @@ take_all, set_stage_tables, bound_as, targets_set and bind_targets, compute_runt
 command lists are stand-ins with the hook each of cmd(), cmd_open() and cmd_flush() (d3d_device.cpp) and target_free()
 (d3d_texture.cpp) has in the source pasted in, and a stand-in device makes buffers the model follows a word at a time. A
 model then plays a seeded stream of a few thousand mesh draws: with and without task stages, direct and indirect (their
-counts written by culling dispatches, some into live copies), threads and payload words per program (some taking 12.75 MB
+counts written by culling dispatches, some into live copies), threads and payload words per program (some taking 16.25 MB
 or 75 MB of payloads: a batch ends for room, the payload buffer is made larger), in runs into the same targets or not, with
 RX_D3D12_MESH_BATCH read once a list from HOS_AB (2 to 16 mostly; 0, 1, -3 and 20 too); among them draws, dispatches,
 markers, lists sent, targets let go and made again, sampler heaps going round, uploads, and takes that record or not. Its
@@ -752,7 +752,7 @@ void stage_run(ID3D12GraphicsCommandList* l, uint32_t x, uint32_t y, uint32_t z,
     if (!rec || rec != records_res[m.slot] || rec_lo) fail("member %d's %s: its records pointer reaches no records of its slot", tag, what);
     state_use(rec, kUav, what);
     const uint64_t words = m.prog->p.mesh_payload_words;
-    const uint64_t map_hi = pay_lo + 4ull * m.mesh, part_lo = pay_lo + 4ull * MESH_FALLBACK_CAPACITY;
+    const uint64_t map_hi = pay_lo + 4ull * m.mesh, part_lo = pay_lo + 4ull * MESH_FALLBACK_PAYLOAD_BASE;
     const uint64_t part_hi = part_lo + 4ull * m.written * words;
     if (m.task) {
         if (!pay || pay != payload_res) fail("member %d's %s: its payload pointer reaches no payload buffer", tag, what);
@@ -1480,7 +1480,8 @@ void ev_mesh(const MeshSpec& sp) {
         a = &arg_slots[arg_slots.size() - 1 - rnd((uint32_t)std::min<size_t>(arg_slots.size(), 64))];
     mm.indirect = a != nullptr;
     const uint64_t threads = std::max<uint32_t>(pr.p.mesh_task_threads, 1), words = pr.p.mesh_payload_words;
-    const uint64_t per = (CAP + threads - 1) / threads;
+    // (the task workgroups the task stage keeps, emit_spirv_mesh.cpp TaskEpilogue: an indirect draw's count is the GPU's)
+    const uint64_t per = Shader::Backend::SPIRV::MeshFallbackTaskGroups((uint32_t)threads, (uint32_t)words);
     mm.groups = mm.indirect ? 0u : rnd(10) ? 1 + rnd(300) : 1 + rnd(3000);
     mm.starts = sp.starts >= 0 ? (uint32_t)sp.starts : rnd(4);
     if (a) mm.count_by = a->by, mm.args = a->at, mm.arg_off = a->at_off;
@@ -1488,7 +1489,7 @@ void ev_mesh(const MeshSpec& sp) {
         mm.tasks = a ? a->count : (uint32_t)std::min<uint64_t>(mm.groups, std::max<uint64_t>(1, CAP / threads));
         mm.written = (uint32_t)std::min<uint64_t>(mm.tasks, per);
         mm.mesh = (uint32_t)std::min<uint64_t>(CAP, (uint64_t)mm.written * mm.starts);
-        mm.need = (CAP + (a ? per : mm.tasks) * words) * 4;
+        mm.need = (Shader::Backend::SPIRV::MESH_FALLBACK_PAYLOAD_BASE + (a ? per : mm.tasks) * words) * 4;
     } else {
         mm.mesh = a ? a->count : mm.groups;
     }
@@ -1714,7 +1715,7 @@ void scenarios() {
     step(), ev_mesh(t), step(), ev_mesh(t);
     t.set = 2;
     step(), ev_mesh(t), step(), cmd();
-    // members of 12.75 MB of payloads each (indirect, program 7): five fit in 64 MB, the sixth ends the batch
+    // members of 16.25 MB of payloads each (indirect, program 7): four fit in 72 MB, the fifth ends the batch
     step(), ev_cull(), step(), ev_cull();
     flush_new();
     MeshSpec v;
@@ -1770,8 +1771,8 @@ void init() {
     prog_make(4, true, 128, 0, 0, 8, D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
     prog_make(5, true, 8, 300, 0, 6, tri);
     prog_make(6, true, 1, 4, 0, 6, tri);
-    prog_make(7, true, 32, 1600, 0, 10, tri);   // (indirect: 12.75 MB of payloads)
-    prog_make(8, true, 1, 300, 0, 1, tri);      // (indirect: 75 MB, past the 64 MB the buffer starts at)
+    prog_make(7, true, 32, 1600, 0, 10, tri);   // (indirect: 16.25 MB of payloads)
+    prog_make(8, true, 1, 300, 0, 1, tri);      // (indirect: 75 MB, past the 72 MB the buffer starts at)
     prog_make(9, false, 1, 0, 1, 4, tri);       // (its fragment stage writes an image)
     prog_make(10, true, 64, 4, 2, 4, tri);      // (its mesh stage writes a storage buffer)
     prog_make(11, true, 16, 400, 3, 2, tri);    // (its task stage stores global memory)
@@ -1883,6 +1884,10 @@ def flag_late(emit):
 
 
 BROKEN = [
+    ("an indirect member's payloads sized by the map's slots, fewer than its task stage keeps", "batch",
+     "if (indirect) return MeshFallbackPayloadBytes(p.mesh_task_threads, p.mesh_payload_words);",
+     "if (indirect) return ((uint64_t)MESH_FALLBACK_PAYLOAD_BASE + (MESH_FALLBACK_CAPACITY + p.mesh_task_threads - 1) / "
+     "p.mesh_task_threads * (uint64_t)p.mesh_payload_words) * 4;"),
     ("the draws recorded before the mesh stages", "emit", draws_first),
     ("the UAV barrier between the task stages and the mesh stages dropped", "emit", "        br.uav(nullptr);\n", ""),
     ("the payloads' offset not moved on", "batch", "    if (payload) b.payload_used = off + payload;\n", ""),
@@ -2039,6 +2044,9 @@ def main():
     for key, where in (("hook_cmd", "cmd()"), ("hook_open", "cmd_open()"), ("hook_flush", "cmd_flush()"), ("hook_free", "target_free()")):
         if HOOK not in cuts[key]:
             failed.append("%s has no hook that records a batch waiting first (%r)" % (where, HOOK))
+    # (a draw on its own: room for what the task stage keeps, as a batch's member)
+    if "p->mesh_task ? MeshFallbackPayloadBytes(p->mesh_task_threads, p->mesh_payload_words) : 4;" not in DRAW.read_text(encoding="utf-8"):
+        failed.append("mesh_one: its payload buffer is not sized by emit_spirv.h MeshFallbackPayloadBytes, as the task stage writes it")
     with tempfile.TemporaryDirectory(prefix="d3d12-mesh-batch-") as temporary:
         folder = Path(temporary)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, min(len(BROKEN) + 1, os.cpu_count() or 4))) as pool:
