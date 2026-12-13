@@ -2,6 +2,7 @@
 // only once the GPU completed their last use: not by CPU frames, issued or batched signals, or out-of-order retirement.
 // The real submission code of vk_replay.cpp over a queue that runs only on advance(). One process per case.
 #define _CRT_SECURE_NO_WARNINGS
+#include "gpu/vk/perf_lines.h"   // (a cut of the renderer uses it)
 #include "self_run.h"
 #include "settings_stand_in.h"
 #include <vulkan/vulkan.h>

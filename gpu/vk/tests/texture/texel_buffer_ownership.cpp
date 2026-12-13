@@ -10,6 +10,7 @@
 #include <tuple>
 #undef assert
 #define assert(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
+namespace mkwvk {}   // (span_model.h no longer opens it)
 namespace fixture {
 using namespace mkwvk;
 std::atomic<int> fail_after{-1};

@@ -96,6 +96,7 @@ void vkDestroyShaderModule(uintptr_t, VkShaderModule m, const void*) {
 namespace program_hooks { struct Curve; }
 #include "cut/pc_stage.inc"
 ;
+struct SegSig { uint64_t hash = 0; };   // (Program::seg: no segmented variant here)
 #include "cut/pc_program.inc"
 ;
 #include "cut/pc_disk_record.inc"

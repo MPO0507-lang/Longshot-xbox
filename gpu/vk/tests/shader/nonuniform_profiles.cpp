@@ -50,6 +50,7 @@ struct {
 
 #include "cut/nonuniform_binding_align.inc"
 using Shader::Stage;
+static bool texel_codecs_on() { return false; }   // (vk_shader.cpp: no carrier codecs in this check)
 #include "cut/nonuniform_profile.inc"
 const Shader::Profile* current_profile = nullptr;
 const Shader::Profile& profile() { return *current_profile; }

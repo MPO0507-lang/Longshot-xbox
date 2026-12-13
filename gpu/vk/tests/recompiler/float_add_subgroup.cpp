@@ -52,6 +52,7 @@ struct EmitContext : Sirit::Module {
     std::array<StorageDefinitions, 1> ssbos{};
     Id f32_add_cas{};
     Id f32_red_cas{};
+    std::unordered_map<u32, Id> cas_operations;   // (MslArrayPtr: CasLoopHere's loops)
     bool native_f32_add{};
     Id Const(u32 value) { return Constant(U32[1], value); }
     Id Def(const IR::Value&) { return u32_zero_value; }

@@ -1,5 +1,6 @@
 // RX_VK_PRESENT_PROBE's resources retired at the window's close (both paths: vk_main.cpp's and Streamline's), with any of
 // its creates failing: kept while the idle wait fails, destroyed once after it succeeds, after presentation and the locks.
+#include "gpu/vk/thread_stack.h"   // (a cut of the renderer uses it)
 #include "self_run.h"
 #include "source_text.h"
 #include "model_probe.h"

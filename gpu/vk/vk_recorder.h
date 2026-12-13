@@ -66,12 +66,12 @@
 #include <immintrin.h>
 #endif
 
+#include "thread_stack.h"   // (before vk_loader.h: tls_rec_includes cuts up to it)
 #include "vk_loader.h"
 #include "vk_new.h"   // (NewNothrow: the ring's and the arena's nothrow new keep their null at the commit limit)
 #if __has_include("longshot_env.h")
 #include "longshot_env.h"   // (env_on: the switches' one rule; the checks paste it ahead of this file themselves)
 #endif
-#include "thread_stack.h"
 
 namespace mkwvk {
 void logf(const char* fmt, ...);        // (vk_main.cpp)

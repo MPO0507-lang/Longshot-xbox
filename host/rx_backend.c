@@ -103,6 +103,7 @@ static inline int marks_clear_256(const uint8_t *m) {
     for (int i = 0; i < 32; i++) any |= w[i];
     return !any;
 }
+#endif   /* (__APPLE__) */
 /* (the vector walk, on x86-64 and arm64: the marks read 256 to a test while none is set, else 64 to a test, in vector loads
    from any page (SSE2's 16-byte loads, AVX2's 32-byte ones in a build for AVX2, NEON's 16-byte ones on arm64), then each
    mark read set taken in turn. The word loads (marks_clear_256, and collect_in's 32- and 8-mark tests) test only from a
@@ -215,7 +216,6 @@ static inline uint64_t marks_from(uint64_t p, uint64_t p1) {
     const uint64_t w = p1 >= 64 ? p1 - 64 : 0;
     return (marks_set64(&A64_DIRTY[w]) >> (p - w)) & ((1ull << (p1 - p)) - 1);
 }
-#endif
 #endif
 /* (macOS, arm64 and the x86_64 build under Rosetta: the walk reads the marks 64 to a test, in 16-byte vector loads from
    any page, then takes each mark read set in turn. The byte loads above cost the walk 0.31 ns a mark there, 4-6 times

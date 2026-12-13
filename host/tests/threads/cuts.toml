@@ -305,5 +305,5 @@ block = "static void dec_acquire(Ctx *c) {"
 # (batch 33-34: the setjmp slots of lifted code, a guest context's)
 [threads_setjmp]
 source = "host/hos_setjmp.c"
-parts = [{between = ["#define DEPTH", "#ifdef _WIN32"]}, {between = ["void **recomp_sj_push(", "void recomp_sj_pop("]},
+parts = [{between = ["#define DEPTH", "/* Darwin arm64's assembly"]}, {between = ["void **recomp_sj_push(", "void recomp_sj_pop("]},
          {block = "void recomp_sj_pop("}]

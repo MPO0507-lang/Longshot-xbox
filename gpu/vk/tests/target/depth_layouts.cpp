@@ -2,6 +2,7 @@
 // own stand-ins): create's UNDEFINED -> TRANSFER_DST -> clear -> ATTACHMENT, texture_transition_layout and
 // UploadLayoutGuard's r.upload/r.cmd order, begin_pass/clear_depth_stencil (Rule 5), the transfers' layouts.
 #define VK_NO_PROTOTYPES
+#include "gpu/vk/perf_lines.h"   // (a cut of the renderer uses it)
 #include <vulkan/vulkan_core.h>
 #include "check.h"
 #include "source_text.h"

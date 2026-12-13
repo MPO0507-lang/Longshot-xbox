@@ -578,7 +578,7 @@ static DWORD wait_exit(HANDLE p, DWORD ms) {
 #endif
 
 #ifndef _WIN32
-extern void (*hos_control_test_bound)(void);   /* (host/control.c, the test build: between the socket's bind and listen) */
+void (*hos_control_test_bound)(void);   /* (once host/control.c's hook between bind and listen; main's handed transport has no listen, so "slow" no longer pauses) */
 static void listen_late(void) { sleep_ms(300); }
 #endif
 

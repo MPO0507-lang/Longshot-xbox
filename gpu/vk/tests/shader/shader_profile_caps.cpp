@@ -49,6 +49,7 @@ struct {
 } dev;
 #include "settings_stand_in.h"
 #include "cut/subgroup_internal.inc"
+static bool texel_codecs_on() { return false; }   // (vk_shader.cpp: no carrier codecs in this check)
 #include "cut/subgroup_profiles.inc"
 
 #define REQ(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
