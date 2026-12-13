@@ -256,7 +256,7 @@ replace = [["out->format == VK_FORMAT_R16G16B16A16_SFLOAT;", "false;"]]
 
 # (batch 23-24: the temporal upscalers' history decisions and their reset sinks)
 [th_prep_push]
-source = "gpu/vk/psycho_fit_ordered.h"
+source = "gpu/vk/wide_fit_ordered.h"
 between = ["struct PrepPush {", "struct OrderedPrep {"]
 
 [th_chain_decision]
@@ -381,7 +381,7 @@ parts = [{ block = "struct WideAaImage {" }]
 
 [psycho_split_owners]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{ block = "static void retire_private_colour(" }, { block = "static void retire_completed_private_colour(" }, { block = "static WideAaImage* acquire_private_colour(" }, { block = "static const WideAaImage* wide_aa_candidate(" }, { block = "void draw_submit_private_colour(" }, { block = "psycho_fit::PartWrites draw_ordered_part_writes(" }, { block = "psycho_fit::Binding draw_ordered_wide_coverage(" }, { block = "void draw_carry_private_wide_aa(" }, { block = "void draw_discard_private_colour(" }]
+parts = [{ block = "static void retire_private_colour(" }, { block = "static void retire_completed_private_colour(" }, { block = "static WideAaImage* acquire_private_colour(" }, { block = "static const WideAaImage* wide_aa_candidate(" }, { block = "void draw_submit_private_colour(" }, { block = "wide_fit::PartWrites draw_ordered_part_writes(" }, { block = "wide_fit::Binding draw_ordered_wide_coverage(" }, { block = "void draw_carry_private_wide_aa(" }, { block = "void draw_discard_private_colour(" }]
 
 [psycho_view_mapping_values]
 source = "gpu/render/nvn_api.h"
@@ -393,11 +393,11 @@ parts = [{ block = "void sampled_swizzle(" }, { block = "bool texture_sampled_mo
 
 [psycho_view_joins]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{ block = "static bool psycho_identity_sample(" }, { block = "static void replay_wide_fit_aa(" }, { block = "bool temporal_stand_in(" }]
+parts = [{ block = "static bool wide_identity_sample(" }, { block = "static void replay_wide_fit_aa(" }, { block = "bool temporal_stand_in(" }]
 
 [psycho_fit_route_guards]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{ block = "static bool psycho_fixed_basis_requested(" }, { block = "static bool wide_fit_requested(" }]
+parts = [{ block = "static bool wide_fixed_basis_requested(" }, { block = "static bool wide_fit_requested(" }]
 
 [psycho_fit_geometry_guard]
 source = "gpu/vk/vk_draw.cpp"

@@ -1,5 +1,5 @@
 #version 450
-// Private PsychoV35 Quality experiment: convert linear BT.2020 after vendor evaluation to the signed scene basis.
+// Convert linear BT.2020 after vendor evaluation to the signed scene basis.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
 layout(binding = 1, rgba16f) uniform writeonly image2D dst;

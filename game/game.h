@@ -220,10 +220,16 @@ struct MkwUiOutput;
 // opaque world is lit.
 #define GAME_HOOK_WORLD 6
 
-// The four program keys required by the built-in signed scene colour path, published together.
+// The signed scene producer's vertex stage key and the pipeline binding of its vertex uniform (buffer).
 #define GAME_HOOK_SIGNED_SCENE_VERTEX 7
+
+// The signed scene producer's fragment stage key.
 #define GAME_HOOK_SIGNED_SCENE_FRAGMENT 8
+
+// The signed scene AA program's key.
 #define GAME_HOOK_SIGNED_SCENE_AA 9
+
+// The signed scene upscale program's key.
 #define GAME_HOOK_SIGNED_SCENE_UPSCALE 10
 
 // Immediately after its CURVE, with the same id: stock operations followed by the operations for a second colour.

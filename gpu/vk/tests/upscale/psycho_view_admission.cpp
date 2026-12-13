@@ -121,7 +121,7 @@ bool temporal_spatial() { return false; }
 bool temporal_fg_inputs() { return false; }
 bool gameplay_network(uint64_t key) { return key == kQualityUpscaleProgram; }
 bool temporal_colour_pair(VkFormat in, VkFormat out) { return in == out; }
-bool psycho_fixed_basis_requested() { return true; }
+bool wide_fixed_basis_requested() { return true; }
 bool scene_rgba16f() { return true; }
 bool fx_any() { return false; }
 bool fx_output_on() { return false; }
@@ -153,6 +153,7 @@ void check(bool ok, const char* reason) {
 
 int main() {
     mkwvk::active_hooks.signed_scene = {21, 22, kRetainedAaProgram, kQualityUpscaleProgram};
+    mkwvk::active_hooks.signed_scene_has_curve = true;
     const NvnState state;
     const Program aa{kRetainedAaProgram, {Stage{{{{0}, {1}}, {{2}}, true}}}};
     const Program quality{kQualityUpscaleProgram, {Stage{{{{0}}, {{2}}, true}}}};

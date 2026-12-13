@@ -193,6 +193,7 @@ constexpr float kFactorMax = 1024.0f;
 /// The stage keys of a signed colour producer, and the program keys of its two consumers.
 struct SignedScenePrograms {
     uint64_t vertex = 0, fragment = 0, aa = 0, upscale = 0;
+    uint32_t vertex_uniform = 0;
 
     bool complete() const { return vertex && fragment && aa && upscale; }
 };
@@ -208,13 +209,16 @@ struct Table {
     std::vector<History> histories;
     uint64_t world = 0;   // (the world's lighting composite, a WORLD hook's program; 0 none told. Not in empty(): no draw asks the table for it)
     SignedScenePrograms signed_scene;
+    bool signed_scene_has_curve = false;
     bool pipelines_by_program = false;   // (a PIPELINE hook by program: one the draw's packed state does not hold)
     std::vector<const char*> refused;   // (a reason for each hook left out, for the log)
 
     bool empty() const {
         return watched.empty() && pipelines.empty() && constants.empty() && curves.empty() && histories.empty() &&
-               !signed_scene.complete();
+               !signed_scene_ready();
     }
+
+    bool signed_scene_ready() const { return signed_scene_has_curve && signed_scene.complete(); }
 
     bool is_watched(uint64_t key) const { return std::binary_search(watched.begin(), watched.end(), key); }
 
@@ -383,6 +387,7 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
                     c->signed_ops.assign(signed_curve.curve_ops, signed_curve.curve_ops + 4 * size_t(signed_curve.curve_op_count));
                     c->signed_hash = hash_on(c->signed_ops.data(), c->signed_ops.size() * 4, c->hash);
                     t->curves_hash = hash_on(&c->signed_hash, 8, t->curves_hash);
+                    t->signed_scene_has_curve = true;
                 }
             }
             t->curves.push_back(std::move(c));
@@ -400,7 +405,10 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             t->histories.push_back({h.program, h.history_weight, h.history_radius, h.history_channels});
             break;
         case GAME_HOOK_WORLD: t->world = h.program; break;
-        case GAME_HOOK_SIGNED_SCENE_VERTEX: take_scene_key(t->signed_scene.vertex, h.program); break;
+        case GAME_HOOK_SIGNED_SCENE_VERTEX:
+            take_scene_key(t->signed_scene.vertex, h.program);
+            t->signed_scene.vertex_uniform = h.buffer;
+            break;
         case GAME_HOOK_SIGNED_SCENE_FRAGMENT: take_scene_key(t->signed_scene.fragment, h.program); break;
         case GAME_HOOK_SIGNED_SCENE_AA: take_scene_key(t->signed_scene.aa, h.program); break;
         case GAME_HOOK_SIGNED_SCENE_UPSCALE: take_scene_key(t->signed_scene.upscale, h.program); break;

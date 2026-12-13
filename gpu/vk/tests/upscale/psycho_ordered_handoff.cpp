@@ -1,6 +1,6 @@
-#include "psycho_fit_submit.h"
+#include "wide_fit_submit.h"
 #include <cassert>
-using namespace mkwvk::psycho_fit;
+using namespace mkwvk::wide_fit;
 int main() {
     OrderedWrite fit, aa;
     assert(!fit.ready(true) && !fit.ready(false));

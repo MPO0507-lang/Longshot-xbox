@@ -29,14 +29,16 @@ TEST_CASE("the product opt-in reserves the ordinary path when Quality or a prote
     const auto draw = read_repo_file("gpu/vk/vk_draw.cpp");
     const auto replay = read_repo_file("gpu/vk/vk_replay.cpp");
     const auto temporal = read_repo_file("gpu/vk/vk_temporal.cpp");
-    const auto packet = read_repo_file("gpu/vk/psycho_fit_ordered.h");
+    const auto packet = read_repo_file("gpu/vk/wide_fit_ordered.h");
     const auto switches = read_repo_file("gpu/vk/switches.def");
-    const auto route = region(draw, "static bool psycho_fixed_basis_requested()", "static bool wide_fit_requested()");
+    const auto route = region(draw, "static bool wide_fixed_basis_requested()", "static bool wide_fit_requested()");
     for (const std::string_view gate : {"private_wide_dlss_on()", "keep_game_aa", "opts.hdr == 2",
             "upscaler_rows::DLSS", "== 67", "settings.frame_generation == 0", "framegen_running() == 0", "!dlssg_active()",
             "rec::parts_wanted()", "private_fit_recording_part()"})
         CHECK_MESSAGE(has(route, gate), gate);
-    CHECK(has(switches, "RX_VK_PSYCHOV35_WIDE_DLSS, attempt, bool, \"off:"));
+    const auto hdr = read_repo_file("game/mods/hdr/src/psychov35.rs");
+    CHECK(has(hdr, "WIDE_DLSS_SWITCH: &str = \"RX_VK_PSYCHOV35_WIDE_DLSS\""));
+    CHECK_FALSE(has(switches, "RX_VK_PSYCHOV35_WIDE_DLSS"));
     CHECK_FALSE(has(switches, "RX_VK_PSYCHOV35_CERT_DIAG"));
     for (const std::string_view probe : {"psycho_fit_diagnostic.h", "diagnostic_mode()", "ForceRefusal",
             "ordered_refusal", "fit_observation", "observe_fit_certificate"}) {
@@ -60,7 +62,7 @@ TEST_CASE("the product opt-in reserves the ordinary path when Quality or a prote
     CHECK(has(refusal, "return false;"));
     CHECK(has(refusal, "return no("));
     const auto shader = read_repo_file("gpu/vk/shaders/dlss_prep.comp");
-    CHECK(has(shader, "psychov35_fit_complete(fit"));
+    CHECK(has(shader, "wide_fit_complete(fit"));
     CHECK(has(shader, "else e = textureLod(scene, uv, 0.0).rgb;"));
 }
 
@@ -68,7 +70,7 @@ TEST_CASE("private writes are carried after the split and accepted only after su
     const auto draw = read_repo_file("gpu/vk/vk_draw.cpp");
     const auto replay = read_repo_file("gpu/vk/vk_replay.cpp");
     const auto temporal = read_repo_file("gpu/vk/vk_temporal.cpp");
-    const auto packet = read_repo_file("gpu/vk/psycho_fit_ordered.h");
+    const auto packet = read_repo_file("gpu/vk/wide_fit_ordered.h");
     const auto recorder = read_repo_file("gpu/vk/vk_recorder.h");
     const auto split = region(replay, "void split_part(VkCommandBuffer& cmd) {", "draw_carry_private_wide_aa(producer_slot");
     ordered(split, {"submit_recording(*rec_cur, false)", "begin_recording(rec_cur_value)",
@@ -101,10 +103,10 @@ TEST_CASE("the coverage, fixed-basis and stock-in-wide shader recipes compile an
     const auto recipes = read_repo_file("gpu/vk/shaders/recipes.toml");
     TempDir dir;
     struct Variant { const char* name; const char* file; const char* define; };
-    for (const Variant variant : {Variant{"psychov35_fit_coverage_comp", "psychov35_fit_coverage.comp", ""},
-             {"dlss_prep_psychov35_comp", "dlss_prep.comp", "-DDLSS_PREP_PSYCHOV35=1 "},
-             {"dlss_prep_psychov35_stock_comp", "dlss_prep.comp", "-DDLSS_PREP_PSYCHOV35_STOCK=1 "},
-             {"dlss_out_psychov35_comp", "dlss_out_psychov35.comp", ""}}) {
+    for (const Variant variant : {Variant{"wide_fit_coverage_comp", "wide_fit_coverage.comp", ""},
+             {"dlss_prep_wide_fit_comp", "dlss_prep.comp", "-DDLSS_PREP_WIDE_FIT=1 "},
+             {"dlss_prep_wide_fit_stock_comp", "dlss_prep.comp", "-DDLSS_PREP_WIDE_FIT_STOCK=1 "},
+             {"dlss_out_wide_fit_comp", "dlss_out_wide_fit.comp", ""}}) {
         CAPTURE(variant.name);
         const auto recipe = region(recipes, std::string("name = \"") + variant.name + '"', "}");
         CHECK(has(recipe, variant.file));

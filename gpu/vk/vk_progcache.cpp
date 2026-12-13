@@ -63,7 +63,7 @@ namespace mkwvk {
 /// 2: a stage's SPIR-V may be a reference into the shader store (spirv_pack.h), and the file's head names the store
 /// 3: the reference keeps the words' hash too, which a read of them checks
 /// 4: the references name places in the compressed store (spirv.zpack): a cache naming a spirv.pack starts over
-/// 5: a stock graphics program can record that its translated fragment is the PsychoV35 fit
+/// 5: a stock graphics program can record that its translated fragment applied a curve
 constexpr uint32_t kProgramCacheFormat = 5;
 // (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)

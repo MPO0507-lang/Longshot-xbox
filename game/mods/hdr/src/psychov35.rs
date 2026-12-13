@@ -345,15 +345,17 @@ fn scene_tone_map_with_fit<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak
     (out, [level, scale, target[0], target[1], target[2]])
 }
 
+/// The private opt-in, defaulting to stock. It requires Native HDR, a retained game AA path and DLSS Quality.
+/// The renderer also checks the active recording, provider and effects before attempting the route.
+pub const WIDE_DLSS_SWITCH: &str = "RX_VK_PSYCHOV35_WIDE_DLSS";
+
+/// The producer's vertex uniform binding in the translated program.
+pub const SIGNED_SCENE_VERTEX_UNIFORM: u32 = 0;
+
 /// Program identities for the built-in signed scene path, published only with this mod's active curve.
 /// The producer is identified by both shader stage keys, and the consumers by their compute program keys.
 pub fn signed_scene_programs() -> [u64; 4] {
-    [
-        0x7429_ff0f_0369_2b43,
-        0x3479_a1ad_7833_f9b1,
-        0x5363_e57b_5646_599d,
-        0x6676_6196_4132_0ba7,
-    ]
+    [0x7429_ff0f_0369_2b43, 0x3479_a1ad_7833_f9b1, 0x5363_e57b_5646_599d, 0x6676_6196_4132_0ba7]
 }
 
 /// The stock curve followed by the operations for a fitted linear BT.2020 output.
@@ -411,7 +413,8 @@ mod tests {
             let peak = 4.0;
             let mut fixture = CurveBuilder::new();
             let (rgb, exposure, peak_input) = fixture.inputs();
-            let (_, [level, scale, red, green, blue]) = scene_tone_map_with_fit(&mut fixture, rgb, exposure, peak_input);
+            let (_, [level, scale, red, green, blue]) =
+                scene_tone_map_with_fit(&mut fixture, rgb, exposure, peak_input);
             let inputs = [scene[0], scene[1], scene[2], gain, peak];
             let expected = [red, green, blue].map(|target| {
                 let [level, scale, target] = curve::evaluate(&fixture.clone().finish([level, scale, target]), inputs);

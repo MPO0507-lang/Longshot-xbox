@@ -1,13 +1,13 @@
 #include <cassert>
 #include <cstdint>
 namespace ur { constexpr int DLSS = 1; }
-namespace psycho_fit {
+namespace wide_fit {
 struct Binding { int buffer = 0; uint64_t generation = 0; };
 struct OrderedWrite {};
 }
-psycho_fit::OrderedWrite submit;
+wide_fit::OrderedWrite submit;
 bool matched_lease = true;
-psycho_fit::Binding draw_ordered_wide_coverage(int view, const psycho_fit::OrderedWrite*& state, bool& crossed) {
+wide_fit::Binding draw_ordered_wide_coverage(int view, const wide_fit::OrderedWrite*& state, bool& crossed) {
     crossed = true;
     if (!matched_lease || !view) return {};
     state = &submit;
@@ -28,7 +28,7 @@ bool make_wide_prep(State& s, bool cert) {
     return s.stock_prep;
 }
 struct Feed { bool fixed_basis, read_coverage; };
-Feed choose(State& s, bool psycho_requested, int wide_input, int mode = ur::DLSS, bool alternate = false,
+Feed choose(State& s, bool wide_requested, int wide_input, int mode = ur::DLSS, bool alternate = false,
             bool pre = false, bool rgba = true, bool hdr = true, bool packed_color = false, bool show_motion = false) {
 
 #include "cut/psycho_stock_feed_choice.inc"

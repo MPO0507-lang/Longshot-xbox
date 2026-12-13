@@ -276,8 +276,8 @@ struct RecordingRes { FitAaWitness wide_upscale; };
 RecordingRes* cur = nullptr;
 struct WideAaImage { Texture texture; VkImageView view; };
 const WideAaImage* wide_aa_candidate(const RecordingRes&) { std::abort(); }
-bool psycho_fixed_basis_requested() { return false; }
-bool psycho_identity_sample(uint32_t, const Texture&, VkImageView) { std::abort(); }
+bool wide_fixed_basis_requested() { return false; }
+bool wide_identity_sample(uint32_t, const Texture&, VkImageView) { std::abort(); }
 bool fx_any() { return false; }
 bool fx_output_on() { return false; }
 namespace rt { bool on() { return false; } }

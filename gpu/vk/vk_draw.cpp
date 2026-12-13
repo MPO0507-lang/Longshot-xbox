@@ -135,7 +135,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "ubo_ssbo_fast.h"   // (RX_VK_UBO_SSBO_FAST: g_ub_active bypass and 64x2-way L1 ReadSpanTable)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
-#include "psycho_fit_ordered.h"
+#include "wide_fit_ordered.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -786,7 +786,7 @@ struct WideAaImage {
     VkBuffer coverage_buffer = VK_NULL_HANDLE;
     VmaAllocation coverage_alloc = nullptr;
     uint64_t coverage_generation = 0;
-    psycho_fit::OrderedWrite ordered_write;
+    wide_fit::OrderedWrite ordered_write;
 };
 
 struct RecordingRes {
@@ -8904,14 +8904,14 @@ void draw_submit_private_colour(int slot, uint64_t seq) {
     if (private_wide_dlss_on()) res[slot].private_colour_seq = seq;
 }
 
-psycho_fit::PartWrites draw_ordered_part_writes(int slot) {
+wide_fit::PartWrites draw_ordered_part_writes(int slot) {
     if (!private_wide_dlss_on()) return {};
     const auto& producer = res[slot];
     return {producer.fit_coverage ? &producer.fit_coverage->ordered_write : nullptr,
             producer.produced_wide_aa ? &producer.produced_wide_aa->ordered_write : nullptr};
 }
 
-psycho_fit::Binding draw_ordered_wide_coverage(VkImageView view, const psycho_fit::OrderedWrite*& state, bool& crossed) {
+wide_fit::Binding draw_ordered_wide_coverage(VkImageView view, const wide_fit::OrderedWrite*& state, bool& crossed) {
     if (!cur || !view) return {};
     const auto* image = wide_aa_candidate(*cur);
     if (!image || image->view != view || image->texture.image != cur->wide_upscale.private_image ||
@@ -12473,8 +12473,8 @@ static bool fit_stock_compatible(const Program& stock, const Program& wide) {
 }
 
 static bool fit_draw_shape(const Program& p, const NvnState& s, const DrawArgs& d, const Targets& at) {
-    // The fit's known vertex program maps attribute 0 to clip XY by multiplying by two. Its constant bank
-    // 4 word at byte 48 is clip Z before the renderer's depth-range conversion. Other draws use stock.
+    // Require the declared producer's exact stage pair and a single full-target candidate draw.
+    // The auxiliary marker must still prove coverage in the rasterized result.
     const auto* scene = signed_scene_programs();
     if (!scene || p.codes[0] != scene->vertex || p.codes[1] != scene->fragment ||
         d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || !d.indexed || d.itype != 0 || d.count != 3 ||
@@ -12497,7 +12497,7 @@ static bool fit_draw_shape(const Program& p, const NvnState& s, const DrawArgs& 
     return true;
 }
 
-static bool psycho_fixed_basis_requested() {
+static bool wide_fixed_basis_requested() {
     static const bool keep_game_aa = env_on("RX_VK_DLSS_GAME_AA");
     if (!private_wide_dlss_on() || !keep_game_aa || !rec::parts_wanted() || !private_fit_recording_part()) return false;
     const auto& settings = settings_now();
@@ -12509,7 +12509,7 @@ static bool psycho_fixed_basis_requested() {
 }
 
 static bool wide_fit_requested() {
-    return psycho_fixed_basis_requested() && dlss_feature_quality();
+    return wide_fixed_basis_requested() && dlss_feature_quality();
 }
 
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
@@ -13728,12 +13728,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     st_draws++, ps.draws++;
     if (at.fit_coverage && vertex_complete && ps.draws == 1 &&
         !at.color_level[0] && !at.color_layer[0]) {
-        // The known fit vertex shader's constant bank 4 is descriptor 0. Use the bound
-        // descriptor: inline updates and constant hooks can differ from guest memory.
-        if (dw().prog != &p) return;
+        // Use the producer's bound uniform because inline updates and constant hooks can differ from guest memory.
+        const auto* scene = signed_scene_programs();
+        if (!scene || dw().prog != &p) return;
         const auto& writes = dw().writes;
-        const auto depth = std::find_if(writes.begin(), writes.end(), [](const VkWriteDescriptorSet& w) {
-            return w.dstBinding == 0 && w.dstArrayElement == 0 && w.descriptorCount == 1 &&
+        const auto depth = std::find_if(writes.begin(), writes.end(), [scene](const VkWriteDescriptorSet& w) {
+            return w.dstBinding == scene->vertex_uniform && w.dstArrayElement == 0 && w.descriptorCount == 1 &&
                    w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && w.pBufferInfo;
         });
         // The reducer still has to observe a marker at every actual GPU pixel.
@@ -14393,7 +14393,7 @@ static bool rt_ssao_stand_in(const NvnState& s, const Program& p) {
     return out && rt::mask_ssao_stand_in(p.key, out, level, 0);
 }
 // The private fit and AA images sample identity-mapped FP16. Check the resolved bound view before replacing it.
-static bool psycho_identity_sample(uint32_t handle, const Texture& tex, VkImageView bound_view) {
+static bool wide_identity_sample(uint32_t handle, const Texture& tex, VkImageView bound_view) {
     if (!handle || !bound_view) return false;
     nvn_tex t;
     nvn_view v;
@@ -14434,7 +14434,7 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
         out_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
     uint32_t input_level = 0;
-    const auto* scene = cur && in && out && psycho_fixed_basis_requested() ? signed_scene_programs() : nullptr;
+    const auto* scene = cur && in && out && wide_fixed_basis_requested() ? signed_scene_programs() : nullptr;
     const bool fixed_basis = scene && p.key == scene->upscale &&
                              scene_rgba16f() && !fx_any() && !fx_output_on() && !rt::on() &&
                              in->format == VK_FORMAT_R16G16B16A16_SFLOAT && out->format == in->format &&
@@ -14451,7 +14451,7 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
             witness.epoch <= work_epoch &&
             image && witness.private_image == image->texture.image &&
             in->width == witness.width && in->height == witness.height &&
-            psycho_identity_sample(in_handle, *in, dw().imgs[0].imageView)) {
+            wide_identity_sample(in_handle, *in, dw().imgs[0].imageView)) {
             wide_candidate = image->view;
         }
     }
@@ -16711,13 +16711,13 @@ static void record_private_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, c
     produced->coverage_generation = 0;
     constexpr auto usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (!produced->coverage_buffer &&
-        !create_buffer(sizeof(psycho_fit::Certificate), usage, false, produced->coverage_buffer,
+        !create_buffer(sizeof(wide_fit::Certificate), usage, false, produced->coverage_buffer,
                        produced->coverage_alloc, nullptr)) return;
     if (!original[0].pBufferInfo || !original[1].pImageInfo->sampler ||
         uint64_t(output.width) * output.height > UINT32_MAX) return;
     static std::atomic<uint64_t> next_generation{0};
     const uint64_t generation = next_generation.fetch_add(1, std::memory_order_relaxed) + 1;
-    psycho_fit::OrderedAa packet{};
+    wide_fit::OrderedAa packet{};
     if (!generation || !temporal_fit_coverage_pipeline(packet.reducer, packet.reducer_layout)) return;
     packet.cmd = cmd;
     packet.aa_layout = p.layout;
@@ -16796,7 +16796,7 @@ static void replay_wide_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, cons
                          source->format == VK_FORMAT_R16G16B16A16_SFLOAT && output->format == source->format;
     const auto& inputs = stage.info.texture_descriptors;
     if (matched && !fx_any() && !fx_output_on() && !rt::on() && inputs.size() == 2 && inputs.front().count == 1 &&
-        psycho_identity_sample(handle_of(s, stage, inputs.front(), 0), *source, colour->imageView)) {
+        wide_identity_sample(handle_of(s, stage, inputs.front(), 0), *source, colour->imageView)) {
         record_private_fit_aa(cmd, aa_pipeline, p, *weights, *output, *image, x, y, z, inherited);
         cur->fit_aa = {};
     }

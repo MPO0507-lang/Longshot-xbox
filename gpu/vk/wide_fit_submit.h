@@ -2,7 +2,7 @@
 #include <atomic>
 #include <cstdint>
 
-namespace mkwvk::psycho_fit {
+namespace mkwvk::wide_fit {
 
 // Lives with one retained image. The replay resets it only when the pool has no other owner.
 class OrderedWrite {
@@ -31,4 +31,4 @@ struct PartWrites {
     }
 };
 
-}  // namespace mkwvk::psycho_fit
+}  // namespace mkwvk::wide_fit

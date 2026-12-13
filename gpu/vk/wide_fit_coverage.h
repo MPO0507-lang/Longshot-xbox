@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vulkan/vulkan_core.h>
 
-namespace mkwvk::psycho_fit {
+namespace mkwvk::wide_fit {
 
 struct Certificate {
     uint32_t generation_lo, generation_hi, width, height, covered;
@@ -28,4 +28,4 @@ inline constexpr VkBufferMemoryBarrier2 certificate_barrier(VkBuffer buffer, boo
     return dep;
 }
 
-}  // namespace mkwvk::psycho_fit
+}  // namespace mkwvk::wide_fit

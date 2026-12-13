@@ -12,6 +12,8 @@
 
 namespace mkwvk {
 
+std::atomic<bool> private_wide_dlss_armed{false};
+
 extern int64_t presents_now;   // (vk_replay.cpp)
 
 namespace {
@@ -76,6 +78,7 @@ void program_hooks_poll() {
          h.table->curves.size(), h.table->histories.size());
     world_key.store(h.table->world, std::memory_order_relaxed);
     now_table.store(h.table->empty() ? nullptr : h.table.get(), std::memory_order_release);
+    if (h.table->signed_scene_ready()) private_wide_dlss_armed.store(true, std::memory_order_relaxed);
     now_seen.store(h.seen.get(), std::memory_order_release);
     held.push_back(std::move(h));
     while (held.size() > 16) held.pop_front();

@@ -8,7 +8,7 @@
 #include <limits>
 #include <tuple>
 namespace dlss_math = mkwvk::dlss_math;
-namespace psycho_fit {
+namespace wide_fit {
 #include "cut/th_prep_push.inc"
 }
 struct State {

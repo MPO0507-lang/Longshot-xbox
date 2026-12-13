@@ -121,7 +121,7 @@ bool temporal_hdr_input();
 /// the same dispatches get its scaler in place of an engine
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                       VkImageView out_view, uint32_t out_level, VkImageView wide_input = VK_NULL_HANDLE,
-                      bool psycho_requested = false);
+                      bool wide_requested = false);
 /// (longshot) The same dispatches, whichever upscaler then draws (vk_draw.cpp world_depth_at, before any of them): while a mod's
 /// World root asks for the depth test (vk_world_depth.h world_depth_wanted), the frame's scene depth (the camera's, as
 /// temporal_note_scene_draw took it) is whole here, and the roots' taps are copied out of it (world_depth_record). Its input

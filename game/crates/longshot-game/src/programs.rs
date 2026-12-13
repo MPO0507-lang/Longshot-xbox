@@ -6,7 +6,7 @@
 use core::ffi::c_char;
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use api::services::host::{PipelineMatch, ProgramHook, ProgramHookKind, ProgramSink};
 
@@ -25,12 +25,16 @@ pub const GAME_HOOK_HISTORY: u32 = 5;
 /// Which program is the world's lighting composite (`system/scene`'s), by which the renderer's ray tracing knows the
 /// opaque world is lit.
 pub const GAME_HOOK_WORLD: u32 = 6;
-// These are game-owned entries, with no mod API to publish them.
-const GAME_HOOK_SIGNED_SCENE_VERTEX: u32 = 7;
-const GAME_HOOK_SIGNED_SCENE_FRAGMENT: u32 = 8;
-const GAME_HOOK_SIGNED_SCENE_AA: u32 = 9;
-const GAME_HOOK_SIGNED_SCENE_UPSCALE: u32 = 10;
-const GAME_HOOK_SIGNED_SCENE_CURVE: u32 = 11;
+/// The signed scene producer's vertex stage key and the pipeline binding of its vertex uniform (buffer).
+pub const GAME_HOOK_SIGNED_SCENE_VERTEX: u32 = 7;
+/// The signed scene producer's fragment stage key.
+pub const GAME_HOOK_SIGNED_SCENE_FRAGMENT: u32 = 8;
+/// The signed scene AA program's key.
+pub const GAME_HOOK_SIGNED_SCENE_AA: u32 = 9;
+/// The signed scene upscale program's key.
+pub const GAME_HOOK_SIGNED_SCENE_UPSCALE: u32 = 10;
+/// Immediately after its CURVE, with the same id: stock operations followed by the operations for a second colour.
+pub const GAME_HOOK_SIGNED_SCENE_CURVE: u32 = 11;
 /// A `GameTargetShape` field that matches anything.
 pub const GAME_HOOK_ANY: u32 = 0xFFFF_FFFF;
 
@@ -212,7 +216,7 @@ fn entry(h: &ProgramHook, owner: *const c_char) -> GameProgramHook {
 }
 
 /// The list of the mods' `hooks`, and after them the world's lighting composite (`world`; 0 none).
-fn make(generation: u64, hooks: &[ProgramHook], world: u64) -> Arc<Published> {
+fn make(generation: u64, hooks: &[ProgramHook], world: u64, signed_scene: bool) -> Arc<Published> {
     let held = hooks.to_vec();
     let mut texts = Vec::with_capacity(held.len());
     let mut out = Vec::with_capacity(held.len() + 1);
@@ -223,7 +227,7 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64) -> Arc<Published> {
         let owner = CString::new(h.owner.replace('\0', "")).unwrap_or_default();
         let e = entry(h, owner.as_ptr());
         out.push(e);
-        if h.owner == sysmod_hdr::ID && e.kind == GAME_HOOK_CURVE && hdr_curve.is_none() {
+        if signed_scene && h.owner == sysmod_hdr::ID && e.kind == GAME_HOOK_CURVE && hdr_curve.is_none() {
             signed_scene_ops = api::services::curve::encode(&sysmod_hdr::psychov35::signed_scene_curve());
             let mut extra = e;
             extra.kind = GAME_HOOK_SIGNED_SCENE_CURVE;
@@ -246,6 +250,9 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64) -> Arc<Published> {
             let h = ProgramHook { id: 0, owner: String::new(), kind: ProgramHookKind::Watch { program } };
             let mut e = entry(&h, owner);
             e.kind = kind;
+            if kind == GAME_HOOK_SIGNED_SCENE_VERTEX {
+                e.buffer = sysmod_hdr::psychov35::SIGNED_SCENE_VERTEX_UNIFORM;
+            }
             out.push(e);
         }
     }
@@ -260,6 +267,19 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64) -> Arc<Published> {
 }
 
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
+
+fn signed_scene_requested() -> bool {
+    static REQUESTED: OnceLock<bool> = OnceLock::new();
+    *REQUESTED.get_or_init(|| {
+        host_sys::paths::switch(sysmod_hdr::psychov35::WIDE_DLSS_SWITCH).as_deref().is_some_and(switch_is_on)
+    })
+}
+
+// Match env_value_off's spelling and whitespace rules for the existing opt-in.
+fn switch_is_on(value: &str) -> bool {
+    let text = value.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t', '\r', '\n']);
+    !text.is_empty() && !["0", "false", "off", "no"].iter().any(|word| text.eq_ignore_ascii_case(word))
+}
 /// The watched programs' presents since their last draw, as the renderer last reported them.
 static SEEN: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
 
@@ -267,7 +287,7 @@ static SEEN: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
 pub fn publish(hooks: &[ProgramHook]) {
     let mut g = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
     let generation = g.as_ref().map_or(1, |l| l.current.list.generation + 1);
-    let new = make(generation, hooks, world_program().0);
+    let new = make(generation, hooks, world_program().0, signed_scene_requested());
     let before = g.take().map(|l| l.current);
     *g = Some(Lists { current: new, _before: before });
 }
@@ -277,7 +297,7 @@ pub fn publish(hooks: &[ProgramHook]) {
 pub extern "C" fn game_program_hooks() -> *const GameProgramHookList {
     let mut g = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
     // (generation 1 before any mod's hooks: the world's composite is told whether or not one ever publishes)
-    let l = g.get_or_insert_with(|| Lists { current: make(1, &[], world_program().0), _before: None });
+    let l = g.get_or_insert_with(|| Lists { current: make(1, &[], world_program().0, false), _before: None });
     &raw const l.current.list
 }
 
@@ -389,6 +409,7 @@ mod tests {
                 hook(4, ProgramHookKind::Constant { program: 9, buffer: 3, word: 46, factor: 2.0, power: -1 }),
             ],
             0,
+            false,
         );
         assert_eq!(p.list.generation, 3);
         assert_eq!(p.list.count, 4);
@@ -416,11 +437,12 @@ mod tests {
                 ops: api::services::curve::encode(&patch.ops).into(),
             },
         );
-        assert_eq!(make(1, &[curve.clone()], 0).list.count, 1);
-        assert_eq!(make(2, &[], 0).list.count, 0);
+        assert_eq!(make(1, &[curve.clone()], 0, true).list.count, 1);
+        assert_eq!(make(2, &[], 0, true).list.count, 0);
 
         curve.owner = sysmod_hdr::ID.into();
-        let published = make(3, &[curve], 0);
+        assert_eq!(make(3, &[curve.clone()], 0, false).list.count, 1);
+        let published = make(4, &[curve], 0, true);
         assert_eq!(published._hooks.len(), 6);
         let stock = published._hooks[0];
         let companion = published._hooks[1];
@@ -437,16 +459,24 @@ mod tests {
                 GAME_HOOK_SIGNED_SCENE_UPSCALE,
             ]
         );
-        assert_eq!(
-            roles.iter().map(|h| h.program).collect::<Vec<_>>(),
-            sysmod_hdr::psychov35::signed_scene_programs(),
-        );
+        assert_eq!(roles.iter().map(|h| h.program).collect::<Vec<_>>(), sysmod_hdr::psychov35::signed_scene_programs(),);
+        assert_eq!(roles[0].buffer, sysmod_hdr::psychov35::SIGNED_SCENE_VERTEX_UNIFORM);
         assert!(roles.iter().all(|h| h.owner == published._hooks[0].owner));
     }
 
     #[test]
+    fn signed_scene_preserves_the_switchs_on_and_off_values() {
+        for off in ["", "0", "nO", " FaLSe ", "\toff\r\n"] {
+            assert!(!switch_is_on(off), "{off:?}");
+        }
+        for on in ["1", "on", "yes", "true"] {
+            assert!(switch_is_on(on), "{on:?}");
+        }
+    }
+
+    #[test]
     fn the_list_ends_with_the_worlds_composite() {
-        let p = make(2, &[hook(1, ProgramHookKind::Watch { program: 7 })], world_program().0);
+        let p = make(2, &[hook(1, ProgramHookKind::Watch { program: 7 })], world_program().0, false);
         assert_eq!(p.list.count, 2);
         // SAFETY: two entries, as made.
         let e = unsafe { core::slice::from_raw_parts(p.list.hooks, 2) };

@@ -1,7 +1,7 @@
 #version 450
-#ifdef DLSS_PREP_PSYCHOV35
+#ifdef DLSS_PREP_WIDE_FIT
 #extension GL_GOOGLE_include_directive : require
-#include "psychov35_fit_coverage.glsl"
+#include "wide_fit_coverage.glsl"
 #endif
 // (longshot) NVIDIA DLSS's inputs for the game's gameplay upscale (vk_dlss.cpp), at the render size, in one pass:
 //  - colour: the network's input as it samples it, the square root of the scene colour (tonemapped, perceptual): DLSS
@@ -31,7 +31,7 @@ layout(binding = 2, rgba16f) uniform writeonly image2D color;
 #endif
 layout(binding = 3, r32f) uniform writeonly image2D depth;
 layout(binding = 4, rg16f) uniform image2D motion;
-#ifndef DLSS_PREP_PSYCHOV35
+#ifndef DLSS_PREP_WIDE_FIT
 layout(push_constant, row_major) uniform P {
     mat4 reproject;   // (this frame's jittered clip space to the frame before's without its jitter)
     vec2 jitter;      // (this frame's jitter in clip space: taken off, so the motion has none)
@@ -40,7 +40,7 @@ layout(push_constant, row_major) uniform P {
 } pc;
 #else
 layout(binding = 5) uniform sampler2D wide_aa;
-layout(std430, binding = 6) readonly buffer Coverage { PsychoV35FitCoverage fit; };
+layout(std430, binding = 6) readonly buffer Coverage { WideFitCoverage fit; };
 layout(push_constant, row_major) uniform P {
     mat4 reproject;
     vec2 jitter;
@@ -59,21 +59,21 @@ void main() {
         imageStore(color, g, vec4(clamp(abs(m) / 16.0, 0.0, 1.0), textureLod(scene_depth, uv, 0.0).r, 1.0));
         return;
     }
-#ifdef DLSS_PREP_PSYCHOV35
+#ifdef DLSS_PREP_WIDE_FIT
     const bool wide = all(equal(textureSize(wide_aa, 0), pc.size)) &&
-                      psychov35_fit_complete(fit, pc.fit_generation.x, pc.fit_generation.y, uint(pc.size.x), uint(pc.size.y));
+                      wide_fit_complete(fit, pc.fit_generation.x, pc.fit_generation.y, uint(pc.size.x), uint(pc.size.y));
     vec3 e;
     if (wide) e = texelFetch(wide_aa, g, 0).rgb;
     else e = textureLod(scene, uv, 0.0).rgb;
 #else
     vec3 e = textureLod(scene, uv, 0.0).rgb;
-#ifdef DLSS_PREP_PSYCHOV35_STOCK
+#ifdef DLSS_PREP_WIDE_FIT_STOCK
     const bool wide = false;
 #endif
 #endif
     e = max(mix(e, vec3(0.0), isnan(e)), vec3(0.0));   // (a NaN taken as black first: max(NaN, 0) is undefined)
     const vec3 c = kSquare ? e * e : e;
-#if defined(DLSS_PREP_PSYCHOV35) || defined(DLSS_PREP_PSYCHOV35_STOCK)
+#if defined(DLSS_PREP_WIDE_FIT) || defined(DLSS_PREP_WIDE_FIT_STOCK)
     vec3 prepared = min(c, vec3(kColorMax));
     if (!wide) {
         // Preserve the stored stock linear BT.709 sample before converting into the feature's BT.2020 basis.

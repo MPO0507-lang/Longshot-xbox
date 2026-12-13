@@ -268,6 +268,12 @@ TEST_CASE("a signed curve extends the stock operations without changing the stoc
     T(good->refused.empty() && good->curves[0]->signed_ops == ops);
     T(good->curves[0]->hash == vanilla->curves[0]->hash);
     T(good->curves[0]->signed_hash && good->curves_hash != vanilla->curves_hash);
+    const auto vertex = hook(GAME_HOOK_SIGNED_SCENE_VERTEX, 11);
+    const auto fragment = hook(GAME_HOOK_SIGNED_SCENE_FRAGMENT, 12);
+    const auto aa = hook(GAME_HOOK_SIGNED_SCENE_AA, 13);
+    const auto upscale = hook(GAME_HOOK_SIGNED_SCENE_UPSCALE, 14);
+    T(table({stock, wide, vertex, fragment, aa, upscale})->signed_scene_ready());
+    T(!table({stock, wide, vertex, fragment, aa})->signed_scene_ready());
     ++wide.id;
     const auto wrong_id = table({stock, wide});
     T(wrong_id->refused.size() == 1 && wrong_id->curves[0]->signed_ops.empty());
@@ -351,8 +357,10 @@ TEST_CASE("signed scene needs exactly one key for each role") {
     auto fragment = hook(GAME_HOOK_SIGNED_SCENE_FRAGMENT, 12);
     auto aa = hook(GAME_HOOK_SIGNED_SCENE_AA, 13);
     auto upscale = hook(GAME_HOOK_SIGNED_SCENE_UPSCALE, 14);
+    vertex.buffer = 2;
     const auto complete = table({vertex, fragment, aa, upscale});
-    T(!complete->empty() && complete->signed_scene.complete() && complete->refused.empty());
+    T(complete->empty() && complete->signed_scene.complete() && complete->refused.empty());
+    T(!complete->signed_scene_ready() && complete->signed_scene.vertex_uniform == 2);
     T(complete->signed_scene.vertex == 11 && complete->signed_scene.fragment == 12 &&
       complete->signed_scene.aa == 13 && complete->signed_scene.upscale == 14);
     const auto partial = table({vertex, fragment, aa});

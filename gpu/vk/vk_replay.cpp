@@ -1350,7 +1350,7 @@ struct PartSubmit {
     uint64_t seq;      // (its number on the recordings' timeline; 0: none)
     uint64_t reflex;   // (NVIDIA Reflex: the game frame its work belongs to, reflex_frame() as it was recorded; 0: none)
     bool uploads, signal_value, upload_begun;
-    psycho_fit::PartWrites private_writes{};
+    wide_fit::PartWrites private_writes{};
 };
 void post_part_submit(const PartSubmit& s);   // (below)
 void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at = 0) {

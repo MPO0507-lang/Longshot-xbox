@@ -1,9 +1,10 @@
 // Draws and dispatches (vk_draw.cpp).
 #pragma once
 
-#include "psycho_fit_coverage.h"
-#include "psycho_fit_submit.h"
+#include "wide_fit_coverage.h"
+#include "wide_fit_submit.h"
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -75,14 +76,13 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value);
 // Called on game presents under replay_mu. No waits and no collection while the pool is hot.
 void draw_trim_private_colour();
 void draw_submit_private_colour(int slot, uint64_t seq);
-psycho_fit::PartWrites draw_ordered_part_writes(int slot);
-psycho_fit::Binding draw_ordered_wide_coverage(VkImageView view, const psycho_fit::OrderedWrite*& state, bool& crossed);
+wide_fit::PartWrites draw_ordered_part_writes(int slot);
+wide_fit::Binding draw_ordered_wide_coverage(VkImageView view, const wide_fit::OrderedWrite*& state, bool& crossed);
 /// Keep eligible private colour images across cuts within the same logical submission.
 void draw_carry_private_wide_aa(int producer_slot, VkCommandBuffer producer_cmd);
-inline bool private_wide_dlss_on() {
-    static const bool armed = env_on("RX_VK_PSYCHOV35_WIDE_DLSS");
-    return armed;
-}
+// Keep retiring previously admitted private resources if the game withdraws the route.
+extern std::atomic<bool> private_wide_dlss_armed;
+inline bool private_wide_dlss_on() { return private_wide_dlss_armed.load(std::memory_order_relaxed); }
 /// Drop private colour witnesses when the opt-in is on and their stock image or range is written again.
 void draw_discard_private_colour(VkImage image, uint64_t gpu, uint64_t size);
 uint64_t private_fit_recording_part();

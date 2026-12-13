@@ -647,7 +647,6 @@ SW(RX_VK_PROF_ALL, diag, bool, "off: one draw in eight is timed", "Times every p
 SW(RX_VK_PROF_FINE, diag, bool, "off", "1 times the draw path's sections and counts what each draw does, finer than the frame line's phases.")
 SW(RX_VK_PROGRAM_CACHE_ZSTD, attempt, bool, "off", "Stores program cache records zstd-compressed in a separate file (longshot_programs.zst.bin).")
 SW(RX_VK_PROTECT_BARE, attempt, bool, "off", "1 keeps the GPU's version of pages a shader writes through a bare table pointer when the CPU also wrote them.")
-SW(RX_VK_PSYCHOV35_WIDE_DLSS, attempt, bool, "off: stock DLSS colour", "=1 keeps fitted BT.2020 colour through DLSS Quality in Native HDR with PsychoV35. Requires the async recorder's part handoff, retained game AA (RX_VK_DLSS_GAME_AA=1), the fixed Quality step, and no sharpening, frame generation, DLSS 5, ray tracing or screen effects.")
 SW(RX_VK_PTR_DIAG, diag, bool, "off: no lines", "Logs a line for each program whose global memory accesses are not all plain constant buffer pointers.")
 SW(RX_VK_PUSH_ALL, kill, bool, "off: only changed bindings are pushed", "Pushes every descriptor binding at every draw, as before.")
 SW(RX_VK_PUSH_WORDS_BULK, kill, enum, "on (1): a full descriptor push's remembered words are sized once and filled (draw_key.h words_store_all)", "=0 (or off, false, no): grown one word at a time (words_append), as before; =check (or 2): both, compared: the log names the first 20 differences and gives the checks and differences every 100,000 checks (HOS_AB may flip).")

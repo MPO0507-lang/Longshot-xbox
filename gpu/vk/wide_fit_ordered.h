@@ -2,11 +2,11 @@
 
 #include <cstddef>
 
-#include "psycho_fit_coverage.h"
-#include "psycho_fit_submit.h"
+#include "wide_fit_coverage.h"
+#include "wide_fit_submit.h"
 #include "vk_loader.h"
 
-namespace mkwvk::psycho_fit {
+namespace mkwvk::wide_fit {
 
 inline void ordered_image_dependency(VkCommandBuffer cmd, VkImage image, VkPipelineStageFlags2 source, VkAccessFlags2 access) {
     VkImageMemoryBarrier2 dep{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -136,4 +136,4 @@ struct OrderedPrep {
     }
 };
 
-}  // namespace mkwvk::psycho_fit
+}  // namespace mkwvk::wide_fit

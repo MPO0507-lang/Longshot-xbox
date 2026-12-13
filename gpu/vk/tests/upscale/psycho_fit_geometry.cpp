@@ -62,6 +62,8 @@ int main() {
     program_hooks::Table hooks;
     hooks.signed_scene = {11, 12, 13, 14};
     mkwvk::active_hooks = &hooks;
+    check(!fit_draw_shape(fit, NvnState{}, triangle, target), "keys without a signed curve reached the private producer");
+    hooks.signed_scene_has_curve = true;
     check(fit_draw_shape(fit, NvnState{}, triangle, target), "the recognized full viewport was declined");
     NvnState scissor;
     scissor.scissor[2] = 1066;

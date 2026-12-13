@@ -19,7 +19,7 @@ const program_hooks::Table* program_hooks_now();
 /// The game side has named each program in the signed scene route.
 inline const program_hooks::SignedScenePrograms* signed_scene_programs() {
     const auto* table = program_hooks_now();
-    return table && table->signed_scene.complete() ? &table->signed_scene : nullptr;
+    return table && table->signed_scene_ready() ? &table->signed_scene : nullptr;
 }
 /// Program key drawn or dispatched now (a watched program's last draw: any thread; nothing with none watched)
 void program_hooks_drawn(uint64_t key);

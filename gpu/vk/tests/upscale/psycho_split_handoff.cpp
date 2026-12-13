@@ -1,4 +1,4 @@
-#include "psycho_fit_submit.h"
+#include "wide_fit_submit.h"
 
 #include <algorithm>
 #include <array>
@@ -20,10 +20,10 @@ struct Texture {
 void destroy_image_later(VkImage, VmaAllocation, std::vector<VkImageView>, VkBuffer, VmaAllocation) {
     assert(false && "an active lease was sent to the reaper");
 }
-namespace mkwvk::psycho_fit {
+namespace mkwvk::wide_fit {
 struct Binding { VkBuffer buffer = 0; uint64_t generation = 0; };
 }
-namespace psycho_fit = mkwvk::psycho_fit;
+namespace wide_fit = mkwvk::wide_fit;
 
 #include "cut/psycho_fit_witness_type.inc"
 ;
@@ -78,7 +78,7 @@ int main() {
 
     cur = &res[2], rec_cmd = 105;
     draw_carry_private_wide_aa(1, 103); // Keep the original verdict through a further split.
-    const psycho_fit::OrderedWrite* verdict = nullptr;
+    const wide_fit::OrderedWrite* verdict = nullptr;
     bool crossed = false;
     auto binding = draw_ordered_wide_coverage(43, verdict, crossed);
     assert(binding.buffer == 149 && binding.generation == image->coverage_generation);
