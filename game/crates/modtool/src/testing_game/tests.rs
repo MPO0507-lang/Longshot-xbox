@@ -1043,9 +1043,11 @@ fn the_screen_fade_in_play_only() {
         r#"import { fadeIn, fadeOut, fadeState, state, update } from "longshot/game";
 import log from "longshot/log";
 let n = 0;
+let seen;
 update.on(() => {
-  if (state().mode !== "play") {
-    if (n > 0) log.info(`title ${fadeOut()} ${fadeState()}`);
+  const mode = state().mode;
+  if (mode !== "play") {
+    if (n > 0) log.info(`${mode} ${fadeOut()} ${fadeState()}`);
     return;
   }
   n += 1;
@@ -1054,6 +1056,13 @@ update.on(() => {
   if (n === 3) {
     try { fadeOut({ speed: 5 }); } catch (e) { log.info(`speed ${e.name}`); }
   }
+  if (n === 4) log.info(`cover ${fadeOut()}`);
+  // (each change in what fadeState answers in play: null in the pause menu, where the fade is not looked for)
+  if (n > 4) {
+    const st = fadeState();
+    if (st !== seen) log.info(`play ${st}`);
+    seen = st;
+  }
 });"#,
     );
     s.write(
@@ -1061,11 +1070,23 @@ update.on(() => {
         r#"export default {
   "fade": async (game, assert) => {
     game.enterMap("test-field");
-    await game.frames(4);
+    await game.frames(6);
+    // (the pause menu held, the mode still play: not looked for, null; the fade is still out after it)
+    game.setGamePaused(true);
+    await game.frames(2);
+    game.setGamePaused(false);
+    await game.frames(2);
+    // (an event: no fade of a mod's, but it is read)
+    game.setState({ mode: "movie" });
+    await game.frames(1);
+    // (the title: not looked for)
     game.toTitle();
     await game.frames(1);
-    const said = game.logs.map((l) => l.text).filter((t) => /^(title|out|in|speed) /.test(t));
-    assert.deepEqual(said.slice(0, 4), ["out true out", "in true clear", "speed ArgumentError", "title false clear"]);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(title|movie|out|in|speed|cover|play) /.test(t));
+    assert.deepEqual(said.slice(0, 9), [
+      "out true out", "in true clear", "speed ArgumentError", "cover true",
+      "play out", "play null", "play out", "movie false out", "title false null",
+    ]);
   },
 };"#,
     );

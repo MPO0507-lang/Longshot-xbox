@@ -608,6 +608,9 @@ impl GameApi for Services {
     fn fade_state(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<FadeState>> {
         cx.main()?;
         fade_outside_hooks("fadeState")?;
+        if !self.fade_lookup_allowed() {
+            return Ok(None);
+        }
         use game_core::call::fade::State as S;
         let state = game_core::call::fade::state(&mut game_core::call::OwnThread).ok().flatten();
         Ok(state.map(|s| match s {
@@ -632,11 +635,22 @@ fn fade_outside_hooks(what: &str) -> ApiResult<()> {
 }
 
 impl Services {
-    /// Whether a mod's fade may be played now: in play, with the game's pauses read and none the pause menu's (the
-    /// menu holds them before the mode says so).
-    fn fade_allowed(&self) -> bool {
-        self.game_mode() == GameMode::Play
+    /// Whether the fade layout may be looked for (`fadeState`, the frame step's watch of a held fade, a stopped mod's
+    /// screen brought back): in play or during an event, and only when the game's pauses are read and none is the
+    /// pause menu's (the menu holds them before the mode says so). The look-up calls the UI's own code on the UI
+    /// manager ([`game_core::call::fade::find`]), from the acquire phase on the game's main thread, between two of its
+    /// frames. Outside play and events the UI's screens may be being made or torn down (the pause menu's screen is
+    /// made with the menu and destroyed after it, on a thread the site table does not promise is the main one: the
+    /// `pauseButtons` sites are workers'), so the look-up is made only where the fade's screen stands.
+    fn fade_lookup_allowed(&self) -> bool {
+        matches!(self.game_mode(), GameMode::Play | GameMode::Movie)
             && game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES == 0)
+    }
+
+    /// Whether a mod's fade may be played now: in play, where the fade may be looked for
+    /// ([`Services::fade_lookup_allowed`]).
+    fn fade_allowed(&self) -> bool {
+        self.game_mode() == GameMode::Play && self.fade_lookup_allowed()
     }
 
     /// `fadeOut` / `fadeIn`: in play only, the game's own fade played as its flows' fade steps play it. A `fadeOut`
@@ -719,6 +733,10 @@ impl Services {
     fn fade_return_now(&self) {
         use game_core::call::fade;
         let Some((owner, taken)) = self.provided.borrow().fade_return.clone() else { return };
+        // (not looked for where the UI's screens may be being made or torn down: it waits, still asked for)
+        if !self.fade_lookup_allowed() {
+            return;
+        }
         let mut c = game_core::call::OwnThread;
         let cover = fade::cover(&mut c).unwrap_or(fade::Cover::Clear);
         if !Self::fade_still_ours(cover, taken) {
@@ -734,13 +752,18 @@ impl Services {
         }
     }
 
-    /// At the frame step, only while a mod's fade is held or a stopped mod's waits to come back. A held fade is marked
+    /// At the frame step, only while a mod's fade is held or a stopped mod's waits to come back, and only where the fade
+    /// may be looked for ([`Services::fade_lookup_allowed`]). A held fade is marked
     /// taken once seen shown with nothing waiting; it ends (its live effect too) once the screen is no longer its own:
     /// clear (the game took it back), or an open waiting after it was taken (a later fade's). A stopped mod's screen
     /// comes back once a mod's fade may be played, while still its own.
     pub(crate) fn fade_step(&mut self) {
         let p = self.provided.get_mut();
         if p.fade.is_none() && p.fade_return.is_none() {
+            return;
+        }
+        // (the title, a load, the pause menu: not looked for, the held fade and a stopped one's left as they are)
+        if !self.fade_lookup_allowed() {
             return;
         }
         let cover = game_core::call::fade::cover(&mut game_core::call::OwnThread)
