@@ -320,11 +320,9 @@ fn run_once(
     drop(ends);
     passed.pid.store(child.id(), std::sync::atomic::Ordering::SeqCst);
     started(Some(child.id()));
-    // (wait_for_child owns the handle and drops it on return, error and stop included: the pid is cleared from the
-    // gate right after, before the supervisor reads the journal, as Windows may give it to another process then)
-    let exit = wait_for_child(child, line, stop);
-    started(None);
-    exit
+    // (wait_for_child clears the pid from the gate while it still holds the process handle, on return, error and stop
+    // included: with the handle open Windows cannot give the pid to another process, which dropping it first allowed)
+    wait_for_child(child, line, stop, &|| started(None))
 }
 
 /// The chosen device's vendor, device and UUID, in the byte order of a Vulkan cache header.
@@ -387,6 +385,7 @@ pub(crate) fn pipeline_cache_identity(game: &Path, profile: Option<&Path>) -> Op
             }
         },
         &|| start.elapsed() >= Duration::from_secs(10),
+        &|| {},
     );
     if !matches!(exit, Ok(Some(0))) {
         return None;
@@ -540,8 +539,22 @@ fn selected_pipeline_cache_identity(
     Some(identity)
 }
 
+/// Waits for `child` and reads its lines; `ended` is called once the child has ended and been waited for, before its
+/// handle is dropped.
 fn wait_for_child(
     mut child: std::process::Child,
+    line: &dyn Fn(Option<&'static str>, &str),
+    stop: &dyn Fn() -> bool,
+    ended: &dyn Fn(),
+) -> std::io::Result<Option<i32>> {
+    let exit = wait_child(&mut child, line, stop);
+    ended();
+    drop(child);
+    exit
+}
+
+fn wait_child(
+    child: &mut std::process::Child,
     line: &dyn Fn(Option<&'static str>, &str),
     stop: &dyn Fn() -> bool,
 ) -> std::io::Result<Option<i32>> {

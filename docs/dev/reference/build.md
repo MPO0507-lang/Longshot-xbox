@@ -1160,9 +1160,12 @@ A vendor DLL in the game folder that is not the pinned one (the player's own, ne
   while it runs.
 
 **Going back to an earlier builder.** The peaks a unit has learnt are the `peak_mb` entries of the work folder's
-`build/compile_state.json`. An earlier builder reads them as it finds them and, on Windows, never replaces them. To
-return to the size estimates after a revert, delete `build/compile_state.json` (or only its `peak_mb` table: the units'
-`seconds` there just order the compile) before the first build with it; the next build learns them again. A saved peak
+`build/compile_state.json`. An earlier builder reads them as it finds them and, on Windows, never replaces them: the budgets
+learnt here (on Windows from committed-memory peaks) stay in force after a revert, and a budget too high keeps
+compilers waiting, too low lets too many in. To return to the size estimates after a revert, delete
+`build/compile_state.json` (or only its `peak_mb` table: the units' `seconds` there just order the compile) before the
+first build with it; the next build learns them again. A first peak is never kept below the unit's estimate: a
+compiler that ends between two polls leaves a partial reading. A saved peak
 is only ever raised by a later build, never lowered by one reading, as a peak is read by polling and a compiler that
 ends between two polls leaves a reading below its own.
 

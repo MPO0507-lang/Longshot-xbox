@@ -712,33 +712,57 @@ mod imp {
 
     /// A process's private working set (its resident pages no other process shares: the image pages of clang's
     /// executable and DLLs, resident once for every compiler running, are left out, as the free memory counts them
-    /// once) and when it was made (FILETIME's 100 ns ticks), for [`tree`].
+    /// once) and when it was made (FILETIME's 100 ns ticks), for [`tree`]. Where the extended counters (EX2) are not
+    /// known (Windows 10 before them), its whole working set.
     fn held(pid: u32) -> Option<(u64, u64)> {
-        counted(pid, |c| c.PrivateWorkingSetSize)
+        counted(pid, |h| {
+            use windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2;
+            memory_counters::<PROCESS_MEMORY_COUNTERS_EX2>(h, |c| c.cb = std::mem::size_of_val(c) as u32)
+                .map(|c| c.PrivateWorkingSetSize)
+                .or_else(|| base_counters(h).map(|c| c.WorkingSetSize))
+        })
     }
 
-    /// As [`held`], with the most committed memory the process has had (its peak, which trimming does not lower).
+    /// As [`held`], with the most committed memory the process has had (its peak, which trimming does not lower), from
+    /// the original counters, which every supported Windows has.
     fn held_peak(pid: u32) -> Option<(u64, u64)> {
-        counted(pid, |c| c.PeakPagefileUsage)
+        counted(pid, |h| base_counters(h).map(|c| c.PeakPagefileUsage))
     }
 
+    fn base_counters(
+        h: windows_sys::Win32::Foundation::HANDLE,
+    ) -> Option<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS> {
+        use windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS;
+        memory_counters::<PROCESS_MEMORY_COUNTERS>(h, |c| c.cb = std::mem::size_of_val(c) as u32)
+    }
+
+    /// The counters of structure `T` (its first field the size, set by `size`) of process handle `h`, or None when
+    /// the system does not give them.
+    fn memory_counters<T>(h: windows_sys::Win32::Foundation::HANDLE, size: impl Fn(&mut T)) -> Option<T> {
+        use windows_sys::Win32::System::ProcessStatus::GetProcessMemoryInfo;
+        // SAFETY: the counters are plain integers, all zero is a valid value.
+        let mut c: T = unsafe { std::mem::zeroed() };
+        size(&mut c);
+        let cb = std::mem::size_of::<T>() as u32;
+        // SAFETY: `c` is owned here with its size set, which the call checks; the handle is open; every counters
+        // structure of ProcessStatus starts with its size and the call takes the size given.
+        let ok = unsafe { GetProcessMemoryInfo(h, std::ptr::from_mut(&mut c).cast(), cb) } != 0;
+        ok.then_some(c)
+    }
+
+    /// `read` of the process's open handle, with when the process was made.
     fn counted(
         pid: u32,
-        pick: impl Fn(&windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2) -> usize,
+        read: impl Fn(windows_sys::Win32::Foundation::HANDLE) -> Option<usize>,
     ) -> Option<(u64, u64)> {
         use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
-        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
         use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
         // SAFETY: a plain call; the handle is checked and closed below.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
             return None;
         }
-        // (the extended counters: their first fields are PROCESS_MEMORY_COUNTERS's, and the call takes the size given)
-        let mut c = PROCESS_MEMORY_COUNTERS_EX2::default();
-        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
-        // SAFETY: `c` is owned here with its size set, which the call checks; the handle is open.
-        let ok = unsafe { GetProcessMemoryInfo(h, std::ptr::from_mut(&mut c).cast(), c.cb) } != 0;
+        let value = read(h);
         let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
         let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
         // SAFETY: four FILETIMEs owned here; the handle is open (PROCESS_QUERY_LIMITED_INFORMATION is enough).
@@ -746,7 +770,7 @@ mod imp {
         // SAFETY: the handle opened above, closed once.
         unsafe { CloseHandle(h) };
         let made = (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime);
-        (ok && timed).then_some((pick(&c) as u64, made))
+        timed.then_some(()).and(value).map(|v| (v as u64, made))
     }
 
     pub(super) fn lower_priority() -> bool {
