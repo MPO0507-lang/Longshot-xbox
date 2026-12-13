@@ -1786,6 +1786,20 @@ void fill_pieces(VkCommandBuffer cmd, const SpanRef& sp, uint32_t value) {
     });
 }
 
+/// (longshot) k bytes from gpu the GPU writes on its timeline, noted for the widening of 8-bit indices on a card without
+/// 8-bit index buffers (memory_u8_writes_note): guest memory has them once that work is done (BeanBot's L4 on #3614). The
+/// GPU's own addresses a page at a time, as the guest pages they map to, pages apart
+void u8_writes_note_gpu(uint64_t gpu, uint64_t k, const uint8_t* data = nullptr) {
+    if (dev.index_uint8) return;
+    for (uint64_t at = 0; at < k;) {
+        const uint64_t a = gpu + at;
+        const uint64_t bytes = a < (1ull << 40) ? k - at : std::min<uint64_t>(k - at, 4096 - (a & 4095));
+        memory_u8_writes_note(a < (1ull << 40) ? a : host->gpu_guest(a), bytes);
+        at += bytes;
+    }
+    if (data) memory_u8_patch(gpu, data, k);
+}
+
 /// A GPU-timeline write of guest memory (the stream's own writes: they reach memory in command order). (longshot) Every part an
 /// import holds goes on the GPU, an unaligned one too, one import at a time; only bytes no import holds are written on the CPU,
 /// at record time, which is exact outside every pool: no import there, so the GPU neither reads nor writes them. An unaligned
@@ -1798,8 +1812,11 @@ void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) 
         const BufferRef b = gpu_piece_bind(gpu, k);
         if (!b && !(k & 3) && gpu_span_any() && gpu_write_pieces(cmd, gpu_span_bind(gpu, k, true), d)) {
             // (longshot, SegXfer: across a segment's cut, one update per piece)
+            u8_writes_note_gpu(gpu, k, d);
         } else if (!b || !gpu_put(cmd, b, d, k)) {
             guest_cpu_write(gpu, d, k);   // (no import, a failed one, or a full stream: on the CPU)
+        } else {
+            u8_writes_note_gpu(gpu, k, d);
         }
         gpu += k, d += k, n -= k;
     }
@@ -1834,7 +1851,8 @@ bool gpu_fill(VkCommandBuffer cmd, uint64_t gpu, uint64_t n, uint32_t value, boo
             if (tail) r[nr++] = {s.offset + head, b.offset + head + mid, tail};
             if (nr) vkCmdCopyBuffer(cmd, s.buffer, b.buffer, nr, r);
             const uint64_t guest = host->gpu_guest(at);
-            if (guest && !in_stream) memory_stamp_gpu(guest, k);
+            if (in_stream) u8_writes_note_gpu(at, k);
+            else if (guest) memory_stamp_gpu(guest, k);
         } else if (!in_stream) {   // (no import, a failed one, or a full stream: on the CPU)
             uint32_t buf[1025];
             for (auto& x : buf) x = value;
@@ -2162,9 +2180,11 @@ void flush_ub_updates(VkCommandBuffer cmd, size_t end = SIZE_MAX) {
                     ub_batch_emit(cmd, batch);
                     ub_batch_add(batch, s.buffer, b.buffer, s.offset, b.offset, k);
                 }
+                u8_writes_note_gpu(gpu, k, d);   // (on the GPU's timeline, as gpu_write's)
             } else if (b) {   // (a full stream: after what the batch holds, as an update where it can be one)
                 ub_batch_emit(cmd, batch);
                 if (!gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);
+                else u8_writes_note_gpu(gpu, k, d);
             } else {
                 guest_cpu_write(gpu, d, k);   // (no import, or a failed one: on the CPU, as gpu_write)
             }
@@ -2522,7 +2542,7 @@ template <bool kReal, class Gens, class Cond>
 // ---- the part plan (RX_VK_PART_PLAN): a walk of a command buffer ahead of its replay, with the state alone (no recording):
 // where its parts would end (maybe_split's rule) and the state each would begin with (NvnState, the ubo gens, the
 // uniform updates before it), so that another thread could record a part from there. =check: walked at each replay()
-// and checked against the replay as it goes ("vk: part plan" lines); the recording is the same as without it.
+// and checked against the replay as it goes ("vk: part plan" lines); mode 5 uses the deterministic ramp for both walks.
 // =check-fault: the walk leaves out the texture binds, so the check must find differences (its control).
 // docs/dev/reference/parallel-replay.md ----
 struct PlanCut {
@@ -3051,6 +3071,24 @@ namespace {
 struct {
     int64_t at_pass_end = 0, ceiling = 0;
 } part_st;
+// Called under replay_mu. The diagnostic plan predicts future cuts without
+// running the GPU, so it and the actual replay both use the deterministic ramp.
+int feedback_index(uint64_t part, int parts) {
+    if (part_plan_mode()) return parts;
+    static part_adaptive_fast::PartFeedback feedback;
+    return feedback.choose(part, parts, [](uint64_t& sent, uint64_t& done) {
+        if (!rec_timeline) return false;
+        // Only the recorder hand-off advances rec_seq_sent. Direct submits
+        // have already run under replay_mu by the time the next part starts.
+        sent = rec::parts_wanted() ? rec_seq_sent.load(std::memory_order_acquire) : rec_seq;
+        // A refused submit leaves a hole in the timeline. Use the query-failure
+        // threshold for the rest of the run if sequence counts are unreliable.
+        if (failed_submit_epoch.load(std::memory_order_acquire)) return false;
+        // A progress read needs no recorder boundary, even in deferred mode.
+        return (::vkx::vkGetSemaphoreCounterValue)(dev.device, rec_timeline, &done) == VK_SUCCESS;
+    });
+}
+
 /// The draws or dispatches a part is long (maybe_split, plan_run): {min, max, first}
 struct PartLimits {
     int64_t min, max, first;
@@ -3070,21 +3108,24 @@ const PartLimits& part_limits() {
     return l;
 }
 /// Whether the parts' lengths ramp (32, 120, 240, 512) in RX_VK_PART_ADAPTIVE's mode: maybe_split's and plan_run's both
-bool part_ramps(int mode) { return mode == 1; }
+bool part_ramps(int mode) { return mode == 1 || mode == 5; }
 void maybe_split(VkCommandBuffer& cmd) {
     const PartLimits& lim = part_limits();
     const int64_t kPartMin = lim.min, kPartMax = lim.max, kPartFirst = lim.first;
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
+    const bool can_split = rec_cur && rec_parts + 1 < kMaxParts && !dump_on();
+    const int index = mode == 5 && can_split && rec_parts >= 2 && part_work + 1 >= kPartMin
+        ? feedback_index(rec_cur->part, rec_parts) : rec_parts;
     // (PerfInstr B1: RX_VK_BENCH_AB=chunk:<n> gives the bench's B arm a part length of its own)
     const int64_t bench = perf_lines::bench_b("chunk") ? perf_lines::g_bench_ab_value : 0;
     const int64_t need = bench > 0 ? bench
-                                   : part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
+                                   : part_adaptive_fast::part_threshold(index, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
             part_adaptive_check.mismatches.fetch_add(1, std::memory_order_relaxed);
     }
-    if (++part_work < need || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    if (++part_work < need || !can_split) return;
     const bool ceiling = part_work >= kPartMax;
     if (!ceiling && draw_pass_open()) return;   // (the next place the game ends its pass)
     (ceiling ? part_st.ceiling : part_st.at_pass_end)++;
