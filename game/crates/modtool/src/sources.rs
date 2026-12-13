@@ -898,16 +898,17 @@ impl Place {
                 file(LEGACY_LISTING).map(|l: Listing| Listing { commits: BTreeMap::new(), content: None, ..l })
             })
         };
-        let mut l = read(self.dir_of(s)).or_else(|| {
-            // (a default repo that moved, its listing not carried to its new folder yet (a drive without hard links):
-            // the one last verified at a former URL, until its new address answers)
-            if s.path.is_some() {
-                return None;
-            }
-            let d = defaults().into_iter().find(|d| d.url == s.url)?;
-            d.former.iter().find_map(|former| read(self.dir_of(&Source { url: (*former).to_owned(), ..s.clone() })))
-        })
-        .unwrap_or_default();
+        let mut l = read(self.dir_of(s))
+            .or_else(|| {
+                // (a default repo that moved, its listing not carried to its new folder yet (a drive without hard links):
+                // the one last verified at a former URL, until its new address answers)
+                if s.path.is_some() {
+                    return None;
+                }
+                let d = defaults().into_iter().find(|d| d.url == s.url)?;
+                d.former.iter().find_map(|former| read(self.dir_of(&Source { url: (*former).to_owned(), ..s.clone() })))
+            })
+            .unwrap_or_default();
         // (a single git mod's listing fetched before a tag named as another version than its mod.toml was left out:
         // such a release, whose commit's mod.toml says another version, left out here too)
         let Listing { mods, commits, .. } = &mut l;
