@@ -4,6 +4,7 @@
 #include "check.h"
 #include "std_all.h"
 #include "src_rules.h"
+#include "gpu/render/rx_nvn.h"
 #include <regex>
 #define EXPECT(x) CHECK_MESSAGE((x), #x)
 typedef struct VkQueryPool_T* VkQueryPool;
@@ -45,8 +46,14 @@ std::vector<Q> gpu(1 << 16);
 std::map<uint64_t, uint64_t> guest;
 uint64_t done_value = 0, rec_part_next = 0;
 uint64_t completed() { return done_value; }
+size_t guest_reads;
 struct {
-    void gpu_read(uint64_t a, void* d, size_t n) { uint64_t v = guest[a]; std::memcpy(d, &v, n); }
+    static int gpu_read(uint64_t a, void* d, uint64_t n) {
+        ++guest_reads;
+        uint64_t v = guest[a];
+        std::memcpy(d, &v, n);
+        return 1;
+    }
     uint64_t gpu_guest(uint64_t a) { return a; }
 } host_obj, *host = &host_obj;
 int guest_cpu_write(uint64_t a, const void* s, uint64_t n) { uint64_t v = 0; std::memcpy(&v, s, n); guest[a] = v; return 0; }
@@ -128,6 +135,28 @@ void gpu_copies() {
         }
     copies_recorded.clear();
 }
+static size_t sum_visits, scratch_zeros, room_visits;
+#ifdef LS_NVN_PARITY
+extern "C" int hos_nvn_query_sum(uint64_t*, size_t);
+extern "C" void hos_nvn_query_copy(uint64_t*, const volatile uint64_t*, uint64_t, size_t);
+extern "C" void hos_nvn_query_clear(volatile uint64_t*, size_t);
+extern "C" uint64_t hos_nvn_report_next(nvn_report_slot*, uint64_t*, uint64_t);
+extern "C" int hos_nvn_query_room(uint64_t*, uint64_t, uint64_t, uint64_t (*)());
+extern "C" int hos_nvn_report_current(const nvn_report_slot*, uint64_t, uint64_t, uint64_t, int (*)(uint64_t, void*, uint64_t));
+static const nvn_replay_ops test_ops = [] {
+    nvn_replay_ops ops{};
+    ops.query_sum = hos_nvn_query_sum;
+    ops.query_copy = hos_nvn_query_copy;
+    ops.query_clear = hos_nvn_query_clear;
+    ops.report_next = hos_nvn_report_next;
+    ops.report_current = hos_nvn_report_current;
+    ops.query_room = hos_nvn_query_room;
+    return ops;
+}();
+static std::atomic<const nvn_replay_ops*> replay_ops{&test_ops};
+#else
+static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
+#endif
 #include "cut/occ_ring.inc"
 #include "cut/occ_guard.inc"
 struct Program { bool fallback_task = false; } prog;
@@ -574,6 +603,110 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         occ_host = nullptr;
         occ_end_buffer(S);
     }
+    // Consecutive runs spanning the ring boundary. Include wrapping totals,
+    // unavailable words and incomplete copies recovered from the pool.
+    for (unsigned mode : {0, 1, 2}) {
+        uint64_t first = kOccPool - 17;
+        done_value = ++value;
+        if (mode == 2) {
+            occ_host = host_mem.data();
+            occ_host_clear(0, kOccPool);
+        }
+        for (uint64_t n = 1; n <= kOccRun; ++n) {
+            const uint64_t addr = 0x9000 + n * 16;
+            guest[addr] = 4096;
+            guest[addr + 8] = n;
+            for (uint64_t i = 0; i < n; ++i)
+                gpu[(first + i) % kOccPool] = {UINT64_MAX, mode != 1 || i != n / 2};
+            occ_reported({first, n, true}, addr, n, false, value);
+            first += n;
+        }
+        sum_visits = 0;
+        occ_collect();
+        EXPECT(occ_pending.empty() && occ_freeing.empty());
+        for (uint64_t n = 1; n <= kOccRun; ++n)
+            EXPECT(guest[0x9000 + n * 16] == (mode == 1 ? 4096 : 0 - n));
+        std::printf("query results: mode %u, %zu second-pass visits\n", mode, sum_visits);
+        EXPECT(sum_visits == (replay_ops.load() ? kOccRun : kOccRun * (kOccRun + 1) / 2));
+        occ_host = nullptr;
+    }
+    // Reuse the larger scratch allocation. Either word of the copy can arrive first.
+    occ_host = host_mem.data();
+    scratch_zeros = reads = resets = 0;
+    constexpr uint64_t start = (1ull << 40) - 100, addr = 0xb000;
+    for (uint64_t t = 0; t < 32; ++t) {
+        guest[addr] = 4096;
+        guest[addr + 8] = ++value;
+        occ_reported({start, kOccRun, true}, addr, value, false, value);
+        for (uint64_t i = 0; i < kOccRun; ++i) {
+            const auto at = (start + i) % kOccPool;
+            sent_in[at] = value;
+            host_mem[2 * at] = i + t;
+            host_mem[2 * at + 1] = 1ull << 40;
+        }
+        host_mem[2 + t % 2] = t % 2 ? 0 : kOccUnread;
+        occ_collect();
+        EXPECT(guest[addr] == 4096 && occ_pending.size() == 1 && reads == 0);
+        host_mem[2] = 101 + t;
+        host_mem[3] = 1;
+        occ_collect();
+        EXPECT(guest[addr] == kOccRun * (kOccRun - 1 + 2 * t) / 2 && occ_pending.empty());
+        EXPECT(occ_freeing.size() == 1 && resets == 2 * (int)t && reads == 0);
+        done_value = value;
+        occ_collect();
+        EXPECT(occ_freeing.empty() && host_mem[2] == kOccUnread && !host_mem[3]);
+    }
+    std::printf("query copy: %zu scratch words cleared before overwrite\n", scratch_zeros);
+    EXPECT(scratch_zeros == (replay_ops.load() ? 0 : 32 * 4 * kOccRun));
+    occ_host = nullptr;
+
+    // Same-tick reuse and eviction. Only the last report in each group can publish.
+    guest_reads = 0;
+    const uint64_t stale = occ_st.stale;
+    uint64_t other = addr + 16;
+    while (&occ_slot(other) != &occ_slot(addr)) other += 16;
+    occ_seq = UINT64_MAX - 2;
+    for (unsigned t = 0; t < 128; ++t) {
+        guest[addr] = guest[other] = kOccVisible;
+        guest[addr + 8] = guest[other + 8] = t;
+        for (unsigned i = 0; i < 4; ++i) {
+            gpu[i] = {i, true};
+            occ_reported({i, 1, true}, i == 1 ? other : addr, t, false, value);
+        }
+        occ_collect();
+        EXPECT(guest[addr] == 3 && guest[other] == kOccVisible && occ_pending.empty());
+    }
+    EXPECT(occ_st.stale == stale + 384);
+    std::printf("report slots: %zu timestamp reads, 384 stale\n", guest_reads);
+    EXPECT(guest_reads == (replay_ops.load() ? 128 : 512));
+
+    // Two queues report out of order. Completed batches still awaiting reset
+    // and a third queue's open run both constrain the next buffer.
+    constexpr uint64_t base = 1ull << 42, capacity = kOccPool - kOccBuffer;
+    occ_freeing.push_back({base + 64, 64, 1});
+    occ_freeing.push_back({base, 64, 2});
+    for (unsigned i = 0; i < 1536; ++i)
+        occ_pending.push_back({0, 0, base + 128 + (i + 768) % 1536, 1, 3, 0});
+    room_visits = 0;
+    occ_next_all = base + 1664;
+    for (unsigned i = 0; i < 64; ++i) {
+        EXPECT(occ_room(base - 16));
+        occ_pending.push_back({0, 0, occ_next_all++, 1, 4, 0});
+    }
+    std::printf("query capacity: %zu records inspected in 64 buffers\n", room_visits);
+    EXPECT(room_visits == (replay_ops.load() ? 1538 : 100448));
+    occ_next_all = base + capacity;
+    EXPECT(!occ_room(base - 16) && occ_room(UINT64_MAX));
+    ++occ_next_all;
+    EXPECT(!occ_room(UINT64_MAX));
+    occ_freeing.clear();
+    EXPECT(occ_room(UINT64_MAX));
+    occ_next_all = base + 128 + capacity;
+    EXPECT(occ_room(UINT64_MAX));
+    ++occ_next_all;
+    EXPECT(!occ_room(UINT64_MAX));
+    occ_pending.clear();
+    EXPECT(occ_room(UINT64_MAX));
 }
 
 TEST_CASE("the wiring: every draw takes its query before it is recorded; each draw command right after its query's issue") {

@@ -170,6 +170,7 @@ enum {
     NOP_CLEAR_BUF,                              /* (longshot: nvnCommandBufferClearBuffer) */
     NOP_COUNT_
 };
+typedef struct { const nvn_tex *texture; const void *view; } nvn_attachment;
 typedef struct { int32_t n; const nvn_tex *color[8]; nvn_view cview[8]; uint8_t has_cview[8]; const nvn_tex *depth; nvn_view dview; uint8_t has_dview; } nvn_p_set_rt;
 typedef struct { int32_t index, mask; float rgba[4]; } nvn_p_clear_color;
 typedef struct { float depth; int32_t depth_mask, stencil, stencil_mask; } nvn_p_clear_ds;
@@ -184,6 +185,58 @@ typedef struct { nvn_p_bind_program b; nvn_prog prog; } nvn_p_bind_program_at;
 typedef struct { int32_t kind; uint8_t bytes[0x18]; } nvn_p_bind_state;   /* kind: 0 blend 1 color 2 channel mask 3 multisample 4 polygon 5 depth-stencil */
 typedef struct { int32_t first, n; uint32_t st[16]; } nvn_p_bind_vattr;
 typedef struct { int32_t first, n; nvn_vs_st st[16]; } nvn_p_bind_vstream;
+typedef struct { uint32_t bound, snapshot; } nvn_program_update;
+typedef struct { uint64_t dst, size; /* data follows */ } nvn_p_update_ub;
+typedef struct { uint64_t gpu; uint32_t mode, value; } nvn_p_signal;   /* event: its 32-bit value's GPU address */
+typedef struct { uint64_t gpu; uint32_t mode, value; } nvn_p_wait_event;   /* (the same, and the wait's condition) */
+typedef void (*nvn_condition_read)(const void *context, uint64_t first, uint64_t second, nvn_p_render_cond *words);
+/* Each report is three words (buffer index, byte offset, address), borrowed only during append. */
+typedef int (*nvn_append_reports)(void *list, const uint64_t *words, size_t count);
+typedef struct { uint64_t addr, seq; } nvn_report_slot;
+/* Optional mkwvk_nvn_replay_v1. The host owns this immutable table for the
+   process. Each call borrows disjoint state and command bytes for its duration. */
+typedef struct {
+    /* NvnState.blend through vbuf, 552 bytes. */
+    void (*inputs)(void *dst, uint32_t op, const uint8_t *payload, uint32_t bytes);
+    /* cs_push[1024] and cs_push_n. Returns bytes written, zero for no change. */
+    uint32_t (*push)(uint8_t *dst, uint32_t *used, const uint8_t *payload, uint32_t bytes);
+    /* NvnState.viewport through copy_stride, 352 bytes. */
+    void (*raster)(void *dst, uint32_t op, const uint8_t *payload, uint32_t bytes);
+    /* NvnState.tex through img, bind_gen and tex_gen. Returns stage for logging, -1 for a pool. */
+    int32_t (*handles)(void *dst, uint64_t *generation, uint64_t *stages, uint32_t op,
+                       const uint8_t *payload, uint32_t bytes);
+    /* NvnState.ubo and ssbo, bind_gen and ssbo_gen. Returns a changed UBO stage or -1. */
+    int32_t (*buffers)(void *dst, uint64_t *generation, uint64_t *storage_gen, uint32_t op,
+                       const uint8_t *payload, uint32_t bytes);
+    /* A snapshot must be noted on real replay even on a descriptor cache hit. */
+    nvn_program_update (*program)(nvn_prog *dst, uint64_t *generation, uint32_t was_bound,
+                                  const uint8_t *payload, uint32_t bytes);
+    void (*targets)(nvn_p_set_rt *dst, uint64_t *serial, const uint8_t *payload, uint32_t bytes);
+    /* A live condition borrows the caller's reader once for both words.
+       Only real replay requests the resolved operands for its diagnostic ring. */
+    uint32_t (*condition)(nvn_p_render_cond *out, const uint8_t *payload, uint32_t bytes,
+                          const void *context, nvn_condition_read read);
+    nvn_p_update_ub (*update)(const uint8_t *payload, uint32_t bytes);
+    uint32_t (*signal)(const nvn_p_signal *cmd, uint32_t *queued, uint32_t first,
+                       int (*read)(uint64_t, void *, uint64_t));
+    /* Called in submission order, only on the threaded renderer path. */
+    int (*capture_submit)(const uint64_t *handles, int n, void *list, nvn_append_reports append);
+    int (*capture_signal)(uint64_t gpu, uint32_t value);
+    int (*capture_pending)(void);
+    /* Return a word offset into count sorted (buffer, offset, address) triples. */
+    size_t (*report_first)(const uint64_t *words, size_t count, uint64_t cb, uint64_t offset);
+    /* Reduce count (samples, availability) pairs in the collector's private copy. */
+    int (*query_sum)(uint64_t *pairs, size_t count);
+    /* Copy modulo the ring size. Clear only a completed, contiguous range. */
+    void (*query_copy)(uint64_t *pairs, const volatile uint64_t *ring, uint64_t first, size_t count);
+    void (*query_clear)(volatile uint64_t *pairs, size_t count);
+    /* Replay owns 2^14 slots. Reports sharing a slot evict one another. */
+    uint64_t (*report_next)(nvn_report_slot *slots, uint64_t *seq, uint64_t addr);
+    int (*report_current)(const nvn_report_slot *slots, uint64_t addr, uint64_t seq, uint64_t ts,
+                          int (*read)(uint64_t, void *, uint64_t));
+    int (*query_room)(uint64_t bounds[2], uint64_t next, uint64_t oldest_open, uint64_t (*oldest_queued)(void));
+} nvn_replay_ops;
+typedef void (*nvn_install_replay_fn)(const nvn_replay_ops *, size_t);
 typedef struct { int32_t first, n; NVNbufferRange r[16]; } nvn_p_bind_vbuf;
 typedef struct { int32_t stage, index; uint64_t addr, size; } nvn_p_bind_buf;   /* uniform / storage buffer */
 /* src: deferred binds keep the game's handle array (guest address) and read it at submit; 0: immediate */
@@ -201,12 +254,9 @@ typedef struct { const nvn_tex *src, *dst; nvn_view sv, dv; uint8_t has_sv, has_
 typedef struct { const nvn_tex *tex; nvn_view view; uint8_t has_view, is_uint; NVNcopyRegion r; int32_t mask; union { float f[4]; uint32_t u[4]; } c; } nvn_p_clear_tex;
 typedef struct { int64_t stride; } nvn_p_copy_stride;
 typedef struct { float rgba[4]; } nvn_p_blend_color;
-typedef struct { uint64_t gpu; uint32_t mode, value; } nvn_p_signal;   /* event: its 32-bit value's GPU address */
-typedef struct { uint64_t gpu; uint32_t mode, value; } nvn_p_wait_event;   /* (the same, and the wait's condition) */
 typedef struct { uint64_t type, addr; } nvn_p_counter;
 #define NVN_COUNTER_WRITTEN (1ull << 32)   /* (type: the report's counter word is in memory already: a clear flag, host/nvn_native.c) */
 typedef struct { uint64_t src, dst, size; } nvn_p_copy_bb;
-typedef struct { uint64_t dst, size; /* data follows */ } nvn_p_update_ub;
 /* (longshot) compute push constants: the bytes at offset in the compute driver bank's push area */
 typedef struct { uint32_t offset, size; /* data follows */ } nvn_p_push_const;
 /* (longshot) a buffer range filled with a 32-bit value */

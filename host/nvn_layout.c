@@ -12,6 +12,47 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+/* The runtime links hos-nvn through longshot-rs. Standalone C tools and the reference build keep
+   the original implementation below. Rust borrows the nine ordinary fields of nvn_texdesc only.
+   Read the packed fields here so the Rust side never depends on C bitfield layout. */
+typedef struct { uint32_t bytes, width, height; } nvn_format_info;
+typedef struct { unsigned h, d; } nvn_level_tiles;
+_Static_assert(sizeof(nvn_texdesc) == 40 && offsetof(nvn_texdesc, stride) == 32, "hos-nvn descriptor prefix");
+_Static_assert(sizeof(nvn_texlayout) == 40 && offsetof(nvn_texlayout, tileD) == 32, "hos-nvn layout");
+_Static_assert(sizeof(nvn_format_info) == 12 && sizeof(nvn_level_tiles) == 8, "hos-nvn format and tiles");
+
+nvn_format_info hos_nvn_format(int format);
+uint32_t hos_nvn_pitch(const nvn_texdesc *d);
+nvn_texlayout hos_nvn_layout(const nvn_texdesc *d, int package);
+uint64_t hos_nvn_offset(const nvn_texdesc *d, int package, unsigned level);
+nvn_level_tiles hos_nvn_tiles(const nvn_texdesc *d, int package, unsigned level);
+
+int nvn_fmt_bpb(int f, int *bw, int *bh) {
+    const nvn_format_info t = hos_nvn_format(f);
+    if (bw) *bw = (int)t.width;
+    if (bh) *bh = (int)t.height;
+    return (int)t.bytes;
+}
+
+void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
+    const nvn_texlayout layout = hos_nvn_layout(d, d->pkg_block_h);
+    /* Preserve the trailing padding in the guest's object. */
+    memcpy(o, &layout, offsetof(nvn_texlayout, tileD) + sizeof layout.tileD);
+}
+
+uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level) {
+    return hos_nvn_offset(d, d->pkg_block_h, level);
+}
+
+void nvn_tex_level_tiles(const nvn_texdesc *d, unsigned level, unsigned *tileH, unsigned *tileD) {
+    const nvn_level_tiles t = hos_nvn_tiles(d, d->pkg_block_h, level);
+    *tileH = t.h;
+    *tileD = t.d;
+}
+
+uint32_t nvn_tex_linear_stride(const nvn_texdesc *d) { return hos_nvn_pitch(d); }
+#else
 typedef struct { uint8_t bpb, bw, bh; } fmt_t;   // Bytes per block, block width, block height (for uncompressed formats block width and height = 1)
 
 static fmt_t fmt_of(int f) {
@@ -175,3 +216,4 @@ uint32_t nvn_tex_linear_stride(const nvn_texdesc *d) {
     const uint64_t s = (((uint64_t)d->width + bw - 1) / bw * bpb + align - 1) & ~(uint64_t)(align - 1);
     return s > 0xFFFFFFFFu ? 0xFFFFFFFFu & ~(align - 1) : (uint32_t)s;
 }
+#endif

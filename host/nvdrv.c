@@ -255,17 +255,24 @@ uint64_t hos_guest_size(void);
 int nvn_native_on(void);                                 /* hos/nvn_native.c */
 uint64_t nvn_gpu_guest(uint64_t gpu);
 uint64_t nvn_gpu_contiguous(uint64_t gpu, uint64_t n);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+uint8_t *nvn_gpu_span(uint64_t gpu, uint64_t *available);
+#endif
 uint8_t *hos_gpu_ptr(uint64_t va, uint64_t *avail) {
     /* the native NVN layer (HOS_NVN_NATIVE=1): a GPU address is the guest address (virtual pools: through their page
        tables), with no GPU address space of its own */
     static int native = -1;
     if (native < 0) native = nvn_native_on();
     if (native) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        return nvn_gpu_span(va, avail);
+#else
         const uint64_t g = nvn_gpu_guest(va);
         if (!g || g >= hos_guest_size()) return NULL;
         *avail = va < hos_guest_size() ? hos_guest_size() - g : nvn_gpu_contiguous(va, 1ull << 30);   /* (mkw-recomp: the
                                                                      identity range is the whole 512 GB window) */
         return (uint8_t *)GP(g);
+#endif
     }
     /* direct-mapped by 64 KB page (a draw touches more mappings than a short list holds: constant buffers in several
        pools, the header pools, vertex data; a miss is a locked search over ~4000 mappings) */

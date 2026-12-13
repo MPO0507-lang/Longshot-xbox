@@ -191,7 +191,8 @@ block = "int hos_svc_set_thread_core_mask(HosThread *t, int ideal, uint64_t mask
 # (texels_vcore: rx_backend.c's texel reads and writes around the virtual core)
 [texels_vcore]
 source = "host/rx_backend.c"
-parts = [{block = "static int texels_keep_core("}, {block = "void rx_nvn_read_texels("}, {block = "void rx_nvn_write_texels("}]
+parts = [{block = "static int nvn_renderer_started("}, {block = "static int texels_keep_core("}, {block = "void rx_nvn_read_texels("},
+         {block = "static void write_texels_now("}, {block = "void rx_nvn_write_texels("}]
 
 [[texels_vcore.mutant]]
 name = "the read keeps its core through the back end's wait"

@@ -15,13 +15,19 @@ ls_test(invalidate_quick OPTIMIZE SOURCES invalidate_quick.cpp NO_DOCTEST CUTS q
         WARN)
 ls_test(gpu_hang_watch OPTIMIZE SOURCES gpu_hang_watch.cpp CUTS gpu_hang_watch NO_DOCTEST NEEDS unix LABELS alone TIMEOUT 120)
 ls_test(gpu_wait_stats SOURCES gpu_wait_stats.cpp CUTS gpu_wait_macros INCLUDES "${REPO}/gpu/vk" FLAGS -O2 WARN)
+# The host tests define ls_hos_nvn later in this same CMake directory.
+set(replay_nvn)
+find_program(LS_CARGO cargo)
+if(LS_CARGO)
+  set(replay_nvn LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
 # RX_VK_OCC_LIST: a stopped queue's occlusion reports from a list made at the submit; its lists' growth refused
 ls_test(occ_report_list SOURCES occ_report_list.cpp NO_DOCTEST CUTS occ_payload occ_event occ_ahead occ_bh occ_queues occ_run_head
         occ_run_stop occ_submit occ_submit_async occ_job_submit DEFINES _CRT_SECURE_NO_WARNINGS
-        FLAGS -O2 -Wno-unused-parameter -Wno-unused-function -Wno-missing-field-initializers WARN)
+        FLAGS -O2 -Wno-unused-parameter -Wno-unused-function -Wno-missing-field-initializers WARN ${replay_nvn})
 ls_test(occ_report_list_refused SOURCES occ_report_list.cpp NO_DOCTEST CUTS occ_payload occ_event occ_ahead_refused occ_bh_plain occ_queues
         occ_run_head occ_run_stop_plain occ_submit occ_submit_async occ_job_submit DEFINES OCC_REFUSED _CRT_SECURE_NO_WARNINGS
-        FLAGS -O2 -Wno-unused-parameter -Wno-unused-function -Wno-missing-field-initializers WARN)
+        FLAGS -O2 -Wno-unused-parameter -Wno-unused-function -Wno-missing-field-initializers WARN ${replay_nvn})
 ls_test(hold_gpu SOURCES hold_gpu.cpp WARN)
 ls_test(replay_copies SOURCES replay_copies.cpp CUTS occ_payload FLAGS -O1 WARN)
 # (batch 19-20: the replay's own writes of guest memory in command order)
@@ -31,7 +37,7 @@ ls_test(replay_write_order SOURCES replay_write_order.cpp NEEDS vulkan_headers F
 ls_test(readback_late SOURCES readback_late.cpp NO_DOCTEST CUTS readback_late_wanted WARN)
 # (batch 15-16: RX_VK_PART_PLAN's walk)
 ls_test(part_plan SOURCES part_plan.cpp CUTS part_max_parts part_occ_run part_occ_report part_payload part_occ_struct part_walk
-        INCLUDES "${REPO}/gpu/vk" FLAGS -O1 -Wall -Wno-unused-function -Wno-unused-variable TIMEOUT 300)
+        INCLUDES "${REPO}/gpu/vk" FLAGS -O1 -Wall -Wno-unused-function -Wno-unused-variable TIMEOUT 300 ${replay_nvn})
 # (batch 21-22: the same binding kept, a split submission's uniform updates and plain-draw ends, Skip Upscaler Wait, slow
 # frames logged, the status line)
 ls_test(same_bind SOURCES same_bind.cpp CUTS same_bind WARN)
@@ -42,8 +48,12 @@ ls_test(slow_frame_limit SOURCES slow_frame_limit.cpp NO_DOCTEST CUTS slow_frame
 ls_test(status_line SOURCES status_line.cpp WARN)
 # (batch 25-26: a submission in parts maps to its last part, #997; real occlusion counts and their switch)
 ls_test(value_rec_last_part SOURCES value_rec_last_part.cpp CUTS value_rec_map WARN)
-ls_test(occlusion_ring SOURCES occlusion_ring.cpp CUTS occ_ring occ_guard occ_batch
-        FLAGS -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable WARN)
+set(occ_ring_case SOURCES occlusion_ring.cpp CUTS occ_ring occ_guard occ_batch
+    FLAGS -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable WARN)
+ls_test(occlusion_ring ${occ_ring_case})
+if(LS_CARGO)
+  ls_test(occlusion_ring_rust ${occ_ring_case} ${replay_nvn})
+endif()
 ls_test(occlusion_switch SOURCES occlusion_switch.cpp NO_DOCTEST CUTS occ_gate occ_switch
         FLAGS -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable WARN)
 # (left-2: a submit refused for want of memory made again, #1879; -3 after a GPU reset a lost device)

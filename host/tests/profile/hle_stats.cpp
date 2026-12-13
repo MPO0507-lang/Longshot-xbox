@@ -59,7 +59,19 @@ int hos_trace;
 uint64_t hos_hostcall(const char* name, HostFn fn, void* user);
 static int submits;
 static void submit(Ctx*, void*) { submits++; }
-static uint64_t nvn_native_proc(const char* name) { return hos_hostcall(name, submit, nullptr); }
+static std::atomic<int> resolutions;
+static uint64_t cached_address;
+static void cached_handler(Ctx* c, void* user) {
+  if (user != &cached_address) abort();
+  ++c->x[0];
+}
+static uint64_t nvn_native_proc(const char* name) {
+  ++resolutions;
+  return cached_address ? cached_address : hos_hostcall(name, submit, nullptr);
+}
+#ifdef A64_RUNTIME
+extern "C" void* hos_nvn_export(void**, const char*, void* (*)(const char*, void**));
+#endif
 #include "cut/hle_nvn_dispatch.inc"
 
 #define LOCK _ZN2nn2os9LockMutexEPNS0_9MutexTypeE
@@ -102,8 +114,38 @@ static int concurrent() {
   return 0;
 }
 
+static int exports() {
+  cached_address = hos_hostcall("nvnExport", cached_handler, &cached_address);
+  void* k[2]{};
+  std::atomic<int> ready{0}, finished{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 4; ++i)
+    threads.emplace_back([&] {
+      Ctx c{};
+      ++ready;
+      while (ready != 4) std::this_thread::yield();
+      for (int j = 0; j < 1024; ++j) nvn2_dispatch(&c, "nvnExport", k);
+      if (c.x[0] == 1024) ++finished;
+    });
+  for (auto& thread : threads) thread.join();
+  printf("NVN exports: %d resolutions, %d completed callers\n", resolutions.load(), finished.load());
+  if (finished != 4 || k[1] != &cached_address || resolutions < 1 || resolutions > 4) return 1;
+#ifdef A64_RUNTIME
+  if (resolutions != 1) return 1;
+#endif
+  return 0;
+}
+
 static int run_case(const char* name) {
   const std::string n = name;
+  if (n == "bad_export") {
+    cached_address = UINT64_MAX;
+    void* k[2]{};
+    Ctx c{};
+    nvn2_dispatch(&c, "nvnInvalid", k);
+    return 1;
+  }
+  if (n == "exports") return exports();
   if (n == "concurrent") return concurrent();
   create_fails = n == "fail";
   const int on = n == "on";
@@ -124,6 +166,7 @@ static int run_case(const char* name) {
   for (int i = 0; i < 7; i++) call_host(&c, addr);
   static void* k[2];   // (gen/nvn2_exports.c: an sdk NVN export's cache)
   for (int i = 0; i < 3; i++) nvn2_dispatch(&c, "nvnQueueSubmit", k);
+  if (resolutions != 1) return puts("FAIL: repeated export lookup"), 1;
   for (int i = 0; i < MANY; i++) {
     char h[16];
     snprintf(h, sizeof h, "h%03d", i);
@@ -198,6 +241,14 @@ TEST_CASE("on: every call counted, each report the calls since the last") {
   REQUIRE(second.heads.size() == 1);
   CHECK(second.heads[0] == "4 calls of 2 functions in 6.500000000 s");
   CHECK(second.sum() == std::map<std::string, long>{{STR(UNLOCK), 1}, {"nvnQueueSubmit", 3}});   // (3 across the wrap)
+}
+
+TEST_CASE("four callers share the NVN export handler and its user pointer") {
+  const SelfRun r = run_self("exports");
+  REQUIRE_MESSAGE(r.status == 0, r.out);
+  const SelfRun invalid = run_self("bad_export");
+  CHECK(invalid.status == 3);
+  CHECK(invalid.out.find("NVN export has no host-call target") != std::string::npos);
 }
 
 TEST_CASE("callers on four threads while reports run: no call lost") {

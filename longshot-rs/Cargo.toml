@@ -28,6 +28,7 @@ hos-sync.workspace = true
 renhdrum.workspace = true
 # (the audio renderer's mixing loops, which host/nn_audio.c calls: host/audio_dsp.h)
 hos-audio-dsp.workspace = true
+hos-nvn.workspace = true
 
 [lints]
 workspace = true

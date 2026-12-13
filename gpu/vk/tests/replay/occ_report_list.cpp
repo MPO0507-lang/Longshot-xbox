@@ -41,6 +41,19 @@ struct {
 int64_t bh_now() { return 0; }
 
 // ---- cut from gpu/vk/vk_replay.cpp ----
+static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
+#ifdef LS_NVN_PARITY
+extern "C" int hos_nvn_capture_submit(const uint64_t*, int, void*, nvn_append_reports);
+extern "C" int hos_nvn_capture_signal(uint64_t, uint32_t);
+extern "C" size_t hos_nvn_report_first(const uint64_t*, size_t, uint64_t, uint64_t);
+static size_t index_calls;
+static size_t first_report(const uint64_t* words, size_t n, uint64_t cb, uint64_t offset) {
+    ++index_calls;
+    return hos_nvn_report_first(words, n, cb, offset);
+}
+static const nvn_replay_ops test_ops{.capture_submit = hos_nvn_capture_submit, .capture_signal = hos_nvn_capture_signal,
+                                     .report_first = first_report};
+#endif
 #include "cut/occ_payload.inc"
 #include "cut/occ_event.inc"
 #ifdef OCC_REFUSED
@@ -203,6 +216,7 @@ void equivalence() {
     std::mt19937_64 rng(20261205);
     bh_cpu_value[0x90000000ull] = 3;   // (an event the CPU has signalled: a wait on it may be met already)
     size_t stops = 0, nonempty = 0, visited = 0, empty_lists = 0;
+    size_t searches = 0, origins = 0;
     for (int t = 0; t < 400; t++) {
         const Submission s = make_submission(rng, 1 + (int)(rng() % 6), 40, t % 7 == 0 ? 0 : 8, false);
         const int n = (int)s.handles.size();
@@ -211,8 +225,18 @@ void equivalence() {
         const Noted with = note(s, &list);
         EXPECT(with == without);   // (the waits noted as before)
         EXPECT(list.size() == 3 * s.reports.size());
+#ifdef LS_NVN_PARITY
+        replay_ops.store(&test_ops);
+        std::vector<uint64_t> got;
+        EXPECT(bh_note_waits(s.handles.data(), n, &got));
+        EXPECT(got == list);
+#endif
         empty_lists += list.empty();
         for (const Stop& st : stops_of(s, rng)) {
+            if (mode && !list.empty()) {
+                ++searches;
+                origins += st.cb == 0 && st.off == 0;
+            }
             const std::vector<uint64_t> want = expected(s, st);
             calls.clear();
             occ_visible_ahead(s.handles.data(), n, st.cb, st.p);   // (no list: the walk)
@@ -235,7 +259,13 @@ void equivalence() {
             occ_pool = &pool_object;
             stops++, nonempty += !want.empty(), visited += want.size();
         }
+        replay_ops.store(nullptr);
     }
+    std::printf("report index: %zu nonempty lookups, %zu at the start\n", searches, origins);
+#ifdef LS_NVN_PARITY
+    EXPECT(index_calls == searches - origins);
+    std::printf("Rust index searches: %zu\n", index_calls);
+#endif
     EXPECT(mismatch_logs() == 0);
     EXPECT(stops > 5000 && nonempty > stops / 4 && empty_lists > 20);
     std::printf("equivalence (RX_VK_OCC_LIST mode %d): %zu stops in 400 submissions, %zu of them with reports after them, %zu "
@@ -537,7 +567,8 @@ void failed_growth() {
     submit_async(&h, 1, 1);
     Job j = take_job();
     EXPECT(!j.occ_listed && j.occ_list.capacity() == 0);
-    EXPECT(bh_waits_n == 1 && bh_waits[0].gpu == 0x90000000);
+    if (const auto decode = replay_ops.load()) EXPECT(decode->capture_signal(0x90000000, 1));
+    else EXPECT(bh_waits_n == 1 && bh_waits[0].gpu == 0x90000000);
     EXPECT(occ_list_st.failures == 1);
     dispatch(j);
     EXPECT((calls == std::vector<uint64_t>{0x30}));
@@ -572,6 +603,18 @@ void burst_flush() {
 
 
 static int run_case(const std::string& what) {
+#ifdef LS_NVN_PARITY
+    if (what == "rust_far") {
+        replay_ops.store(&test_ops);
+        far_offsets();
+        return 0;
+    }
+    if (what == "rust_failed_growth") {
+        replay_ops.store(&test_ops);
+        failed_growth();
+        return 0;
+    }
+#endif
     if (what == "equivalence") equivalence();
     else if (what == "wrong") wrong_lists(1);
     else if (what == "wrong_missing") wrong_lists(0);
@@ -607,7 +650,12 @@ static void pass(const char* what, const char* value) {
 }
 
 #ifdef OCC_REFUSED
-TEST_CASE("a list whose growth is refused: the partial list dropped, the walk takes over") { pass("failed_growth", nullptr); }
+TEST_CASE("a list whose growth is refused: the partial list dropped, the walk takes over") {
+    pass("failed_growth", nullptr);
+#ifdef LS_NVN_PARITY
+    pass("rust_failed_growth", nullptr);
+#endif
+}
 #else
 TEST_CASE("the list makes the walk's calls; check and 0 walk whatever it says") {
     for (const char* v : {(const char*)nullptr, "check", "0"}) pass("equivalence", v);
@@ -617,6 +665,9 @@ TEST_CASE("the list makes the walk's calls; check and 0 walk whatever it says") 
         for (const char* v : {"check", "0"}) pass(w, v);
     pass("storage", nullptr);
     pass("far", nullptr);
+#ifdef LS_NVN_PARITY
+    pass("rust_far", nullptr);
+#endif
 }
 
 TEST_CASE("the submit's handoff, the first stop, an already stopped queue and the resume") {

@@ -187,11 +187,11 @@ between = ["struct BhWait {", "bool bh_signal_meets("]
 
 [[occ_bh.mutant]]
 name = "the list built with the wrong command buffer"
-replace = [["occ_list->push_back((uint64_t)cb),", "occ_list->push_back((uint64_t)cb + 1),"]]
+replace = [["list.push_back(cb),", "list.push_back(cb + 1),"]]
 
 [[occ_bh.mutant]]
 name = "the slot listed in 32 bits"
-replace = [["occ_list->push_back(addr);", "occ_list->push_back((uint32_t)addr);"]]
+replace = [["list.push_back(addr);", "list.push_back((uint32_t)addr);"]]
 
 # (the submit's handoff to the replay, the first stop and the resume, as the queue's jobs carry them)
 [occ_queues]
@@ -282,9 +282,16 @@ block = "struct OccReport {"
 
 [part_payload]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{between = ["[[gnu::noinline, gnu::cold]] void payload_short(", "template <class T>\nT payload("]},
+parts = [{between = ["static std::atomic<const nvn_replay_ops*> replay_ops", "namespace mkwvk {\nextern std::recursive_mutex settings_mu;"]},
+         {block = "static bool apply_inputs("},
+         {block = "static bool apply_raster("},
+         {block = "template <class State>\nstatic bool apply_handles("},
+         {block = "template <class Gens>\nstatic bool apply_buffers("},
+         {between = ["[[gnu::noinline, gnu::cold]] void payload_short(", "template <class T>\nT payload("]},
          {block = "template <class T>\nT payload(const uint8_t* a, uint32_t bytes) {"}, {block = "bool handles_unchanged(const uint64_t* have"},
+         {block = "static nvn_p_update_ub decode_update("},
          {block = "bool buf_unchanged(int32_t stage"}, {block = "void occ_counter_reset(NvnState& s, uint64_t value"}]
+replace = [["std::memcpy(v, a, bytes);", "++short_copies; std::memcpy(v, a, bytes);"]]
 
 [part_occ_struct]
 source = "gpu/vk/vk_replay.cpp"
@@ -292,12 +299,28 @@ block = "struct OccRun {"
 
 [part_walk]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{block = "OccRun occ_close(NvnState& s, bool samples_passed) {"}, {block = "bool occ_all() {"}, {block = "void occ_take(NvnState& s, DrawArgs& da"},
+parts = [{between = ["std::unordered_map<uint64_t, uint32_t> ev_values;", "int64_t st_waits_met, st_waits_unmet;"]},
+         {block = "bool event_wait_met(uint32_t have, uint32_t mode, uint32_t want) {"},
+         {block = "const uint8_t* op_next(const uint8_t* p) {"}, {block = "inline bool occ_ahead_report("},
+         {between = ["struct BhWait {", "bool bh_signal_meets("]},
+         {block = "bool bh_signal_meets(uint64_t gpu, uint32_t value) {"}, {block = "bool bh_cpu_wait_open() {"},
+         {block = "OccRun occ_close(NvnState& s, bool samples_passed) {"}, {block = "bool occ_all() {"}, {block = "void occ_take(NvnState& s, DrawArgs& da"},
          {between = ["template <bool kReal, class Gens, class Cond>", "\n// ---- the part plan (RX_VK_PART_PLAN): a walk"]},
          {between = ["struct PlanCut {", "\nvoid replay(VkCommandBuffer& cmd"]},
          {between = ["struct PartLimits {", "void maybe_split(VkCommandBuffer& cmd) {"]},
          {between = ["void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, const uint8_t* p, const uint8_t* end, bool fault) {", "struct {\n    int64_t walks"]},
          {between = ["struct {\n    int64_t walks", "\nstd::atomic<int64_t> st_early_splits"]}]
+replace = [["std::memcpy(s.cs_push + u.offset, src, u.size);", "push_bytes += u.size; std::memcpy(s.cs_push + u.offset, src, u.size);"],
+           ["auto it = ev_values.find(e.gpu);", "++event_lookups; auto it = ev_values.find(e.gpu);"],
+           ["for (BhWait& w : bh_waits) {", "for (BhWait& w : bh_waits) { ++signal_scans;"],
+           ["for (const BhWait& w : bh_waits) {", "for (const BhWait& w : bh_waits) { ++present_scans;"],
+           ["auto [slot, first] = ev_values.try_emplace(e.gpu);", "++event_lookups; auto [slot, first] = ev_values.try_emplace(e.gpu);"],
+           ["ev_values[e.gpu] =", "++event_lookups; ev_values[e.gpu] ="],
+           ["const auto v = payload<nvn_p_viewports>", "++view_temps; const auto v = payload<nvn_p_viewports>"],
+           ["for (int k = 0; k < n; k++) to[b.first + k] = b.h[k];", "handle_stores += n; for (int k = 0; k < n; k++) to[b.first + k] = b.h[k];"],
+           ["u.stage = b.stage, u.index = index,", "++buffer_stores; u.stage = b.stage, u.index = index,"],
+           ["            u = b;", "            ++buffer_stores; u = b;"],
+           ["if (prog) s.prog = *prog;", "if (prog) { ++program_stores; s.prog = *prog; }"]]
 
 [[part_walk.mutant]]
 name = "late"
@@ -309,7 +332,7 @@ replace = [["        case NOP_WAIT_EVENT: plan.stop = p; return;", "        case
 
 [[part_walk.mutant]]
 name = "ub-any"
-replace = [["            if (u.size && u.size <= avail - sizeof u) ub_n++;", "            (void)u;\n            ub_n++;"]]
+replace = [["            if (decode_update(a, avail).size) ub_n++;", "            ub_n++;"]]
 
 [[part_walk.mutant]]
 name = "live-exact"
@@ -321,11 +344,11 @@ replace = [["        host->gpu_read(at, &v, 8);\n        exact = false;", "     
 
 [[part_walk.mutant]]
 name = "second-word-not-read"
-replace = [["            cond(r.addr + 16, y);", "            (void)0;"]]
+replace = [["                cond(r.addr + 16, r.y);", "                (void)0;"]]
 
 [[part_walk.mutant]]
 name = "snapped-words-dropped"
-replace = [["        uint64_t x = r.x, y = r.y;", "        uint64_t x = 0, y = 0;"]]
+replace = [["            r = payload<nvn_p_render_cond>(a, avail);", "            r = payload<nvn_p_render_cond>(a, avail); r.x = r.y = 0;"]]
 
 [[part_walk.mutant]]
 name = "never-exact"
@@ -454,6 +477,10 @@ replace = [["else if (it->second < seq) it->second = seq;", ""]]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{between = ["constexpr uint64_t kOccPool", "bool occ_can_list() {"]},
          {between = ["void occ_reset(uint64_t first, uint64_t n) {", "/// The next recording slot, begun"]}]
+replace = [["tail = std::min(tail, o.first);", "++room_visits, tail = std::min(tail, o.first);"],
+           ["tail = std::min(tail, f.first);", "++room_visits, tail = std::min(tail, f.first);"],
+           ["if (!got[2 * i + 1]) all = false;", "++sum_visits; if (!got[2 * i + 1]) all = false;"],
+           ["got.assign(2 * (end - first), 0);", "scratch_zeros += 2 * (end - first); got.assign(2 * (end - first), 0);"]]
 
 [occ_guard]
 source = "gpu/vk/vk_draw.cpp"

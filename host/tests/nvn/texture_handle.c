@@ -1,7 +1,7 @@
 /* nvnDeviceGetTextureHandle (host/nvn_native.c, cut) on the SDK's boundary values: Castle Town's guard house passes texture
    -1 and sampler 264, which the SDK answers UINT64_MAX (a range check stopped the game); texture 0 is 0 whatever the
    sampler; only x0 changes. */
-#include <stdint.h>
+#include "../../nvn_records.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

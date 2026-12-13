@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>   /* (Linux: host/posix's) */
-#include "rx_nvn.h"
+#include "../../nvn_records.h"
 #include "longshot_env.h"
 #ifndef _WIN32   /* (host/posix/win32_posix.c's: the one function of it the cut code calls, not inline in its windows.h) */
 #include "cut/nvn_keep_posix.inc"
@@ -65,6 +65,7 @@ void rx_nvn_program_released(const nvn_prog *p) { program_released_locked_c(p); 
 void rx_nvn_program_created(const nvn_prog *p) { (void)p; }
 uint64_t fx_serial = 0x10;   /* (a case may skip serials) */
 static uint64_t new_serial(void) { return ++fx_serial; }
+static const char *stage_dump_dir(void) { return NULL; }
 static void dump_stage(uint64_t code, uint64_t ctl) { (void)code, (void)ctl; }
 void (*fx_away)(void);   /* (a case's, once: another thread, between a submission's resolve and its push) */
 static int hos_vcore_away(void) { void (*f)(void) = fx_away; fx_away = NULL; if (f) f(); return 0; }
@@ -113,15 +114,50 @@ static void fx_left_behind(void) {   /* (free_dead_copies': an earlier walk's se
 static void (*fx_between)(void);   /* (a case's: once, between nvn_program_bound's look at the lists and at the counts) */
 int fx_remap_check, fx_remapped;   /* (a case's: another thread tries a remap during each copy, and between two) */
 static int fx_mid;   /* (a copy ended at a virtual page's end: the next page's copy is to come) */
+static _Thread_local unsigned fx_list_unlocks;
+static _Thread_local unsigned fx_shared_locks;
+static void (*fx_before_list)(void);
+static void fx_acquire_shared(SRWLOCK *l) {
+    ++fx_shared_locks;
+    if (l == &host_rec.plock && fx_before_list) {
+        void (*f)(void) = fx_before_list;
+        fx_before_list = NULL;
+        f();
+    }
+    AcquireSRWLockShared(l);
+}
 static void fx_release_shared(SRWLOCK *l) {   /* (a remap could run between the two: the snapshot let its lock go) */
+    if (l == &host_rec.plock) ++fx_list_unlocks;
     if (fx_remap_check && fx_mid) fx_remapped = 1;
     ReleaseSRWLockShared(l);
 }
+#define AcquireSRWLockShared(l) fx_acquire_shared(l)
 #define ReleaseSRWLockShared(l) fx_release_shared(l)
 static void check_handle(uint64_t h);
 #include "cut/nvn_keep_host.inc"
+#undef AcquireSRWLockShared
 #undef ReleaseSRWLockShared
 #undef vmap_lock   /* (a broken build's) */
+int fx_snapshot_edges(void) {
+    uint8_t bytes[8] = {0x5a};
+    fx_shared_locks = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        if (!nvn_gpu_snapshot(i, NULL, 0) || nvn_gpu_snapshot(i, bytes, 1) || bytes[0] != 0x5a) return 0;
+    }
+    unsigned skipped = fx_shared_locks;
+    printf("empty and unbound snapshot locks: %u\n", skipped);
+#ifdef A64_RUNTIME
+    if (skipped || nvn_gpu_snapshot(HOS_SYSTEM_BASE, NULL, 1)) return 0;
+#else
+    if (skipped != 128) return 0;
+#endif
+    uint8_t memory[HOS_SYSTEM_BASE + sizeof bytes] = {0}, *saved = fx_mem;
+    fx_mem = memory;
+    int ok = nvn_gpu_snapshot(HOS_SYSTEM_BASE, bytes, sizeof bytes) &&
+             fx_shared_locks == skipped + 1 && !memcmp(bytes, fx_mem + HOS_SYSTEM_BASE, sizeof bytes);
+    fx_mem = saved;
+    return ok;
+}
 static uint64_t fx_vpage[2];
 static uint32_t fx_vrun[2];
 uint64_t fx_gone_at, fx_gone_n;   /* (a case's: guest bytes the game gave back, which a copy that commits nothing fails on) */
@@ -149,20 +185,67 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
     memcpy(dst, src, n);
     return 1;
 }
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static hos_nvn_map_view fx_vm;
+#else
 static struct nvn_vmap fx_vm;
+#endif
 void fx_vmap(uint64_t g0, uint64_t g1) {   /* (a virtual pool of two pages at VBASE, each a run of its own) */
     fx_vpage[0] = g0, fx_vpage[1] = g1, fx_vrun[0] = fx_vrun[1] = 1;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (hos_nvn_map_create(2 * VPAGE) != VBASE) abort();
+    fx_vm = hos_nvn_map_find(VBASE);
+    hos_nvn_remap(fx_vm.page, fx_vm.size, 0, VPAGE, g0);
+    hos_nvn_remap(fx_vm.page, fx_vm.size, VPAGE, VPAGE, g1);
+#else
     fx_vm.gpu = VBASE, fx_vm.size = 2 * VPAGE, fx_vm.page = fx_vpage, fx_vm.run = fx_vrun, fx_vm.next = NULL;
     vmaps = &fx_vm;
+#endif
 }
 void fx_vmap_page(int i, uint64_t g) {   /* (a remap, under the lock as nvnMemoryPoolMapVirtual's) */
     AcquireSRWLockExclusive(&vmap_lock);
     fx_vpage[i] = g;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    hos_nvn_remap(fx_vm.page, fx_vm.size, i * VPAGE, VPAGE, g);
+#endif
     ReleaseSRWLockExclusive(&vmap_lock);
 }
 static uint64_t fx_watch;
 static int32_t fx_refs_at;
 static void fx_note_refs(void) { const prog_ref *e = prog_at(fx_watch); fx_refs_at = e ? e->n : 0; }
+static void fx_abandon_list(void) { rec_progs_let_go(&host_rec); }
+int fx_pending_drop(void) {
+    for (uint64_t serial = 42; serial <= 74; ++serial) rec_prog(&host_rec, serial);
+    if (nvn_program_bound(42) != 2 || nvn_program_bound(74) != 2) return 0;
+    fx_before_list = fx_abandon_list;   /* the writer clears the list just before the reader takes plock */
+    int status = nvn_program_bound(74);
+    free(host_rec.progs - PSEEN);
+    host_rec.progs = NULL;
+    host_rec.cap_progs = 0;
+    return !fx_before_list && status == 1 && !host_rec.nprogs;
+}
+/* A batch that grows twice, including exact duplicates and many serials sharing a seen slot. */
+int fx_count_batches(void) {
+    uint64_t serials[1536];
+    for (size_t i = 0; i < 1536; ++i) serials[i] = 13 + 65536 * i;
+    progs_count(serials, 1536, 1);
+    progs_count(serials, 512, 1);
+    progs_count(serials, 1024, -1);
+    if (prog_used != 1024) return 0;
+    fx_list_unlocks = 0;
+    for (size_t i = 0; i < 1536; ++i) {
+        const int live = i < 512 || i >= 1024;
+        if (nvn_program_bound(serials[i]) != (live ? 2 : 0)) return 0;
+        const prog_ref *e = prog_at(serials[i]);
+        if (live ? !e || e->n != 1 : e != NULL) return 0;
+    }
+    printf("empty pending list: %u shared lock pairs for 1536 lookups\n", fx_list_unlocks);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_list_unlocks) return 0;
+#endif
+    progs_count(serials, 1536, -1);
+    return prog_used == 0;
+}
 void fx_watch_copy(uint64_t serial) { fx_watch = serial, fx_refs_at = -1, fx_on_pool = fx_note_refs; }   /* (the next block) */
 int32_t fx_refs_at_copy(void) { return fx_refs_at; }
 static void check_handle(uint64_t h) {
@@ -224,10 +307,10 @@ static void fx_bind_obj(Ctx *c, uint64_t obj) {
 static void fx_bind(Ctx *c) { fx_bind_obj(c, PROG_G); }
 static uint64_t fx_end(void) {   /* (EndRecording's END and copy; the live set and control memory are not the case's) */
     nvn_cmd *o = (nvn_cmd *)(fx_mem + CMD_G);
-    put_hdr(cmd_alloc(o, 8), NOP_END, 8);
-    o->hw_used -= 8;
+    cmd_rec *r = cmd_host(o);
+    cmd_boundary(o, r, NOP_END);
     o->recording = 0;
-    return (uint64_t)(uintptr_t)recording_copy(cmd_host(o));
+    return (uint64_t)(uintptr_t)recording_copy(r);
 }
 uint64_t fx_record(int deferred) {   /* (a program bind, and with deferred: deferred texture binds of stage 1) */
     Ctx c;

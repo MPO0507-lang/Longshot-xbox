@@ -16,6 +16,9 @@
 #include <windows.h>
 
 #include "../gpu/vk/vk_api.h"
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+#include "nvn_records.h"
+#endif
 #include "game_settings.h"   /* (HOS_SETTING_START) */
 #include "game_host.h"   /* (hos_output_size) */
 #include "hos_wide_size.h"
@@ -837,17 +840,35 @@ typedef struct {
     uint64_t row, img;
     uint8_t *data;
 } early_call;
+static volatile LONG started;   /* rx_start chose (the calls go straight to the renderer from then on) */
+/* Pair with the exchange after the last callback, including on weakly ordered CPUs. */
+static int nvn_renderer_started(void) { return __atomic_load_n(&started, __ATOMIC_ACQUIRE); }
+static void forward(const early_call *c);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+_Static_assert(sizeof(early_call) == 256 && _Alignof(early_call) == 8 && offsetof(early_call, t) == 8 &&
+               offsetof(early_call, v) == 136 && offsetof(early_call, has_view) == 152 &&
+               offsetof(early_call, p) == 156 && offsetof(early_call, level) == 200, "hos-nvn startup call");
+#define keep_descriptor hos_nvn_keep_descriptor
+static void early_forward(void *record, uint8_t *data) {
+    early_call *c = record;
+    c->data = data;
+    forward(c);
+}
+static void early_publish(size_t count, size_t uploads) {
+    if (count)
+        hos_log("rx: %zu texture and sampler calls made before the renderer started (%zu texel writes), given to it", count, uploads);
+    InterlockedExchange(&started, 1);
+}
+static void flush_early(void) { hos_nvn_flush_early(early_forward, early_publish); }
+#else
 static early_call *early;
 static size_t n_early, cap_early;
-static volatile LONG started;   /* rx_start chose (the calls go straight to the renderer from then on) */
 static SRWLOCK early_lock = SRWLOCK_INIT;
-
-static void forward(const early_call *c);
 /* Keeps a call made before rx_start; 0 when the renderer is chosen already (the caller forwards it) */
 static int keep_early(const early_call *c) {
-    if (started) return 0;
+    if (nvn_renderer_started()) return 0;
     AcquireSRWLockExclusive(&early_lock);
-    if (started) {
+    if (nvn_renderer_started()) {
         ReleaseSRWLockExclusive(&early_lock);
         return 0;
     }
@@ -858,6 +879,13 @@ static int keep_early(const early_call *c) {
     early[n_early++] = *c;
     ReleaseSRWLockExclusive(&early_lock);
     return 1;
+}
+static int keep_descriptor(int kind, int id, const nvn_tex *t, const nvn_view *v, const nvn_samp_par *p) {
+    early_call c = {kind, id};
+    if (t) c.t = *t;
+    if (v) c.v = *v, c.has_view = 1;
+    if (p) c.p = *p;
+    return keep_early(&c);
 }
 /* rx_start: the kept calls given to the renderer chosen, then the gate opened */
 static void flush_early(void) {
@@ -875,6 +903,7 @@ static void flush_early(void) {
     InterlockedExchange(&started, 1);
     ReleaseSRWLockExclusive(&early_lock);
 }
+#endif
 
 /* dll: longshot_vk.dll (longshot_vk.so on Linux), the Vulkan back end: one export */
 static const MkwVkRenderer *load_vulkan(const char *dll) {
@@ -916,6 +945,22 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         hos_log("rx: mkwvk_init version mismatch (%u vs %u): nothing is drawn", r->version, MKWVK_API_VERSION);
         return NULL;
     }
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    /* Before start creates replay workers. Older modules keep their own decoder. */
+    static const nvn_replay_ops ops = {
+        .inputs = hos_nvn_replay_inputs, .push = hos_nvn_replay_push, .raster = hos_nvn_replay_raster,
+        .handles = hos_nvn_replay_handles, .buffers = hos_nvn_replay_buffers, .program = hos_nvn_replay_program,
+        .targets = hos_nvn_replay_targets, .condition = hos_nvn_replay_condition,
+        .update = hos_nvn_replay_update, .signal = hos_nvn_replay_signal,
+        .capture_submit = hos_nvn_capture_submit, .capture_signal = hos_nvn_capture_signal,
+        .capture_pending = hos_nvn_capture_pending, .report_first = hos_nvn_report_first,
+        .query_sum = hos_nvn_query_sum, .query_copy = hos_nvn_query_copy, .query_clear = hos_nvn_query_clear,
+        .report_next = hos_nvn_report_next, .report_current = hos_nvn_report_current,
+        .query_room = hos_nvn_query_room,
+    };
+    nvn_install_replay_fn install = (nvn_install_replay_fn)(void *)GetProcAddress(m, "mkwvk_nvn_replay_v1");
+    if (install) install(&ops, sizeof ops);
+#endif
     return r;
 }
 
@@ -1157,59 +1202,39 @@ static void forward(const early_call *c) {
     }
 }
 void rx_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v) {
-    if (!started && t) {
-        early_call c = {0, id};
-        c.t = *t;
-        if (v) c.v = *v, c.has_view = 1;
-        if (keep_early(&c)) return;
-    }
+    if (!nvn_renderer_started() && t && keep_descriptor(0, id, t, v, NULL)) return;
     vk ? vk->nvn_register_texture(id, t, v) : wgr_nvn_register_texture(id, t, v);
 }
 void rx_nvn_register_sampler(int id, const nvn_samp_par *p) {
-    if (!started && p) {
-        early_call c = {1, id};
-        c.p = *p;
-        if (keep_early(&c)) return;
-    }
+    if (!nvn_renderer_started() && p && keep_descriptor(1, id, NULL, NULL, p)) return;
     vk ? vk->nvn_register_sampler(id, p) : wgr_nvn_register_sampler(id, p);
 }
 void rx_nvn_set_texture_pool_size(int n) {
-    if (!started) {
-        early_call c = {2, n};
-        if (keep_early(&c)) return;
-    }
+    if (!nvn_renderer_started() && keep_descriptor(2, n, NULL, NULL, NULL)) return;
     vk ? vk->nvn_set_texture_pool_size(n) : wgr_nvn_set_texture_pool_size(n);
 }
 void rx_nvn_texture_released(const nvn_tex *t) {
-    if (!started && t) {
-        early_call c = {3, 0};
-        c.t = *t;
-        if (keep_early(&c)) return;
-    }
+    if (!nvn_renderer_started() && t && keep_descriptor(3, 0, t, NULL, NULL)) return;
     vk ? vk->nvn_texture_released(t) : wgr_nvn_texture_released(t);
 }
 int rx_output_preview_stage(const nvn_tex *targets) {
-    return started && vk && vk->output_preview_stage && vk->output_preview_stage(targets);
+    return nvn_renderer_started() && vk && vk->output_preview_stage && vk->output_preview_stage(targets);
 }
 
 int rx_output_preview_retired(uint64_t last_serial) {
-    return started && vk && vk->output_preview_retired && vk->output_preview_retired(last_serial);
+    return nvn_renderer_started() && vk && vk->output_preview_retired && vk->output_preview_retired(last_serial);
 }
 
 int rx_output_trial_phase(uint64_t serial, int cancel) {
-    return started && vk && vk->output_trial_phase ? vk->output_trial_phase(serial, cancel) : OUTPUT_TRIAL_EXPIRED;
+    return nvn_renderer_started() && vk && vk->output_trial_phase ? vk->output_trial_phase(serial, cancel) : OUTPUT_TRIAL_EXPIRED;
 }
 
 int rx_output_trial_publish(uint64_t serial, void (*apply)(void *, uint64_t), void *state) {
-    return started && vk && vk->output_trial_publish && vk->output_trial_publish(serial, apply, state);
+    return nvn_renderer_started() && vk && vk->output_trial_publish && vk->output_trial_publish(serial, apply, state);
 }
 
 void rx_nvn_texture_created(const nvn_tex *t) {
-    if (!started && t) {
-        early_call c = {4, 0};
-        c.t = *t;
-        if (keep_early(&c)) return;
-    }
+    if (!nvn_renderer_started() && t && keep_descriptor(4, 0, t, NULL, NULL)) return;
     if (vk && vk->nvn_texture_created) vk->nvn_texture_created(t);
 }
 void rx_nvn_program_released(const nvn_prog *p) { vk ? vk->nvn_program_released(p) : wgr_nvn_program_released(p); }
@@ -1235,9 +1260,37 @@ void rx_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const
     vk ? vk->nvn_read_texels(t, level, layer0, r, dst, row, img) : wgr_nvn_read_texels(t, level, layer0, r, dst, row, img);
     if (away) hos_vcore_back();
 }
+static void write_texels_now(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src,
+                             size_t row, size_t img) {
+    const int away = texels_keep_core() ? 0 : hos_vcore_away();   /* (the wait for the GPU: texels_keep_core above) */
+    vk ? vk->nvn_write_texels(t, level, layer0, r, src, row, img)
+       : wgr_nvn_write_texels(t, level, layer0, r, src, row, img);
+    if (away) hos_vcore_back();
+}
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+void rx_nvn_write_texels_checked(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r,
+                                 const uint8_t *src, size_t row, size_t img, size_t size) {
+    if (!nvn_renderer_started() && size) {
+        early_call c = {5, 0};
+        c.t = *t, c.level = level, c.layer0 = layer0, c.r = *r, c.row = row, c.img = img;
+        if (hos_nvn_keep_early(&c, src, size)) return;
+    }
+    write_texels_now(t, level, layer0, r, src, row, img);
+}
+#endif
 void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src,
                          size_t row, size_t img) {
-    if (!started && t && r && src) {   /* (kept with a copy of the data: the caller's buffer is its own again on return) */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    /* Compatibility entry point for callers without the producer's checked span. */
+    size_t size = 0;
+    if (!nvn_renderer_started() && t && r && src) {
+        const hos_nvn_texel_span x = hos_nvn_texels(t->d.format, NULL, r, row, img);
+        if (!x.extent) return;
+        if (x.width_bytes && x.rows) size = x.extent;
+    }
+    rx_nvn_write_texels_checked(t, level, layer0, r, src, row, img, size);
+#else
+    if (!nvn_renderer_started() && t && r && src) {   /* (kept with a copy of the data: the caller's buffer is its own again on return) */
         int bw = 1, bh = 1;
         const int bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
         if (bpb > 0 && bw > 0 && bh > 0 && r->width > 0 && r->height > 0) {
@@ -1255,10 +1308,8 @@ void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
             }
         }
     }
-    const int away = texels_keep_core() ? 0 : hos_vcore_away();   /* (the wait for the GPU: texels_keep_core above) */
-    vk ? vk->nvn_write_texels(t, level, layer0, r, src, row, img)
-       : wgr_nvn_write_texels(t, level, layer0, r, src, row, img);
-    if (away) hos_vcore_back();
+    write_texels_now(t, level, layer0, r, src, row, img);
+#endif
 }
 void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     /* (longshot) nothing there it can wait for (the back end's lock-free look: nothing ever written back, no texture the GPU

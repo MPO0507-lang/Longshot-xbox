@@ -2373,6 +2373,10 @@ name = "hos-audio-dsp"
 version = "0.1.0"
 
 [[package]]
+name = "hos-nvn"
+version = "0.1.0"
+
+[[package]]
 name = "hos-sync"
 version = "0.1.0"
 dependencies = [
@@ -3375,6 +3379,7 @@ version = "0.1.0"
 dependencies = [
  "game-core",
  "hos-audio-dsp",
+ "hos-nvn",
  "hos-sync",
  "longshot-game",
  "renhdrum",

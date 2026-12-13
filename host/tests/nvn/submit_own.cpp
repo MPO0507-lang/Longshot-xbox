@@ -9,7 +9,12 @@
 #include <vector>
 
 int submit_own_case(const char* k);
+extern "C" int fx_recording_pool(void);
+extern "C" int fx_retire_progress(void);
 static int run_case(const std::string& k) { return submit_own_case(k.c_str()); }
+
+TEST_CASE("recording growth leaves the reserve and returns the previous block") { CHECK(fx_recording_pool()); }
+TEST_CASE("a pending original can settle without another replay") { CHECK(fx_retire_progress()); }
 
 TEST_CASE("each submission replays its own binds") {
     struct Case { const char* name; std::vector<std::pair<const char*, const char*>> env; bool passes; const char *need, *never; };
@@ -19,6 +24,7 @@ TEST_CASE("each submission replays its own binds") {
         {"held", {{"HOS_NVN_HOLD", "1"}}, true, "submitted again", nullptr},
         {"held", {{"HOS_NVN_HOLD", "1"}, {"HOS_NVN_DEFER_COPY", "0"}}, false, "submitted again", nullptr},
         {"replayed", {}, true, nullptr, "submitted again"},
+        {"retry", {}, true, "submitted again", nullptr},
         {"replayed", {{"HOS_NVN_DEFER_COPY", "0"}}, true, nullptr, "submitted again"},
         {"same", {}, true, nullptr, "submitted again"},
         {"same", {{"HOS_NVN_DEFER_COPY", "0"}}, true, nullptr, "submitted again"},
@@ -44,6 +50,9 @@ TEST_CASE("each submission replays its own binds") {
         {"release-submitting", {}, true, nullptr, nullptr},
         {"release-pushed", {}, true, nullptr, nullptr},
         {"twice", {}, true, nullptr, nullptr},
+        {"mark-batch", {}, true, nullptr, nullptr},
+        {"mark-batch", {{"HOS_NVN_HOLD", "1"}}, true, nullptr, nullptr},
+        {"full-hold", {{"HOS_NVN_HOLD", "1"}}, true, nullptr, nullptr},
         {"unheld", {{"HOS_NVN_DEFER_COPY", "0"}}, true, "submitted again", nullptr},
         {"unheld-twice", {{"HOS_NVN_DEFER_COPY", "0"}}, true, "submitted again", nullptr},
         {"held-inplace", {{"HOS_NVN_HOLD", "1"}, {"HOS_NVN_DEFER_COPY", "0"}}, true, "submitted again", nullptr},

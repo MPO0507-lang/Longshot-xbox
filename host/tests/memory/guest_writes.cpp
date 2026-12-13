@@ -81,6 +81,8 @@ const std::map<std::string, std::vector<std::string>> ALLOWED = {
     {"host/nvn_native.c", {"memset(P(0), 0, sizeof(nvn_", "memset(o, 0, sizeof *o)", "memset(b, 0, sizeof *b)",
                            "memcpy(o->crop, v, sizeof v)", "memcpy(PN(1, 16), CSP(P(0))->border, 16)",
                            "memset(P(1), 0, sizeof(NVNqueueErrorInfo))", "memset(out, 0, 32)",
+                           // CPU query outputs only, like the C getters above. ReadTexels must still mark its destination.
+                           "memcpy(int_out, &value, sizeof value);", "memcpy(sparse_out, &layout, sizeof layout);",
                            "memcpy(gw(at, sizeof mark), mark, sizeof mark)"}},   // (NVN objects' own state; out-parameters; control memory)
 };
 }  // namespace

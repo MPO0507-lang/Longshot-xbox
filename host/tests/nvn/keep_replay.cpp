@@ -151,6 +151,13 @@ static void sync_drain(int) {}
 #include "cut/nvn_keep_locked.inc"
 extern "C" void program_released_locked_c(const nvn_prog *p) { program_released_locked(p); }
 static constexpr bool kReal = true;   // (apply_state<true>: the replay, not plan_run's walk ahead of it)
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+extern "C" nvn_program_update hos_nvn_replay_program(nvn_prog*, uint64_t*, uint32_t, const uint8_t*, uint32_t);
+static const nvn_replay_ops ops{.program = hos_nvn_replay_program};
+static std::atomic<const nvn_replay_ops*> replay_ops{&ops};
+#else
+static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
+#endif
 static void replay(const uint8_t *p, State &s) {
     for (;;) {
         nvn_op_hdr h;

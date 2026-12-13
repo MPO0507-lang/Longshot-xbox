@@ -2,11 +2,12 @@
 
 [present_nowait]
 source = "host/nvn_native.c"
-parts = [{block = "int nvn_present_nowait("}, {block = "int hos_site_present_event_poll("}]
+parts = [{block = "int nvn_present_nowait("}, {block = "static int present_query("},
+         {block = "int hos_site_present_event_poll("}]
 
 [present_queue_mark]
 source = "host/nvn_native.c"
-parts = [{between = ["static _Thread_local int detached_queue_wait_next;", "int nvn_detached_take_present_wait(void) {"]},
+parts = [{between = ["/* present.queueWait (before", "int nvn_detached_take_present_wait(void) {"]},
          {block = "int nvn_detached_take_present_wait(void) {"}]
 
 [trace_pacing_type]

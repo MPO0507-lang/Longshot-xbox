@@ -7,7 +7,14 @@
 #include <vector>
 
 int program_keep_case(const char* k);
+extern "C" int fx_count_batches(void);
+extern "C" int fx_pending_drop(void);
+extern "C" int fx_snapshot_edges(void);
 static int run_case(const std::string& k) { return program_keep_case(k.c_str()); }
+
+TEST_CASE("a batch preserves exact counts through table growth and removals") { CHECK(fx_count_batches()); }
+TEST_CASE("a pending list cleared before the read lock leaves only its history") { CHECK(fx_pending_drop()); }
+TEST_CASE("an empty snapshot succeeds and an unbound address leaves the output untouched") { CHECK(fx_snapshot_edges()); }
 
 TEST_CASE("a released program keeps its code for the recordings that bind it, and only for them") {
     struct Case { const char* name; std::vector<std::pair<const char*, const char*>> env; const char* fails_on; };

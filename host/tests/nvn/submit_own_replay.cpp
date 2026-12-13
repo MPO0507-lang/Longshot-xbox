@@ -21,6 +21,9 @@ extern "C" {
 void fx_open(void);
 nvn_prog *fx_prog(void);
 void fx_arrays(uint64_t k);
+void fx_reset_reads(void);
+int fx_replayed_reads(void);
+extern void (*fx_on_progress)(void);
 uint64_t fx_recording(void);
 void fx_submit(uint64_t h);
 void fx_flush(void);
@@ -31,6 +34,8 @@ const uint8_t *fx_bind_program(uint64_t *hw, int null_prog);
 extern void (*fx_away)(void);
 extern void (*fx_pushed_then)(void);
 void fx_submit_twice(uint64_t h);
+int fx_mark_batch(void);
+int fx_full_hold(void);
 void fx_watch_mark(uint64_t h);
 long fx_late_marks(void);
 long fx_replayed_in_lock(void);
@@ -48,6 +53,7 @@ void fx_yield(void) { std::this_thread::yield(); }
 void fx_present(void);
 uint64_t fx_inline_hw(void);
 extern uint64_t fx_pushed, fx_replayed;
+extern uint64_t fx_prog_span;
 extern int fx_frees;
 }
 
@@ -80,6 +86,14 @@ struct State {
 };
 static State state;   // (the replay's: the default queue's state and the others')
 static std::unordered_map<uint64_t, State> qstates;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+extern "C" int32_t hos_nvn_replay_handles(void*, uint64_t*, uint64_t*, uint32_t, const uint8_t*, uint32_t);
+extern "C" nvn_program_update hos_nvn_replay_program(nvn_prog*, uint64_t*, uint32_t, const uint8_t*, uint32_t);
+static const nvn_replay_ops ops{.handles = hos_nvn_replay_handles, .program = hos_nvn_replay_program};
+static std::atomic<const nvn_replay_ops*> replay_ops{&ops};
+#else
+static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
+#endif
 #include "cut/nvn_own_replay_head.inc"
 static constexpr bool kReal = true;   // (apply_state<true>: the replay, not plan_run's walk ahead of it)
 static void replay(const uint8_t *p, State &s) {
@@ -127,6 +141,38 @@ static void own(const State &s, uint64_t k, const char *which) {   // (the handl
 
 int submit_own_case(const char *k) {
     fx_open();
+    if (!std::strcmp(k, "full-hold")) {
+        CHECK(fx_full_hold(), "FAIL: own: a full held queue lost a submission or its flush mark");
+        if (!fails) std::printf("PASS: %s\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "mark-batch")) {
+        CHECK(fx_mark_batch(), "FAIL: own: mixed submission marked the wrong handle or rechecked its predecessors");
+        if (!fails) std::printf("PASS: %s\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "retry")) {
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        fx_submit(r);
+        own(replay_job(0), 1, "the first submission");
+        fx_arrays(2);
+        fx_on_progress = [] {
+            fx_arrays(3);
+            fx_submit(r);   // another claim while the first caller has dropped resolve_lock
+            fx_arrays(4);
+        };
+        fx_submit(r);
+        int n = 0;
+        CHECK(fx_pushed == 3 && fx_job(1, &n)[0] == r && fx_job(2, &n)[0] != r,
+              "FAIL: own: retry missed the intervening claim");
+        if (fails) return 1;
+        own(replay_job(1), 3, "the intervening submission");
+        own(replay_job(2), 4, "the retried submission");
+        if (!fails) std::printf("PASS: %s\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "resubmit") || !std::strcmp(k, "held") || !std::strcmp(k, "replayed") || !std::strcmp(k, "same")) {
         const bool held = !std::strcmp(k, "held"), between = !std::strcmp(k, "replayed"), same = !std::strcmp(k, "same");
         fx_arrays(1);
@@ -138,7 +184,9 @@ int submit_own_case(const char *k) {
             own(s0, 1, "the first submission");
         }
         if (!same) fx_arrays(2);   // (the game fills the arrays for its next frame)
+        fx_reset_reads();
         fx_submit(r);
+        if (between) CHECK(fx_replayed_reads(), "FAIL: own: redundant or missing reads of a replayed recording");
         if (held) fx_flush();
         CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
         if (!between) own(replay_job(0), 1, "the first submission");
@@ -482,6 +530,8 @@ int submit_own_case(const char *k) {
         p->magic = 0x474f5250, p->nstage = 2, p->serial = 0x11, p->sd[0] = {0x7000, 0x8000}, p->sd[1] = {0x7100, 0x8100};
         if (!std::strcmp(k, "inline")) {
             const uint64_t hw = fx_inline_hw();
+            CHECK(fx_prog_span == sizeof(nvn_prog), "FAIL: own program span: checked %llu bytes, need %zu",
+                  (unsigned long long)fx_prog_span, sizeof(nvn_prog));
             CHECK(hw == 8 + sizeof(nvn_p_bind_program), "FAIL: own size: the called recording's program bind adds %llu bytes "
                   "to GetCommandMemoryUsed, %zu wanted (as at the bind)", (unsigned long long)hw, 8 + sizeof(nvn_p_bind_program));
             if (!fails) std::printf("PASS: %s: a called program bind counts as at the bind\n", k);

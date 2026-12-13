@@ -1,6 +1,7 @@
 /* nvnBufferMap (host/nvn_native.c scratch_map, map_null, the entry; cut): a pool-less buffer gets zeroed writable scratch
    (ca58d6c, not address 0) large enough, kept over repeated maps and growth; a pooled map its pointer; a pool with no
    storage and no buffer answer 0, each logged as a warning naming it, at most 4 times. "zero-size": a fresh process. */
+#include "../../nvn_records.h"
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,15 +9,10 @@
 #include <string.h>
 
 typedef struct { uint64_t x[32]; } Ctx;
-typedef struct {
-    uint32_t magic, flags;
-    uint64_t mem;
-    uint64_t size, gpu;
-    uint64_t reserved;
-} nvn_pool;
-typedef struct { uint32_t magic; nvn_pool *pool; int64_t off; uint64_t size; } nvn_buffer;
 #define GP(a) ((void *)(uintptr_t)(a))
 #define P(i) ((void *)(c->x[i] ? GP(c->x[i]) : NULL))
+#define PN(i, n) P(i)
+#define U64(i) c->x[i]
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define RETP(p) RET((uint64_t)(uintptr_t)(p))
 #define POOL(p) ((const nvn_pool *)(p))
@@ -25,12 +21,13 @@ typedef struct { uint32_t magic; nvn_pool *pool; int64_t off; uint64_t size; } n
 /* Single-threaded fixture: the host lock and allocator are stand-ins, not tested implementations. */
 typedef int SRWLOCK;
 #define SRWLOCK_INIT 0
-static void AcquireSRWLockExclusive(SRWLOCK *lock) { (void)lock; }
+static unsigned locks, increments;
+static void AcquireSRWLockExclusive(SRWLOCK *lock) { (void)lock; ++locks; }
 static void ReleaseSRWLockExclusive(SRWLOCK *lock) { (void)lock; }
 static void hos_log(const char *format, ...) { (void)format; }
 /* map_null's log: each line's level, its reason (the first argument) and the whole line as written, counted */
 typedef long LONG;
-static LONG InterlockedIncrement(volatile LONG *v) { return ++*v; }
+static LONG InterlockedIncrement(volatile LONG *v) { ++increments; return ++*v; }
 enum { HOS_LOG_ERROR, HOS_LOG_WARN, HOS_LOG_INFO };
 static int warn_lines, last_level = -1;
 static char last_why[64], last_line[512];
@@ -58,6 +55,14 @@ static uint64_t hos_sys_xalloc(uint64_t size, uint64_t alignment) {
     allocation_size = size;
     return (uint64_t)(uintptr_t)p;
 }
+static unsigned invalidations;
+static uint64_t invalidated_at, invalidated_size;
+void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
+    ++invalidations;
+    invalidated_at = gpu;
+    invalidated_size = size;
+}
+static void die(const char *fmt, ...) { fprintf(stderr, "%s\n", fmt); exit(2); }
 #include "cut/nvn_buffer_map.inc"
 
 static void require(int ok, const char *message) {
@@ -81,12 +86,63 @@ static uint8_t *fresh_scratch(nvn_buffer *buffer, uint64_t required) {
     require(p[0] == 0x2a && p[required - 1] == 0x7d, "scratch endpoints were not writable");
     return p;
 }
+static void ranges(void) {
+    nvn_pool p = {.magic = NVN_MAGIC('P', 'O', 'O', 'L'), .size = 32, .gpu = UINT64_MAX - 15};
+    nvn_buffer_builder b;
+    nvn_buffer o, original;
+    memset(&b, 0x5a, sizeof b);
+    memset(&original, 0x5a, sizeof original);
+    const uint64_t obj = h2g(&o), builder = h2g(&b);
+    Ctx c;
+#define CALL(fn, ...) (c = (Ctx){.x = {__VA_ARGS__}}, n_nvnBuffer##fn(&c, NULL), c.x[0])
+    CALL(BuilderSetDevice, builder, h2g(&p));
+    CALL(BuilderSetDefaults, builder);
+    require(b.dev == &p && !b.pool && !b.off && !b.size, "defaults changed device or retained storage");
+    const uint64_t edge[] = {0, 1, 16, 31, 32, 33, INT64_MAX, UINT64_MAX};
+    for (unsigned i = 0; i < sizeof edge / sizeof *edge; ++i) {
+        for (unsigned j = 0; j < sizeof edge / sizeof *edge; ++j) {
+            uint64_t off = edge[i], len = edge[j];
+            memcpy(&o, &original, sizeof o);
+            CALL(BuilderSetStorage, builder, h2g(&p), off, len);
+            require(CALL(BuilderGetMemoryPool, builder) == h2g(&p) &&
+                    CALL(BuilderGetMemoryOffset, builder) == off && CALL(BuilderGetSize, builder) == len, "builder query");
+            int ok = off <= p.size && len <= p.size - off;
+            require(CALL(Initialize, ok ? obj : 0, builder) == (uint64_t)ok, "range admission");
+            if (!ok) continue;
+            require(o.magic == NVN_MAGIC('B', 'U', 'F', 0) && !memcmp((char *)&o + 4, (char *)&original + 4, 4),
+                    "buffer tag or padding");
+            require(CALL(GetMemoryPool, obj) == h2g(&p) && CALL(GetMemoryOffset, obj) == off &&
+                    CALL(GetSize, obj) == len && CALL(GetAddress, obj) == p.gpu + off, "object query");
+            CALL(Finalize, obj);
+            require(!memcmp(&o, (char[sizeof o]){0}, sizeof o), "finalize left bytes behind");
+        }
+    }
+    CALL(BuilderSetStorage, builder, 0, 0, 0);
+    require(!CALL(Initialize, 0, builder), "missing pool accepted");
+    CALL(BuilderSetStorage, builder, h2g(&p), 0, 0);
+    p.magic = 0;
+    require(!CALL(Initialize, 0, builder), "stale pool accepted");
+    for (unsigned i = 0; i < 32; ++i) {
+        p.flags = i & 1;
+        p.mem = i & 2;
+        o.pool = i & 4 ? &p : NULL;
+        o.off = 13;
+        uint64_t delta = i & 8 ? 7 : UINT64_MAX, len = i & 16 ? UINT64_MAX : 0;
+        invalidations = 0;
+        CALL(FlushMappedRange, obj, delta, len);
+        CALL(InvalidateMappedRange, obj, delta, len);
+        require(invalidations == (i == 30), "readback eligibility");
+        if (invalidations) require(invalidated_at == 4 && invalidated_size == len, "readback range");
+    }
+#undef CALL
+}
 int main(int argc, char **argv) {
     (void)argv;
     nvn_buffer buffer = {0};
     if (argc > 1) {
         fresh_scratch(&buffer, 0x1000);  /* Fresh process: size zero must bootstrap a usable map. */
     } else {
+        ranges();
         buffer.size = 0x3d0;
         uint8_t *first = fresh_scratch(&buffer, buffer.size);
         require(map(&buffer) == first && first[0] == 0x2a && first[buffer.size - 1] == 0x7d,
@@ -126,6 +182,10 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 8; i++) require(map(NULL) == NULL, "a null buffer object must remain unmapped");
         require(warn_lines == 4, "the 0 answers were logged more than 4 times");
         require(allocation_count == before, "pooled or null inputs allocated scratch");
+        printf("buffer map: %u C lock calls, %u warning increments, %u allocations\n", locks, increments, allocation_count);
+#ifdef A64_RUNTIME
+        require(increments <= 4, "warning counter still written after last warning");
+#endif
     }
     for (unsigned i = 0; i < allocation_count; i++) free(allocations[i]);
     return 0;
