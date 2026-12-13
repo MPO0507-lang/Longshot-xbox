@@ -642,6 +642,11 @@ void present(const nvn_tex* t, const int crop[4]) {
                  "not made; copies: %lld made, %lld left out", (long long)number, (long long)draws_recorded(),
                  (long long)draws_skipped(), (long long)made, (long long)uploads, (long long)mb, (long long)not_sampled,
                  (long long)copies, (long long)copies_left);
+            int64_t b2b_now = 0, b2b_in_place = 0, b2b_cpu = 0;
+            copy_b2b_stats(&b2b_now, &b2b_in_place, &b2b_cpu);
+            if (b2b_now + b2b_in_place + b2b_cpu)
+                logf("d3d12: buffer copies: %lld on the GPU from the CPU's bytes as the replay came to them, %lld from memory GPU "
+                     "work writes, %lld on the CPU", (long long)b2b_now, (long long)b2b_in_place, (long long)b2b_cpu);
             left_out_report();
         }
         if (number % 150 == 0) {   // (the video memory the process holds, against what the OS budgets it: over it, the OS pages)

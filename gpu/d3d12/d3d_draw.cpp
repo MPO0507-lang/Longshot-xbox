@@ -4757,6 +4757,84 @@ void homes_stream_write(uint64_t dst, uint64_t n, const char* what) {
 
 void list_copied() { copied_at = flushes; }
 
+// doc: docs/d3d12.md#6-submits-and-the-replay
+namespace {
+int64_t b2b_now, b2b_in_place, b2b_cpu;
+Ref<ID3D12Resource> b2b_between;   // (a copy inside one pool: a buffer is a copy's source and its target at once in no state)
+constexpr uint64_t kB2bNow = 8u << 20, kB2bBetween = 1u << 20;
+
+ID3D12Resource* b2b_scratch() {
+    if (!b2b_between) {
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = kB2bBetween;
+        rd.Height = 1, rd.DepthOrArraySize = 1, rd.MipLevels = 1;
+        rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (!device_ok(dev.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                        IID_PPV_ARGS(b2b_between.put())), "a buffer copy's buffer"))
+            return nullptr;
+        name_object(b2b_between.get(), "a buffer copy inside one pool");
+    }
+    return b2b_between.get();
+}
+}  // namespace
+
+bool copy_b2b(uint64_t dst, uint64_t src, uint64_t n, std::vector<uint8_t>* bytes) {
+    uint64_t to_at = 0, from_at = 0, avail = 0;
+    ID3D12Resource* to = inplace_buffer(dst, &to_at, &avail);
+    ID3D12GraphicsCommandList* l = to && avail >= n ? cmd() : nullptr;
+    if (!l) return b2b_cpu++, false;
+    live_back_all(l);   // (what the GPU wrote in a live copy, in its pool first; and marked as GPU work's)
+    ID3D12Resource* from = nullptr;
+    bytes->clear();
+    if (mirrors_wanted() && n <= kB2bNow && !gpu_wrote(src, src + n)) {   // (the marks are kept with the mirrors on)
+        if (uint8_t* p = ring_upload(n, 16, &from, &from_at)) {
+            bytes->resize((size_t)n);
+            ub_read(src, bytes->data(), (size_t)n);
+            std::memcpy(p, bytes->data(), (size_t)n);
+        } else {
+            from = nullptr;
+        }
+        if (!(l = cmd())) return bytes->clear(), b2b_cpu++, false;   // (the ring may have sent the list)
+    }
+    const bool now = from != nullptr;
+    if (!now && (!(from = inplace_buffer(src, &from_at, &avail)) || avail < n)) return b2b_cpu++, false;
+    ID3D12Resource* between = from == to ? b2b_scratch() : nullptr;
+    if (from == to && !between) return b2b_cpu++, false;
+    for (uint64_t lo : homes.over(dst, dst + n)) homes.drop(lo);   // (the pool changes under them)
+    BarrierBatch bb;
+    const auto copy = [&](ID3D12Resource* a, uint64_t a_at, ID3D12Resource* b, uint64_t b_at, uint64_t size) {
+        if (a != upload_buf.get()) bb.add(l, a, D3D12_RESOURCE_STATE_COPY_SOURCE);   // (the upload heap: in its one state)
+        bb.add(l, b, D3D12_RESOURCE_STATE_COPY_DEST);
+        bb.send(l);
+        l->CopyBufferRegion(b, b_at, a, a_at, size);
+    };
+    if (!between) {
+        copy(from, from_at, to, to_at, n);
+    } else {   // (one over the other: from the end that the copy does not write first)
+        const bool back = dst > src && dst < src + n;
+        for (uint64_t done = 0; done < n;) {
+            const uint64_t part = std::min(n - done, kB2bBetween), at = back ? n - done - part : done;
+            copy(from, from_at + at, between, 0, part);
+            copy(between, 0, to, to_at + at, part);
+            done += part;
+        }
+    }
+    list_copied();
+    if (!now && from != to) bb.add(l, from, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.add(l, to, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);   // (the pools as their pointers' views take them)
+    bb.send(l);
+    mirror_mark(dst, dst + n);   // (the GPU's bytes: read in place from here on)
+    return (now ? b2b_now : b2b_in_place)++, true;
+}
+
+void copy_b2b_stats(int64_t* bytes_now, int64_t* in_place, int64_t* on_cpu) {
+    *bytes_now = b2b_now, *in_place = b2b_in_place, *on_cpu = b2b_cpu;
+}
+
 void rings_flushed(uint64_t value) {
     flushes++;
     drawn_at_send = st_drawn.load(std::memory_order_relaxed);

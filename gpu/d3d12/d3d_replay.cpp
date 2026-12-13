@@ -68,7 +68,7 @@ namespace {
 
 // A memory operation of the GPU's timeline, done on the CPU once the GPU passed the work before it
 struct Deferred {
-    enum Kind : uint8_t { write32, add32, write, copy, fill, call } kind;
+    enum Kind : uint8_t { write32, add32, write, copy, fill, call, copied } kind;   // (copied: by the GPU, copy_b2b)
     uint32_t value;        // (call: its place in Retire::calls, what writes the range)
     uint64_t dst, size;
     const uint8_t* data;   // (write) the record's bytes: alive until the value they belong to counts as replayed
@@ -133,6 +133,7 @@ uint64_t ts_anchor_ns;                           // (replay_mu) the last present
 std::mutex retire_mu;
 std::condition_variable retire_cv;
 std::deque<std::unique_ptr<Retire>> retire_q;    // (retire_mu) in fence order
+const Retire* retiring = nullptr;                // (retire_mu) the one the retirer is applying
 std::mutex done_mu;
 std::condition_variable done_cv;                 // (done_mu) completed moved
 std::condition_variable_any watch_cv;            // (replay_mu) a queue parked: the watcher looks every millisecond
@@ -191,6 +192,24 @@ void fill_memory(uint64_t dst, uint64_t size, uint32_t value) {
         done += n;
     }
 }
+/// (replay_mu) Whether an op replayed before has a write to [lo, lo + n) still to make from the CPU, once the GPU passed it.
+/// updates: uniform updates too, whose bytes ub_read shows already
+bool late_write_over(uint64_t lo, uint64_t n, bool updates) {
+    const auto in = [&](const Retire& r) {
+        for (const Deferred& d : r.ops) {
+            if (d.kind == Deferred::copied || (d.kind == Deferred::write && !updates)) continue;
+            const uint64_t size = d.kind == Deferred::write32 || d.kind == Deferred::add32 ? 4 : d.size;
+            if (d.dst < lo + n && lo < d.dst + size) return true;
+        }
+        return false;
+    };
+    std::lock_guard<std::mutex> lk(retire_mu);
+    if (retiring && in(*retiring)) return true;
+    for (const auto& r : retire_q)
+        if (in(*r)) return true;
+    return false;
+}
+
 void copy_memory(uint64_t dst, uint64_t src, uint64_t size) {
     std::vector<uint8_t> chunk((size_t)std::min<uint64_t>(size, 1u << 20));
     for (uint64_t done = 0; done < size;) {
@@ -520,8 +539,17 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
             if (draw_log_on())
                 logf("d3d12: buffer copy %#llx -> %#llx, %#llx bytes", (unsigned long long)c->src, (unsigned long long)c->dst,
                      (unsigned long long)c->size);
-            homes_stream_write(c->dst, c->size, "a buffer copy (on the CPU, once the GPU passed the work before it)");
-            p.retire->ops.push_back({Deferred::copy, 0, c->dst, c->size, nullptr, c->src});
+            homes_stream_write(c->dst, c->size, "a buffer copy");
+            // (in the stream's order: on the GPU, from the source's bytes as they are now where the CPU writes it. One the CPU's
+            // own late writes reach, or outside the pools opened in place, on the CPU after them, once the GPU passed)
+            std::vector<uint8_t> bytes;
+            if (!late_write_over(c->src, c->size, false) && !late_write_over(c->dst, c->size, true) &&
+                copy_b2b(c->dst, c->src, c->size, &bytes)) {
+                p.retire->ops.push_back({Deferred::copied, 0, c->dst, c->size, nullptr, 0});
+                if (!bytes.empty()) ub_update(p.value, c->dst, bytes.size(), bytes.data());   // (the draws' uniforms read on the CPU)
+            } else {
+                p.retire->ops.push_back({Deferred::copy, 0, c->dst, c->size, nullptr, c->src});
+            }
         }
         break;
     case NOP_UPDATE_UB:
@@ -975,6 +1003,16 @@ void drain(uint64_t upto = UINT64_MAX) {
     }
 }
 
+/// The pages of [dst, dst + size), which the GPU wrote, marked written as a CPU write marks them, their bytes left: what reads
+/// guest memory on the CPU (a texture's upload, a home's pages) takes them again
+void touch_memory(uint64_t dst, uint64_t size) {
+    for (uint64_t at = dst; at < dst + size; at = (at & ~4095ull) + 4096) {
+        uint64_t avail = 0;
+        if (uint8_t* p = host->gpu_ptr ? host->gpu_ptr(at, &avail) : nullptr; p && avail)
+            InterlockedOr8(reinterpret_cast<volatile char*>(p), 0);
+    }
+}
+
 void apply(const Retire& r) {
     for (const Deferred& d : r.ops) {
         switch (d.kind) {
@@ -994,6 +1032,7 @@ void apply(const Retire& r) {
         case Deferred::copy: copy_memory(d.dst, d.src, d.size); break;
         case Deferred::fill: fill_memory(d.dst, d.size, d.value); break;
         case Deferred::call: r.calls[d.value](); break;
+        case Deferred::copied: touch_memory(d.dst, d.size); break;
         }
         // (the draws recorded meanwhile read guest memory as it is: their lists' uniform copies over these bytes are made
         // again. Not a uniform update's: its overlay showed them its bytes since its op, until this write put them there)
@@ -1012,9 +1051,14 @@ void retirer() {
             retire_cv.wait(lk, [] { return !retire_q.empty() && retire_q.front()->ready; });
             r = std::move(retire_q.front());
             retire_q.pop_front();
+            retiring = r.get();
         }
         gpu_wait(r->gpu);
         apply(*r);
+        {
+            std::lock_guard<std::mutex> lk(retire_mu);
+            retiring = nullptr;
+        }
         for (auto& f : r->after) f();
         {
             std::lock_guard<std::mutex> g(done_mu);

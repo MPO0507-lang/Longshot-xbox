@@ -72,6 +72,12 @@ void pipes_let_go(int64_t present);   // (after pipes_remade) the pipelines unus
 /// (replay_mu) the op stream writes [dst, dst + n) from the CPU (a clear, a copy, a uniform update): the open list's uniform
 /// copies over it are not given again
 void homes_stream_write(uint64_t dst, uint64_t n, const char* what);
+/// (replay_mu) A buffer copy recorded on the GPU, where the stream has it: between the pools opened in place, from the bytes the
+/// source has now when no GPU work writes it (the CPU may write the next frame's there before the GPU comes to the copy), which
+/// *bytes then holds. false: nothing recorded (a side outside the pools opened in place, or no room)
+bool copy_b2b(uint64_t dst, uint64_t src, uint64_t n, std::vector<uint8_t>* bytes);
+/// (frame_info, the log) The buffer copies made so on the GPU, from the CPU's bytes and from the pools, and those left to the CPU
+void copy_b2b_stats(int64_t* bytes_now, int64_t* in_place, int64_t* on_cpu);
 /// (any thread: the retirer, once it wrote) a buffer copy, a clear or an event word written to guest memory [dst, dst + n) once
 /// the GPU passed the work before it: the open list's uniform copies over it are not given again
 void cbuf_retired_write(uint64_t dst, uint64_t n);
