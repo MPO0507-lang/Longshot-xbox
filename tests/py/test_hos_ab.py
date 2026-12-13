@@ -43,6 +43,7 @@ WIRED = {
     "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
     "RX_VK_PUSH_WORDS_BULK": "gpu/vk/vk_draw.cpp",
     "RX_VK_MESH_CONV": "gpu/vk/vk_draw.cpp",
+    "RX_VK_FALLBACK_HEADER": "gpu/vk/vk_draw.cpp",
     "RX_VK_FALLBACK_OVERLAP": "gpu/vk/vk_draw.cpp",
     "RX_VK_TEX_BTREE_GET_FAST": "gpu/vk/vk_texture.cpp",
     "RX_VK_PART_ADAPTIVE": "gpu/vk/vk_main.cpp",

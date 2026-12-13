@@ -10499,6 +10499,7 @@ int fallback_overlap_asked();
 void fallback_slot_reap();
 // (the draws this recording's batches take, a power of two from 2 to 16, or 0: mesh_conv_begin_recording)
 thread_local uint32_t fallback_overlap_n = 0;
+thread_local bool fallback_header_update = true;
 void mesh_conv_begin_recording() {
     static const int env = std::clamp(env_int("RX_VK_MESH_CONV", 2), 0, 2);
     // (HOS_AB=RX_VK_MESH_CONV=<v>: each recording converts one way whole)
@@ -10508,6 +10509,9 @@ void mesh_conv_begin_recording() {
     // (RX_VK_FALLBACK_OVERLAP for this recording: HOS_AB flips it between recordings, as hos_ab_value("RX_VK_FALLBACK_OVERLAP",
     // ...) through the host's ab_value; a batch is drawn before its recording ends, so each recording batches or not, whole)
     // (the size asked, or HOS_AB's: 4 against 8, or 8 where the default is 0, are each measured within one run)
+    // RX_VK_FALLBACK_HEADER changes only the commands that write the same eight words.
+    static const int update = env_int("RX_VK_FALLBACK_HEADER", 1);
+    fallback_header_update = (host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_HEADER", update) : update) != 0;
     const int asked = fallback_overlap_asked();
     const int ov = std::clamp(host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_OVERLAP", asked) : asked, 0, 16);
     fallback_overlap_n = fallback_overlap_able() && ov >= 2 ? 1u << fallback_overlap::slice_shift((uint32_t)ov) : 0u;
@@ -11318,6 +11322,21 @@ void fallback_push_data(const Program& p, uint32_t first, uint8_t* data) {
     std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET, &fallback_fit_shift, 4);
 }
 
+// The indirect draw starts with no vertices and one instance, then the allocator at zero and
+// the mesh dispatch at (0, 1, 1). One transfer per slice, between the same barriers as the fills.
+void reset_fallback_header(VkCommandBuffer cmd, VkBuffer records, VkDeviceSize offset) {
+    static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 8);
+    if (fallback_header_update) {
+        constexpr uint32_t header[] = {0, 1, 0, 0, 0, 0, 1, 1};
+        vkCmdUpdateBuffer(cmd, records, offset, sizeof header, header);
+    } else {
+        vkCmdFillBuffer(cmd, records, offset, 4, 0);
+        vkCmdFillBuffer(cmd, records, offset + 4, 4, 1);
+        vkCmdFillBuffer(cmd, records, offset + 8, 16, 0);
+        vkCmdFillBuffer(cmd, records, offset + 24, 8, 1);
+    }
+}
+
 /// The dispatches of a mesh draw, outside any render pass, and the vertex count its graphics draw then covers.
 bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (d.count_addr) {   // (more than one draw in the records: each its own dispatch, not one)
@@ -11348,15 +11367,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     // (the shared pair: the last fallback draw on it, of any program of this thread, has read it before it is reset)
     full_barrier(cmd);
     const uint32_t groups{(uint32_t)std::clamp(d.groups[0], 0, (int)capacity)};
-    // (the records' header: the draw's command with no vertices and one instance, the allocator at 0, and the mesh dispatch
-    // with no workgroups, its y and z 1. The records past it need nothing: the draw reaches only those taken this time; nor
-    // the payload buffer: the mesh dispatch reads only the map entries and payloads its task wrote. Fills that do not overlap:
-    // two over the same bytes have no order between them without a barrier)
-    static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 8);
-    vkCmdFillBuffer(cmd, f->records, 0, 4, 0);    // (vertexCount)
-    vkCmdFillBuffer(cmd, f->records, 4, 4, 1);    // (instanceCount)
-    vkCmdFillBuffer(cmd, f->records, 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)
-    vkCmdFillBuffer(cmd, f->records, 24, 8, 1);   // (the dispatch's y and z)
+    reset_fallback_header(cmd, f->records, 0);
     // (the attribute regions' pool, mma_layout.h mesh_fallback_global_attributes: its ticket counter at 0 and every slot free for
     // the first generation. The draw before handed every slot back, but a wait that gave up may not have: each draw starts clean.
     // Here, between the barrier after the draw before and the one before this draw's stages: after the stages, with no barrier
@@ -17337,14 +17348,10 @@ void fallback_batch_flush(VkCommandBuffer cmd) {
     {
         GprofSpan span(cmd, "fallback batch");   // (RX_VK_PASS_TIMING: the batch's compute as one span)
         full_barrier(cmd);   // (each slice's last draw has read it)
-        static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 8);
         bool tasks = false;
         for (size_t i = 0; i < run.size(); i++) {   // (each slice's header, as fallback_record's)
             const FallbackCompute& c = comps[i];
-            vkCmdFillBuffer(cmd, c.records, c.offset + 0, 4, 0);    // (vertexCount)
-            vkCmdFillBuffer(cmd, c.records, c.offset + 4, 4, 1);    // (instanceCount)
-            vkCmdFillBuffer(cmd, c.records, c.offset + 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)
-            vkCmdFillBuffer(cmd, c.records, c.offset + 24, 8, 1);   // (the dispatch's y and z)
+            reset_fallback_header(cmd, c.records, c.offset);
             tasks |= c.task != VK_NULL_HANDLE;
             frame_overlap_op(true);   // (as push_constants counts fallback_record's: its compute reads the game's memory)
         }

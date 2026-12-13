@@ -9,6 +9,7 @@ between = ["    static constexpr uint32_t pass_ops[] = {", "    thread_local std
 [mesh_conv_real]
 source = "gpu/vk/vk_draw.cpp"
 parts = [{block = "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {"},
+         {block = "void reset_fallback_header(VkCommandBuffer cmd, VkBuffer records, VkDeviceSize offset) {"},
          {block = "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {"}]
 
 # (dynamic_state's topology and primitive restart, set only when they change and never for a mesh draw)

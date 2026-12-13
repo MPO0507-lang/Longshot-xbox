@@ -188,9 +188,13 @@ TEST_CASE("the draw dispatches, shares and aligns the records") {
                   "a task program's mesh workgroups are not dispatched from the count the tasks took");
     // (the records' header is reset after a barrier: the shared pair's last draw has read it)
     const size_t end_pass = must_at(record, "end_pass(cmd);");
-    const std::string reset = record.substr(end_pass, must_at(record, "vkCmdFillBuffer(cmd, f->records", end_pass) - end_pass);
+    const std::string reset = record.substr(end_pass, must_at(record, "reset_fallback_header(cmd, f->records, 0);", end_pass) - end_pass);
     CHECK_MESSAGE(src_has(reset, "full_barrier(cmd);"), "the shared records are reset before the last draw has read them");
-    CHECK(src_has(record, "vkCmdFillBuffer(cmd, f->records, 4, 4, 1);"));
+    const std::string header = must_block(draw, "void reset_fallback_header(VkCommandBuffer cmd, VkBuffer records, VkDeviceSize offset) {");
+    CHECK(src_has(header, "constexpr uint32_t header[] = {0, 1, 0, 0, 0, 0, 1, 1};"));
+    CHECK(src_has(header, "vkCmdUpdateBuffer(cmd, records, offset, sizeof header, header);"));
+    CHECK(src_has(header, "vkCmdFillBuffer(cmd, records, offset + 4, 4, 1);"));
+    CHECK(src_has(draw, "reset_fallback_header(cmd, c.records, c.offset);"));
     CHECK_MESSAGE(src_has(record, "fallback_pipelines_ready(p)"), "a fallback draw compiles its compute pipelines itself");
     CHECK(!src_has(record, "fallback_compute_pipelines(p)"));
 

@@ -61,6 +61,18 @@ void full_barrier(VkCommandBuffer, const char* = nullptr) {}
 void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}
 struct Fill { VkBuffer buffer; uint64_t offset, size; uint32_t data; };
 std::vector<Fill> fills;
+bool fallback_header_update = true;
+int updates = 0;
+uint64_t update_offset = 0;
+std::array<uint32_t, 8> updated_header;
+void vkCmdUpdateBuffer(VkCommandBuffer, VkBuffer b, uint64_t off, uint64_t size, const void* data) {
+    CHECK(b == 3);
+    CHECK(off == 0 || off == 32);
+    CHECK(size == sizeof updated_header);
+    if (size == sizeof updated_header) std::memcpy(updated_header.data(), data, size);
+    update_offset = off;
+    ++updates;
+}
 void vkCmdFillBuffer(VkCommandBuffer, VkBuffer b, uint64_t off, uint64_t size, uint32_t data) { fills.push_back({b, off, size, data}); }
 std::vector<VkBufferCopy> copies;
 VkBuffer copy_src = 0, copy_dst = 0, dispatch_buf = 0;
@@ -181,4 +193,29 @@ TEST_CASE("a grown payload carries the count of meshlets left out of the one it 
     CHECK(!buffers.dropped_cleared);
     sets.clear();
     buffers = FallbackBuffers{};
+}
+
+TEST_CASE("a fallback slice starts with the same eight words from one update as from four fills") {
+    fills.clear();
+    updates = 0;
+    fallback_header_update = false;
+    reset_fallback_header(nullptr, 3, 32);
+    CHECK(fills.size() == 4);
+    CHECK(updates == 0);
+    std::array<uint32_t, 8> from_fills;
+    from_fills.fill(99);
+    for (const Fill& f : fills) {
+        CHECK(f.buffer == 3);
+        CHECK(f.offset >= 32 && f.offset + f.size <= 64);
+        if (f.offset >= 32 && f.offset + f.size <= 64)
+            std::fill_n(from_fills.begin() + (f.offset - 32) / 4, f.size / 4, f.data);
+    }
+    fallback_header_update = true;
+    reset_fallback_header(nullptr, 3, 32);
+    CHECK(fills.size() == 4);
+    CHECK(updates == 1);
+    CHECK(update_offset == 32);
+    const std::array<uint32_t, 8> expected{0, 1, 0, 0, 0, 0, 1, 1};
+    CHECK(updated_header == expected);
+    CHECK(updated_header == from_fills);
 }

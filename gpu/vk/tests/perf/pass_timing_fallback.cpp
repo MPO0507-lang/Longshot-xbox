@@ -16,7 +16,7 @@ TEST_CASE("the fallback's compute and meshconv are spans of their own") {
     const std::string record = src_block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {");
     CHECK(src_has(record, "\"fallback prog %016llx\""));
     opened_between(record, "GprofSpan span(cmd, label);", "full_barrier(cmd);");
-    for (const char* command : {"vkCmdFillBuffer(cmd, f->records", "vkCmdBindPipeline", "vkCmdDispatch"})
+    for (const char* command : {"reset_fallback_header(cmd, f->records", "vkCmdBindPipeline", "vkCmdDispatch"})
         CHECK_MESSAGE(src_at(record, "GprofSpan span(cmd, label);") < src_at(record, command), command);
     opened_between(src_block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {"), "GprofSpan gp(cmd, \"meshconv ",
                    "vkCmdPipelineBarrier2(");
