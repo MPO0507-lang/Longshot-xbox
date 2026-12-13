@@ -1974,7 +1974,9 @@ impl Core {
                 self.dirty_root_of(h);
             }
         }
-        if hosted != was_hosted || bar != self.hosted_bar {
+        // This tick's input still sees the previous paint, even on a resize.
+        // The next paint refits the strip when its room or scale changes.
+        if hosted != was_hosted || bar.is_none() {
             self.widgets.banner = None;
         }
         if bar != self.hosted_bar {
@@ -5038,7 +5040,7 @@ impl Core {
     /// The wheel on a hosted title chooses a tab like a click. Consume fractions
     /// and end stops too, so no part of the gesture scrolls the panel underneath.
     fn wheel_banner(&mut self, w: Key, p: [f32; 2], delta: f32) -> bool {
-        if self.hosted.is_none_or(|h| h.0 != w) || self.widgets.banner.is_none() {
+        if self.hosted.is_none_or(|h| h.0 != w) || self.hosted_bar.is_none_or(|b| !inside(b, p)) {
             return false;
         }
         let Some(hit) = self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled) else {
@@ -5049,12 +5051,14 @@ impl Core {
         else {
             return false;
         };
+        // A listening Keybind owns the next key or click. Keep it on screen.
         if self.widgets.popup.is_none()
+            && self.widgets.listening.is_none()
             && let Some(next) = banner.wheel(delta)
         {
             self.end_edit(true);
             self.set_focus(Some(k));
-            self.choose_tab(k, &hit, next, false);
+            self.apply_tab(k, &hit, next, false);
         }
         true
     }
@@ -5973,6 +5977,14 @@ impl Core {
     /// A tab chosen by the player; `to_panel`: its panel's first control takes the focus once it shows (the tab keys and
     /// shoulder buttons), else the focus stays on the tab bar (Left and Right on it, a click).
     fn choose_tab(&mut self, k: Key, h: &Hit, t: u32, to_panel: bool) {
+        // A click or a navigation key supersedes any queued wheel turns.
+        if let Some(banner) = self.widgets.banner.as_mut().filter(|b| b.key == k) {
+            banner.clear_wheel();
+        }
+        self.apply_tab(k, h, t, to_panel);
+    }
+
+    fn apply_tab(&mut self, k: Key, h: &Hit, t: u32, to_panel: bool) {
         let n = u32::try_from(h.props.options.len()).unwrap_or(0);
         if t >= n {
             return;

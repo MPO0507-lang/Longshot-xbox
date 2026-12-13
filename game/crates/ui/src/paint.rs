@@ -843,10 +843,11 @@ impl P<'_, '_> {
         }
         // (the hosted page's top Tabs: their titles in the banner's room, the group's span their hit)
         let bar_cells = self.cx.bar.filter(|b| kind == Kind::Tabs && b.0 == id).map(|b| {
-            let room = bar_room(b.1, s);
             let sel = usize::try_from(self.cx.widgets.tab_of(key, &props)).unwrap_or(0);
             let scale = self.cx.theme.text_scale();
-            let widths = tab_widths(self.cx.fonts, &props.options, room, s, scale);
+            let mut widths = tab_text_widths(self.cx.fonts, &props.options, s, scale);
+            let room = bar_room(b.1, s, &widths);
+            pad_tabs(&mut widths, room, s);
             let order = self.doc.nodes.get(&id).map(|node| node.children.clone()).unwrap_or_default();
             let mut banner =
                 BannerTabs { key, room, selected: sel, order, rtl, sizes: [s, scale], ..BannerTabs::default() };
@@ -1503,10 +1504,19 @@ pub fn tab_button(theme: &Theme, c: [f32; 2], y: [f32; 2], s: f32) -> [f32; 4] {
     rect(c[0] + g, top.round(), c[1] - g, (top + tall).round())
 }
 
-/// Where the tab titles may go in a banner `b` (target px): across it, room left for the tab keys' caps either side.
-#[must_use]
-pub fn bar_room(b: [f32; 4], s: f32) -> [f32; 2] {
-    [b[0] + 72.0 * s, (b[2] - 72.0 * s).max(b[0] + 72.0 * s)]
+/// Reserve both keycaps, then keep the prompts as close together as for
+/// the eight standard F1 titles. Measure them in the current language and
+/// density so appending more pages never makes the strip wider.
+fn bar_room(b: [f32; 4], s: f32, texts: &[f32]) -> [f32; 2] {
+    const STANDARD_TITLES: usize = 8;
+    let left = b[0] + 72.0 * s;
+    let right = (b[2] - 72.0 * s).max(left);
+    if texts.len() <= STANDARD_TITLES {
+        return [left, right];
+    }
+    let natural = texts.iter().take(STANDARD_TITLES).map(|w| w + 2.0 * TAB_PAD * s).sum::<f32>();
+    let inset = ((right - left - natural) * 0.5).max(0.0);
+    [left + inset, right - inset]
 }
 
 /// The hosted strip's painted cells and input state. Only the selected tab
@@ -1521,7 +1531,8 @@ pub struct BannerTabs {
     rtl: bool,
     sizes: [f32; 2],
     remainder: f32,
-    requested: Option<usize>,
+    // Wheel choices the controlled page has yet to show, oldest first.
+    requested: Vec<usize>,
     // Logical pixels from the first title. Only the final cell positions are mirrored for RTL.
     offset: f32,
     most: f32,
@@ -1551,10 +1562,15 @@ impl BannerTabs {
                 && b.order == self.order
                 && b.cells.len() == widths.len()
         }) {
-            if old.selected == self.selected {
-                self.requested = old.requested;
-                self.remainder = old.remainder;
-            } else if old.requested == Some(self.selected) {
+            // The page can acknowledge one choice while the next is already
+            // queued, or skip straight to the latest. An unrelated choice wins.
+            let pending = if old.selected == self.selected {
+                Some(old.requested.as_slice())
+            } else {
+                old.requested.iter().position(|&i| i == self.selected).map(|i| &old.requested[i + 1..])
+            };
+            if let Some(pending) = pending {
+                self.requested.extend_from_slice(pending);
                 self.remainder = old.remainder;
             }
             // Slide only within an unchanged strip. A new menu, resize or refit
@@ -1604,6 +1620,11 @@ impl BannerTabs {
         self.cells.iter().position(|c| (c[0]..c[1]).contains(&x))
     }
 
+    pub(crate) fn clear_wheel(&mut self) {
+        self.requested.clear();
+        self.remainder = 0.0;
+    }
+
     /// One tab per notch, including adjacent tabs that share the same scroll offset.
     /// A controlled page can take another tick to show the tab it was asked for.
     pub fn wheel(&mut self, delta: f32) -> Option<u32> {
@@ -1615,7 +1636,7 @@ impl BannerTabs {
             self.remainder = 0.0;
         }
         self.remainder += delta;
-        let from = self.requested.unwrap_or(self.selected).min(last);
+        let from = self.requested.last().copied().unwrap_or(self.selected).min(last);
         let mut next = from;
         while self.remainder.abs() >= 1.0 - 1e-3 {
             let step = if delta > 0.0 { next.saturating_add(1).min(last) } else { next.saturating_sub(1) };
@@ -1629,12 +1650,17 @@ impl BannerTabs {
         if next == from {
             return None;
         }
-        self.requested = Some(next);
+        // A reversal can visit the same tab twice before either reply arrives.
+        // Keep both in order, bounded like the events sent to the page.
+        if self.requested.len() == crate::caps::EVENTS {
+            self.requested.remove(0);
+        }
+        self.requested.push(next);
         u32::try_from(next).ok()
     }
 }
 
-fn tab_widths(fonts: &mut Fonts, titles: &[Arc<str>], span: [f32; 2], s: f32, scale: f32) -> Vec<f32> {
+fn tab_text_widths(fonts: &mut Fonts, titles: &[Arc<str>], s: f32, scale: f32) -> Vec<f32> {
     let st = TextStyle {
         size: TAB_TEXT * scale,
         weight: 700.0,
@@ -1643,20 +1669,25 @@ fn tab_widths(fonts: &mut Fonts, titles: &[Arc<str>], span: [f32; 2], s: f32, sc
         max_lines: Some(1),
         ..TextStyle::default()
     };
-    let texts: Vec<f32> = titles
+    titles
         .iter()
         .map(|t| {
             let mut l = text::layout(fonts, t, &st, s);
             l.break_lines(None);
             l.size().0 * s
         })
-        .collect();
+        .collect()
+}
+
+fn pad_tabs(texts: &mut [f32], span: [f32; 2], s: f32) {
     let room = (span[1] - span[0]).max(0.0);
     let text: f32 = texts.iter().sum();
     #[allow(clippy::cast_precision_loss)]
     let gaps = 2.0 * texts.len().max(1) as f32 * s;
     let pad = ((room - text) / gaps).clamp(TAB_PAD_MIN, TAB_PAD);
-    texts.iter().map(|w| w + 2.0 * pad * s).collect()
+    for w in texts {
+        *w += 2.0 * pad * s;
+    }
 }
 
 fn place_tabs(widths: &[f32], span: [f32; 2], rtl: bool, start: f32) -> Vec<[f32; 2]> {
@@ -1688,7 +1719,8 @@ pub fn tab_cells(
     prev: f32,
     scale: f32,
 ) -> (Vec<[f32; 2]>, f32) {
-    let widths = tab_widths(fonts, titles, span, s, scale);
+    let mut widths = tab_text_widths(fonts, titles, s, scale);
+    pad_tabs(&mut widths, span, s);
     let room = (span[1] - span[0]).max(0.0);
     let total: f32 = widths.iter().sum();
     let mut off = 0.0;
