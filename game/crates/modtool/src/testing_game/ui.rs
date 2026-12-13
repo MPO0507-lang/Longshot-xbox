@@ -139,6 +139,10 @@ impl FakeUi {
     fn tick(&self, input: &Input) {
         with(|g| {
             let mut input = input.clone();
+            // (the controls held: the test's controller (setPad) as the game last read it, as the game fills it)
+            if let host_sys::input::PadRead::Read(p) = host_sys::input::pad_read() {
+                input.pad |= p.buttons & 0xFFFF;
+            }
             if let Some(h) = &g.host {
                 input.flags |= flag::MENU_OPEN | flag::HOSTED;
                 input.host = Some(h.clone());

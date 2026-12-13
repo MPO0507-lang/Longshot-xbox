@@ -31,6 +31,20 @@ fn bound() -> (i32, i32) {
     crate::options::early_doc().with_binds(|t| (t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)))
 }
 
+/// The Switch's controls the pads' inputs `raw` (`hos_pad_raw`, a bit a `HOS_PAD_*`) press by the player's bindings
+/// (either slot), a bit each in `PadButton`'s order: the game's read, which `input.action` matches a pad Keybind's chord
+/// against.
+fn controls_held(raw: u32) -> u32 {
+    use binds::{SWITCH_N, Set};
+    let pressed = |p: i32| u32::try_from(p).is_ok_and(|p| p < 32 && raw >> p & 1 != 0);
+    let hid = crate::options::early_doc().with_binds(|t| {
+        (0..SWITCH_N)
+            .filter(|&c| pressed(t.binding(Set::Pad, c, 0)) || pressed(t.binding(Set::Pad, c, 1)))
+            .fold(0, |all, c| all | 1 << c)
+    });
+    host_sys::input::api_from_hid(hid)
+}
+
 fn clock_ns() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     u64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
@@ -96,7 +110,10 @@ pub(crate) fn input(inp: &mut Input, width: u32, height: u32) -> (f32, f32, f32)
     let (confirm, back) = menu::confirm_back(read.bound.0, read.bound.1);
     let compact = menu::compact_button(read.nintendo, confirm, back);
     let p: Present = menu::with(|m| m.present(&read, &host::key_held, &host::keyboard_counts));
+    // (the controls held, as the game names them: what a pad Keybind takes)
+    let pad = controls_held(read.pad);
     inp.set_playstation_action_buttons(confirm, back, compact);
+    inp.pad = pad;
     apply(inp, &p, width, height, settings.as_ref().map_or(0, |s| s.menu_size))
 }
 

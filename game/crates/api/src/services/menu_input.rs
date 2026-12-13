@@ -21,6 +21,8 @@ pub mod out {
     pub const PASS_INPUT: u32 = 4;
     /// A Keybind listens.
     pub const LISTENS: u32 = 2048;
+    /// The Keybind listening is a pad's: the controller's buttons are its own.
+    pub const LISTENS_PAD: u32 = 4096;
 }
 
 /// `game_ui::input::nav`.
@@ -543,7 +545,8 @@ impl Menu {
         let pads = if i.front { i.pad } else { 0 };
         let pressed = pads & !self.pad_begin;
         let chord = 1u32 << pad::BACK | 1 << pad::START;
-        let chord_now = pads & chord == chord && self.pad_begin & chord != chord;
+        // (not while a pad Keybind listens: Minus with Plus is a chord it takes)
+        let chord_now = pads & chord == chord && self.pad_begin & chord != chord && self.flags & out::LISTENS_PAD == 0;
         self.pad_begin = pads;
         shell.pad_used = pressed != 0;
         let hit = |p: i32| pressed >> p & 1 != 0;

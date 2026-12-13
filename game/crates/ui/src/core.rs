@@ -21,7 +21,9 @@ use crate::ops::{Action, Change, Kind, Surface, want};
 use crate::paint::{self, Hit, PaintCx, Painted};
 use crate::style::{Direction, Theme, state};
 use crate::text::{EditOutcome, Editor, Fonts};
-use crate::widgets::{Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_row_at, slider_value};
+use crate::widgets::{
+    Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, pad_name, popup_row_at, slider_value,
+};
 
 /// Whether the control under the pointer takes the focus as the pointer moves onto it (as many game menus do), or
 /// only shows its hover while the focus stays where the keys or the controller left it (as a web page does: a click
@@ -171,6 +173,8 @@ pub const BUILTIN_THEMES: i32 = 3;
 const WAY_BACK_KEY: u16 = 0x79;
 const WAY_BACK_PRESSES: usize = 5;
 const WAY_BACK_SECONDS: f64 = 3.0;
+/// The Switch's sixteen controls in [`Input::pad`]: what a pad Keybind takes.
+const PAD_BUTTONS: u32 = 0xFFFF;
 
 /// How long the hosted page's density eases, seconds (the menu's frame's transitions are the same).
 pub const DENSITY_EASE: f32 = 0.18;
@@ -390,6 +394,11 @@ pub struct Core {
     compacts: u32,
     /// The last present's input was the controller's (a `"grab"` hint is its Y).
     pad: bool,
+    /// The Switch's controls held in the last present ([`Input::pad`]): those held as a pad Keybind starts listening.
+    pad_held: u32,
+    /// A pad Keybind listening: the controls pressed since it began (its chord so far), and those held as it began,
+    /// each left out until let go ([`Core::listen_pad`]).
+    chord: [u32; 2],
     /// The themes there are and the player's place in them.
     themes: Arc<[Theme]>,
     chosen: i32,
@@ -617,6 +626,8 @@ impl Core {
             dense_reveal: false,
             compacts: 0,
             pad: false,
+            pad_held: 0,
+            chord: [0; 2],
             themes: Theme::built_in().into(),
             chosen: 0,
             language: String::new(),
@@ -739,6 +750,8 @@ impl Core {
             self.dirty_root_of(was);
         }
         self.widgets.listening = k;
+        // (a pad Keybind's chord starts empty; the controls held now, the A that started it, wait to be let go)
+        self.chord = [0, self.pad_held];
     }
 
     fn dirty_root_of(&mut self, k: Key) {
@@ -1422,6 +1435,7 @@ impl Core {
             }
         }
         self.pad = input.has(flag::PAD);
+        self.pad_held = input.pad;
         let bar_moved = self.ease_hint_bar(input);
         let hosted = self.host_page(input);
         self.pop_sync(input);
@@ -2652,6 +2666,9 @@ impl Core {
         }
         if self.widgets.listening.is_some() {
             f |= out::LISTENS;
+            if self.listens_pad() {
+                f |= out::LISTENS_PAD;
+            }
         }
         #[allow(clippy::float_cmp)]
         if self.widgets.popup.is_some_and(|pp| pp.moving()) {
@@ -3719,8 +3736,15 @@ impl Core {
         self.set_ring(ring);
         self.pointer_at = p;
         // (a Keybind that listened before this tick takes a mouse button pressed now as its key, and the click does
-        //  nothing else; the click that started it is never its key: it began in an earlier tick's pointer)
+        //  nothing else; the click that started it is never its key: it began in an earlier tick's pointer. A pad
+        //  Keybind takes no mouse button: the click stops it and is a click)
         if let Some(k) = self.widgets.listening
+            && inp.pressed != 0
+            && self.listens_pad()
+        {
+            self.set_listening(None);
+            self.dirty_root_of(k);
+        } else if let Some(k) = self.widgets.listening
             && let Some(name) =
                 key_names::MOUSE.iter().find(|(b, _)| inp.pressed & b != 0).and_then(|(_, code)| key_name(*code))
         {
@@ -3806,7 +3830,11 @@ impl Core {
             return;
         }
         if let Some(k) = self.widgets.listening {
-            self.listen_key(k, inp);
+            if self.listens_pad() {
+                self.listen_pad(k, inp);
+            } else {
+                self.listen_key(k, inp);
+            }
             return;
         }
         // (a text being typed takes the keys and the text)
@@ -4446,6 +4474,41 @@ impl Core {
             self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
             self.dirty_root_of(k);
         }
+    }
+
+    /// A pad Keybind waiting (`k`) takes a button or a chord of them ([`Input::pad`]): every control pressed while it
+    /// listens, named once all are let go ([`pad_name`]); one held as it began (the A that started it) only once let go
+    /// and pressed again. The controller's moves are no moves meanwhile (B, the D-pad and the shoulders are buttons to
+    /// take); the keyboard's Esc stops it, Delete clears it (`""`), and no other key is a button.
+    fn listen_pad(&mut self, k: Key, inp: &Input) {
+        let esc = inp.keys.contains(&vk::ESCAPE);
+        if esc || inp.keys.contains(&vk::DELETE) {
+            self.set_listening(None);
+            if !esc {
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(String::new()));
+            }
+            self.dirty_root_of(k);
+            return;
+        }
+        let pad = inp.pad & PAD_BUTTONS;
+        let [got, held_before] = self.chord;
+        let held_before = held_before & pad;
+        let held = pad & !held_before;
+        let got = got | held;
+        self.chord = [got, held_before];
+        if got != 0 && held == 0 {
+            self.set_listening(None);
+            self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(pad_name(got)));
+            self.dirty_root_of(k);
+        }
+    }
+
+    /// The Keybind listening is a pad's (`pad`): it takes the controller's buttons, not keys.
+    fn listens_pad(&self) -> bool {
+        self.widgets
+            .listening
+            .and_then(|k| self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)))
+            .is_some_and(|n| n.props.pad)
     }
 
     /// A text being typed (`k`) takes the keys and the text.

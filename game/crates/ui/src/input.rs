@@ -122,6 +122,10 @@ pub mod out {
     /// A Keybind listens for its key: the host sends every key (Shift, Ctrl, Alt and Caps Lock too, which it keeps for
     /// itself otherwise). Every present while it holds.
     pub const LISTENS: u32 = 2048;
+    /// With [`LISTENS`]: the Keybind listening is a pad's, which takes the controller's buttons
+    /// ([`super::Input::pad`]): none of them is the menu's meanwhile (the menu's Select and Start do not close it).
+    /// Every present while it holds.
+    pub const LISTENS_PAD: u32 = 4096;
 }
 
 /// `MKW_UI_CURSOR_*`: the system cursor's shape the UI asks for ([`Output::cursor`]): what a click on what is under the
@@ -544,6 +548,9 @@ impl Input {
         }
         // (a release is kept wherever it was: a press held must still end)
         self.released |= earlier.released;
+        // (a control held in the earlier present counts as held in this one: a tap between two ticks is still taken; the
+        //  next tick lets it go)
+        self.pad |= earlier.pad;
         if earlier.pointer_in == self.pointer_in {
             self.pressed |= earlier.pressed;
             self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
@@ -631,6 +638,7 @@ impl Input {
             && self.compose == last.compose
             && self.pointer == last.pointer
             && self.buttons == last.buttons
+            && self.pad == last.pad
             && self.flags == last.flags
             && self.host == last.host
             && self.popouts == last.popouts

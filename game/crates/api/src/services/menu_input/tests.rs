@@ -182,6 +182,28 @@ fn a_text_field_does_not_hold_the_controller_in_the_menu() {
 }
 
 #[test]
+fn select_with_start_is_a_pad_keybind_s_chord_while_it_listens() {
+    let chord = 1u32 << pad::BACK | 1 << pad::START;
+    let mut r = Rig::new();
+    r.press(vk::F1);
+    r.tick();
+    r.begin();
+    r.frame(out::FOCUS | out::LISTENS | out::LISTENS_PAD, false);
+    r.at.pad = chord;
+    r.begin();
+    assert!(r.m.is_open(), "a pad Keybind takes Minus with Plus");
+    // (a key Keybind listening: the chord closes it, as before)
+    let mut r = Rig::new();
+    r.press(vk::F1);
+    r.tick();
+    r.begin();
+    r.frame(out::FOCUS | out::LISTENS, false);
+    r.at.pad = chord;
+    r.begin();
+    assert!(!r.m.is_open());
+}
+
+#[test]
 fn the_page_s_back_closes_it_and_a_held_close_asks_first() {
     let mut r = Rig::new();
     r.press(vk::F1);
