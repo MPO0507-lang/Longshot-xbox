@@ -151,6 +151,23 @@ class Tour(unittest.TestCase):
         self.assertEqual(sent.count("press"), 2)
         self.assertEqual([m[0] for m in marks], ["slow_start", "slow_start"])
 
+    def test_the_minutes_are_counted_from_play(self):
+        """a first start that prepares its shaders for longer than the tour still gets the whole tour"""
+        now = [0.0]
+        tour = soak.SoakTour(None, None, lambda *a: marks.append(a), FakeWatch(), FakeSession("running"),
+                             clock=lambda: now[0], sleep=lambda s: None)
+        marks, walked = [], []
+
+        def walk(seconds):
+            walked.append(seconds)
+            now[0] += seconds
+
+        tour.to_play = lambda: now.__setitem__(0, now[0] + 1800)
+        tour.walk = walk
+        tour.teleport = lambda lap, d: True
+        tour.soak([0], 60, 30, 5)
+        self.assertEqual(sum(walked), 300)
+
     def test_stops_when_the_game_ends(self):
         t, sent = self.tour(FakeWatch(), FakeSession("exited"))
         with self.assertRaises(soak.Ended):

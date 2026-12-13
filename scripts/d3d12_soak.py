@@ -194,9 +194,9 @@ class SoakTour(memtour.Tour):
                 self.mark("slow_start", e)
 
     def soak(self, dests, dwell, settle, minutes):
-        end = self.clock() + minutes * 60
         self.to_play()
         self.mark("in_play")
+        end = self.clock() + minutes * 60   # (from the save's start: a first start can take longer than the tour)
         self.walk(settle)
         lap = 0
         while self.clock() < end:
