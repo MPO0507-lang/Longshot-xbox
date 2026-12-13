@@ -301,6 +301,20 @@ int movie_format_main(void) {
         };
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(movie_parse_line(&t2, bad[i]) == -1);
         CHECK(t2.naction == 3);
+        /* (names spelled as the fields' own keys: the recorder writes them, the reader takes them back as names) */
+        static const char *names[][2] = {{"e", "e"}, {"map", "at"}, {"at", "map"}, {"M", "e"}, {"e", "map"}, {"at", "at"}};
+        for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+            char line[160];
+            CHECK(movie_action_line_at(line, sizeof line, 10 + (uint32_t)i, 1001, names[i][0], names[i][1]) > 0);
+            line[strcspn(line, "\n")] = 0;
+            CHECK(movie_parse_line(&t2, line) == 1);
+            const MovieAction *a = &t2.action[t2.naction - 1];
+            CHECK(a->f == 10 + i && !strcmp(a->map, names[i][0]) && !strcmp(a->at, names[i][1]) && !a->e);
+        }
+        CHECK(t2.naction == 3 + sizeof names / sizeof names[0]);
+        /* (a name spelled as a key still leaves a real key named twice, or without its ':', refused) */
+        CHECK(movie_parse_line(&t2, "{\"f\":20,\"cmd\":\"action\",\"a\":1001,\"map\":\"e\",\"at\":\"S\",\"at\":\"T\"}") == -1);
+        CHECK(movie_parse_line(&t2, "{\"f\":20,\"cmd\":\"action\",\"a\":1001,\"map\":\"at\",\"at\" \"S\"}") == -1);
         movie_tape_free(&t2);
     }
     {   /* a view's block round trip; an older line (yaw and pitch only) still reads */

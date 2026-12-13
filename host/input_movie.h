@@ -602,13 +602,33 @@ typedef struct {
     uint32_t skipped;    /* (lines of other commands: press, stick, sequence, live, note) */
 } MovieTape;
 
+/* (how many times a one-line JSON object names "key" as a key: a string right after '{' or ',', outside the strings,
+   so a value spelled as a key ("at":"e") is never one; *after, when given, just past the first such key's closing
+   quote, or NULL. A key named without its ':' still counts: the reader refuses it, never takes it as missing) */
+static inline int movie_key_scan(const char *line, const char *key, const char **after) {
+    const size_t k = strlen(key);
+    int n = 0, keypos = 0;
+    if (after) *after = NULL;
+    for (const char *p = line; *p; p++) {
+        if (*p == '{' || *p == ',') {
+            keypos = 1;
+        } else if (*p == '"') {
+            const char *q = p + 1;
+            while (*q && *q != '"') q += q[0] == '\\' && q[1] ? 2 : 1;
+            if (!*q) break;   /* (not closed: no key after it) */
+            if (keypos && (size_t)(q - p - 1) == k && !memcmp(p + 1, key, k) && !n++ && after) *after = q + 1;
+            keypos = 0, p = q;
+        } else if (*p != ' ' && *p != '\t') {
+            keypos = 0;
+        }
+    }
+    return n;
+}
+
 /* (the value after "key": in a one-line JSON object, or NULL) */
 static inline const char *movie_json_at(const char *line, const char *key) {
-    char pat[40];
-    snprintf(pat, sizeof pat, "\"%s\"", key);
-    const char *p = strstr(line, pat);
-    if (!p) return NULL;
-    p += strlen(pat);
+    const char *p;
+    if (!movie_key_scan(line, key, &p)) return NULL;
     while (*p == ' ' || *p == '\t') p++;
     if (*p != ':') return NULL;
     p++;
@@ -692,15 +712,9 @@ static inline int movie_int_exact(const char *line, const char *key, long long l
     return end != p && (*end == ',' || *end == '}') && *v >= lo && *v <= hi;
 }
 
-/* (how many times a line names "key", as a key or not: an entrance field there at all, read or not; its names hold no
-   quotes, so on an action line only a key or a name spelled the same can match, and either is refused unless read) */
-static inline int movie_key_count(const char *line, const char *key) {
-    char pat[40];
-    snprintf(pat, sizeof pat, "\"%s\"", key);
-    int n = 0;
-    for (const char *p = strstr(line, pat); p; p = strstr(p + 1, pat)) n++;
-    return n;
-}
+/* (how many times a line names "key" as a key: an entrance field there at all, read or not; a name spelled as a key
+   ("at":"e") is a value, not counted) */
+static inline int movie_key_count(const char *line, const char *key) { return movie_key_scan(line, key, NULL); }
 
 /* (a whole string value after "key":, then only spaces before ',' or '}': movie_json_text, with nothing after it) */
 static inline int movie_text_exact(const char *line, const char *key, char *out, size_t cap) {
