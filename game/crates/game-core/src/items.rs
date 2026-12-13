@@ -1646,7 +1646,7 @@ pub fn undoable(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::locations::fake as locations;
     use host_sys::call::CallResult;
@@ -2565,6 +2565,11 @@ mod tests {
     fn fake_pouch_of(held: impl Fn(&str) -> i32 + 'static, change: impl Fn(u64) + 'static) {
         fake::reset();
         locations::reset();
+        fake_pouch_here(held, change);
+    }
+
+    /// [`fake_pouch_of`] beside what a test made already (another module's fake game: no reset).
+    pub(crate) fn fake_pouch_here(held: impl Fn(&str) -> i32 + 'static, change: impl Fn(u64) + 'static) {
         fake::map(STACK, 0x2000);
         let (pouch_slot, pouch, state_slot, state, db, info, manager) = (
             STACK + 0x1000,
@@ -2656,7 +2661,7 @@ mod tests {
 
     /// The game's add of `item` inside a fake action: the add site's entry with its name and count, then its return
     /// with whether it `added`.
-    fn game_add(item: &str, count: u32, added: bool) {
+    pub(crate) fn game_add(item: &str, count: u32, added: bool) {
         const TEXT: u64 = STACK + 0x1500;
         fake::write(TEXT, format!("{item}\0").as_bytes());
         fake::write_u64(TEXT + 0x40, TEXT);
@@ -2668,6 +2673,13 @@ mod tests {
         site_add(&mut g, epoch);
         g.set_x(0, u64::from(added));
         site_added(&mut g, epoch);
+    }
+
+    /// [`give`] with the add sites watched (no songs): another module's test of a give.
+    pub(crate) fn give_watched(name: &str, count: i32, tag: u32) -> Result<Given, GiveError> {
+        let r = give_of(&MainThread::for_tests(), &Songs::default(), name, count, tag, true, false);
+        ADDS.with_borrow_mut(|a| *a = Adds::default());
+        r
     }
 
     /// L1: a gift (rewards.gift) changes the name inside the action, so the add adds another item than the one asked:

@@ -1352,7 +1352,7 @@ mod tests {
 
     #[test]
     fn a_gift_writes_only_into_the_frames_own_buffer() {
-        // (the fake memory and the gift's state are the process's: one such test at a time, as the dungeon tests)
+        // (gift clears the process-wide dungeon hold: serialize with the dungeon tests)
         let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
@@ -1383,7 +1383,7 @@ mod tests {
     /// are held off, no gift names the action's item, nor gives its count.
     #[test]
     fn no_gift_is_written_while_gifts_are_held_off() {
-        // (the fake memory and the gift's state are the process's: one such test at a time, as the dungeon tests)
+        // (gift clears the process-wide dungeon hold: serialize with the dungeon tests)
         let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
@@ -1417,7 +1417,7 @@ mod tests {
         // system actor's tree, an actor of no place; the chest is the actor that started the event playing, and its
         // placement record has bit 3, the saved-by-id bit, clear. A gift naming the chest as giver is matched.)
         use crate::layout::{actors as la, flags as lf, state as ls};
-        // (one such test at a time, as the dungeon tests)
+        // (gift clears the process-wide dungeon hold: serialize with the dungeon tests)
         let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
@@ -1965,17 +1965,69 @@ mod tests {
         assert_eq!(gift_count_with(&mut caller, g.gframe, 1), 1);
         assert_eq!(g.given(), [(g.held, 1), (g.total, 1)]);
         assert!(dungeon_hold_take(DungeonKind::SmallKey, || ID));
-        // (a count the node does not show, or one the count's site disagrees with: written, then put back for a take)
-        for (node, at_count) in [(None, -1), (Some(1), -1)] {
-            fake::write(g.gtext, b"Item_Bomb\0");
-            g.node_count(node);
-            gift(&t, g.gframe, g.gnode);
-            assert_eq!(fake::read(g.gtext, 22), b"Item_Dungeon_SmallKey\0", "{node:?}");
-            assert_eq!(gift_count_with(&mut caller, g.gframe, at_count as u32), at_count as u32);
-            assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0", "{node:?}: put back");
-            assert_eq!(g.given(), []);
-            assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
-        }
+        // (a count the node does not show: not written, the event's own item throughout (#3964's review, F3))
+        fake::write(g.gtext, b"Item_Bomb\0");
+        g.node_count(None);
+        gift(&t, g.gframe, g.gnode);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0", "an unreadable count writes nothing");
+        assert_eq!(gift_count_with(&mut caller, g.gframe, 1), 1);
+        assert_eq!(g.given(), []);
+        // (one the count's site disagrees with: written, then put back for a take)
+        fake::write(g.gtext, b"Item_Bomb\0");
+        g.node_count(Some(1));
+        gift(&t, g.gframe, g.gnode);
+        assert_eq!(fake::read(g.gtext, 22), b"Item_Dungeon_SmallKey\0");
+        assert_eq!(gift_count_with(&mut caller, g.gframe, (-1i32) as u32), (-1i32) as u32);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0", "put back");
+        assert_eq!(g.given(), []);
+        assert!(!dungeon_hold_take(DungeonKind::SmallKey, || ID));
+    }
+
+    #[test]
+    fn a_grant_a_dungeon_gift_replaced_is_the_named_items_give() {
+        // (#3964's review, F2: items.grant of an item a gift replaces with a dungeon's item by Longshot's name. The
+        // grant's add is the game's own key, which counts for no dungeon outside one: the grant is the named dungeon's
+        // key, at what it moved and what the game showed before, so the undo journal takes that back when the mod stops)
+        let g = DungeonGame::new();
+        let t = std::rc::Rc::new(
+            GiftTable::new(&[gift_of(0, "Item_Shield_Deku", "Item_Dungeon_SmallKey_ForestTemple", 0)], &[]).expect("a gift"),
+        );
+        let (gframe, gnode, gtext) = (g.gframe, g.gnode, g.gtext);
+        crate::items::tests::fake_pouch_here(
+            |_| 0,
+            move |_| {
+                // (the action: the gift's site, the count's site, then the game's add of what its buffer names)
+                fake::write(gtext, b"Item_Shield_Deku\0");
+                fake::write_u32(BASE + 0x3800, 1);
+                fake::write_u64(gnode + 0x30, (BASE + 0x3800) | 1);
+                gift(&t, gframe, gnode);
+                let mut raw = guest::Ctx::zeroed();
+                raw.x[31] = 0x8400_8000;
+                let mut caller = guest::GuestCtx::new(&mut raw);
+                let n = gift_count_with(&mut caller, gframe, 1);
+                let name = guest_text(gtext, layout::ITEM_CAP - 1);
+                crate::items::tests::game_add(&String::from_utf8_lossy(&name), n, true);
+            },
+        );
+        let named = crate::items::Moved { item: "Item_Dungeon_SmallKey_ForestTemple".into(), count: 1, shown: Some(0) };
+        assert_eq!(crate::items::tests::give_watched("Item_Shield_Deku", 1, 7), Ok(crate::items::Given::Taken(named)));
+        assert_eq!(g.given(), [(g.held, 1), (g.total, 1)], "given once");
+        fake::reset();
+        crate::locations::fake::reset();
+    }
+
+    #[test]
+    fn the_gifts_table_stays_up_once_a_dungeons_item_was_a_gift() {
+        // (#3964's review, F1: rewards.giftCount is up while the gifts' table is published. A give rewards.gift wrote
+        // for a dungeon's item must reach it even when the last rule went between the two sites, on another thread)
+        use core::sync::atomic::AtomicBool;
+        let ever = AtomicBool::new(false);
+        assert!(gift_table(&[gift_of(0, "Item_Bomb", "Item_Arrow", 0)], &[], &ever).is_some());
+        assert!(gift_table(&[], &[], &ever).is_none(), "an ordinary gift's table may go");
+        let key = [gift_of(0, "Item_Bomb", "Item_Dungeon_SmallKey_ForestTemple", 0)];
+        assert!(gift_table(&key, &[], &ever).is_some());
+        let up = gift_table(&[], &[], &ever).expect("the gifts' table, empty, once a dungeon's item was a gift");
+        assert!(up.gifts().is_empty() && up.places.is_empty());
     }
 
     #[test]
