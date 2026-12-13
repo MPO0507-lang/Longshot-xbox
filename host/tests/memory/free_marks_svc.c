@@ -27,7 +27,38 @@ int hos_commit(uint64_t addr, uint64_t size) { (void)addr, (void)size; return co
 static int hos_trace;
 static int refuse_decommit, logged;   /* (a Direct3D 12 heap opened over the pages: Windows refuses MEM_DECOMMIT) */
 void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
-static int VirtualFree(void *p, SIZE_T n, int how) { (void)p, (void)n, (void)how; decommits++; return !refuse_decommit; }
+/* (pages a heap holds, pages already given back: Windows refuses a decommit of a range that has one of the first) */
+#define MEM_COMMIT 0x1000
+#define MEM_RESERVE 0x2000
+#define PAGE_READONLY 2
+#define PAGE_READWRITE 4
+#define PAGE_WRITECOPY 8
+#define PAGE_EXECUTE_READWRITE 0x40
+#define PAGE_GUARD 0x100
+typedef struct { void *BaseAddress; SIZE_T RegionSize; unsigned State, Protect; } MEMORY_BASIC_INFORMATION;
+enum { FREE_PAGE, HELD, GONE, READ_ONLY };
+static uint8_t page_is[WIN_PAGES];
+static uint64_t page_of(const void *p) { return (uint64_t)((const uint8_t *)p - win) >> 12; }
+static SIZE_T VirtualQuery(const void *p, MEMORY_BASIC_INFORMATION *m, SIZE_T size) {
+    const uint64_t at = page_of(p);
+    uint64_t end = at + 1;
+    /* (as Windows: a region is the pages of one state and protection; a held page looks as any committed one) */
+    #define LOOK(q) (page_is[q] == GONE ? GONE : page_is[q] == READ_ONLY ? READ_ONLY : FREE_PAGE)
+    while (end < WIN_PAGES && LOOK(end) == LOOK(at)) end++;
+    m->BaseAddress = win + (at << 12), m->RegionSize = (SIZE_T)((end - at) << 12);
+    m->State = LOOK(at) == GONE ? MEM_RESERVE : MEM_COMMIT;
+    m->Protect = LOOK(at) == GONE ? 0 : LOOK(at) == READ_ONLY ? PAGE_READONLY : PAGE_READWRITE;
+    return size;
+}
+static int VirtualFree(void *p, SIZE_T n, int how) {
+    (void)how;
+    decommits++;
+    if (refuse_decommit) return 0;
+    for (uint64_t q = page_of(p); q < page_of(p) + (n >> 12); q++) if (page_is[q] == HELD || page_is[q] == READ_ONLY) return 0;
+    for (uint64_t q = page_of(p); q < page_of(p) + (n >> 12); q++) page_is[q] = page_is[q] == GONE ? GONE : FREE_PAGE;
+    return 1;
+}
+#include "host/kept_pages.h"
 static void svc(Ctx *c, int number) {
     switch (number) {
 #include "cut/memory_svc_cases.inc"
@@ -76,8 +107,24 @@ int main(void) {
     /* The decommit refused: zeroed in place and marked written, as imported pages, and said in the log */
     stale(a, n);
     refuse_decommit = 1, logged = 0;
-    CHECK(SVC(0x2D, a, n) == R_OK && decommits == 2 && logged == 1 && bytes_are(a, n, 0));
+    CHECK(SVC(0x2D, a, n) == R_OK && decommits == 3 && logged == 1 && bytes_are(a, n, 0));
     CHECK(marked_in(a, n) == 4 && !page_change_active);
     CHECK(given_calls == 6 && given_back_arg == 1 && given_while_stale);   /* (given back before the zeros) */
+    refuse_decommit = 0;
+
+    /* A heap holds part of the range and another part is given back already: nothing is written where no page is (on
+       Windows that write faults), and only the bytes zeroed are marked */
+    const uint64_t first = page_of(GP(a));
+    stale(a, n);
+    page_is[first] = HELD, page_is[first + 1] = GONE, page_is[first + 2] = GONE, page_is[first + 3] = HELD;
+    CHECK(SVC(0x2D, a, n) == R_OK && bytes_are(a, 0x1000, 0) && bytes_are(a + 0x3000, 0x1000, 0));
+    CHECK(bytes_are(a + 0x1000, 0x2000, 0xAB) && marked_in(a, n) == 2 && marked_in_all() == 2 && !marked_before_write);
+
+    /* A committed page that takes no write: left, and said however many lines were said before */
+    stale(a, n);
+    page_is[first + 1] = READ_ONLY, page_is[first + 2] = GONE, logged = 0;
+    for (int i = 0; i < 20; i++) CHECK(SVC(0x2D, a, n) == R_OK);
+    CHECK(logged == 20 && bytes_are(a, 0x1000, 0) && bytes_are(a + 0x1000, 0x2000, 0xAB) && marked_in(a + 0x1000, 0x2000) == 0);
+    memset(page_is, 0, sizeof page_is);
     return 0;
 }

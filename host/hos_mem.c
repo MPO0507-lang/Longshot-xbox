@@ -16,6 +16,7 @@
 #define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
 #include "hos_tracy.h"
 #endif
+#include "kept_pages.h"
 static SRWLOCK lock = SRWLOCK_INIT;
 #define LOCK() AcquireSRWLockExclusive(&lock)
 #define UNLOCK() ReleaseSRWLockExclusive(&lock)
@@ -686,16 +687,18 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
 #if defined(_WIN32)
         /* (refused: a Direct3D 12 heap opened in place holds the pages, and MEM_DECOMMIT under it is refused, docs/d3d12.md
            section 5; the renderer answered before it was opened, or while a closing one was not released yet. Left so, the
-           pages kept the game's bytes where it reads zeros when it takes them again: zeroed in place and marked written, as
-           imported pages) */
+           pages kept the game's bytes where it reads zeros when it takes them again: those held are zeroed in place and
+           marked written, as imported pages, kept_pages.h) */
         else if (hi > lo && !VirtualFree(GP(lo), (SIZE_T)(hi - lo), MEM_DECOMMIT)) {
+            const unsigned long why = (unsigned long)GetLastError();
+            const HosKeptPages kept = hos_kept_pages_zero(lo, hi);
             static int told;
-            if (told < 16) {
+            if (told < 16 || kept.left) {
                 told++;
-                hos_log("mem: FreeMemoryPages(%#llx, %#llx): the system kept the pages (error %lu): zeroed in place",
-                        (unsigned long long)lo, (unsigned long long)(hi - lo), (unsigned long)GetLastError());
+                hos_log("mem: FreeMemoryPages(%#llx, %#llx): the system kept pages (error %lu): %#llx bytes zeroed in place%s",
+                        (unsigned long long)lo, (unsigned long long)(hi - lo), why, (unsigned long long)kept.zeroed,
+                        kept.left ? ", and some could not be written: they keep the game's bytes" : "");
             }
-            hos_guest_fill(lo, 0, hi - lo);
         }
 #else
         else if (hi > lo) {   /* (linux: kept mapped, the pages read as zero; MADV_REMOVE on the memfd window) */

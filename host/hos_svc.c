@@ -15,6 +15,7 @@
 #define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
 #include "hos_tracy.h"
 #endif
+#include "kept_pages.h"
 
 #define R_OK 0
 /* (mkw-recomp) the region of GetInfo 29/30: 128 GB at 192 GB, between the heap (up from 64 GB) and the address
@@ -560,15 +561,16 @@ void a64_svc(Ctx *c, uint32_t imm) {
             hos_pages_mark_given_back(c->x[0], c->x[1], 1);   /* (longshot: before the zeros, hos_mem.c) */
             if (rx_guest_imported(c->x[0], c->x[0] + c->x[1])) hos_guest_fill(c->x[0], 0, c->x[1]);
             else if (!VirtualFree(GP(c->x[0]), (SIZE_T)c->x[1], MEM_DECOMMIT)) {
-                /* (refused, as hos_mem.c FreeMemoryPages: a Direct3D 12 heap opened in place holds them. Zeroed in place
-                   and marked written, as imported pages, where the game's bytes stayed) */
+                /* (refused, as hos_mem.c FreeMemoryPages: a Direct3D 12 heap opened in place holds some of them. Those
+                   zeroed in place and marked written, as imported pages, where the game's bytes stayed) */
+                const HosKeptPages kept = hos_kept_pages_zero(c->x[0], c->x[0] + c->x[1]);
                 static int told;
-                if (told < 16) {
+                if (told < 16 || kept.left) {
                     told++;
-                    hos_log("svc: UnmapPhysicalMemory(%#llx, %#llx): the system kept the pages: zeroed in place",
-                            (unsigned long long)c->x[0], (unsigned long long)c->x[1]);
+                    hos_log("svc: UnmapPhysicalMemory(%#llx, %#llx): the system kept pages: %#llx bytes zeroed in place%s",
+                            (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)kept.zeroed,
+                            kept.left ? ", and some could not be written: they keep the game's bytes" : "");
                 }
-                hos_guest_fill(c->x[0], 0, c->x[1]);
             }
         }
         hos_output_page_change_end();
