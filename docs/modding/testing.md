@@ -103,7 +103,7 @@ collector's), on the OS's CPU clock for the script's thread (the fake game's own
 out a budget): CPU time, not the wall's, so a busy PC's wait for a core is not in it. A ceiling on it is multiplied by
 `game.cpuScale`, how much slower this PC runs a fixed piece of work now than the project's dev PC quiet (at least 1), so
 a busy PC moves the ceiling with the mod's time and a real 2x slowdown still fails. It is this PC's time, so a ceiling on it is a cost check with room to spare, not an exact budget: system/menu's test holds a frame
-of its open page under 1 ms and a tab or page switched to under 3 ms. `game.optimized` is false in a debug build of the fake game, whose script engine runs several times slower than the release's (cpuScale does not see that): hold a ceiling only when it is true, and log the numbers either way. `mod test --echo` prints what a test file logs
+of its open page under 1 ms and a tab or page switched to under 3 ms. `game.optimized` is false in a debug build of the fake game, whose script engine runs several times slower than the release's (cpuScale does not see that): hold a ceiling only when it is true, and log the numbers either way. `game.watched` says what the game reads every frame for the running mods, `{ flags, items }`: how many flags `flagChanged` and `flagsChanged` have it read (all mods together), and whether it compares the save's places (the items' watch, on while a running mod listens to `items.checked`, `checksReset` or `granted` and holds `items.read`, or holds `items.grant`): what a mod costs the game's frame while it only waits. `mod test --echo` prints what a test file logs
 too, as `[test info]` lines: a cost test's numbers.
 
 ### The fake game is strict: a fault fails `frames()`
@@ -125,6 +125,34 @@ and a half, then presses A. Or give the steps: `[{ at: 0, frames: 90, left: { x:
 What the real game refuses: the fake game's own helpers (`setActor`, `damage`, `enterMap`, `setState`, `showText`,
 `setHeld`, `game.ui`, `game.input`, `game.camera`, the storage and slot helpers, `addMod`, ...). They throw
 `FakeOnlyError: game.setActor: fake game only`, so a test that uses them by mistake fails at once and says why.
+
+### The player on your UI: `game.ui`, and the menus: `game.menu`
+
+`game.ui` acts as the player on your mod's UI, laid out and drawn as the game does: presses, clicks, drags, the
+pointer, the keys and the pad, read back as trees, boxes and pictures ([the full list](ui.md#testing-it-gameui)). The
+mouse wheel is `game.ui.wheel(target, notches)`: the pointer moved onto `target` (a node, its id or a text shown; `null`
+turns it where the last `hover`, `press`, `click` or `drag` left the pointer) and the wheel turned there. The UI gets
+it with the next frame, as the game's input comes, and scrolls the `Scroll` or `List` under that place. `notches` count
+down (1 when left out; up is negative). A whole number is a mouse's notches: each flings the list, which glides about
+100 virtual px over the frames after, so step a few frames before you read `game.ui.scroll(target)`. A fraction is the
+fake game's alone, since the game's renderer gives the UI whole notches today: it drives the UI's touchpad path, which
+moves the list 40 virtual px a unit at once and then glides on a little. Like `game.ui` itself, a test of the wheel
+runs in the fake game only (`fake: true`):
+
+```ts
+"the wheel scrolls the list": { fake: true, run: async (game, assert) => {
+  const list = game.ui.find({ kind: "List" });
+  game.ui.wheel(list, 3);         // three notches down
+  await game.frames(30);          // (the next frame, then the glide)
+  assert.ok(game.ui.scroll(list).offset > 250);
+  game.ui.wheel(null, -3);        // back up, where the pointer still is
+} },
+```
+
+`game.menu` sets the menus' languages (`setLang`, `setGameLang`) and reads the buttons mods put on the pause menu
+(`pauseButtons`), for any mod. The rest of it (`declare`, `systemSettings`, `setRow`, `status`, `open` and the others,
+each typed in `longshot-testing.d.ts`) is the Insert menu as the renderer hosts it, for the system mods that draw it
+(`settings.host`, [system mods](system-mods.md)); the Mods tab's is `game.modsTab`.
 
 ## In the game
 
@@ -166,7 +194,7 @@ than counting on the one before. They play the game for real: use a save you can
 ### What a test run grants
 
 A test run grants each mod it tests the permissions its manifest lists, with no prompt, but of the unsafe tier
-(`native`, `memory.read`, `memory.write`, `hooks.unsafe`, `exefs`) only those the player's trust file grants that mod: running
+(`native`, `memory.read`, `memory.write`, `hooks.unsafe`, `hooks.call`, `exefs`) only those the player's trust file grants that mod: running
 someone else's tests never gives their mod your PC. The trust file is the `trust.json` of the profile the game was started
 with (`LONGSHOT_PROFILE`); a test run reads it and never writes it. Without a profile there is none, and no unsafe
 permission is granted.

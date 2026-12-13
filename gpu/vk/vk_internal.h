@@ -307,7 +307,7 @@ int wb_cpu_words_fast_mode();                            // (vk_main.cpp: RX_VK_
 void cpu_words_fast_close();                             // (vk_memory.cpp: RX_VK_WB_CPU_WORDS_FAST=check close summary)
 // (longshot) The replay's own CPU writes of guest memory, by GPU address: every one goes through guest_cpu_write (or, for a
 // write made in pieces, host->gpu_write and then guest_cpu_wrote over the whole range), so that the write-back diff's shadows
-// hear of it before this submission's write-back (vk_memory.cpp, "the write-back's diff"). tests/test_wb_diff_cpu_writes.py
+// hear of it before this submission's write-back (vk_memory.cpp, "the write-back's diff"). gpu/vk/tests/writeback/wb_source.cpp
 int guest_cpu_write(uint64_t gpu, const void* src, uint64_t n);
 void guest_cpu_wrote(uint64_t gpu, uint64_t n);
 void memory_table_begin();                         // (longshot: a recording's page table changes held back for its upload commands)
@@ -427,7 +427,7 @@ uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holdi
 uint64_t gpu_pool_start(uint64_t gpu); // (EvilOOT) and where it begins
 uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool);   // (longshot) how much of a range from gpu one import can hold (vk_memory.cpp)
 bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation,
-                          void** mapped, bool dedicated = false);   // (vk_vma.cpp: cached host memory, mapped)
+                          void** mapped, bool dedicated = false, bool require_coherent_cached = false);
 void flush_mapped(VmaAllocation allocation, uint64_t size);
 bool host_cached(VmaAllocation allocation);   // (its memory type has VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
 bool host_coherent(VmaAllocation allocation);   // (its memory type has VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
@@ -503,6 +503,14 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size);
 void memory_gpu_writes_begin();
 int memory_gpu_written(uint64_t guest, uint64_t size);
 bool memory_gpu_writes_any();
+/// (longshot, vk_memory.cpp) the GPU writes guest memory may not have yet, on a card without 8-bit index buffers, for every
+/// recording thread at once: noted with ub_snapshot's guard's and at gpu_write, each until the GPU has done its recording;
+/// asked by vk_draw.cpp's u8_gpu_written before 8-bit indices or indirect records are widened from guest memory
+void memory_u8_patch(uint64_t gpu, const void* src, uint64_t n);
+bool memory_u8_available(uint64_t gpu, uint64_t n);
+bool memory_u8_read(uint64_t gpu, void* dst, uint64_t n);
+void memory_u8_writes_note(uint64_t guest, uint64_t size);
+bool memory_u8_written(uint64_t guest, uint64_t size);
 /// (vk_draw.cpp) whether uniform buffers are copied into the stream as submitted (ub_snapshot; every Intel GPU)
 bool uniform_snapshot_on();
 /// (vk_replay.cpp) The GPU's progress on the recordings' timeline, and a wait for it to reach v
@@ -586,8 +594,10 @@ struct ImageMove {
     VmaAllocation src;   // (the allocation to move: it stays the texture's, and points at the new place once the pass ends)
 };
 /// The free space inside the textures' pool's blocks, what the blocks hold in all, and the size of those made at the start
-/// (kept whatever is in them); false without the pool
-bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* kept_bytes = nullptr);
+/// (kept whatever is in them; reserved: those blocks alone, the small pool's textures not counted, for
+/// vram_compact::kept_only); false without the pool
+bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* kept_bytes = nullptr,
+                         uint64_t* reserved_bytes = nullptr);
 bool image_compact_begin(uint64_t max_bytes_a_pass, uint32_t max_moves_a_pass);
 bool image_compact_active();
 /// A pass begun: the moves VMA asks for. False: nothing left to move, the compaction is over (then *freed_bytes and
@@ -680,6 +690,10 @@ uint64_t device_vram_bytes();
 /// the card has. So a large card plays a small one's whole policy; RX_VK_TEST_ALLOWED_MB lowers the allowance alone. Unset:
 /// the card's own)
 uint64_t test_vram_bytes(uint64_t heap);
+/// (vk_programs.cpp) The PC's RAM in MB as the renderer's RAM rules take it (ram_budget.h, auto_settings.h, device_policy.h), 0
+/// when it is not known: Windows' physical memory, Linux's, or a hard memory limit on the process or an ancestor cgroup where
+/// that is lower; a test's RX_VK_TEST_RAM_MB=<n> takes it as at most n MB, to play a smaller PC's choices (not its memory)
+uint32_t ram_total_mb();
 /// vram_usage asked of the driver now (VMA asks again for a new frame index), for the status line; false when the driver
 /// gives no budget (VK_EXT_memory_budget): used is then the game's own allocations
 bool vram_usage_now(uint64_t* used, uint64_t* budget);

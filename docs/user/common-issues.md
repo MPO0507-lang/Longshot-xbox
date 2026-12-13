@@ -242,7 +242,10 @@ the game found. On Linux the game raises the driver's limit itself.
    upscaler and frame rate cap the same between runs.
 5. **Keep the log from the slow run** (and from the earlier version, after an update), and say where the FPS dropped.
    Every 600 frames it writes a `vk: status:` line with the video memory in use against what the driver allows.
-6. **To find out why,** follow [Report slow performance](performance-report.md): the game measures itself while it is
+6. **Run the benchmark** (**Graphics → Benchmark → Run benchmark**, [the benchmark](graphics-and-controls.md#the-benchmark)):
+   the same places measured the same way every time, so you can compare settings, drivers and versions, and send its
+   results (its **Copy** button) with a report.
+7. **To find out why,** follow [Report slow performance](performance-report.md): the game measures itself while it is
    slow.
 
 [Search performance reports](https://git.magicbean.dev/MagicBeanDev/Longshot/issues?q=performance)
@@ -276,12 +279,13 @@ button**). To open it with a DualShock 4's or DualSense's touchpad click, set th
 
 ### A and B are swapped, or a button does the wrong thing
 
-1. **Check the layout.** In the menu, open **Controls → Controls** and check **Layout preset**. Auto follows the first
-   controller. `Nintendo` puts A on the right. Xbox / PC and Swap Face put it on the bottom.
-2. **Rebind a button** on that page: choose its row and the Gamepad or Keyboard column, press <kbd>Enter</kbd>, then the
-   new button. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd> clears it, and **Reset to defaults** puts them all back.
-3. **Wrong icons?** **Button prompts** on the same page picks the icons the game shows. It doesn't change what a button
-   does.
+1. **Check the layout.** In the menu, open **Controls → Button mapping** and check **Layout preset**. Auto
+   follows the first controller. `Nintendo` puts A on the right. Xbox / PC and Swap Face put it on the bottom.
+2. **Rebind a button** on that page's **Keyboard** or **Controller** page. For a key, choose its box, press
+   <kbd>Enter</kbd>, then the new key (<kbd>Esc</kbd> cancels). For a controller, choose the new input from the list.
+   <kbd>Delete</kbd> puts that control's defaults back, and **Reset to defaults** puts them all back.
+3. **Wrong icons?** **Button prompts** on the **Button mapping** page picks the icons the game shows. It doesn't
+   change what a button does.
 
 The [controls](graphics-and-controls.md#controls) cover the keyboard, the mouse and rumble.
 
@@ -292,9 +296,10 @@ The [controls](graphics-and-controls.md#controls) cover the keyboard, the mouse 
 Controller software can turn a pad's buttons into keys. Steam Input's **Desktop Layout** does this for a game started
 outside Steam (as a Steam Deck in Desktop Mode does): the pad's A becomes <kbd>Enter</kbd>, B and Menu become
 <kbd>Esc</kbd> and View becomes <kbd>Tab</kbd>, and the game sees them as keys beside the pad. The game's pause (Plus)
-is <kbd>Tab</kbd> and the pad's Start. If you bound Plus to <kbd>Enter</kbd> yourself, choose **Controls → Controls →
-Plus** and clear its <kbd>Enter</kbd> binding, or turn Steam's non-game controller layout off: **Steam → Settings →
-Controller → Desktop Layout → Edit → Disable Steam Input**.
+is <kbd>Tab</kbd> and the pad's Start. If you bound Plus to <kbd>Enter</kbd> yourself, choose
+**Controls → Button mapping → Keyboard → Plus** and clear its <kbd>Enter</kbd> binding (<kbd>Enter</kbd> on its box, then
+<kbd>Delete</kbd>), or turn Steam's non-game controller layout off: **Steam → Settings → Controller → Desktop Layout →
+Edit → Disable Steam Input**.
 
 [Search pause menu reports](https://git.magicbean.dev/MagicBeanDev/Longshot/issues?q=pause+menu)
 
