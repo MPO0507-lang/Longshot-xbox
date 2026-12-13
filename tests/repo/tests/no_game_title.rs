@@ -43,57 +43,132 @@ const NAMED_ENTRIES: (&str, [&str; 3]) = (
     [concat!("Ocar", "ina", " of Time"), concat!("Zel", "da", "'s Letter"), concat!("Zel", "da", "'s Lullaby")],
 );
 
-/// The text with those entries blanked, lines kept so the number a hit reports still holds. The labels and their
-/// values are found by JSON tokens, not by a spelling of the text: a formatter's spacing, or an escaped quote in a
-/// value, cannot leave an entry in the scan.
+/// One top-level property of a JSON object: its decoded key, and the span from its opening quote through the end of
+/// its value.
+struct Property {
+    key: String,
+    start: usize,
+    end: usize,
+}
+
+/// The top-level properties of a JSON object, read by tokens: a key's escapes are decoded, and a value is taken whole
+/// (a string's escapes respected, an object's or array's brackets counted).
+fn properties(text: &str) -> Vec<Property> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    skip_ws(b, &mut i);
+    if b.get(i) != Some(&b'{') {
+        return out;
+    }
+    i += 1;
+    loop {
+        skip_ws(b, &mut i);
+        if b.get(i) != Some(&b'"') {
+            break;
+        }
+        let start = i;
+        let key_end = string_end(text, i);
+        let key = serde_json::from_str::<String>(&text[i..key_end]).unwrap_or_default();
+        i = key_end;
+        skip_ws(b, &mut i);
+        if b.get(i) != Some(&b':') {
+            break;
+        }
+        i += 1;
+        skip_ws(b, &mut i);
+        let end = value_end(text, i);
+        out.push(Property { key, start, end });
+        i = end;
+        skip_ws(b, &mut i);
+        if b.get(i) == Some(&b',') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    out
+}
+
+fn skip_ws(b: &[u8], i: &mut usize) {
+    while *i < b.len() && b[*i].is_ascii_whitespace() {
+        *i += 1;
+    }
+}
+
+/// The byte just past the string literal opening at `at`, its escapes read.
+fn string_end(text: &str, at: usize) -> usize {
+    let b = text.as_bytes();
+    let mut i = at + 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    b.len()
+}
+
+/// The byte just past the value starting at `at`, a nested object or array taken whole.
+fn value_end(text: &str, at: usize) -> usize {
+    let b = text.as_bytes();
+    match b.get(at) {
+        Some(b'"') => string_end(text, at),
+        Some(b'{') | Some(b'[') => {
+            let mut depth = 0usize;
+            let mut i = at;
+            while i < b.len() {
+                match b[i] {
+                    b'"' => {
+                        i = string_end(text, i);
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return i + 1;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            b.len()
+        }
+        _ => {
+            let mut i = at;
+            while i < b.len() && b[i] != b',' && b[i] != b'}' && b[i] != b']' && !b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            i
+        }
+    }
+}
+
+/// The text with those entries blanked, lines kept so the number a hit reports still holds. The properties are walked
+/// as tokens and their keys decoded first, so a longer key that ends in one of them, a formatter's spacing or an
+/// escaped quote cannot hide an entry from the scan or blank a neighbour.
 fn without_named_entries(rel: &str, text: &str) -> String {
     let (folder, names) = NAMED_ENTRIES;
     if !rel.starts_with(folder) {
         return text.to_owned();
     }
     let Ok(table) = serde_json::from_str::<serde_json::Value>(text) else { return text.to_owned() };
-    let Some(entries) = table.as_object() else { return text.to_owned() };
-    let bytes = text.as_bytes();
-    let mut out = bytes.to_vec();
-    for name in names {
-        if !entries.contains_key(name) {
+    if !table.is_object() {
+        return text.to_owned();
+    }
+    let mut out = text.as_bytes().to_vec();
+    for p in properties(text) {
+        if !names.contains(&p.key.as_str()) {
             continue;
         }
-        let label = format!("\"{name}\"");
-        let mut from = 0;
-        while let Some(at) = text[from..].find(&label) {
-            let start = from + at;
-            let mut colon = start + label.len();
-            while colon < bytes.len() && bytes[colon].is_ascii_whitespace() {
-                colon += 1;
+        let end = p.end.min(out.len());
+        for b in &mut out[p.start..end] {
+            if *b != b'\n' {
+                *b = b' ';
             }
-            if bytes.get(colon) == Some(&b':') {
-                let mut quote = colon + 1;
-                while quote < bytes.len() && bytes[quote].is_ascii_whitespace() {
-                    quote += 1;
-                }
-                if bytes.get(quote) == Some(&b'"') {
-                    let mut end = quote + 1;
-                    while end < bytes.len() {
-                        match bytes[end] {
-                            b'\\' => end += 2,
-                            b'"' => {
-                                end += 1;
-                                break;
-                            }
-                            _ => end += 1,
-                        }
-                    }
-                    for b in &mut out[start..end.min(bytes.len())] {
-                        if *b != b'\n' {
-                            *b = b' ';
-                        }
-                    }
-                    from = end;
-                    continue;
-                }
-            }
-            from = start + 1;
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
@@ -228,10 +303,12 @@ fn named_entries_exist() {
     let (folder, names) = NAMED_ENTRIES;
     let tables: Vec<String> = tracked().into_iter().filter(|f| f.starts_with(folder)).collect();
     assert_eq!(tables.len(), 13, "the menu's tables: {tables:?}");
-    for name in names {
-        let key = format!("\"{name}\":");
-        for table in &tables {
-            assert!(read(table).contains(&key), "{table} has no {name} entry");
+    for table in &tables {
+        let text = read(table);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{table}: {e}"));
+        let entries = parsed.as_object().unwrap_or_else(|| panic!("{table}: not an object"));
+        for name in names {
+            assert!(entries.contains_key(name), "{table} has no {name} entry");
         }
     }
 }
@@ -250,4 +327,17 @@ fn the_exception_keeps_its_formatting_out_of_it() {
     assert!(t.hits(rel, &without_named_entries(rel, &escaped)).is_empty());
     let elsewhere = format!("{{{letter}: \"{Z}\"}}");
     assert_eq!(without_named_entries("docs/x.md", &elsewhere), elsewhere);
+}
+
+/// F12: a longer key that ends in one of the labels, the label there behind an escaped quote, is a property of its
+/// own and is not the entry to blank; its value still names the title, so the scan must find it.
+#[test]
+fn the_exception_matches_a_whole_key() {
+    let rel = "game/mods/menu/strings/xx.json";
+    let t = Title::new();
+    let sneaky = format!("{{\"note \\\"{Z}'s Letter\\\"\":\"{Z}\"}}");
+    let masked = without_named_entries(rel, &sneaky);
+    assert!(!t.hits(rel, &masked).is_empty(), "{sneaky} -> {masked}");
+    let nested = format!("{{ {letter} : {{ \"x\": \"{Z}\" }} }}", letter = format!("\"{Z}'s Letter\""));
+    assert!(t.hits(rel, &without_named_entries(rel, &nested)).is_empty(), "{nested}");
 }
