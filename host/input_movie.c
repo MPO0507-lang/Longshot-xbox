@@ -55,7 +55,7 @@
    A playback started at run time first puts Link at the recording's first mark and facing and the camera at its first
    view, and starts once he stands still (movie_pose_step); one from the switches starts in place, as from the save.
    A recording made for assets/routes/ (HOS_INPUT_ROUTE=1, or the bridge's record route): no guest words and no addresses,
-   so it can be committed: views with the yaw and pitch alone, no menu mouse lines (a route uses the controller), and the
+   so it can be committed: views with the yaw and pitch alone, only stock tab names for menu choices, and the
    save it starts from in its header (HOS_INPUT_SAVE).
 
    Verify is exact only where the game is: the 60 cap with the Per frame game speed (system/gameplay:game_speed=0), the
@@ -833,11 +833,14 @@ void hos_input_movie_cam_end(const MovieCam *c) {
 
 /* ---- the menu mouse (game-core's menus.rs) ---- */
 
-/* recording: a focus change (kind 1, the button) or an Items page choice (kind 2, the key) the mouse made on this screen */
+/* Recording: a focus change (kind 1, the button) or an Items choice or pause tab (kind 2, the key). */
 void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key) {
     if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;
     AcquireSRWLockExclusive(&movie_lock);
-    if (movie_on() && !S.route) {   /* (a route has no addresses: it uses the controller in the menus) */
+    /* A stock tab is a fixed name. No guest addresses, arbitrary keys or mod identities in a route. */
+    const int stock = kind == 2 && key && (!strcmp(key, "tab:collection") || !strcmp(key, "tab:equipment") ||
+                                          !strcmp(key, "tab:items") || !strcmp(key, "tab:system"));
+    if (movie_on() && (!S.route || stock)) {
         MovieMenu m;
         memset(&m, 0, sizeof m);
         m.f = movie_hook_frame(), m.kind = (uint8_t)kind, m.screen = screen, m.button = button;
@@ -850,10 +853,11 @@ void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char
 
 /* playing: the next of the recording's menu choices for this screen at this frame (1, *out filled), else 0. The caller
    says with hos_input_movie_menu_done whether the game took it: the file's button is checked against the screen first */
-int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) {
+int hos_input_movie_menu_take(uint64_t screen, int pause, MovieMenu *out) {
     if (!hos_input_movie_playing()) return 0;
     AcquireSRWLockExclusive(&movie_lock);
-    const MovieMenu *m = movie_on() && !S.held ? movie_tape_menu(&S.tape, movie_hook_frame(), screen, &S.menu_missed) : NULL;
+    const MovieMenu *m = movie_on() && !S.held ?
+        movie_tape_menu(&S.tape, movie_hook_frame(), screen, pause, &S.menu_missed) : NULL;
     if (m) *out = *m;
     ReleaseSRWLockExclusive(&movie_lock);
     return m != NULL;

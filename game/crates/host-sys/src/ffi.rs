@@ -389,10 +389,10 @@ unsafe extern "C" {
     pub fn hos_input_movie_link(pos: *const f32, face: f32, vel: *const f32, to: *mut f32, to_face: *mut f32, to_vel: *mut f32, exact: *mut c_int) -> c_int;
     /// The game clock in 60ths while a recording runs, else -1 (hos.h).
     pub fn hos_input_movie_clock() -> c_double;
-    /// Recording: a menu choice of the mouse's (kind 1 a focus change, `button`; 2 an item choice, `key`).
+    /// Recording: a menu choice (kind 1 a focus change, `button`; 2 an item or pause tab, `key`).
     pub fn hos_input_movie_menu(kind: c_int, screen: u64, button: u64, key: *const c_char);
-    /// Playing: the next of the recording's menu choices for this screen at this frame (1, `*out`), else 0.
-    pub fn hos_input_movie_menu_take(screen: u64, out: *mut MovieMenu) -> c_int;
+    /// Playing: the next choice for this screen at this frame (1, `*out`), else 0. Tabs require `pause`, other choices the recorded screen address.
+    pub fn hos_input_movie_menu_take(screen: u64, pause: c_int, out: *mut MovieMenu) -> c_int;
     /// Whether the choice taken was given (1) or not met (0).
     pub fn hos_input_movie_menu_done(met: c_int);
     /// At each player camera update: -1 nothing recorded or played; 0 recording (`c.n` set); 1 playing (`c` the

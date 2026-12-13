@@ -1852,7 +1852,7 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
     // Both hosts record explicit tab choices from the hosted page and inspector.
     // Focus and item choices belong to native mouse handling on Windows.
     if playing {
-        while let Some(choice) = host_sys::movie::menu_take(screen) {
+        while let Some(choice) = host_sys::movie::menu_take(screen, pause) {
             let met = match &choice {
                 MenuChoice::Focus(button) if MOUSE_MENUS => {
                     let mut has = false;
@@ -2372,14 +2372,14 @@ mod tests {
         host_sys::fake::set_movie(host_sys::fake::MovieState {
             active: true,
             playing: true,
-            menus: recorded.clone(),
+            menus: vec![(body + 0x1000, recorded[0].1.clone())],
             ..Default::default()
         });
         tick(&mut crate::call::OwnThread, body);
         host_sys::fake::advance(1_000_000_000);
         assert_eq!(pause_registered::hosted_page().unwrap().key, 130);
         assert_eq!(host_sys::fake::movie_menus(), recorded, "re-record the destination exactly once");
-        assert!(host_sys::movie::menu_take(body).is_none());
+        assert!(host_sys::movie::menu_take(body, true).is_none());
         pause_scene_gone(body);
         pause_registered::remove_page(128);
         pause_registered::remove_page(129);

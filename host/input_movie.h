@@ -40,6 +40,8 @@
      {"f":F,"cmd":"focus","screen":"0x...","button":"0x..."}, {"f":F,"cmd":"itemkey","screen":"0x...","key":"..."}
          the menu mouse's focus change, or Items page choice, on that screen, given again on the screen's first update
          in frame F (a focus only to one of that screen's buttons then, an item only one of Key Items')
+     {"f":F,"cmd":"tab","page":"system"}
+         a pause tab on the live pause screen, by destination alone (routes: stock names only)
      {"f":F,"cmd":"frames","count":C,"reads":R,"read":N}
          C game frames from frame F, each of R controller reads, the first of them read N since the start
      {"f":F,"cmd":"view","n":M,"i":I,"yaw":Y,"pitch":P,"w":"<hex>"}
@@ -424,9 +426,18 @@ typedef struct {
     char key[64];
 } MovieMenu;
 
+/* Older recordings used itemkey with a tab: prefix and a transient screen address. */
+static inline int movie_pause_tab(const MovieMenu *m) {
+    return m->kind == 2 && !strncmp(m->key, "tab:", 4);
+}
+
 static inline int movie_menu_line(char *out, size_t cap, const MovieMenu *m) {
     char key[64];
     movie_clean(m->key, key, sizeof key);
+    if (movie_pause_tab(m)) {
+        const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"tab\",\"page\":\"%s\"}\n", m->f, key + 4);
+        return n > 0 && (size_t)n < cap ? n : 0;
+    }
     const int n = m->kind == 1 ?
         snprintf(out, cap, "{\"f\":%u,\"cmd\":\"focus\",\"screen\":\"0x%llx\",\"button\":\"0x%llx\"}\n", m->f,
                  (unsigned long long)m->screen, (unsigned long long)m->button) :
@@ -591,6 +602,16 @@ static inline const char *movie_json_at(const char *line, const char *key) {
     return p;
 }
 
+/* Optional pad flags are whole tokens. strtoll alone also accepts the 1 in 1.5. */
+static inline int movie_pad_flag(const char *line, const char *key, int32_t *value) {
+    const char *p = movie_json_at(line, key);
+    if (!p) return 1;
+    if (*p != '0' && *p != '1') return 0;
+    *value = *p++ - '0';
+    while (*p == ' ' || *p == '\t') p++;
+    return *p == ',' || *p == '}';
+}
+
 static inline int movie_json_long(const char *line, const char *key, long long *v) {
     const char *p = movie_json_at(line, key);
     if (!p) return 0;
@@ -695,14 +716,8 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         movie_json_hex(line, "fl", &e.pad.flight);
         movie_json_hex(line, "fc", &e.pad.axes);
         if (movie_json_long(line, "fh", &h)) e.pad.height = (int32_t)(h < -1 ? -1 : h > 1 ? 1 : h);
-        if (movie_json_at(line, "cancel")) {
-            if (!movie_long_in(line, "cancel", 0, 1, &h)) return -1;
-            e.pad.pause_cancel = (int32_t)h;
-        }
-        if (movie_json_at(line, "reorder")) {
-            if (!movie_long_in(line, "reorder", 0, 1, &h)) return -1;
-            e.pad.reorder = (int32_t)h;
-        }
+        if (!movie_pad_flag(line, "cancel", &e.pad.pause_cancel) || !movie_pad_flag(line, "reorder", &e.pad.reorder))
+            return -1;
         if (t->ne && e.f < t->e[t->ne - 1].f + t->e[t->ne - 1].frames) return -1;   /* (runs in order, not overlapping) */
         if (!movie_push((void **)&t->e, &t->ne, &t->cap_e, sizeof e, &e)) return -1;
         if (e.f + e.frames > t->end) t->end = e.f + e.frames;
@@ -788,14 +803,19 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         if (t->nframes && m.n < t->frames[t->nframes - 1].n + t->frames[t->nframes - 1].count) return -1;
         return movie_push((void **)&t->frames, &t->nframes, &t->cap_frames, sizeof m, &m) ? 1 : -1;
     }
-    if (!strcmp(text, "focus") || !strcmp(text, "itemkey")) {
+    if (!strcmp(text, "focus") || !strcmp(text, "itemkey") || !strcmp(text, "tab")) {
         MovieMenu m;
         memset(&m, 0, sizeof m);
         m.kind = !strcmp(text, "focus") ? 1 : 2;
         m.f = (uint32_t)f;
-        if (!movie_json_hex(line, "screen", &m.screen)) return -1;
-        if (m.kind == 1 ? !movie_json_hex(line, "button", &m.button) : !movie_json_text(line, "key", m.key, sizeof m.key))
-            return -1;
+        if (!strcmp(text, "tab")) {
+            memcpy(m.key, "tab:", 4);
+            if (!movie_json_text(line, "page", m.key + 4, sizeof m.key - 4) || !m.key[4]) return -1;
+        } else {
+            if (!movie_json_hex(line, "screen", &m.screen)) return -1;
+            if (m.kind == 1 ? !movie_json_hex(line, "button", &m.button) : !movie_json_text(line, "key", m.key, sizeof m.key))
+                return -1;
+        }
         if (t->nmenu && m.f < t->menu[t->nmenu - 1].f) return -1;
         return movie_push((void **)&t->menu, &t->nmenu, &t->cap_menu, sizeof m, &m) ? 1 : -1;
     }
@@ -1059,13 +1079,13 @@ static inline int movie_tape_frame_reads(const MovieTape *t, uint32_t n, uint32_
 }
 
 /* the next menu event for this screen at frame f, once each; events of earlier frames left untaken are counted in *missed */
-static inline const MovieMenu *movie_tape_menu(MovieTape *t, uint32_t f, uint64_t screen, uint32_t *missed) {
+static inline const MovieMenu *movie_tape_menu(MovieTape *t, uint32_t f, uint64_t screen, int pause, uint32_t *missed) {
     while (t->menu_cursor < t->nmenu && t->menu[t->menu_cursor].f < f) {
         if (!t->menu[t->menu_cursor].used) (*missed)++, t->menu[t->menu_cursor].used = 1;
         t->menu_cursor++;
     }
     for (size_t i = t->menu_cursor; i < t->nmenu && t->menu[i].f == f; i++)
-        if (!t->menu[i].used && t->menu[i].screen == screen) {
+        if (!t->menu[i].used && (movie_pause_tab(&t->menu[i]) ? pause : t->menu[i].screen == screen)) {
             t->menu[i].used = 1;
             return &t->menu[i];
         }

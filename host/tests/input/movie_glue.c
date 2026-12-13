@@ -279,9 +279,13 @@ int movie_glue_main(int argc, char **argv) {
         if (!played && !hos_input_movie_playing()) {
             if (fr == 80) hos_input_movie_menu(1, 0xabc, 0xdef, NULL);
             if (fr == 81) hos_input_movie_menu(2, 0xabc, 0, "Item_Bow");
+            if (fr == 82 && getenv("HOS_INPUT_ROUTE")) {
+                hos_input_movie_menu(2, 0xabc, 0, "tab:system");
+                hos_input_movie_menu(2, 0xabc, 0, "tab:mod:123:456");
+            }
         } else {
             MovieMenu m;
-            while (hos_input_movie_menu_take(menu_screen, &m)) {
+            while (hos_input_movie_menu_take(menu_screen, 1, &m)) {
                 printf("MENU %d %d %llx %s\n", fr, m.kind, (unsigned long long)m.button, m.key);
                 if (getenv("MENUREFUSE")) {   /* (as hos_game_menu_tick: no such button on the screen, or the setter refused) */
                     hos_input_movie_menu_done(0);

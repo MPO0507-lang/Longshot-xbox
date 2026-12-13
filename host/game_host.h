@@ -465,10 +465,10 @@ int hos_input_movie_link(const float pos[3], float face, const float *vel, float
                          int *exact);
 /* The game clock in 60ths while a recording runs, else -1 (hos.h). */
 double hos_input_movie_clock(void);
-/* Recording: a menu choice of the mouse's (kind 1 a focus change, `button`; 2 an item choice, `key`). */
+/* Recording: a menu choice (kind 1 a focus change, `button`; 2 an item or pause tab, `key`). */
 void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key);
-/* Playing: the next of the recording's menu choices for this screen at this frame (1, `*out`), else 0. */
-int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out);
+/* Playing: the next choice for this screen at this frame (1, `*out`), else 0. Tabs require `pause`, other choices the recorded screen address. */
+int hos_input_movie_menu_take(uint64_t screen, int pause, MovieMenu *out);
 /* Whether the choice taken was given (1) or not met (0). */
 void hos_input_movie_menu_done(int met);
 /* At each player camera update: -1 nothing recorded or played; 0 recording (`c.n` set); 1 playing (`c` the

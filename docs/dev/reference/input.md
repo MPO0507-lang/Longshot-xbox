@@ -280,8 +280,9 @@ the switches, the controls and the file). It holds:
 - each motion read (`GetSixAxisSensorStates`): the gyroscope's readings the game is handed;
 - each player camera update (`game_core::camera::mouse`, `game/crates/game-core`): whether the native mouse camera was on, whether
   the camera was free, whether a stick turned it, and the mouse's turn in degrees;
-- Pause tab destinations from pointer navigation and the developer inspector on Windows and Linux.
-  Full recordings store each destination as a `tab:` menu key, including when a replay is recorded again.
+- Pause tab destinations from header clicks on Windows, and from hosted navigation and the developer
+  inspector on both platforms. A `tab` line names the destination on the live pause screen. Older
+  `itemkey` lines with a `tab:` prefix also follow that screen if its address changes.
   Stock tabs use their fixed names. Mod tabs use separate FNV-1a hashes of the mod ID and local page ID.
   A missing, hidden or ambiguous destination counts as missed. Old numeric registration handles are
   also missed because they can identify a different page on another run. During playback the hosted
@@ -422,7 +423,7 @@ HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_T
 ### Routes
 
 A route is a recording that can be committed: `HOS_INPUT_ROUTE=1` (or the bridge's `record` with `route`) writes no guest
-words and no addresses (the camera's angles alone, no menu mouse lines) and names the repository save it starts from in
+words and no addresses (the camera's angles alone, stock tab names but no focus, item or mod keys) and names the repository save it starts from in
 its header (`HOS_INPUT_SAVE`). `dev.py route record --save <name> --name <route>` records one from a repository save into
 `assets/routes/`, from the save's load. `dev.py route record --here --name <route> [--save <name>]` (kokiri-start by
 default) records one that starts anywhere: the game starts from the save with route mode on but records nothing from
@@ -437,7 +438,7 @@ pose above). `dev.py route check` holds it to what a route may contain (as `test
 
 ls-input-recording/2: the JSON lines of mooki's [ls-workbench](https://github.com/mooki000/ls-workbench)
 (`play/pilot/inputlog.py`, its version 1) with Link's velocity in each `mark` (`vel`); a version 1 file is refused: a header, then one object a line with its frame `f` and `cmd` (`pad`, `cam`, `gyro`,
-`motion`, `focus`, `itemkey`, `frames`, `view`, `mark`, `action`, `option`, `anchor`; a replay's own recording also
+`motion`, `focus`, `itemkey`, `tab`, `frames`, `view`, `mark`, `action`, `option`, `anchor`; a replay's own recording also
 `result`). A replay passes over that format's bridge commands (`press`, `stick`, `sequence`, `live`), and refuses a
 file with a NaN or an infinity in it. A recording other than a route holds the game's memory words: it stays on the PC.
 
