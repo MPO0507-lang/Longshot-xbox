@@ -560,3 +560,14 @@ fn a_line_is_feasible_when_one_path_meets_all_its_needs() {
     assert!(b.feasible(&with(&[(sword, 1), (boots, 1), (bow, 0)])));
     assert!(b.feasible(&with(&[(sword, 0), (boots, 0), (bow, 1)])));
 }
+
+#[test]
+fn the_poe_collector_quest_marks_all_ten_sales_not_one() {
+    let (step, points) = ("Step_SubEvent_GhostShop", "GhostShop_CouponNum");
+    // the game reaches Complete only at 1000 points (ten Big Poes sold), never at one sale's 100
+    for from in [0, 100, 500] {
+        let v = marked("quest.market.the_poe_collector", &[(points, from)]).unwrap();
+        assert_eq!(v[&value(points).unwrap()], 1000, "from {from} points");
+        assert_eq!(v[&value(step).unwrap()], value("Complete").unwrap());
+    }
+}
