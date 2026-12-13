@@ -594,11 +594,19 @@ fn host_includes(root: &Path) -> Result<Vec<PathBuf>, String> {
 fn globbed(root: &Path) -> Result<BTreeSet<String>, String> {
     let mut found = BTreeSet::new();
     // (a folder that is not there globs nothing rather than answering "not current": the vendor SDKs are never
-    //  committed, so a checkout without them would otherwise recompile every shader on every build)
+    //  committed, so a checkout without them would otherwise recompile every shader on every build. A folder that IS
+    //  there and cannot be listed is a different answer: swallowing that would let a tree whose sources cannot be
+    //  enumerated read as current, and its stale outputs would be served and kept)
+    let there = |dir: &Path, listed: Result<Vec<PathBuf>, String>| match listed {
+        Ok(files) => Ok(files),
+        // (nothing to enumerate where there is no folder: absent, or a file standing where one is wanted)
+        Err(_) if !dir.is_dir() => Ok(Vec::new()),
+        Err(e) => Err(e),
+    };
     let files = [
-        mod_effects(root).unwrap_or_default(),
-        host_includes(root).unwrap_or_default(),
-        files_under(&at(root, FFX_GPU), |_| true).unwrap_or_default(),
+        there(&at(root, "game/mods"), mod_effects(root))?,
+        there(&at(root, "gpu/vk/host_shaders"), host_includes(root))?,
+        there(&at(root, FFX_GPU), files_under(&at(root, FFX_GPU), |_| true))?,
     ];
     for file in files.iter().flatten() {
         found.insert(rel_of(root, file)?);
