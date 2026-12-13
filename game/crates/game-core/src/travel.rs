@@ -683,6 +683,12 @@ impl Default for Traveller {
 }
 
 impl Traveller {
+    /// The request's strings (a test reads what was sent).
+    #[cfg(test)]
+    pub(crate) fn strings_at(&self) -> u64 {
+        self.strings
+    }
+
     /// Nothing asked yet.
     #[must_use]
     pub const fn new() -> Self {
@@ -2028,7 +2034,7 @@ pub fn prep_step(want_child: Option<bool>, start_map: &str) -> Prep {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use host_sys::fake;
 
@@ -2335,22 +2341,22 @@ mod tests {
     /// The age switch's game: Link's age as the game's data holds it (the value in play and the save's copy after it),
     /// the game's Bool setter (its change waits for the game's next update), and an event manager that takes the map
     /// change. `playing`: an event plays, so the map change is refused.
-    struct AgeGame {
+    pub(crate) struct AgeGame {
         entry: u64,
         /// What the event manager answers, and whether the age was already queued at its last request.
         answer: std::rc::Rc<std::cell::Cell<u64>>,
         queued_first: std::rc::Rc<std::cell::Cell<bool>>,
         queued: std::rc::Rc<std::cell::Cell<Option<bool>>>,
-        requests: std::rc::Rc<std::cell::Cell<u32>>,
+        pub(crate) requests: std::rc::Rc<std::cell::Cell<u32>>,
     }
 
     impl AgeGame {
-        const SP: u64 = 0x8400_8000;
+        pub(crate) const SP: u64 = 0x8400_8000;
         const VALUE: u64 = 0x16;
         const SAVED: u64 = 0x17;
         const TEXTS: u64 = 0x8006_0000;
 
-        fn new(child: bool, playing: bool, setter: bool) -> Self {
+        pub(crate) fn new(child: bool, playing: bool, setter: bool) -> Self {
             const MGR: u64 = 0x8000_0000;
             const TABLE: u64 = 0x8001_0000;
             const ENTRIES: u64 = 0x8002_0000;

@@ -341,6 +341,7 @@ TEST_CASE("the glue, a process a scenario") {
         // that answer, so a refused last arrival still diverges it, never clean; one taken ends clean)
         p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"REFUSE", "1"}, {"ENDBETWEEN", "1"}}, 170);
         CHECK((p.k["LAST"] == std::map<int, Row>{{1, {"0", "1"}}} && p.log("was refused here")));
+        CHECK(p.log("m); diverged"));   // (its summary said after the answer: diverged)
         p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"ENDBETWEEN", "1"}}, 170);
         CHECK(p.k["LAST"] == std::map<int, Row>{{1, {"1", "0"}}});
         // (a caller with less room than a name may need: the action not given, the replay diverged)

@@ -324,6 +324,18 @@ int movie_format_main(void) {
         CHECK(movie_parse_line(&t2, "{\"f\":21,\"cmd\":\"action\",\"a\":1001,\"x\":[\"q\",\"e\"],\"e\":1}") == 1 &&
               t2.action[t2.naction - 1].e == 1);
         CHECK(movie_parse_line(&t2, "{\"f\":21,\"cmd\":\"press\",\"keys\":[\"A\",\"\\n\"]}") >= 0);
+        /* (nor are an inner object's keys the line's: no arrival read from one, inside an array or not) */
+        static const char *inner[] = {
+            "{\"f\":22,\"cmd\":\"action\",\"a\":1001,\"x\":{\"e\":1}}",
+            "{\"f\":22,\"cmd\":\"action\",\"a\":1001,\"x\":{\"map\":\"M\",\"at\":\"S\"}}",
+            "{\"f\":22,\"cmd\":\"action\",\"a\":1001,\"x\":[{\"e\":1}]}",
+            "{\"f\":22,\"cmd\":\"action\",\"a\":1001,\"x\":[{\"q\":1,\"e\":1}]}",
+        };
+        for (size_t i = 0; i < sizeof inner / sizeof inner[0]; i++) {
+            CHECK(movie_parse_line(&t2, inner[i]) == 1);
+            const MovieAction *in = &t2.action[t2.naction - 1];
+            CHECK((!in->e && !in->map[0] && !in->at[0]));
+        }
         movie_tape_free(&t2);
     }
     {   /* a view's block round trip; an older line (yaw and pitch only) still reads */

@@ -87,9 +87,13 @@ pub struct TakenEntrance<'a> {
 pub fn action_taken_at(action: i32, arrival: Option<TakenEntrance<'_>>) {
     #[cfg(not(feature = "fake"))]
     {
-        let e = arrival.as_ref().and_then(|t| t.route_id).map_or(0, i32::from);
-        let own =
-            arrival.and_then(|t| Some((std::ffi::CString::new(t.map).ok()?, std::ffi::CString::new(t.start).ok()?)));
+        use std::ffi::CString;
+        // (a name C cannot be given (a NUL in it, which no entrance's name holds): one the recording cannot hold, written
+        // as entrance 0 and refused when played, never a plain teleport)
+        let names = arrival.as_ref().map(|t| (CString::new(t.map).ok(), CString::new(t.start).ok()));
+        let whole = matches!(names, Some((Some(_), Some(_))));
+        let e = if whole { arrival.as_ref().and_then(|t| t.route_id).map_or(0, i32::from) } else { 0 };
+        let own = names.map(|(m, a)| (m.unwrap_or_else(|| c"?".to_owned()), a.unwrap_or_else(|| c"?".to_owned())));
         let (m, a) = own.as_ref().map_or((std::ptr::null(), std::ptr::null()), |(m, a)| (m.as_ptr(), a.as_ptr()));
         // SAFETY: m and a are null or NUL-terminated strings that outlive the call.
         unsafe {

@@ -1414,12 +1414,64 @@ mod tests {
     /// Link's update with a playing recording that gives `give` (an action and its recorded arrival): what it was
     /// told the game took, and the route ids it passed.
     fn replay_update(give: (i32, Option<RecordedEntrance>)) -> (Vec<fake::MovieTaken>, Vec<u16>) {
+        let _one = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
         fake::reset();
         fake::set_movie(fake::MovieState { active: true, playing: true, give: Some(give), ..Default::default() });
         let mut raw = guest::Ctx::zeroed();
         let mut tools = Tools::new();
         tools.update(&mut GuestCtx::new(&mut raw), 0, 0);
         (fake::movie_taken(), fake::movie_route_ids())
+    }
+
+    /// Link's update takes the process's ask queue: one test of it at a time.
+    static UPDATE: Mutex<()> = Mutex::new(());
+
+    /// The game for a teleport through route entrance 0's destination, in the age its map is: the entrance, its
+    /// action, and the start position the request sent after `tools`' update.
+    fn named_game() -> (travel::tests::AgeGame, &'static travel::RouteEntrance, i32) {
+        let e = &travel::ROUTE_ENTRANCES[0];
+        let child = travel::DESTINATIONS[usize::from(e.dest)].arrival(true).is_some_and(|a| a.map == e.map);
+        (travel::tests::AgeGame::new(child, false, true), e, TELEPORT_ACTION + i32::from(e.dest))
+    }
+
+    fn sent_start(tools: &Tools) -> String {
+        let b = fake::read(tools.travel.strings_at() + crate::layout::travel::STRINGS_START_AT, 64);
+        String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(64)]).into_owned()
+    }
+
+    #[test]
+    fn a_replayed_named_teleport_is_sent_at_its_entrance_and_recorded_with_it() {
+        let _one = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let (game, e, code) = named_game();
+        let named = RecordedEntrance::Named { map: e.map.into(), start: e.start.into() };
+        fake::set_movie(fake::MovieState {
+            active: true,
+            playing: true,
+            give: Some((code, Some(named))),
+            ..Default::default()
+        });
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = travel::tests::AgeGame::SP;
+        let mut tools = Tools::new();
+        tools.update(&mut GuestCtx::new(&mut raw), 0, 0);
+        assert_eq!(game.requests.get(), 1, "sent");
+        assert_eq!(sent_start(&tools), e.start, "at the recording's entrance, not the destination's");
+        assert_eq!(fake::movie_taken(), vec![(code, Some((e.map.to_owned(), e.start.to_owned(), Some(e.id))))]);
+    }
+
+    #[test]
+    fn a_live_named_teleport_is_sent_at_its_entrance_and_recorded_with_it() {
+        let _one = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let (game, e, code) = named_game();
+        let at = travel::Entrance { map: e.map.to_owned(), start: Some(e.start.to_owned()), boot: None };
+        assert!(travel::ask_teleport_at(usize::from(e.dest), Some(at)).is_some());
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = travel::tests::AgeGame::SP;
+        let mut tools = Tools::new();
+        tools.update(&mut GuestCtx::new(&mut raw), 0, 0);
+        assert_eq!(game.requests.get(), 1, "sent");
+        assert_eq!(sent_start(&tools), e.start);
+        assert_eq!(fake::movie_taken(), vec![(code, Some((e.map.to_owned(), e.start.to_owned(), Some(e.id))))]);
     }
 
     #[test]
