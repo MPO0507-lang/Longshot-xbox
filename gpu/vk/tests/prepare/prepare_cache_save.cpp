@@ -4,6 +4,7 @@
 #include "self_run.h"
 #include "gpu/vk/vk_progress.h"
 #include "gpu/vk/crash_markers.h"
+#include "gpu/vk/precompile_save.h"
 #include <cstring>
 #include <map>
 #include <functional>
@@ -28,6 +29,9 @@ std::string precompile_built_path() { return keys_path + ".built"; }
 struct Program { size_t variant; uint64_t key = 11; };
 size_t added_variants = 0, warmed_variants = 0, saved_variants = 0;
 bool fail_warm = false;
+bool fail_save = false, pcache_file_rejected = false;
+precompile_save::Outcome pcache_save_outcome;
+void pipeline_cache_save(bool force);
 bool precompile_covers_notes() {
     FILE* f = fopen(precompile_built_path().c_str(), "rb");
     if (!f) return false;
@@ -41,7 +45,11 @@ bool warm_variant(Program& p) {
     if (p.variant != warmed_variants++) std::exit(14);
     return !fail_warm;
 }
-void program_cache_save(Program&, int) { saved_variants++; }
+void program_cache_save(Program&, int) {
+    // A shutdown here can leave the program on disk without the driver pipeline.
+    if (precompile_covers_notes()) std::exit(30);
+    saved_variants++;
+}
 void seed_compute(size_t k, size_t cap, const std::function<void(Program&)>& made, bool (*select)(uint64_t),
                   const std::function<bool(Program&)>& before_save) {
     if (k != 1 || cap != 64 || !select(11) || select(12)) std::exit(13);
@@ -61,7 +69,7 @@ void state_list_prepare(void (*progress)(size_t, size_t), bool open_seed = false
     if (!empty_states) progress(1, 4), progress(4, 4);
 }
 int seed_open() { if (!actor) std::exit(8); return 3; }
-void logf(const char*, ...) { if (!fail_warm) std::exit(9); }
+void logf(const char*, ...) { if (!fail_warm && !fail_save) std::exit(9); }
 bool warm_libraries(void (*)(size_t, size_t)) { std::exit(10); }
 struct PreparedFor { int warmed = 1; };
 void prepared_write(const std::string&, PreparedFor) { std::exit(11); }
@@ -84,7 +92,12 @@ void predict_run(void (*)(size_t, size_t)) { calls.push_back(5); }
 bool predict_pending() { return pending; }
 bool compile_all() { return all_mode; }
 void precompile_run(void (*progress)(size_t, size_t)) { calls.push_back(2), progress(1, 2); }
-void pipeline_cache_save(bool force) { if (!force) std::exit(2); calls.push_back(3); }
+void pipeline_cache_save(bool force) {
+    if (!force) std::exit(2);
+    if (actor && precompile_covers_notes()) std::exit(31);
+    pcache_save_outcome.what = fail_save ? precompile_save::Outcome::kWriteFailed : precompile_save::Outcome::kWritten;
+    calls.push_back(3);
+}
 void program_cache_publish() { calls.push_back(8); }
 std::string skipped_path() { return "sentinel"; }
 void fsr4_prepare_shaders() { calls.push_back(7); }
@@ -150,7 +163,11 @@ static int run_case(const std::string& c) {   // ("mode level predicts complete"
     warmed_variants = 0;
     if (reuse_seed([](size_t, size_t) {}, false, true)) return 9;
     if (!precompile_covers_notes() || warmed_variants != 4 || saved_variants != 4) return 10;
-    if (remove(precompile_built_path().c_str())) return 11;
+    if (calls != std::vector<int>{9, 3, 6, 10}) return 11;   // one forced save for all four
+    fail_save = true;
+    warmed_variants = saved_variants = 0;
+    if (reuse_seed([](size_t, size_t) {}, false, true) || precompile_covers_notes() || saved_variants != 4) return 32;
+    fail_save = false;   // without the record the normal precompile must run
     calls.clear();
     saved_variants = 0;
     if (reuse_seed([](size_t, size_t) {}, false, true) || warmed_variants != 4 || saved_variants != 4) return 12;

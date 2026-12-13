@@ -57,6 +57,14 @@ replace = [["if (!covered) return true;", "if (covered) return true;"]]
 name = "drop new variants without a completion marker"
 replace = [["if (!covered) return true;", "if (!covered) return false;"]]
 
+[[prepare_already.mutant]]
+name = "leave the All record visible until after shader save"
+replace = [["if (!moved) {", "if (false) {"]]
+
+[[prepare_already.mutant]]
+name = "restore the All record after a failed pipeline cache write"
+replace = [["!precompile_save::in_file(pcache_save_outcome)", "false"]]
+
 [seed_compute_save]
 source = "gpu/vk/vk_shader.cpp"
 block = "if (variants.insert(t.p->variant).second) {"

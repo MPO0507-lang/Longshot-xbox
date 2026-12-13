@@ -14767,7 +14767,8 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                     // Even All covers only the variants available at the time. If the warm pass will be
                     // skipped, warm new variants before saving them. A failed one is retried on refresh.
                     const bool covered = precompile_covers_notes();
-                    bool started = false;
+                    const std::string built = precompile_built_path(), pending = built + ".refresh";
+                    bool started = false, moved = false;
                     const auto refresh = [&](Program& p) {
                         if (!covered) return true;
                         if (!started) {
@@ -14779,12 +14780,30 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                             started = true;
                             pcache_init();
                         }
-                        if (warm_variant(p)) return true;
-                        logf("vk: preparation: could not warm grass compute %016llx, left for retry", (unsigned long long)p.key);
-                        return false;
+                        if (!warm_variant(p)) {
+                            logf("vk: preparation: could not warm grass compute %016llx, left for retry", (unsigned long long)p.key);
+                            return false;
+                        }
+                        // A stop after saving the shader must leave the normal warm pass enabled.
+                        // Set aside the old record before publishing the first new variant.
+                        if (!moved) {
+                            remove(pending.c_str());
+                            if (rename(built.c_str(), pending.c_str())) {
+                                logf("vk: preparation: could not move the pipeline record, left for retry");
+                                return false;
+                            }
+                            moved = true;
+                        }
+                        return true;
                     };
                     for (size_t k = 0; k < count && !prepare_stopped(); k++)
                         if (seed_is_compute(k)) seed_compute(k, 64, {}, want_turf, refresh);
+                    if (moved) {
+                        pipeline_cache_save(true);   // one save for the whole refresh
+                        if (prepare_stopped() || pcache_file_rejected || !precompile_save::in_file(pcache_save_outcome) ||
+                            rename(pending.c_str(), built.c_str()))
+                            remove(pending.c_str());   // the ordinary precompile will rebuild the record
+                    }
                     if (started) crash_markers::end(warming);
                 }
                 state_list_prepare(progress);
