@@ -610,16 +610,6 @@ impl WorldApi for Services {
         };
         let entrance = name("entrance", &options.entrance)?;
         let event = name("event", &options.event)?;
-        // An arrival event asked for by a mod has never started (not even one the game's own map change to that entrance
-        // uses, Dm_Kokiri_0170 at WarpFromDekuTree_2), and one that does not start leaves the screen black with the
-        // game taking no map change after it (a playtest and game-tests, 2026-12-07). Refused until it works.
-        if let Some(e) = &event {
-            let why = format!(
-                "a travel's arrival event ({e}) is not supported yet: one that does not start leaves the screen black"
-            );
-            crate::bindings::resolve::world_travel(promise, travel_json(false, None, Some(&why)));
-            return Ok(());
-        }
         // (a destination's own name first: two share a map, Hyrule Field and its Market side)
         let by_name = game_core::travel::DESTINATIONS.iter().position(|d| d.name == map);
         let index = by_name.or_else(|| {
@@ -644,6 +634,17 @@ impl WorldApi for Services {
                  {})",
                 [child_map, adult_map].into_iter().flatten().collect::<Vec<_>>().join(", ")
             )));
+        }
+        // An arrival event asked for by a mod has never started (not even one the game's own map change to that entrance
+        // uses, Dm_Kokiri_0170 at WarpFromDekuTree_2), and one that does not start leaves the screen black with the
+        // game taking no map change after it (a playtest and game-tests, 2026-12-07). Refused until it works, after the
+        // map and entrance checks, so a bad map or a destination's name still throws.
+        if let Some(e) = &event {
+            let why = format!(
+                "a travel's arrival event ({e}) is not supported yet: one that does not start leaves the screen black"
+            );
+            crate::bindings::resolve::world_travel(promise, travel_json(false, None, Some(&why)));
+            return Ok(());
         }
         // (the entrance is the named map's: checked again when the travel is sent, Link's age known then)
         let arrive = (entrance.is_some() || event.is_some()).then(|| game_core::travel::Entrance {

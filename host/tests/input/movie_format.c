@@ -298,6 +298,10 @@ int movie_format_main(void) {
             "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\",\"at\":\"S\",\"at\":\"T\"}", /* (twice) */
             "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":1,\"e\":2}",
             "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\\\"x\",\"at\":\"S\"}",  /* (an escape) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"\\u0065\":1}",                     /* (an escaped key: JSON's e) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":01}",                          /* (a leading 0) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":999,\"e\":1}",                            /* (not a teleport) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":3000,\"map\":\"M\",\"at\":\"S\"}",
         };
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(movie_parse_line(&t2, bad[i]) == -1);
         CHECK(t2.naction == 3);

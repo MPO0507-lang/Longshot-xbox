@@ -144,6 +144,8 @@ typedef struct {
     uint32_t actions_given, actions_dropped;
     uint32_t actions_unresolved;   /* (a route entrance this build lacks: not given, the replay diverged there) */
     int format3;                   /* (recording: the header's version made 3, at the first action with its own arrival) */
+    int arrival_given;             /* (playback: the action just given with its own arrival, until Link's update says
+                                      whether it was taken; 0 none) */
     /* (a playback started at run time, before its start: Link taken to the recording's age and map first, through the
        Debug tab's age switch and teleport (movie_prep_step); prep 1 while that goes on) */
     int prep, want_child, want_dest, prep_tries, prep_step, prep_ticket;   /* (prep_step: 1 the age switch, 2 the teleport) */
@@ -313,14 +315,20 @@ static int movie_load(const char *path) {   /* (into S.tape) */
     while (fgets(line, sizeof line, f)) {
         n++;
         if (movie_parse_line(&S.tape, line) < 0) {
-            hos_log("input: playback: line %u of %s is not %s: no playback", n, path, MOVIE_FORMAT);
+            long long zero;
+            if (movie_json_at(line, "cmd") && movie_int_exact(line, "e", 0, 0, &zero))
+                hos_log("input: playback: line %u of %s is a teleport to entrance 0, one the route could not hold (add it "
+                        "to game-core's travel.rs ROUTE_ENTRANCES and record it again): no playback", n, path);
+            else
+                hos_log("input: playback: line %u of %s is not %s or %s: no playback", n, path, MOVIE_FORMAT,
+                        MOVIE_FORMAT_ENTRANCE);
             ok = 0;
             break;
         }
     }
     fclose(f);
     if (ok && !S.tape.header) {
-        hos_log("input: playback: %s has no %s header: no playback", path, MOVIE_FORMAT);
+        hos_log("input: playback: %s has no %s or %s header: no playback", path, MOVIE_FORMAT, MOVIE_FORMAT_ENTRANCE);
         ok = 0;
     }
     if (!ok) {
@@ -877,10 +885,9 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
         }
         const MovieAction *a = S.held ? NULL : movie_tape_action(&S.tape, movie_hook_frame());
         if (a) {
-            /* (ids NULL: a caller that takes no arrival (hos_input_movie_action), which judges no entrance) */
-            int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = has != 2 || !ids;
+            int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = has != 2;
             for (int i = 0; !known && ids && i < nids; i++) known = ids[i] == a->e;
-            if (known) r = a->a, S.actions_given++;
+            if (known) r = a->a, S.actions_given++, __atomic_store_n(&S.arrival_given, has ? a->a : 0, __ATOMIC_RELAXED);
             else {
                 /* (a route's entrance this build's table lacks: not given, and the replay diverged here, under the
                    lock that gave it, so no end of the playback comes between and it never ends clean) */
@@ -901,16 +908,25 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
     return r;
 }
 
-int hos_input_movie_action(int live, int *dropped) {
-    return hos_input_movie_action_arrival(live, dropped, NULL, 0, NULL, 0, NULL, NULL, NULL, 0);
-}
-
 /* (after the Debug tools acted: the action the game took, recorded with its own arrival when it had one (map and at
    both given; e its route entrance id, game-core's travel.rs ROUTE_ENTRANCES, 0 for one not in it): a full recording
    the names, a route the id. One the recording cannot hold (a route's not in the table, a name of other marks) is
    written as entrance 0 and logged: the file's check and its playback refuse it, so it never plays as the default
    arrival; 0 none) */
 void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int e) {
+    if (__atomic_load_n(&S.arrival_given, __ATOMIC_RELAXED)) {
+        /* (a playback's action with its own arrival the game refused (another age's map, the age not read, an entrance
+           of another destination): not played to the default arrival, and the replay diverged, never ends clean) */
+        AcquireSRWLockExclusive(&movie_lock);
+        const int given = S.arrival_given;
+        S.arrival_given = 0;
+        if (given && a != given && movie_on()) {
+            char text[96];
+            snprintf(text, sizeof text, "its action %d, with its own arrival, was refused here", given);
+            movie_diverge(movie_hook_frame(), text);
+        }
+        ReleaseSRWLockExclusive(&movie_lock);
+    }
     if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;
     const int own = map && at, named = own && movie_entrance_name_ok(map, MOVIE_ENTRANCE_MAP) && movie_entrance_name_ok(at, MOVIE_ENTRANCE_AT);
     AcquireSRWLockExclusive(&movie_lock);
@@ -941,10 +957,6 @@ void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int
                                               : movie_action_line_entry(line, sizeof line, f, a, id));
     }
     ReleaseSRWLockExclusive(&movie_lock);
-}
-
-void hos_input_movie_action_taken(int a) {
-    hos_input_movie_action_taken_at(a, NULL, NULL, 0);
 }
 
 /* (under movie_lock, started: Link's first update after a load, gap frames without one) */

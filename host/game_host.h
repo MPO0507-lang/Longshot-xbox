@@ -452,18 +452,14 @@ extern volatile uint64_t hos_hid_given;
 int hos_input_movie_active(void);
 /* 1 while a recording is played (started, not over). */
 int hos_input_movie_playing(void);
-/* The Debug tools' action to take at Link's update, given the live one (0 none); `*dropped` 1 when a playback took
-   the live one away. */
-int hos_input_movie_action(int live, int *dropped);
-/* The action the game took, recorded (0 none). */
-void hos_input_movie_action_taken(int a);
-/* The action the game took, recorded with its own arrival (a teleport to a mod's entrance: its map and start position,
+/* The action the game took (0 none), recorded with its own arrival when it had one (a teleport to a mod's entrance: its map and start position,
    NULL for none; e its id in game-core's travel.rs ROUTE_ENTRANCES, 0 for one not in it, what a route holds). */
 void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int e);
-/* hos_input_movie_action, with the arrival recorded with the action it gives, read together: *kind 1 with map and at
+/* The Debug tools' action to take at Link's update, given the live one (0 none; `*dropped` 1 when a playback took the
+   live one away), with the arrival recorded with the action it gives, read together: *kind 1 with map and at
    its map and start position, 2 with *e its route entrance id, 0 for none. ids: the route entrance ids this build's
    table holds (game-core's travel.rs ROUTE_ENTRANCES); a route's entrance not among them is not given (0, *kind 3, *e
-   its id) and the replay diverges in this call; ids NULL checks none. */
+   its id) and the replay diverges in this call. */
 int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_cap, char *at, int at_cap, int *e, int *kind,
                                    const uint16_t *ids, int nids);
 /* Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with

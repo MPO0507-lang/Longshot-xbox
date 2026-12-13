@@ -36,24 +36,8 @@ pub fn playing() -> bool {
 }
 
 /// The Debug tools' action to take at Link's update, given the one the game would take (`live`, 0 none): `live`
-/// unless a recording plays, which gives its own; and whether the live one was dropped for it.
-#[must_use]
-pub fn action(live: i32) -> (i32, bool) {
-    #[cfg(not(feature = "fake"))]
-    {
-        let mut dropped = 0;
-        // SAFETY: dropped is a local.
-        let a = unsafe { crate::ffi::hos_input_movie_action(live, &raw mut dropped) };
-        (a, dropped != 0)
-    }
-    #[cfg(feature = "fake")]
-    {
-        (live, false)
-    }
-}
-
-/// [`action`], with the arrival the recording holds for the action it gives (a playback's teleport to a mod's
-/// entrance), read with it in one call: a stop of the playback between two calls cannot part them. `route_ids`: the
+/// unless a recording plays, which gives its own; whether the live one was dropped for it; and the arrival the
+/// recording holds for the action it gives (a playback's teleport to a mod's entrance), read with it in one call: a stop of the playback between two calls cannot part them. `route_ids`: the
 /// route entrance ids this build's table holds; a route's entrance not among them is not given (the action 0,
 /// [`RecordedEntrance::Unresolved`]), and the playback diverges in the same call, so it never ends clean.
 #[must_use]
@@ -78,26 +62,13 @@ pub fn action_arrival(live: i32, route_ids: &[u16]) -> (i32, bool, Option<Record
                 n,
             )
         };
-        let text =
-            |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
-        let arrival = match kind {
-            1 => Some(RecordedEntrance::Named { map: text(&m), start: text(&a) }),
-            2 => u16::try_from(e).ok().map(RecordedEntrance::RouteId),
-            3 => u16::try_from(e).ok().map(RecordedEntrance::Unresolved),
-            _ => None,
-        };
-        (code, dropped != 0, arrival)
+        (code, dropped != 0, recorded_entrance(kind, &m, &a, e))
     }
     #[cfg(feature = "fake")]
     {
         let _ = route_ids;
         (live, false, None)
     }
-}
-
-/// The action the game took at Link's update, for a recording (0 none).
-pub fn action_taken(action: i32) {
-    action_taken_at(action, None);
 }
 
 /// A teleport's own arrival, as a recording holds it: a mod's entrance by its map and start position (a full
@@ -112,7 +83,8 @@ pub struct TakenEntrance<'a> {
     pub route_id: Option<u16>,
 }
 
-/// [`action_taken`], with the teleport's own arrival (a mod's entrance) when it had one.
+/// The action the game took at Link's update (0 none), for a recording, with the teleport's own arrival (a mod's
+/// entrance) when it had one. In a playback, an action given with its own arrival and not taken (refused) diverges it.
 pub fn action_taken_at(action: i32, arrival: Option<TakenEntrance<'_>>) {
     #[cfg(not(feature = "fake"))]
     {
@@ -143,6 +115,19 @@ pub enum RecordedEntrance {
     RouteId(u16),
     /// A route's entrance id this build's table lacks: its action was not given, and the playback diverged.
     Unresolved(u16),
+}
+
+/// The arrival `hos_input_movie_action_arrival` gave: `kind` 1 the names in `map` and `at` (NUL-ended), 2 a route
+/// entrance id `e`, 3 one this build lacks, else none.
+#[cfg_attr(feature = "fake", allow(dead_code))]
+fn recorded_entrance(kind: i32, map: &[u8], at: &[u8], e: i32) -> Option<RecordedEntrance> {
+    let text = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+    match kind {
+        1 => Some(RecordedEntrance::Named { map: text(map), start: text(at) }),
+        2 => u16::try_from(e).ok().map(RecordedEntrance::RouteId),
+        3 => u16::try_from(e).ok().map(RecordedEntrance::Unresolved),
+        _ => None,
+    }
 }
 
 /// Link's position, facing (radians, `atan2` of his facing's x and z; `None` when not read) and velocity after his
@@ -295,4 +280,20 @@ pub fn menu_done(met: bool) {
     }
     #[cfg(feature = "fake")]
     let _ = met;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_the_host_gives_is_its_recorded_entrance() {
+        let (map, at) = (b"HyruleField_Child\0junk", b"FindCuccoStartPos\0");
+        let named = RecordedEntrance::Named { map: "HyruleField_Child".into(), start: "FindCuccoStartPos".into() };
+        assert_eq!(recorded_entrance(1, map, at, 0), Some(named));
+        assert_eq!(recorded_entrance(2, b"\0", b"\0", 7), Some(RecordedEntrance::RouteId(7)));
+        assert_eq!(recorded_entrance(3, b"\0", b"\0", 9), Some(RecordedEntrance::Unresolved(9)));
+        assert_eq!(recorded_entrance(0, map, at, 7), None);
+        assert_eq!(recorded_entrance(2, b"\0", b"\0", 70_000), None, "an id past u16 is none, not a wrapped one");
+    }
 }

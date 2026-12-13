@@ -615,7 +615,8 @@ export default {
     passes(&s, "w");
 }
 
-/// A travel with an arrival event settles `done: false` with `why` at once, nothing asked of the game.
+/// A travel with an arrival event settles `done: false` with `why` at once, nothing asked of the game; a bad map or a
+/// destination's name with an entrance still throws first.
 #[test]
 fn a_travels_arrival_event_is_refused_before_it_is_asked() {
     // (one that never starts leaves the screen black and the game taking no map change: refused until it works)
@@ -638,6 +639,8 @@ update.on(() => {
   if (n === 1) {
     world.travel("KokiriForest_Child", { entrance: "WarpFromDekuTree_2", event: "Dm_Kokiri_0170" })
       .then((v) => log.info(`event ${v.done} ${v.map} ${v.why.includes("not supported")}`));
+    try { world.travel("NoSuchMap_p3t", { event: "x" }); } catch (e) { log.info(`bad map ${e.name}`); }
+    try { world.travel("Kokiri Forest", { entrance: "A", event: "x" }); } catch (e) { log.info(`by name ${e.name}`); }
   }
 });"#,
     );
@@ -646,7 +649,7 @@ update.on(() => {
         r#"export default {
   "travel": async (game, assert) => {
     await game.frames(3);
-    assert.deepEqual(game.logs.map((l) => l.text), ["event false null true"]);
+    assert.deepEqual(game.logs.map((l) => l.text), ["bad map UnknownNameError", "by name ArgumentError", "event false null true"]);
   },
 };"#,
     );

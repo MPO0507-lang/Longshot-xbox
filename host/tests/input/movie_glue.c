@@ -307,8 +307,10 @@ int movie_glue_main(int argc, char **argv) {
             const int act = hos_input_movie_action_arrival(live, &dropped, gm, sizeof gm, ga, sizeof ga, &ge, &kind, ids, nids);
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
             if (kind) printf("ENTRANCE %d %d %s %s %d\n", fr, kind, gm[0] ? gm : "-", ga[0] ? ga : "-", ge);
-            if (ent_map[0] && act == code) hos_input_movie_action_taken_at(act, ent_map, ent_at, ent_id);
-            else hos_input_movie_action_taken(act);
+            /* (REFUSE: the game refuses a given action with its own arrival, as at another age's map) */
+            const int taken = getenv("REFUSE") && (kind == 1 || kind == 2) ? 0 : act;
+            if (ent_map[0] && taken == code) hos_input_movie_action_taken_at(taken, ent_map, ent_at, ent_id);
+            else hos_input_movie_action_taken_at(taken, NULL, NULL, 0);
             for (int call = 0; call < calls; call++)
                 if (hos_input_movie_link(pos, face, NULL, to, &to_face, to_vel, &exact)) {
                     printf("SNAP %d %g\n", fr, (double)to[0]);

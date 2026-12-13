@@ -782,6 +782,20 @@ impl Traveller {
             log::info(&format!("cheats: teleport to {} refused: the entrance is {}'s", to.map, e.map));
             return Err(Refusal::EntranceElsewhere(to.map));
         }
+        // (owned: the log at the end says what was sent)
+        let (start, boot) = match &arrive {
+            Some(e) => {
+                let start = e.start.as_deref().unwrap_or(to.start);
+                let fallback = if e.start.is_some() { "" } else { to.boot };
+                (start.to_owned(), e.boot.as_deref().unwrap_or(fallback).to_owned())
+            }
+            None => (to.start.to_owned(), to.boot.to_owned()),
+        };
+        // (names longer than the request's strings hold: never given (the API and the reader hold them to it), refused
+        // before anything is written)
+        if start.len() > ENTRANCE_NAME_MAX || boot.len() > ENTRANCE_NAME_MAX {
+            return Err(Refusal::NotBuilt);
+        }
 
         // The event reads its string arguments after this request returns, so they live in memory that stays.
         if self.strings == 0 {
@@ -793,18 +807,6 @@ impl Traveller {
         }
         let _ = mem::write_bytes(strings, 0, &[0u8; layout::STRINGS_SIZE as usize]);
         let _ = mem::write_bytes(strings, 0, &with_nul(to.map));
-        // (owned: the log at the end says what was sent)
-        let (start, boot) = match &arrive {
-            Some(e) => {
-                let start = e.start.as_deref().unwrap_or(to.start);
-                let fallback = if e.start.is_some() { "" } else { to.boot };
-                (start.to_owned(), e.boot.as_deref().unwrap_or(fallback).to_owned())
-            }
-            None => (to.start.to_owned(), to.boot.to_owned()),
-        };
-        if start.len() > ENTRANCE_NAME_MAX || boot.len() > ENTRANCE_NAME_MAX {
-            return Err(Refusal::NoSuchDestination);
-        }
         if arrive.is_some() {
             log::info(&format!(
                 "cheats: teleport to {} at the asker's entrance \"{start}\" (event \"{boot}\")",

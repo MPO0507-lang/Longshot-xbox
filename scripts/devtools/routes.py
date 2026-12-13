@@ -146,6 +146,10 @@ def check_lines(lines, saves=SAVES, entrances=None):
     for n, text in enumerate(lines[1:], 2):
         if not text.strip():
             continue
+        if "\\" in text:
+            # (no route field holds an escape; the game's reader refuses a key with one, which JSON reads as another)
+            problems.append("line %d: an escape, which no line of a route holds" % n)
+            continue
         try:
             e = strict_json(text)
         except ValueError as err:

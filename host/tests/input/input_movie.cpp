@@ -47,7 +47,8 @@ Out run(const Env& env, int frames = 150) {
     static const char* names[] = {"HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME",
         "MENUSCREEN", "TWOREADS", "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE",
         "EXTRAHOOKS", "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNFOLLOW", "RUNSYNC",
-        "NOCLOCK", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE", "HOS_INPUT_SAVE", "ACTIONENT"};
+        "NOCLOCK", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE", "HOS_INPUT_SAVE", "ACTIONENT", "UNRESOLVE",
+        "REFUSE"};
     std::vector<std::unique_ptr<ScopedEnv>> set;
     for (const char* n : names) set.emplace_back(new ScopedEnv(n, env.count(n) ? env.at(n).c_str() : nullptr));
     for (const auto& [n, v] : env) REQUIRE(std::find_if(std::begin(names), std::end(names), [&](const char* x) { return n == x; }) != std::end(names));
@@ -331,6 +332,11 @@ TEST_CASE("the glue, a process a scenario") {
         REQUIRE(p.k["ENTRANCE"].size() == 1);   // (at the action's frame, wherever the route's playback puts it)
         CHECK(p.k["ENTRANCE"].begin()->second == Row{"2", "-", "-", "1"});
         CHECK(val(lines(route)[0], "format") == "ls-input-recording/3");
+        // (a named teleport the game refuses at the replay (another age's map): not played to the default arrival,
+        // and the replay diverged)
+        p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"REFUSE", "1"}}, 170);
+        CHECK(p.k["ENTRANCE"] == std::map<int, Row>{{50, {"1", "HyruleField_Child", "FindCuccoStartPos", "0"}}});
+        CHECK((p.log("the replay diverged at frame") && p.log("its action 1001, with its own arrival, was refused here")));
         // (a route entrance this build's table lacks, on the recording's last action: not given, and the replay
         // diverged in the call that would have given it, so it can never end clean)
         p = run({{"HOS_INPUT_PLAY", route}, {"ACTIONAT", "50"}, {"UNRESOLVE", "1"}}, 170);
@@ -348,7 +354,7 @@ TEST_CASE("the glue, a process a scenario") {
         CHECK(r.log("arrives at an entrance the route cannot hold (not in game-core's "
                     "travel.rs ROUTE_ENTRANCES): written as entrance 0, which its check and its playback refuse"));
         p = run({{"HOS_INPUT_PLAY", lost}, {"ACTIONAT", "50"}}, 170);
-        CHECK((p.k["ENTRANCE"].empty() && p.log("is not ls-input-recording/2: no playback")));
+        CHECK((p.k["ENTRANCE"].empty() && p.log("is a teleport to entrance 0, one the route could not hold")));
         // (a full recording's name of other marks: the same)
         r = run({{"HOS_INPUT_RECORD", odd}, {"ACTIONAT", "50"}, {"ACTIONENT", "HyruleField_Child:Find\"Cucco:1"}});
         CHECK(of(lines(odd), "action") == std::vector<Obj>{{{"f", "29"}, {"cmd", "action"}, {"a", "1001"}, {"e", "0"}}});

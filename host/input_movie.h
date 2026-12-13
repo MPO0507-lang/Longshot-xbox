@@ -94,6 +94,10 @@
 /* (format 3: format 2 with a teleport's own arrival on its action lines (map and at, or e). The writer begins every
    file as format 2 and makes the header's version digit 3, in place, at its first such line) */
 #define MOVIE_FORMAT_ENTRANCE "ls-input-recording/3"
+/* (the teleports' action codes, the only actions with an arrival: game-core debug.rs TELEPORT_ACTION up to its
+   INVENTORY_ACTION) */
+#define MOVIE_TELEPORT_FIRST 1000
+#define MOVIE_TELEPORT_END 3000
 #define MOVIE_FORMAT_DIGIT_AT (sizeof "{\"format\":\"" - 1 + sizeof MOVIE_FORMAT - 2)   /* (the digit's byte in the file) */
 #define MOVIE_RUN_MAX 600u   /* (flush a held pad on the first read 600 ticks or more from its start) */
 #define MOVIE_MOTION_FLOATS 18
@@ -604,9 +608,10 @@ typedef struct {
 
 /* (how many times a one-line JSON object names "key" as a key: a string right after '{' or ',', outside the strings,
    so a value spelled as a key ("at":"e") is never one; *after, when given, just past the first such key's closing
-   quote, or NULL. A key named without its ':' still counts: the reader refuses it, never takes it as missing) */
+   quote, or NULL. A key named without its ':' still counts: the reader refuses it, never takes it as missing. key
+   NULL: how many keys hold an escape, which the writer never makes and a JSON reader would read as another key) */
 static inline int movie_key_scan(const char *line, const char *key, const char **after) {
-    const size_t k = strlen(key);
+    const size_t k = key ? strlen(key) : 0;
     int n = 0, keypos = 0;
     if (after) *after = NULL;
     for (const char *p = line; *p; p++) {
@@ -616,7 +621,8 @@ static inline int movie_key_scan(const char *line, const char *key, const char *
             const char *q = p + 1;
             while (*q && *q != '"') q += q[0] == '\\' && q[1] ? 2 : 1;
             if (!*q) break;   /* (not closed: no key after it) */
-            if (keypos && (size_t)(q - p - 1) == k && !memcmp(p + 1, key, k) && !n++ && after) *after = q + 1;
+            const int match = key ? (size_t)(q - p - 1) == k && !memcmp(p + 1, key, k) : memchr(p + 1, '\\', (size_t)(q - p - 1)) != NULL;
+            if (keypos && match && !n++ && after) *after = q + 1;
             keypos = 0, p = q;
         } else if (*p != ' ' && *p != '\t') {
             keypos = 0;
@@ -702,10 +708,12 @@ static inline int movie_long_in(const char *line, const char *key, long long lo,
 }
 
 /* (key's value an integer in [lo, hi] and nothing else: no fraction or exponent ("e":1.5 is refused, not 1), no sign
-   but '-') */
+   but '-', no leading 0 (JSON's own: "e":01 is not JSON, so a route's check refuses it too)) */
 static inline int movie_int_exact(const char *line, const char *key, long long lo, long long hi, long long *v) {
     const char *p = movie_json_at(line, key);
     if (!p || !(*p == '-' || (*p >= '0' && *p <= '9'))) return 0;
+    const char *d = p + (*p == '-');
+    if (d[0] == '0' && d[1] >= '0' && d[1] <= '9') return 0;
     char *end;
     *v = strtoll(p, &end, 10);
     while (*end == ' ' || *end == '\t') end++;
@@ -737,6 +745,7 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
     while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n') line++;
     if (!*line) return 0;
     if (*line != '{') return -1;
+    if (movie_key_scan(line, NULL, NULL)) return -1;   /* (an escaped key: never written, read as another by JSON) */
     char text[64];
     if (!t->header) {
         if (!movie_json_text(line, "format", text, sizeof text)) return -1;
@@ -872,7 +881,8 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
            not read in full (no ':', not a string, more after it, named twice) refuses the line, never taken as missing) */
         const int has_map = movie_key_count(line, "map"), has_at = movie_key_count(line, "at"),
                   has_e = movie_key_count(line, "e");
-        if ((has_map || has_at || has_e) && t->version < 3) return -1;
+        if ((has_map || has_at || has_e) && (t->version < 3 || m.a < MOVIE_TELEPORT_FIRST || m.a >= MOVIE_TELEPORT_END))
+            return -1;
         if (has_map > 1 || has_at > 1 || has_e > 1 || has_map != has_at || (has_map && has_e)) return -1;
         if (has_map && (!movie_text_exact(line, "map", m.map, sizeof m.map) || !movie_text_exact(line, "at", m.at, sizeof m.at) ||
                         !movie_entrance_name_ok(m.map, sizeof m.map) || !movie_entrance_name_ok(m.at, sizeof m.at)))

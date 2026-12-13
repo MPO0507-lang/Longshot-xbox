@@ -44,6 +44,8 @@ BAD = {
     "an entrance by a text": GOOD3 + [line(f=45, cmd="action", a=1001, e="1")],
     "an entrance on an age switch": GOOD3 + [line(f=45, cmd="action", a=999, e=1)],
     "an entrance on another destination's teleport": GOOD3 + [line(f=45, cmd="action", a=1005, e=1)],
+    "an entrance by an escaped key": GOOD3 + ['{"f":45,"cmd":"action","a":1001,"\\u0065":1}'],
+    "an entrance with a leading 0": GOOD3 + ['{"f":45,"cmd":"action","a":1001,"e":01}'],
     "an entrance in a format 2 file": GOOD + [line(f=44, cmd="action", a=1001, e=1)],
     "a version 4 header": [line(**dict(HEAD, format="ls-input-recording/4"))] + GOOD[1:],
     "a word in buttons": GOOD + [line(f=20, cmd="pad", frames=1, bits="0x0", buttons="a secret", lx=0, ly=0, rx=0, ry=0)],
