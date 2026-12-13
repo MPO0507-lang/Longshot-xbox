@@ -373,7 +373,8 @@ fn launches(cxx: &str) -> bool {
 #[test]
 fn cxx_is_one_the_machine_has() {
     let only = |name: &'static str| move |c: &str| c == name;
-    let pick = |env: Option<&str>, windows, exists: &dyn Fn(&str) -> bool| pick_cxx(env.map(String::from), windows, exists);
+    let pick =
+        |env: Option<&str>, windows, exists: &dyn Fn(&str) -> bool| pick_cxx(env.map(String::from), windows, exists);
     assert_eq!(pick(Some("mine"), true, &only("clang++")), "mine", "CXX wins");
     assert_eq!(pick(None, true, &only("clang++")), "clang++", "clang-only Windows");
     assert_eq!(pick(None, false, &only("clang++")), "clang++", "clang-only Linux");
