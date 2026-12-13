@@ -7215,14 +7215,17 @@ void device_fault_report() {
     counts.vendorBinarySize = 0;
     // (VK_INCOMPLETE: there is vendor binary data, which this report does not ask for, or more entries than the first
     // query counted; what was written is whole. Issue 3927's NVIDIA losses said no line here: most likely this)
-    if (const VkResult r = vkGetDeviceFaultInfoEXT(dev.device, &counts, &info); r != VK_SUCCESS && r != VK_INCOMPLETE) {
+    const VkResult r = vkGetDeviceFaultInfoEXT(dev.device, &counts, &info);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
         logf("vk: device fault: no information (%d, from the second query)", (int)r);
         return;
     }
     addrs.resize(std::min<size_t>(addrs.size(), counts.addressInfoCount));
     vendor.resize(std::min<size_t>(vendor.size(), counts.vendorInfoCount));
-    logf("vk: device fault: %.*s%s", (int)sizeof info.description, info.description,   // (a full one has no NUL)
-         binary ? " (and vendor binary data, not read)" : "");
+    const char* part = r != VK_INCOMPLETE ? (binary ? " (its vendor binary data left out)" : "")
+                       : binary          ? " (VK_INCOMPLETE: only part of it read, its vendor binary data left out)"
+                                         : " (VK_INCOMPLETE: only part of it read, entries may be missing)";
+    logf("vk: device fault: %.*s%s", (int)sizeof info.description, info.description, part);   // (a full one has no NUL)
     static const char* kinds[] = {"none", "read invalid", "write invalid", "execute invalid", "instruction pointer unknown",
                                   "instruction pointer invalid", "instruction pointer fault"};
     for (const auto& a : addrs)
