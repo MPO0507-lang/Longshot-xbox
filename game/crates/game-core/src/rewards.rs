@@ -667,7 +667,7 @@ struct DungeonGift {
     /// before [`gift`] wrote the game's item of the kind there: put back when nothing is given.
     swapped: Option<(u64, ItemName)>,
     /// The action's count [`gift`] read from its node before it wrote ([`node_count`]), for the count's site to
-    /// compare: `None` when it could not be read.
+    /// compare (`None` for a gift of the same kind, which writes nothing).
     read: Option<i32>,
 }
 
@@ -703,7 +703,11 @@ pub fn gifts_set(gifts: &[Gift], places: &[Reward]) -> Result<(), RewardsError> 
 /// The gifts' table [`gifts_set`] publishes for `gifts` and `places`, by the latch `ever` ([`DUNGEON_PLACES`]).
 fn gift_table(gifts: &[Gift], places: &[Reward], ever: &core::sync::atomic::AtomicBool) -> Option<GiftTable> {
     let t = GiftTable::new(gifts, places);
-    if t.as_ref().is_some_and(|t| !t.places.is_empty()) {
+    // (a dungeon's item by Longshot's name as a gift too: a give rewards.gift wrote must reach rewards.giftCount, which
+    // is up while this table is, even when its rule went between the two sites)
+    if t.as_ref().is_some_and(|t| {
+        !t.places.is_empty() || t.gifts().iter().any(|g| crate::items::dungeon_kind(g.item.as_str()).is_some())
+    }) {
         ever.store(true, Ordering::SeqCst);
     }
     t.or_else(|| ever.load(Ordering::SeqCst).then(GiftTable::empty))
@@ -752,9 +756,9 @@ fn current_map() -> Vec<u8> {
 /// own item of its kind in its place, as any gift is written, and is given the same way: the gift's count of small
 /// keys, else one (never the action's: ten bombs are not ten keys), and the action gives one of the game's item. The
 /// event's own name is kept, and put back when the action takes (a count below 1) or the named dungeon is not given.
-/// The action reads its name between the two sites, so the game's item is not written at all when the give is known
-/// not to give: a count below 1 in the action's node ([`node_count`]: an event that takes the item), or a dungeon the
-/// game has no flags of. The put-back is for what could not be known here.
+/// The action reads its name between the two sites, so the game's item is written only when the give is known to
+/// give: a count of 1 or more read from the action's node ([`node_count`]; a take, or a count it cannot read, is not
+/// written) and a dungeon the game has flags of. The put-back is for a count the count's site then disagrees with.
 pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     GIFT_COUNT.set(None);
     DUNGEON_GIFT.set(None);
@@ -801,7 +805,7 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
         // (decided before the write: a dungeon the game has no flags of gives nothing, nor does a take; the event
         // keeps its own item throughout)
         let read = node_count(node);
-        if crate::items::dungeon_known(best.item.as_str()) == Some(false) || read.is_some_and(|c| c < 1) {
+        if crate::items::dungeon_known(best.item.as_str()) != Some(true) || !read.is_some_and(|c| c >= 1) {
             return;
         }
         let actor = kind.actor().as_bytes();
@@ -901,9 +905,16 @@ pub fn gift_count_with(caller: &mut impl Caller, frame: u64, count: u32) -> u32 
             (_, Some(_)) => 1,
             (_, None) => asked.min(max),
         };
+        let shown = crate::items::held(d.item.as_str());
         let given = asked >= 1
             && match crate::items::give_dungeon(caller, d.item.as_str(), n) {
-                Ok(_) => {
+                Ok(moved) => {
+                    // (a give's action (items.grant) is this item's give: the grant reports it, the journal keeps it)
+                    crate::items::gift_dungeon_given(crate::items::Moved {
+                        item: d.item.as_str().to_owned(),
+                        count: moved,
+                        shown,
+                    });
                     GIFTS_GIVEN.fetch_add(1, Ordering::Relaxed);
                     if let Some(kind) = crate::items::dungeon_kind(d.item.as_str()) {
                         dungeon_hold_set(Some((kind, starter_key())));
@@ -1990,7 +2001,8 @@ mod tests {
         // key, at what it moved and what the game showed before, so the undo journal takes that back when the mod stops)
         let g = DungeonGame::new();
         let t = std::rc::Rc::new(
-            GiftTable::new(&[gift_of(0, "Item_Shield_Deku", "Item_Dungeon_SmallKey_ForestTemple", 0)], &[]).expect("a gift"),
+            GiftTable::new(&[gift_of(0, "Item_Shield_Deku", "Item_Dungeon_SmallKey_ForestTemple", 0)], &[])
+                .expect("a gift"),
         );
         let (gframe, gnode, gtext) = (g.gframe, g.gnode, g.gtext);
         crate::items::tests::fake_pouch_here(

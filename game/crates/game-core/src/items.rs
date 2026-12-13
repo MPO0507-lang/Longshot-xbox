@@ -428,6 +428,18 @@ pub fn give_dungeon(caller: &mut impl Caller, name: &str, count: i32) -> Result<
     dungeon_change(caller, d, name, count, 0, Reason::Event, false)
 }
 
+/// A dungeon's item by Longshot's name a gift (rewards.giftCount) gave on this thread: when [`give`]'s action is running
+/// here, the give is that item's (`moved`: what moved, and its count shown before), not the game's own item of its
+/// kind the action adds, which counts for no dungeon outside one. So the grant reports it, and the undo journal keeps
+/// it to take back.
+pub(crate) fn gift_dungeon_given(moved: Moved) {
+    ADDS.with_borrow_mut(|a| {
+        if a.giving {
+            a.dungeon = Some(moved);
+        }
+    });
+}
+
 // ---- what the sites record (on the game's threads) ----
 
 /// The adds since the last poll, in their order: the sites push under the lock (no call), the poll takes them all.
@@ -482,6 +494,9 @@ struct Adds {
     /// from its next update.
     added_item: Option<String>,
     added_count: i32,
+    /// A dungeon's item by Longshot's name a gift gave inside the give's action (rewards.giftCount,
+    /// [`gift_dungeon_given`]): what the give gave, in place of the game's own item its add added.
+    dungeon: Option<Moved>,
 }
 
 thread_local! {
@@ -1545,17 +1560,24 @@ fn give_of(
         a.added = false;
         a.added_item = None;
         a.added_count = 0;
+        a.dungeon = None;
     });
     let status = if undo {
         crate::rewards::without_gifts(|| pouch_change(&mut own, name, count))
     } else {
         pouch_change(&mut own, name, count)
     };
-    let (added, added_item, added_count) = ADDS.with_borrow_mut(|a| {
+    let (added, added_item, added_count, dungeon) = ADDS.with_borrow_mut(|a| {
         a.tag = 0;
         a.giving = false;
-        (core::mem::take(&mut a.added), a.added_item.take(), core::mem::take(&mut a.added_count))
+        (core::mem::take(&mut a.added), a.added_item.take(), core::mem::take(&mut a.added_count), a.dungeon.take())
     });
+    // (a gift gave a dungeon's item by Longshot's name in the action: the give is that, whatever the game's add did)
+    if status == Some(layout::STATUS_DONE)
+        && let Some(moved) = dungeon
+    {
+        return Ok(Given::Taken(moved));
+    }
     // status 2: the action finished, whether or not the pouch had room (a full pouch takes nothing, as for the game's
     // own events: only the add that happened is reported); 3: it refused (the name is no pouch content); none: not
     // ready. With the add site on (the service watched) a finish with no add of the give's is a full pouch
