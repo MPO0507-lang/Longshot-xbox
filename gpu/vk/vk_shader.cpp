@@ -2463,8 +2463,11 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         // (a C++ exception whose typeinfo does not match the renderer's std::exception — the two libc++ images in a MoltenVK
         // process — took the worker's noexcept body to std::terminate before; a program that cannot translate fails instead)
         p.failed = true;
-        if (st_not_translated++ < kFailNamed)
-            logf("vk: program %016llx not translated: a non-standard C++ exception", (unsigned long long)p.key);
+        if (!forced || forced->want.empty()) {   // (counted as the catch above counts, a seed's trial not)
+            st_failed++;
+            if (st_not_translated++ < kFailNamed)
+                logf("vk: program %016llx not translated: a non-standard C++ exception", (unsigned long long)p.key);
+        }
     }
     st_translate_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     p.ready.store(true, std::memory_order_release);
