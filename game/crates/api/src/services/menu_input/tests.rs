@@ -204,6 +204,57 @@ fn select_with_start_is_a_pad_keybind_s_chord_while_it_listens() {
 }
 
 #[test]
+fn the_controller_s_menu_button_is_a_pad_keybind_s_while_it_listens() {
+    for (row, held) in
+        [(1, 1u32 << pad::GUIDE), (2, 1 << pad::LPADDLE1), (3, 1 << pad::RPADDLE1), (4, 1 << pad::TOUCHPAD)]
+    {
+        let mut r = Rig::new();
+        r.press(vk::F1);
+        r.tick();
+        r.begin();
+        r.frame(out::FOCUS | out::LISTENS | out::LISTENS_PAD, false);
+        r.at.menu_button = row;
+        r.at.pad = held;
+        r.begin();
+        assert!(r.m.is_open(), "row {row}: a pad Keybind takes it");
+        // (let go, the field done: its next press closes the menu)
+        r.at.pad = 0;
+        r.begin();
+        r.frame(out::FOCUS, false);
+        r.at.pad = held;
+        r.begin();
+        assert!(!r.m.is_open(), "row {row}: the menu's again");
+    }
+}
+
+#[test]
+fn the_ui_hears_the_controller_s_buttons_only_with_the_game_in_front() {
+    let i = Input {
+        keys: &[],
+        typed: false,
+        pressed: 0,
+        compact_key: 0,
+        pad: 0,
+        bound: (pad::EAST, pad::SOUTH),
+        nintendo: false,
+    };
+    let (down, counts) = (|_| false, |_| true);
+    let mut r = Rig::new();
+    r.begin();
+    r.frame(0, false);
+    assert!(!r.m.present(&i, &down, &counts).pad_held, "in play: the game's");
+    r.frame(out::FOCUS | out::LISTENS | out::LISTENS_PAD, false);
+    assert!(r.m.present(&i, &down, &counts).pad_held, "a pad Keybind listening");
+    r.at.front = false;
+    r.begin();
+    assert!(!r.m.present(&i, &down, &counts).pad_held, "in the background: not the player's here");
+    let mut r = Rig::new();
+    r.press(vk::F1);
+    r.tick();
+    assert!(r.m.present(&i, &down, &counts).pad_held, "the menu open");
+}
+
+#[test]
 fn the_page_s_back_closes_it_and_a_held_close_asks_first() {
     let mut r = Rig::new();
     r.press(vk::F1);

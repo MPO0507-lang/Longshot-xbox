@@ -31,17 +31,17 @@ fn bound() -> (i32, i32) {
     crate::options::early_doc().with_binds(|t| (t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)))
 }
 
-/// The Switch's controls the pads' inputs `raw` (`hos_pad_raw`, a bit a `HOS_PAD_*`) press by the player's bindings
+/// The Switch's controls the pads' inputs `raw` (`hos_pad_raw`, a bit a `HOS_PAD_*`) press by the player's bindings `t`
 /// (either slot), a bit each in `PadButton`'s order: the game's read, which `input.action` matches a pad Keybind's chord
-/// against.
-fn controls_held(raw: u32) -> u32 {
-    use binds::{SWITCH_N, Set};
-    let pressed = |p: i32| u32::try_from(p).is_ok_and(|p| p < 32 && raw >> p & 1 != 0);
-    let hid = crate::options::early_doc().with_binds(|t| {
-        (0..SWITCH_N)
-            .filter(|&c| pressed(t.binding(Set::Pad, c, 0)) || pressed(t.binding(Set::Pad, c, 1)))
-            .fold(0, |all, c| all | 1 << c)
-    });
+/// against. An input that is the HUD shortcut's presses no control, as in play (`host/nn_hid.c` `bound_pad_buttons`).
+fn controls_held(t: &binds::Table, raw: u32) -> u32 {
+    use binds::{SWITCH_N, Set, control::HUD};
+    let bit = |p: i32| u32::try_from(p).ok().filter(|&p| p < 32).map_or(0, |p| 1u32 << p);
+    let raw = raw & !(bit(t.binding(Set::Pad, HUD, 0)) | bit(t.binding(Set::Pad, HUD, 1)));
+    let pressed = |p: i32| raw & bit(p) != 0;
+    let hid = (0..SWITCH_N)
+        .filter(|&c| pressed(t.binding(Set::Pad, c, 0)) || pressed(t.binding(Set::Pad, c, 1)))
+        .fold(0, |all, c| all | 1 << c);
     host_sys::input::api_from_hid(hid)
 }
 
@@ -110,10 +110,12 @@ pub(crate) fn input(inp: &mut Input, width: u32, height: u32) -> (f32, f32, f32)
     let (confirm, back) = menu::confirm_back(read.bound.0, read.bound.1);
     let compact = menu::compact_button(read.nintendo, confirm, back);
     let p: Present = menu::with(|m| m.present(&read, &host::key_held, &host::keyboard_counts));
-    // (the controls held, as the game names them: what a pad Keybind takes)
-    let pad = controls_held(read.pad);
+    // (the controls held, as the game names them: what a pad Keybind takes; the bindings read only when the UI may
+    // take them and a button is held)
+    if p.pad_held && read.pad != 0 {
+        inp.pad = crate::options::early_doc().with_binds(|t| controls_held(t, read.pad));
+    }
     inp.set_playstation_action_buttons(confirm, back, compact);
-    inp.pad = pad;
     apply(inp, &p, width, height, settings.as_ref().map_or(0, |s| s.menu_size))
 }
 
@@ -197,4 +199,22 @@ pub unsafe extern "C" fn game_menu_control_state(out: *mut c_char, cap: c_int) -
         *out.add(json.len()) = 0;
     }
     c_int::try_from(json.len()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::controls_held;
+    use binds::{Set, Table, control};
+
+    #[test]
+    fn the_hud_shortcut_s_button_names_no_control_as_in_play() {
+        let mut t = Table::default();
+        let a = t.binding(Set::Pad, control::A, 0);
+        let raw = 1u32 << a;
+        assert_eq!(controls_held(&t, raw), 1, "A's input: PadButton a");
+        // (the Toggle HUD shortcut on that input: it owns it, the game reads no A from it)
+        t.set(Set::Pad, control::HUD, 0, a);
+        assert_eq!(t.binding(Set::Pad, control::A, 0), a, "A keeps it in the table");
+        assert_eq!(controls_held(&t, raw), 0);
+    }
 }
