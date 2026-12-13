@@ -839,7 +839,8 @@ VkDescriptorPool make_pool(uint32_t shift = 0) {
 
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+                                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;  // (and indirect: records copied for widened 8-bit indices)
 // Commit ownership only after the complete mapping and its container entry exist.
 bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     if (!bytes || index > r.streams.size()) return false;
@@ -3460,6 +3461,8 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     total = want.size() + variant_of.size();
     if (progress) progress(done, total);
     std::atomic<size_t> variants_made{0};
+    std::atomic<size_t> variants_missed{0};   // (program variants whose records' answers make one of another hash here: translated at
+                                              // every preparation; one for each key and variant, however many records name it)
     std::vector<const Program*> made_plain(variant_of.size());   // (each worker writes its own records' only)
     next = 0;
     const auto variant_worker = [&] {
@@ -3479,6 +3482,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
                                   (r.answers[k] >> 8 & 1) != 0};
                 p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers);
                 if (p && portable_variant(*p) == r.variant) variants_made++;
+                else if (p) variants_missed++;
             }
             if (p) ensure_layout(const_cast<Program&>(*p));
             report_done();
@@ -3527,6 +3531,8 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
          "%zu by nothing bound), %zu whose program variant was not made, in %.1f s", recs.size(), shipped, shipped_version, want.size(),
          made.load(), missing.load(), variant_of.size() - plain_wanted, variants_made.load(), plain_wanted, plain_of.size(), noted_n,
          noted_mesh, noted_fallback, noted_plain, no_variant, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    if (variants_missed)
+        logf("vk: state list: %zu program variants did not match the variant their records name; translated again", variants_missed.load());
     // (longshot, ported from Hookshot 0824d761, NotRexed) Only new notes take the marker that every note's pipeline is in the
     // pipeline cache (precompile_covers_notes): they are added here without their pipelines, and precompile_run builds them. It
     // was removed at every call, and the preparation after every build calls this: each update, even one that changed no shader,
@@ -5291,9 +5297,9 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                     logf("vk: bank c%u stage %d word %#x: fill %#x, word path %#x", index, st.nvn_stage, off,
                          *(const uint32_t*)(tmp.data() + off), w);
             }
-        if (c.at != UINT64_MAX && c.size >= n && c.bytes.size() >= n && !std::memcmp(c.bytes.data(), tmp.data(), n) &&
-            c.prog != nullptr) {
+        if (c.at != UINT64_MAX && c.bytes.size() >= n && !std::memcmp(c.bytes.data(), tmp.data(), n) && c.prog != nullptr) {
             c.bind_gen = gen;
+            c.size = n;   // Only the compared prefix belongs to this generation.
             std::memcpy(c.grid, s.grid, sizeof c.grid);
             FINE_N(FC_BANK_SAME, 1);
             return {c.buf, c.at, n};
@@ -7920,6 +7926,14 @@ bool tie_bias_wanted(const NvnState& s, const Targets& at, const Program& p, con
     return jitter_tie::wanted(t);
 }
 
+/// (longshot) Whether a draw restarts its primitives: the game's primitive restart, for the topologies Vulkan restarts (a
+/// list, points or patches restart nothing: their restart is left off). The dynamic state's, and the widening of 8-bit indices
+/// keeps 0xFF a restart (0xFFFF) by it (u8_indices_widened), so a widened draw restarts where the 8-bit one does
+bool restart_in_use(bool restart, VkPrimitiveTopology topo) {
+    return restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&
+           topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+}
+
 /// p: the draw's program, for its dynamic write masks
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
@@ -7992,8 +8006,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     d.front = s.poly.front == NVN_FRONT_FACE_CCW ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     if (fp) d.cull = VK_CULL_MODE_NONE;
     d.topo = mesh ? VK_PRIMITIVE_TOPOLOGY_MAX_ENUM : topo;
-    d.restart = !mesh && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&
-                topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    d.restart = !mesh && restart_in_use(s.restart, topo);
     const bool depth = at.depth && depth_aspect(at.depth_format);
     const bool stencil = at.depth && has_stencil(at.depth_format);
     d.dt = !sw().no_depth && depth && s.ds.dt;
@@ -9254,8 +9267,9 @@ struct TurfPopulationControls {
     float patch_radius_min, patch_radius_step, inverse_reference_radius;
     uint32_t tiles, terrain_base, quota, budget, list_base, dispatch_base, mode;
     float fade_power = 1.0f;
+    uint32_t layout_word = 0;  // c3+0x60: its 0x20000 picks which of a patch's two layouts the game draws
 };
-static_assert(sizeof(TurfPopulationControls) == 64);
+static_assert(sizeof(TurfPopulationControls) == 68);
 
 struct TurfPopulation {
     BufferRef demand;
@@ -9497,6 +9511,8 @@ bool turf_populate(VkCommandBuffer cmd, const NvnState& s, const Stage& stage, u
                                     budget, static_cast<uint32_t>(prefix / 4 + 4),
                                     static_cast<uint32_t>(prefix / 4), 0};
     controls.fade_power = applied_fade_power(population.fade_power);
+    // (the game's blade writers and this pool producer read the same c3; the writers are skipped for actor turf)
+    controls.layout_word = stage_cbuf_word(s, stage, 3, 0x60);
     const VkDescriptorBufferInfo terrain = actor_valid && valid_pitch ? turf_terrain(s, stage, controls)
                                                                      : VkDescriptorBufferInfo{};
     if (actor_valid && !terrain.buffer) {
@@ -10626,6 +10642,7 @@ struct FallbackBuffers {
     uint64_t records_address = 0, payload_address = 0;
     uint64_t records_bytes = 0, payload_bytes = 0;
     bool warp_counters_cleared = false;   // (mma_layout.h mesh_fallback_shared_warp: its counters past the records, at zero once)
+    bool dropped_cleared = false;   // (emit_spirv.h MESH_FALLBACK_DROPPED_WORD, in the payload: set once, fallback_record)
 };
 // (grown pairs stay: a command buffer recorded before the growth may still read them)
 TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
@@ -10681,6 +10698,8 @@ struct FallbackSlots {
 TLS_OBJECT(fallback_slot_buffers, FallbackSlots)
 uint32_t fallback_overlap_draws();
 
+/// The task workgroups of a direct draw's batch (draw() splits a longer one): the slots, so that a batch whose every thread
+/// starts a meshlet still fits the map. An indirect draw, which the CPU cannot split, keeps more, MeshFallbackTaskGroups
 uint32_t fallback_task_groups(const Program& p) {
     return Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY / std::max(1u, p.fallback_task_threads);
 }
@@ -10693,7 +10712,6 @@ uint64_t fallback_buffer_address(VkBuffer buffer) {
 
 bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     if (!p.fallback_vertices_per_workgroup || !p.fallback_record_words) return false;
-    const uint64_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
     // (the header, the draw's command, the allocator and the mesh dispatch, and then a fixed area every program takes records
     // from, a primitive's corners at a time: only the primitives the mesh workgroups output, not a slot's worst case each.
     // Slots a primitive could fill were ~650 MB for the floor grass's ~13900 slots; it outputs ~17 MB)
@@ -10710,9 +10728,10 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     if (records > Shader::Backend::SPIRV::MESH_FALLBACK_RECORDS_LIMIT) return false;
     // (and 4096 bytes past them: RX_VK_FALLBACK_OVERLAP's slices are each a header and the area >> shift, fallback_overlap.h)
     const uint64_t records_alloc = records + 4096;
-    // (the map, a slot a started mesh workgroup, and a payload a task workgroup, its threads' meshlets sharing it)
-    const uint64_t threads = std::max(1u, p.fallback_task_threads);
-    const uint64_t payload = p.fallback_task ? capacity * 4 + (capacity + threads - 1) / threads * (uint64_t)p.fallback_payload_words * 4 : 0;
+    // (the map, a slot a started mesh workgroup, the meshlets left out, and a payload for each task workgroup a draw keeps, its
+    // threads' meshlets sharing it: emit_spirv.h MeshFallbackTaskGroups, more than the slots' 65535 / threads (#3920))
+    const uint64_t payload = p.fallback_task ? Shader::Backend::SPIRV::MeshFallbackPayloadBytes(p.fallback_task_threads,
+                                                                                               p.fallback_payload_words) : 0;
     auto& sets = fallback_buffers();
     for (auto it = sets.rbegin(); it != sets.rend(); ++it) {
         if (it->records && it->records_bytes >= records && !(it->records_address & 15) &&
@@ -10759,7 +10778,8 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
         }
     }
     if (payload) {
-        if (!create_buffer(payload, usage, false, f.payload, f.payload_mem, &mapped)) {
+        // (TRANSFER_SRC: the meshlets left out are copied out of it, fallback_dropped)
+        if (!create_buffer(payload, usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, f.payload, f.payload_mem, &mapped)) {
             drop_records();
             return false;
         }
@@ -10782,9 +10802,9 @@ bool fallback_slot_buffers_of(const Program& p, FallbackBuffers*& out, uint32_t 
     FallbackBuffers* first = nullptr;
     if (!fallback_buffers_of(p, first)) return false;
     // (the map at its fixed place, a slot a started mesh workgroup, then a payload for each of the kSlotTaskGroups task
-    // workgroups a batched draw may have, fallback_fits_slice: ~0.3 MB, not the full dispatch's ~6.5 MB)
-    const uint64_t cap = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-    const uint64_t need = p.fallback_task ? cap * 4 + (uint64_t)fallback_overlap::kSlotTaskGroups * p.fallback_payload_words * 4 : 0;
+    // workgroups a batched draw may have, fallback_fits_slice: ~0.3 MB, not the full dispatch's ~17 MB at 25 payload lines)
+    const uint64_t need = p.fallback_task ? ((uint64_t)Shader::Backend::SPIRV::MESH_FALLBACK_PAYLOAD_BASE +
+                                             (uint64_t)fallback_overlap::kSlotTaskGroups * p.fallback_payload_words) * 4 : 0;
     FallbackSlots& slots = fallback_slot_buffers();
     if (slots.slot.size() < slot) slots.slot.resize(slot), slots.used.resize(slot, 0);
     FallbackBuffers& have = slots.slot[slot - 1];
@@ -11068,6 +11088,59 @@ void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
     copied = frame, pending = true;
 }
 
+/// (longshot, #3920) The meshlets a task draw started that the fallback left out: past the task workgroups a draw keeps
+/// (MeshFallbackTaskGroups) or past the map's MESH_FALLBACK_CAPACITY (emit_spirv.h MESH_FALLBACK_DROPPED_WORD, counted by the
+/// task stage in the payload buffer). A thread's newest payload holds its whole count (fallback_record carries the count of
+/// the one it outgrew into it). Once in 600 frames, after a task draw, that count is copied out with a barrier to the host's
+/// read; the copy is read once the timeline has passed that recording's value, and logged when the count grew: a blink in
+/// the distance then has its line. Called after the barrier that follows the draw's stages
+void fallback_dropped(VkCommandBuffer cmd) {
+    thread_local VkBuffer copy = VK_NULL_HANDLE;
+    thread_local VmaAllocation copy_mem = nullptr;
+    thread_local uint32_t* word = nullptr;
+    thread_local uint64_t ready_at = 0;   // (the timeline value the copy's recording completes at; 0: none pending)
+    thread_local uint64_t copy_frame = 0, asked_frame = 0;   // (the frame of the last copy, and of the last look at the timeline)
+    thread_local uint32_t told = 0;
+    const uint64_t frame = texture_frame_no();
+    if (ready_at) {
+        // (the timeline is the driver's to answer: asked once a frame, not at every task draw)
+        if (frame == asked_frame) return;
+        asked_frame = frame;
+        if (vk_timeline_completed() < ready_at) return;
+        ready_at = 0;
+        invalidate_mapped(copy_mem, 4);   // (host memory that is cached and not coherent: the GPU's copy)
+        if (*word > told)
+            logf("vk: the mesh fallback left out %u meshlets of task draws so far on a recording thread: more task workgroups "
+                 "in a draw than its payload holds (emit_spirv.h MeshFallbackTaskGroups), or more meshlets started than %u",
+                 *word, Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY);
+        told = std::max(told, *word);
+        return;
+    }
+    if (frame % 600 != 450 || frame == copy_frame) return;   // (one copy in the frame: it can land within it)
+    // (the newest payload whose count is set: the one the thread's task draws use)
+    const FallbackBuffers* newest = nullptr;
+    for (const FallbackBuffers& f : fallback_buffers())
+        if (f.payload && f.dropped_cleared) newest = &f;
+    if (!newest) return;
+    const uint64_t at = vk_retirement_value();
+    if (!at) return;   // (no timeline: nothing says when the copy has landed)
+    if (!copy) {
+        if (!create_buffer_cached(4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, copy, copy_mem, (void**)&word)) return;
+        // (zero, so that a copy whose recording was never sent reads as nothing left out rather than as what memory held)
+        *word = 0;
+        flush_mapped(copy_mem, 4);
+    }
+    const VkBufferCopy region{(VkDeviceSize)Shader::Backend::SPIRV::MESH_FALLBACK_DROPPED_WORD * 4, 0, 4};
+    vkCmdCopyBuffer(cmd, newest->payload, copy, 1, &region);
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cmd, &di);
+    ready_at = at, copy_frame = frame;
+}
+
 /// (longshot) RX_VK_FALLBACK_OVERLAP (fallback_overlap.h): whether the fallback's draws can go in batches at all. Only where
 /// every task and mesh draw takes the fallback (no mesh shaders in use), whatever the switch asks: where some draw natively,
 /// a native draw between two batched ones would go before the batch's. Not with the shared warp's or the attribute pool's
@@ -11298,6 +11371,24 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MeshFallbackRecordsBytes(), Shader::Backend::SPIRV::WARP_COUNTER_BYTES, 0);
         f->warp_counters_cleared = true;
     }
+    // (the meshlets left out, in the payload past the map: set once, when the buffer is first used; from then on it only grows.
+    // A payload a thread grew to takes the count of the one it outgrew, the newest set before it: a thread's task draws all
+    // take its newest payload from then on (fallback_buffers_of: it is the biggest, and the newest that fits), so the
+    // newest one's count is the thread's whole, and fallback_dropped reads it alone. A copy, as the fills, between this
+    // draw's two full barriers: after the last draw that wrote the one outgrown, and before this draw's task stage)
+    if (f->payload && !f->dropped_cleared) {
+        const VkDeviceSize at = (VkDeviceSize)Shader::Backend::SPIRV::MESH_FALLBACK_DROPPED_WORD * 4;
+        const FallbackBuffers* outgrown = nullptr;
+        for (const FallbackBuffers& g : fallback_buffers())
+            if (&g != f && g.payload && g.dropped_cleared) outgrown = &g;   // (the newest set before it)
+        if (outgrown) {
+            const VkBufferCopy carry{at, at, 4};
+            vkCmdCopyBuffer(cmd, outgrown->payload, f->payload, 1, &carry);
+        } else {
+            vkCmdFillBuffer(cmd, f->payload, at, 4, 0);
+        }
+        f->dropped_cleared = true;
+    }
     fallback_draw_records = f->records;
     full_barrier(cmd);
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
@@ -11341,6 +11432,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     }
     full_barrier(cmd);   // (the records and the draw's command, which the draw reads as indirect arguments)
     fallback_warp_counters(cmd, *f);
+    if (p.fallback_task) fallback_dropped(cmd);
     if (rt::on()) rt::scene_fallback_recorded(cmd, p);   // (the ray tracing scene's capture of these records, if asked: outside the pass)
     return true;
 }
@@ -11420,6 +11512,155 @@ void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkInd
         return;
     vkCmdBindIndexBuffer(cmd, buffer, offset, type);
     cb.ib = {b, (uint64_t)offset, (uint32_t)type, true};
+}
+
+/// (longshot) Whether the GPU writes any of [gpu, gpu + n) in work it has not done, whose bytes guest memory may not have
+/// yet (memory_u8_written: noted on a card without 8-bit index buffers, for every recording thread, vk_memory.cpp). The
+/// widening reads guest memory as submitted, so such indices or records would be stale ones. The GPU's own addresses are
+/// asked a page at a time, as the guest pages they map to (pages apart, as mapped_submitted_read_locked reads them); one past
+/// the end of the address space counts as written
+bool u8_gpu_written(uint64_t gpu, uint64_t n) {
+    if (!n) return false;
+    if (gpu > UINT64_MAX - n) return true;
+    if (gpu < (1ull << 40)) return memory_u8_written(gpu, n);
+    for (uint64_t at = 0; at < n;) {
+        const uint64_t bytes = std::min<uint64_t>(n - at, 4096 - ((gpu + at) & 4095));
+        if (const uint64_t guest = host->gpu_guest(gpu + at); guest && memory_u8_written(guest, bytes)) return true;
+        at += bytes;
+    }
+    return false;
+}
+/// (longshot) A draw left out because the GPU writes its 8-bit indices or records before it (u8_gpu_written): said the
+/// first 4 times, then at each power of two, with the count so far (the last line's N is a lower bound: the whole count is at
+/// least N and under 2N)
+void u8_gpu_written_left_out(const char* what) {
+    static std::atomic<int64_t> n{0};
+    const int64_t k = n.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (k <= 4 || (k & (k - 1)) == 0)
+        logf("vk: a draw with 8-bit indices left out: the GPU writes its %s before it, which widening them on the CPU cannot "
+             "read (%lld so far)", what, (long long)k);
+}
+/// (longshot) Whether every byte of [gpu, gpu + n) is in a game pool, a piece at a time (gpu_pool_piece: a virtual range may
+/// map onto pools apart), as binding it would need: the widening reads nothing the draw could not have bound (BeanBot's L5
+/// on #3614: guest memory past a pool's end is unrelated bytes, or pages never touched)
+bool u8_in_pools(uint64_t gpu, uint64_t n) {
+    while (n) {
+        bool in_pool = false;
+        const uint64_t k = gpu_pool_piece(gpu, n, in_pool);
+        if (!in_pool || !k || k > n || gpu > UINT64_MAX - k) return false;
+        if (!memory_u8_available(gpu, k)) return false;
+        gpu += k, n -= k;
+    }
+    return true;
+}
+
+/// (longshot) A draw's 8-bit indices widened to 16 bits in the recording's stream (ib), and for an indirect draw the records
+/// it runs (args, records of them): copied into the stream as submitted, and the indices widened as far as those copies
+/// reach, so the GPU runs the very records the widening was sized from and never reads past the widened indices, whatever
+/// the game or the GPU leaves in the records' own memory (BeanBot's L3 on #3614). gpu_count: the draw's count buffer is the
+/// GPU's (it writes it, or it cannot be read), bound as it is, with every record up to the draw's most copied and widened
+/// for; otherwise the count read caps the records and none is bound
+struct U8Widened { BufferRef ib, args, cnt; uint32_t records = 0; bool gpu_count = false; };
+constexpr uint64_t kU8MaxIndices = 1u << 24;          // (as the quads': the game's count once sized vectors of up to 16 GB)
+constexpr uint64_t kU8MaxRecordBytes = 16ull << 20;   // (a draw's records copied: 800K of them at the least stride)
+// (longshot) A thread's scratch for the widening: guest memory is read into it and the stream only written from it, never
+// read back (write-combined, or the card's memory over PCIe where it is host-visible VRAM, each read uncached). Grown as a
+// draw needs, kept up to 1 MB between draws (u8_indices_widened lets a bigger one go after its draw), never cleared
+TLS_OBJECT(u8_scratch, std::vector<uint8_t>)
+uint8_t* u8_scratch_for(uint64_t n) {
+    std::vector<uint8_t>& s = u8_scratch();
+    if (s.size() < n) s.resize(n);
+    return s.data();
+}
+
+/// (longshot) An indirect draw's records read for its widening, into the thread's scratch (its first bytes of them: the
+/// stream gets them only once the draw's indices are read too, u8_indices_widened), with U8Widened's records and gpu_count:
+/// the indices they reach (first index + count of each that draws), or 0: none, past 16M, records outside the game's pools
+/// or written by the GPU before the draw (u8_gpu_written)
+uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
+    if (d.max < 0 || d.stride < 0) return 0;
+    const uint64_t stride = (uint64_t)std::max(d.stride, 20);
+    uint32_t records = (uint32_t)std::max(d.max, 1);
+    if (d.count_addr) {   // (the count the CPU reads caps the records; one it cannot, the GPU's, is bound before stream allocation)
+        uint32_t n = 0;
+        if (!u8_in_pools(d.count_addr, 4)) return 0;
+        if (u8_gpu_written(d.count_addr, 4) || !memory_u8_read(d.count_addr, &n, 4)) w.gpu_count = true;
+        else records = std::min(records, n);
+    }
+    if (!records) return 0;
+    const uint64_t bytes = (uint64_t)(records - 1) * stride + 20;
+    if (bytes > kU8MaxRecordBytes || d.indirect > UINT64_MAX - bytes || !u8_in_pools(d.indirect, bytes)) return 0;
+    if (u8_gpu_written(d.indirect, bytes)) {
+        u8_gpu_written_left_out("indirect records");
+        return 0;
+    }
+    uint8_t* const copy = u8_scratch_for(bytes);
+    if (!memory_u8_read(d.indirect, copy, bytes)) return 0;
+    uint64_t end = 0;
+    for (uint32_t r = 0; r < records; r++) {
+        uint32_t c[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
+        std::memcpy(c, copy + (uint64_t)r * stride, sizeof c);
+        if (c[0] && c[1]) {
+            end = std::max(end, (uint64_t)c[2] + c[0]);
+            if (end > kU8MaxIndices) return 0;
+        }
+    }
+    w.records = records;
+    bytes_read = bytes;
+    return end;
+}
+
+/// (longshot) A draw's 8-bit indices as 16-bit ones in the recording's stream, for a card without 8-bit index buffers: RADV
+/// has none on GFX6 and GFX7 (GCN 1 and 2: Hawaii's R9 290 and 390, for one), where these draws were left out and the
+/// title and the game were black with sound. Read as submitted, as the quads' indices are, into the thread's scratch
+/// (u8_scratch) and widened into the stream a piece at a time; with primitive restart on, 0xFF stays a restart (0xFFFF).
+/// Indices or records outside the game's pools, or that the GPU writes before the draw, are not read: the draw is left out,
+/// as before (u8_in_pools, u8_gpu_written), with nothing put in the stream. An indirect draw's records: u8_records
+U8Widened u8_indices_widened(const DrawArgs& d, bool restart) {
+    struct Trim {   // (a scratch past 1 MB let go once the draw is widened: a 16M-index draw's is not kept for good)
+        ~Trim() { if (u8_scratch().size() > (1u << 20)) std::vector<uint8_t>().swap(u8_scratch()); }
+    } trim;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) logf("vk: 8-bit indices are widened to 16 bits on the CPU (this card has no 8-bit index buffers)");
+    U8Widened w;
+    uint64_t n = 0, record_bytes = 0;   // (an indirect draw's records, at the scratch's start: u8_records)
+    if (d.indirect) {
+        n = u8_records(d, w, record_bytes);
+    } else if (d.count >= 0) {
+        n = (uint64_t)std::max(d.count, 1);
+        if (n > kU8MaxIndices) n = 0;
+    }
+    if (!n || d.ibuf > UINT64_MAX - n || !u8_in_pools(d.ibuf, n)) return {};
+    if (u8_gpu_written(d.ibuf, n)) {
+        u8_gpu_written_left_out("indices");
+        return {};
+    }
+    uint8_t* const scratch = u8_scratch_for(record_bytes + n);   // (grown keeping the records read)
+    const uint8_t* const src = scratch + record_bytes;
+    if (!memory_u8_read(d.ibuf, scratch + record_bytes, n)) return {};
+    // (the very records scanned, the copy the GPU runs, then the indices: one piece of the stream, so a draw without room for
+    // both takes none of it)
+    const uint64_t records_room = (record_bytes + 15) & ~uint64_t{15};
+    if (w.gpu_count) {
+        w.cnt = gpu_buffer_bind(d.count_addr, 4, false);
+        if (!w.cnt) return {};
+    }
+    const uint64_t ra = stream_alloc(records_room + n * 2, 16);
+    if (ra == UINT64_MAX) return {};
+    if (record_bytes) {
+        std::memcpy(cur->mapped + ra, scratch, record_bytes);
+        w.args.buffer = cur->stream, w.args.offset = ra, w.args.size = record_bytes;
+    }
+    const uint64_t at = ra + records_room;
+    uint8_t* const slice = cur->mapped + at;
+    uint16_t piece[2048];   // (widened in cached memory, then written to the stream whole)
+    for (uint64_t i = 0; i < n; i += 2048) {
+        const uint64_t m = std::min<uint64_t>(n - i, 2048);
+        for (uint64_t j = 0; j < m; j++) piece[j] = restart && src[i + j] == 0xFF ? 0xFFFF : src[i + j];
+        std::memcpy(slice + 2 * i, piece, m * 2);
+    }
+    w.ib.buffer = cur->stream, w.ib.offset = at, w.ib.size = n * 2;
+    return w;
 }
 
 /// (longshot, a diagnostic for the temporal upscaler's motion: vk_temporal.cpp) RX_VK_DLSS_TRACE=<frames>: every that many frames, one frame's
@@ -13018,9 +13259,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (g_fine) fine_ns[FT_VERTEX] += prof_now() - fine_vertex_t0;
     if (!vertex_complete) occ.drop(kOccVertexInput);
-    const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-    // (quads read their indices on the CPU and draw with 32-bit ones: they need no uint8 index support)
-    if (d.indexed && d.itype == 0 && !dev.index_uint8 && d.prim != NVN_DRAW_PRIMITIVE_QUADS) SKIP_HERE();
+    // (8-bit indices on a card without them: 16-bit ones in the stream, u8_indices_widened; the quads' are made 32-bit below)
+    const bool widen_u8 = d.indexed && d.itype == 0 && !dev.index_uint8 && d.prim != NVN_DRAW_PRIMITIVE_QUADS;
+    const VkIndexType itype = widen_u8 ? VK_INDEX_TYPE_UINT16
+                            : d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+    const bool restart_on = restart_in_use(s.restart, topo);   // (as the dynamic state's)
     if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads as two triangles each: indices made in the stream)
         if (d.indirect || d.count < 4) SKIP_HERE();
         if (d.count > (1 << 24)) SKIP_HERE();   // (longshot: 4M quads at most; the game's count sized host vectors of up to 16 GB)
@@ -13057,15 +13300,24 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // negative count or stride from the game is no draw
         if (d.max < 0 || d.stride < 0) SKIP_HERE();
         const int ind_stride = std::max(d.stride, d.indexed ? 20 : 16);
-        BufferRef args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
-        BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
-        if (!args) SKIP_HERE();
+        // (a widened draw runs its records' copies, u8_indices_widened: the game's are not bound for it)
+        BufferRef args = d.indexed && widen_u8 ? BufferRef{}
+                                               : gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
+        // (a widened draw's count bound only once it is widened, and only where the GPU writes it: a binding can take stream
+        // space, RX_VK_ASYNC_IMPORT's copy, which a draw left out or one whose count the CPU read would not use)
+        BufferRef cnt = d.count_addr && !(d.indexed && widen_u8) ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
+        if (!args && !(d.indexed && widen_u8)) SKIP_HERE();
         if (d.indexed) {
-            BufferRef ib = gpu_buffer_bind(d.ibuf, 4, false);
+            // (widened: the records' copies the widening was sized from, u8_indices_widened, and their count)
+            const U8Widened w = widen_u8 ? u8_indices_widened(d, restart_on) : U8Widened{};
+            if (w.gpu_count) cnt = w.cnt;
+            const BufferRef ib = widen_u8 ? w.ib : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             occ.issue();
-            if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
+            if (widen_u8 && w.gpu_count && cnt) vkCmdDrawIndexedIndirectCount(cmd, w.args.buffer, w.args.offset, cnt.buffer, cnt.offset, w.records, ind_stride);
+            else if (widen_u8) vkCmdDrawIndexedIndirect(cmd, w.args.buffer, w.args.offset, w.records, ind_stride);
+            else if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         } else {
             occ.issue();
@@ -13073,12 +13325,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         }
     } else if (d.indexed) {
-        const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+        const uint32_t unit = widen_u8 ? 2 : d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;   // (as bound: widened ones 16-bit)
         uint32_t first_index = 0;
         BufferRef ib;
         {
             FINE_SCOPE(FT_VERTEX);
-            ib = gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
+            ib = widen_u8 ? u8_indices_widened(d, restart_on).ib : gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
             // (the index buffer bound at its buffer's start and the draw's own place given as its first index: a pool's

@@ -44,6 +44,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("drift_correction", "&opts.input_replay_sync"),
     ("descriptor_reuse", "&opts.descriptor_reuse"),
     ("keyboard", "&opts.keyboard"), // (issue #1563: the Controls Keyboard row, Auto/On/Off)
+    ("disable_low_health_warning", "game:HEART_ALERT"),
     ("disable_camera_centering", "&opts.disable_camera_centering"),
     ("discord_status", "&opts.discord"),
     ("dispatches_line", "&opts.fps_dev_show[3]"),
@@ -73,7 +74,8 @@ const FROZEN: &[(&str, &str)] = &[
     ("draws_line", "&opts.fps_dev_show[2]"),
     ("draws_skipped_line", "&opts.fps_dev_show[5]"),
     ("drs_min_scale", "&opts.drs_min_scale"),
-    ("drs_target", "&opts.drs_target"),
+    ("drs_target", "&opts.drs_target"), // (a choice until it became a slider with presets: RETIRED, read once as drs_target_fps)
+    ("drs_target_fps", "&opts.drs_target_fps"), // (Dynamic res. target in FPS: any rate)
     ("dualsense_hd_haptics", "&opts.ds_hd_haptics"),
     ("dualsense_hd_triggers", "&opts.ds_hd_triggers"),
     ("dualsense_light_bar", "&opts.dualsense_light_bar"),
@@ -87,6 +89,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("xbox_rumble_accents", "&opts.xbox_rumble_accents"),
     ("xbox_trigger_mix", "&opts.xbox_trigger_mix"),
     ("dynamic_resolution", "&dyn_res_ui"),
+    ("fast_forward_toggle", "&opts.fast_forward_toggle"), // (#3643: system/gameplay's Fast-forward toggle, an area mod's setting)
     ("fast_forward_speed", "&opts.fast_forward_speed"), // (#2800: system/gameplay's Fast-forward speed, an area mod's setting)
     ("fast_forward_trigger", "&opts.fast_forward_trigger"), // (#2800: system/gameplay's Fast-forward trigger, an area mod's setting)
     ("field_of_view", "&opts.fov"),
@@ -134,6 +137,13 @@ const FROZEN: &[(&str, &str)] = &[
     ("game_language", "&opts.game_lang"),
     ("game_queue_priority", "&opts.game_queue_priority"),
     ("game_speed", "&opts.realtime"),
+    ("view_distance_preset", "game:DETAIL"),
+    ("bloom_resolution", "game:DETAIL"),
+    ("fog_resolution_limit", "game:DETAIL"),
+    ("lod_distance", "game:DETAIL"),
+    ("foliage_distance", "game:DETAIL"),
+    ("ground_detail_distance", "game:DETAIL"),
+    ("shadow_distance", "game:SHADOWS"),
     ("grass_distance", "&opts.grass_distance"),
     ("save_autosaves", "game:SAVE_SLOTS"), // (new with the save slots system mod, 2026-11-29)
     ("sim_turf_actor_blades", "&turf_density"),
@@ -202,6 +212,8 @@ const FROZEN: &[(&str, &str)] = &[
     ("mouse_item_choice", "&opts.mouse_item_choice"), // (new with the mouse's turns of the item carousel, 2026-12-07)
     ("mouse_aim_sensitivity", "&opts.mouse_aim_sensitivity"), // (new with the native mouse's aims, 2026-12-04)
     ("mouse_camera", "&opts.mouse_native"),
+    ("minimap", "&opts.minimap"),
+    ("minimap_button", "&opts.minimap_button"),
     ("mouse_sensitivity", "&opts.mouse_sens"),
     ("mute_in_background", "&opts.mute_background"),
     ("nfc_tag", "&nfc_choice"),
@@ -237,8 +249,9 @@ const FROZEN: &[(&str, &str)] = &[
     ("skip_title_screen", "&opts.skip_title"),
     ("skip_upscaler_wait", "&opts.skip_upscaler_wait"),
     ("sprint", "&opts.sprint"),
-    ("stick_dead_zone", "&opts.stick_dead_zone"),
-    ("stick_range", "&opts.stick_range"), // (#1349: new, the Stick range row)
+    ("stick_dead_zone", "&opts.stick_dead_zone"), // (a choice until it became a slider with presets: RETIRED, read once as stick_dead_zone_percent)
+    ("stick_dead_zone_percent", "&opts.stick_dead_zone_percent"), // (the Stick dead zone as a number: any percent, 0 to 50)
+    ("stick_range", "&opts.stick_range"),                         // (#1349: new, the Stick range row)
     ("text_size", "&opts.text_size"),
     ("text_speed", "&opts.text_speed"),
     ("texture_uploads_line", "&opts.fps_dev_show[6]"),
@@ -402,6 +415,11 @@ const FROZEN: &[(&str, &str)] = &[
     ("writeback_max_kb", "&env:RX_VK_WB_MAX_KB"), // (a switch that became a hidden setting, 2026-11-30)
     ("writeback_probation", "&env:RX_VK_WB_PROBATION"), // (a switch that became a hidden setting, 2026-11-30)
     ("writeback_shadow_mb", "&env:RX_VK_WB_SHADOW_MB"), // (a switch that became a hidden setting, 2026-11-30)
+    // (new with the Picture adjustment system mod, 2026-12-11)
+    ("picture_brightness", "game:COLOUR_ADJUST"),
+    ("picture_contrast", "game:COLOUR_ADJUST"),
+    ("picture_gamma", "game:COLOUR_ADJUST"),
+    ("picture_saturation", "game:COLOUR_ADJUST"),
 ];
 
 // (the rows that moved into system mods: the value FROZEN names is kept now by the owning mod's setting of the same key,
@@ -484,6 +502,10 @@ const RETIRED: &[(&str, &str)] = &[
     ("fog_sky_rayleigh", "&profiles[sky][rayleigh]"),
     // #2843's fixed render target hold, replaced by the dynamic hold (RX_VK_DYNAMIC_TARGET_POOL_HOLD, a switch)
     ("target_pool_hold", "&env:RX_VK_TARGET_POOL_HOLD"),
+    // a choice of six until it became a slider with presets (stick_dead_zone_percent, whose legacyChoice reads the old line once)
+    ("stick_dead_zone", "&opts.stick_dead_zone"),
+    // likewise Dynamic res. target (drs_target_fps)
+    ("drs_target", "&opts.drs_target"),
 ];
 // (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 // settings.rs PER_RUN), and the HUD's Reset button; the Debug tools' actions, the cheats mod's rows for the run:
