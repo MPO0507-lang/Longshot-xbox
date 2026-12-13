@@ -258,7 +258,8 @@ update.on(() => {
 
 - It is the game's own shake, the one its cutscenes and falling rocks play, with one of its 17 motions (`pattern`, 0 to
   16; its cutscenes use 1, 2, 4, 7 and 11), a `power` (0.001 to 10; its cutscenes use 0.05 to 3), `loops`, and the
-  controller's rumble if `rumble` (which also needs `input.write`).
+  controller's rumble if `rumble` (which also needs `input.write`). Not every motion is a shake: 3, 5 and 6 are slow
+  moves (after a moment the camera rises a little and settles back), as the game plays them in its own code.
 - It answers the shake's id, for `stopShake` and `shakeRunning`; null when the game is not in play or refuses it, so
   check before you stop it. The game holds eight shakes at once, its own included. An `endless` shake runs until
   `stopShake`. A stop eased over `frames` leaves the shake active (`shakeRunning` true) until it has settled.
