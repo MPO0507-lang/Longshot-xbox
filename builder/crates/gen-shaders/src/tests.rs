@@ -615,6 +615,40 @@ fn trees_whose_names_differ_only_in_a_trailing_space_keep_their_own_claims() {
     assert_eq!(fs::read(at(&out, OWNER)).unwrap(), claim_bytes(&absolute(&a).unwrap()).as_slice());
 }
 
+/// A folder that is there but cannot be listed is not an absent folder: the tree must not answer current from a stamp
+/// it cannot check against the sources. A link to itself gives ELOOP, which root cannot ignore either.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_not_answered_as_current() {
+    let s = Scratch::new().unwrap();
+    let root = &s.0;
+    let glslang = made_up_tree(root, "9.9.9");
+    assert_eq!(make(root, &glslang, &Set::ALL), Ok(2), "a full run first");
+    let gpu = root.join(FFX_GPU);
+    fs::create_dir_all(gpu.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&gpu, &gpu).unwrap();
+    assert_ne!(make(root, &glslang, &Set::ALL), Ok(0), "a tree that cannot list its inputs is not current");
+}
+
+/// A tree whose name ends in a line end keeps its own claim: only the line end the claim wrote comes off, so a tree
+/// without that line end is a different tree and may not take the folder.
+#[cfg(unix)]
+#[test]
+fn a_tree_whose_name_ends_in_a_line_end_keeps_its_own_claim() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let s = Scratch::new().unwrap();
+    let out = s.0.join("out");
+    fs::create_dir_all(at(&out, "gen/shaders")).unwrap();
+    let lf = s.0.join(std::ffi::OsStr::from_bytes(b"tree\n"));
+    let plain = s.0.join("tree");
+    fs::create_dir_all(&lf).unwrap();
+    fs::create_dir_all(&plain).unwrap();
+    claim(&out, &lf).unwrap();
+    let e = claim(&out, &plain).unwrap_err();
+    assert!(e.contains("belongs to the tree"), "{e}");
+    claim(&out, &lf).unwrap();
+}
+
 /// The claim holds a path's bytes, not a spelling of it: a folder whose name has bytes the text cannot hold, and a
 /// different folder literally named with what that text would have written, are not one tree, and the second may not
 /// take over the first's output folder.

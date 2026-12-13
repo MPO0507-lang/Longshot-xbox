@@ -362,9 +362,14 @@ fn path_bytes(root: &Path) -> Vec<u8> {
 
 /// A claim's name, its line end taken off: the only trimming done, so a path that ends in a space stays itself.
 fn named_bytes(claim: &[u8]) -> &[u8] {
+    // (only the line end this crate wrote comes off: a legal Unix name can end in a line end of its own, and
+    //  stripping that too would let a different tree spell the same and take the folder)
     let mut end = claim.len();
-    while end > 0 && (claim[end - 1] == b'\n' || claim[end - 1] == b'\r') {
+    if end > 0 && claim[end - 1] == b'\n' {
         end -= 1;
+        if end > 0 && claim[end - 1] == b'\r' {
+            end -= 1;
+        }
     }
     &claim[..end]
 }
@@ -599,9 +604,14 @@ fn globbed(root: &Path) -> Result<BTreeSet<String>, String> {
     //  enumerated read as current, and its stale outputs would be served and kept)
     let there = |dir: &Path, listed: Result<Vec<PathBuf>, String>| match listed {
         Ok(files) => Ok(files),
-        // (nothing to enumerate where there is no folder: absent, or a file standing where one is wanted)
-        Err(_) if !dir.is_dir() => Ok(Vec::new()),
-        Err(e) => Err(e),
+        // (nothing to enumerate where there is no folder: absent, or a file standing where one is wanted. A folder
+        //  that is there and cannot be listed is a different answer: `is_dir` says false for it too, so the kind of
+        //  the error decides, and only "not there" is tolerated)
+        Err(e) => match fs::metadata(dir) {
+            Err(m) if m.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Ok(md) if !md.is_dir() => Ok(Vec::new()),
+            _ => Err(e),
+        },
     };
     let files = [
         there(&at(root, "game/mods"), mod_effects(root))?,
