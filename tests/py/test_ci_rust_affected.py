@@ -206,6 +206,9 @@ class Workflow(unittest.TestCase):
             # (main's, or a pull request's own on a runner that had none of main's: success() either way)
             if "github.event_name == 'pull_request'" in st:
                 self.assertIn("if: ${{ success() && github.event_name == 'pull_request' && matrix.part == 1 && steps.cargo-cache.outputs.cache-matched-key == '' }}", st, st[:200])
+            elif "key: cargo-clippy-" in st or ("cargo-clippy" not in st and st in job("quick")):
+                # (clippy's: its own step passed, the build it records with it; a rustfmt failure doesn't keep it unwritten)
+                self.assertIn("if: ${{ !cancelled() && steps.clippy.outcome == 'success' && needs.plan.outputs.save == 'true'", st, st[:200])
             else:
                 self.assertIn("if: ${{ success() && needs.plan.outputs.save == 'true'", st, st[:200])
             if "matrix" in job("rust") and st in job("rust"):   # (the rust job's two parts: part 1 alone writes)
