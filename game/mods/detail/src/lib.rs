@@ -11,9 +11,23 @@ use std::sync::{
 
 /// Native mod id.
 pub const ID: &str = "system/detail";
-const SITES: [(&str, usize, &[usize]); 5] = [
-    ("lod.modelStartCoefDocked", 0, &[0]),
-    ("lod.modelStartCoefHandheld", 0, &[0]),
+/// A model-detail site's register past the 32 vector ones: the model in x(n - [`MODEL`]). Each such site is where a
+/// model has read the scene's model LOD coefficient (scene+0xd90), which is scaled there, never where the scene stores
+/// it: a read takes whatever the game stored, and a change of the setting reaches every model at once. A model with a
+/// progressive transition (its +0x8b bit 0: the trees) keeps the game's own coefficient: scaled, a far pine drew as a
+/// bare trunk (#3929), as the older port of these hooks found (#227).
+const MODEL: usize = 32;
+/// The flag of a model with a progressive transition: bit 0 of its byte at +0x8b.
+const PROGRESSIVE: (u64, u8) = (0x8b, 1);
+const SITES: [(&str, usize, &[usize]); 11] = [
+    ("lod.modelCoefRead1", 0, &[4, MODEL + 25]),
+    ("lod.modelCoefRead2", 0, &[4, MODEL + 24]),
+    ("lod.modelCoefRead3", 0, &[4, MODEL + 25]),
+    ("lod.modelCoefRead4", 0, &[10, MODEL + 22]),
+    ("lod.modelCoefRead5", 0, &[5, MODEL + 8]),
+    ("lod.modelCoefRead6", 0, &[5, MODEL + 20]),
+    ("lod.modelCoefRead7", 0, &[4, MODEL + 20]),
+    ("lod.modelCoefRead8", 0, &[5, MODEL + 23]),
     ("foliage.lodDistances", 1, &[8, 9, 11, 12, 13, 0]),
     ("foliage.undergrowthDistances", 1, &[8, 0]),
     ("foliage.groundDetail", 2, &[]),
@@ -38,6 +52,13 @@ fn apply(g: &mut GuestCtx<'_>, regs: &[usize], f: f32) {
         {
             let _ = mem::write(sp, 0x16c, end);
             let _ = mem::write(sp, 0x2b0, sq);
+        }
+    } else if let &[coef, model] = regs
+        && model >= MODEL
+    {
+        let model = g.x(model - MODEL);
+        if model == 0 || !mem::read::<u8>(model, PROGRESSIVE.0).is_some_and(|b| b & PROGRESSIVE.1 != 0) {
+            g.set_vreg_f32(coef, g.vreg_f32(coef) * f);
         }
     } else {
         for &reg in regs {
@@ -196,6 +217,25 @@ fn a_progressive_tree_reads_the_games_own_model_lod_coefficient() {
             }
         }
     }
+}
+
+#[test]
+fn each_model_read_site_names_the_registers_its_table_entry_uses() {
+    // (the handler finds the coefficient and the model by the registers in SITES: the site's args must say the same)
+    let table = include_str!("../sites.toml");
+    let mut reads = 0;
+    for (name, _, regs) in SITES {
+        let &[coef, model] = regs else { continue };
+        if model < MODEL {
+            continue;
+        }
+        reads += 1;
+        let site = table.split("[[site]]").find(|s| s.contains(&format!("name = \"{name}\""))).expect(name);
+        let args = site.lines().find(|l| l.starts_with("args = ")).expect(name);
+        let want = format!("args = [\"x{}:ptr:model\", \"s{coef}:f32:coef\"]", model - MODEL);
+        assert_eq!(args, want, "{name}");
+    }
+    assert_eq!(reads, 8, "the eight places a model reads the coefficient");
 }
 
 #[test]
