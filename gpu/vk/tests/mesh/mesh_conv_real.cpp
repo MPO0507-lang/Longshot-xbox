@@ -67,7 +67,7 @@ uint64_t update_offset = 0;
 std::array<uint32_t, 8> updated_header;
 void vkCmdUpdateBuffer(VkCommandBuffer, VkBuffer b, uint64_t off, uint64_t size, const void* data) {
     CHECK(b == 3);
-    CHECK(off == 0 || off == 32);
+    CHECK((off == 0 || off == 32));
     CHECK(size == sizeof updated_header);
     if (size == sizeof updated_header) std::memcpy(updated_header.data(), data, size);
     update_offset = off;
@@ -206,7 +206,7 @@ TEST_CASE("a fallback slice starts with the same eight words from one update as 
     from_fills.fill(99);
     for (const Fill& f : fills) {
         CHECK(f.buffer == 3);
-        CHECK(f.offset >= 32 && f.offset + f.size <= 64);
+        CHECK((f.offset >= 32 && f.offset + f.size <= 64));
         if (f.offset >= 32 && f.offset + f.size <= 64)
             std::fill_n(from_fills.begin() + (f.offset - 32) / 4, f.size / 4, f.data);
     }
