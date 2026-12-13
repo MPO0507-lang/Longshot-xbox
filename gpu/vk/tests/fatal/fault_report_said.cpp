@@ -41,6 +41,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL fault_info(VkDevice, VkDeviceFaultCountsEX
     }
     if (full_descriptions) {
         std::memset(info->description, 'd', sizeof info->description);
+        // (the bytes after the description are pAddressInfos': a heap address's low byte may be 0, where a read past
+        // the end would stop unseen. The report reads its own copy of that pointer, never this one: a known 'x' then)
+        static_assert(offsetof(VkDeviceFaultInfoEXT, pAddressInfos) ==
+                      offsetof(VkDeviceFaultInfoEXT, description) + sizeof info->description);
+        info->pAddressInfos = reinterpret_cast<VkDeviceFaultAddressInfoEXT*>(~uintptr_t{0} / 0xff * 'x');
         if (counts->vendorInfoCount) std::memset(info->pVendorInfos[0].description, 'v', sizeof info->pVendorInfos[0].description);
     }
     return second_gives;
