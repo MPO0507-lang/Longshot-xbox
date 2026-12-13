@@ -229,11 +229,7 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64, signed_scene: bool) 
         let owner = CString::new(h.owner.replace('\0', "")).unwrap_or_default();
         let e = entry(h, owner.as_ptr());
         out.push(e);
-        if signed_scene
-            && h.owner == hdr_signed_scene::OWNER
-            && e.kind == GAME_HOOK_CURVE
-            && hdr_curve.is_none()
-        {
+        if signed_scene && h.owner == hdr_signed_scene::OWNER && e.kind == GAME_HOOK_CURVE && hdr_curve.is_none() {
             let payload = hdr_signed_scene::payload();
             signed_scene_ops = payload.ops;
             let mut extra = e;

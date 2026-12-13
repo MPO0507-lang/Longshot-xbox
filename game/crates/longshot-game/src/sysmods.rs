@@ -39,9 +39,8 @@ pub(crate) mod hdr_signed_scene {
 
     pub(crate) fn requested() -> bool {
         static REQUESTED: OnceLock<bool> = OnceLock::new();
-        *REQUESTED.get_or_init(|| {
-            host_sys::paths::switch(psychov35::WIDE_DLSS_SWITCH).as_deref().is_some_and(switch_is_on)
-        })
+        *REQUESTED
+            .get_or_init(|| host_sys::paths::switch(psychov35::WIDE_DLSS_SWITCH).as_deref().is_some_and(switch_is_on))
     }
 
     // Match env_value_off's spelling and whitespace rules for the existing opt-in.
