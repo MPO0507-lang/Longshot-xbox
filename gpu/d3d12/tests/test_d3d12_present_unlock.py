@@ -197,6 +197,7 @@ namespace rec { void settle() {} }
 void pipes_remade(int64_t) {}
 void pipes_let_go(int64_t) {}
 void ui_sent(uint64_t) {}
+void programs_released_drop() {}
 void xell_submitted() {}
 void xefg_present(uint32_t, bool) {}
 uint32_t xell_frame() { return 1; }
@@ -221,6 +222,7 @@ void targets_pressure(int64_t) {}
 void diag_present(int64_t, int64_t) {}
 void texture_stats(int64_t*, int64_t*, int64_t*, int64_t*, int64_t*, int64_t*) {}
 void left_out_report() {}
+void copy_b2b_stats(int64_t* a, int64_t* b, int64_t* c) { *a = *b = *c = 0; }
 std::string textures_line() { return ""; }
 std::string targets_line() { return ""; }
 std::string pipelines_line() { return ""; }

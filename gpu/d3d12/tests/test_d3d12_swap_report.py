@@ -29,6 +29,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / "gpu" / "d3d12" / "d3d_api.cpp"
+DEVICE = ROOT / "gpu" / "d3d12" / "d3d_device.cpp"
 
 HARNESS = r"""
 #include <algorithm>
@@ -108,6 +109,7 @@ static void temporal_start() {}
 static bool prepare_start() { return true; }
 static bool env_on(const char*) { return false; }   // (LONGSHOT_PREPARE_ONLY: a played run's start here)
 static struct { std::string name = "Test GPU"; } dev;
+@@MODULE_PATH@@
 namespace {
 @@HELPER@@
 @@API_START@@
@@ -157,6 +159,8 @@ def main():
     code = HARNESS.replace("@@API_START@@", block(src, "int api_start(void* hwnd) {", where=API))
     # (the helper api_start asks for the DLL's file name, where the source has it: before the fix it asked nothing)
     helper = "bool loaded_as_vulkan() {"
+    code = code.replace("@@MODULE_PATH@@", block(DEVICE.read_text(encoding="utf-8"),
+                                                 "std::wstring module_path(HMODULE module) {", where=DEVICE))
     code = code.replace("@@HELPER@@", block(src, helper, where=API) if helper in src else "")
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     static = ["-static"] if os.name == "nt" else []   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)

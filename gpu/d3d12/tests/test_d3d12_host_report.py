@@ -14,6 +14,7 @@ also for longshot_d3d12.dll, after which Vulkan starts and draws: the log said b
   - longshot_d3d12.dll missing, without mkwvk_init, its mkwvk_init giving nothing (no Mesa spirv_to_dxil.dll, a host of
     another interface) or a table of another interface: Vulkan starts, the log says Vulkan instead, and no line says
     nothing is drawn;
+  - the game in a folder whose path is over MAX_PATH: the back end's DLL is still asked for beside the executable;
   - RX_D3D12 unset or 0: longshot_d3d12.dll is not asked for, and Vulkan's own failures still say nothing is drawn.
 
     python -I -B gpu/d3d12/tests/test_d3d12_host_report.py [--cc gcc]
@@ -38,6 +39,7 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 /* ---- stand-ins for Windows' loader and the host's, as load_vulkan and rx_start call them */
 #ifndef _WIN32
@@ -92,20 +94,35 @@ static const MkwVkRenderer *init_of(const struct Dll *d, MkwVkRenderer *t) {
 static const MkwVkRenderer *d3d12_init(const MkwVkHost *h) { (void)h; return init_of(&d3d12_dll, &d3d12_table); }
 static const MkwVkRenderer *vk_init(const MkwVkHost *h) { (void)h; return init_of(&vk_dll, &vk_table); }
 
-static DWORD GetModuleFileNameA(void *m, char *out, DWORD n) {
+static wchar_t exe_path[1200];   /* (the executable, as Windows names it: cut to the room there is, as Windows does) */
+static DWORD GetModuleFileNameW(void *m, wchar_t *out, DWORD n) {
     (void)m;
-    snprintf(out, n, "C:\\Games\\Longshot\\longshot.exe");
-    return (DWORD)strlen(out);
+    const size_t have = wcslen(exe_path), give = have < n ? have : n - 1;
+    wmemcpy(out, exe_path, give);
+    out[give] = 0;
+    return (DWORD)(have < n ? have : n);
+}
+#define CP_UTF8 65001
+static int WideCharToMultiByte(unsigned cp, DWORD f, const wchar_t *w, int n, char *out, int cap, void *d, void *u) {
+    (void)cp, (void)f, (void)n, (void)d, (void)u;
+    const size_t len = wcslen(w) + 1;   /* (these paths are ASCII) */
+    if (len > (size_t)cap) return 0;
+    for (size_t i = 0; i < len; i++) out[i] = (char)w[i];
+    return (int)len;
 }
 static struct Dll *dll_named(const char *path) {
     const char *name = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
     return !strcmp(name, "longshot_d3d12.dll") ? &d3d12_dll : !strcmp(name, "longshot_vk.dll") ? &vk_dll : NULL;
 }
-static HMODULE LoadLibraryA(const char *path) {
+static HMODULE LoadLibraryW(const wchar_t *wide) {
+    char path[1300];
+    if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, path, sizeof path, NULL, NULL)) return NULL;
     struct Dll *d = dll_named(path);
     if (d) d->asked++;
     return d && d->there ? (HMODULE)d : NULL;
 }
+#define ERROR_FILENAME_EXCED_RANGE 206
+static void SetLastError(DWORD e) { (void)e; }
 static DWORD GetLastError(void) { return 126; }   /* (ERROR_MOD_NOT_FOUND) */
 static FARPROC GetProcAddress(HMODULE m, const char *name) {
     const struct Dll *d = (const struct Dll *)m;
@@ -131,6 +148,7 @@ static char *getenv_stand_in(const char *name) { return !strcmp(name, "RX_D3D12"
 #define getenv getenv_stand_in
 
 /* ---- the cuts */
+@@LOAD_BESIDE@@
 @@LOAD_VULKAN@@
 @@RX_START@@
 
@@ -142,6 +160,7 @@ static int window;
 
 static void fresh(const char *name, const char *env) {
     what = name, rx_d3d12 = env;
+    wcscpy(exe_path, L"C:\\Games\\Longshot\\longshot.exe");
     n_lines = 0, vk = NULL, vk_module = NULL, wgr_started = 0;
     const struct Dll works = {1, 1, 1, 1, 1, 0, 0, ""};
     d3d12_dll = works, vk_dll = works;
@@ -174,6 +193,16 @@ int main(void) {
     CHECK(!strcmp(report_now(), "Direct3D 12"), "the crash report's renderer after the start: %s, not Direct3D 12",
           report_now());
     CHECK(!vk_dll.asked, "longshot_vk.dll was loaded too");
+    show(before);
+
+    before = failures;
+    fresh("RX_D3D12=1, the game's path over MAX_PATH", "1");
+    wcscpy(exe_path, L"C:\\");
+    for (int i = 0; i < 10; i++) wcscat(exe_path, L"a folder with a name of forty characters\\");
+    wcscat(exe_path, L"longshot.exe");
+    ok = rx_start(&window);
+    CHECK(wcslen(exe_path) > MAX_PATH && ok == 1 && vk == &d3d12_table, "rx_start returned %d, %s", ok,
+          vk == &d3d12_table ? "Direct3D 12" : "not Direct3D 12");
     show(before);
 
     before = failures;
@@ -240,6 +269,8 @@ def main():
     rx = BACKEND.read_text(encoding="utf-8")
     code = HARNESS.replace("@@LOAD_VULKAN@@", block(rx, "static const MkwVkRenderer *load_vulkan(const char *dll) {",
                                                     where=BACKEND))
+    code = code.replace("@@LOAD_BESIDE@@", block(rx, "static HMODULE load_beside(const char *dll, char *said, size_t cap) {",
+                                                 where=BACKEND))
     code = code.replace("@@RX_START@@", block(rx, "int rx_start(void *hwnd) {", where=BACKEND))
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with tempfile.TemporaryDirectory(prefix="d3d12-host-report-") as temporary:

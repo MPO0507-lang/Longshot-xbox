@@ -96,6 +96,7 @@ namespace cut {
 %(layout)s;
 %(layout_of)s
 thread_local const uint8_t* cs_assumed = nullptr;
+int kept_control(uint64_t, uint16_t, uint8_t*, size_t) { return 0; }   // (no freed program's code kept: test_d3d12_kept_code.py)
 %(cs_layout)s
 %(assume)s
 %(word)s
