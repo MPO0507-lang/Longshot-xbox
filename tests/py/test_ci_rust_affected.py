@@ -191,6 +191,20 @@ class Affected(unittest.TestCase):
         r, _ = self.run_script(b"docs/x.md\0game/crates/cloth/src/a\r.rs\0")   # (a carriage return kept)
         self.assertIn(b"game/crates/cloth/src/a\r.rs: cloth", r.stdout)
 
+    def test_a_file_name_cannot_forge_an_output(self):
+        # (its diagnostics name the changed files as they are: a name holding a newline puts a line of its choosing on
+        # standard output, so the workflow reads the outputs from GITHUB_OUTPUT's file, where no name is written)
+        (self.root / "meta.json").write_text(json.dumps(metadata(self.root)), encoding="utf-8")
+        r, gh = self.run_script(b"game/crates/cloth/src/a\nwhole=true\nmodtool=true\n.rs\0")
+        self.assertIn(b"\nwhole=true\n", r.stdout)   # (the forged line is there on standard output)
+        self.assertEqual([line for line in gh if line.startswith(("whole=", "modtool="))], ["whole=false", "modtool=false"])
+        for name in ("quick", "rust"):
+            body = job(name)
+            self.assertNotIn("env -u GITHUB_OUTPUT python3 -I scripts/ci_rust_affected.py", body, name)
+            self.assertIn('GITHUB_OUTPUT="$outs" python3 -I scripts/ci_rust_affected.py --no-deps --files-from "$files"',
+                          body, name)
+            self.assertNotIn("<<< \"$out\"", body, name)
+
 
 def job(name):
     return re.search(r"(?ms)^  %s:\n(.*?)(?=^  [\w-]+:\n)" % name, CI).group(1)

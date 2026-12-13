@@ -462,6 +462,14 @@ class WorkflowCargoCacheTests(unittest.TestCase):
         for name in {n for n, _ in keys}:
             prefix = "%s-${{ needs.plan.outputs.rust }}-" % name
             self.assertIn("restore-keys: |\n            %s\n" % prefix, self.text, name)
+        # (a pull request's own entry, on a runner that had none of main's: per Rust and lock too, and restored after
+        # the shared prefix, main's build first)
+        pr = "cargo-dev-pr${{ github.event.pull_request.number }}-${{ needs.plan.outputs.rust }}-"
+        self.assertIn("key: %s${{ hashFiles('Cargo.lock') }}\n" % pr, self.text)
+        self.assertNotRegex(self.text, r"key: cargo-dev-pr.*github\.sha")
+        shared = "cargo-dev-${{ needs.plan.outputs.rust }}-"
+        self.assertIn("            %s\n            %s\n" % (shared, pr), self.text)
+        self.assertEqual(self.text.count(pr), self.text.count("            %s\n            %s\n" % (shared, pr)) + 1)
         # (so a save may not wait for a miss: the exact key hits on every run after the first, and the entry would stay
         # the first one saved. quick's clippy save is left to its own pull request)
         for st in self.saves(self.text):

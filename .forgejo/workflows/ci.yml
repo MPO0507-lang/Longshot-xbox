@@ -361,11 +361,14 @@ jobs:
           files="$RUNNER_TEMP/changed-files-quick"
           if [ "$PR" = true ] && merge_base=$(scripts/ci_merge_base.sh "$ORIGIN" "$BASE"); then
             git diff --name-only --no-renames -z "$merge_base" HEAD > "$files"
-            out=$(env -u GITHUB_OUTPUT python3 -I scripts/ci_rust_affected.py --no-deps --files-from "$files")
-            echo "$out"
-            whole=$(sed -n 's/^whole=//p' <<< "$out")
-            packages=$(sed -n 's/^packages=//p' <<< "$out")
-            modtool=$(sed -n 's/^modtool=//p' <<< "$out")
+            # (its outputs read from a file of their own, never from its standard output, where its diagnostics name
+            # the changed files as they are: a file name holding a newline could otherwise forge a line)
+            outs="$RUNNER_TEMP/affected-quick"
+            : > "$outs"
+            GITHUB_OUTPUT="$outs" python3 -I scripts/ci_rust_affected.py --no-deps --files-from "$files"
+            whole=$(sed -n 's/^whole=//p' "$outs")
+            packages=$(sed -n 's/^packages=//p' "$outs")
+            modtool=$(sed -n 's/^modtool=//p' "$outs")
             if [ "$whole" != true ] && [ -z "$packages" ]; then clippy=false; fi
           fi
           rust=true
@@ -375,7 +378,7 @@ jobs:
       # (the shared build cache, ci-cache.magicbean.dev: a push to main writes it with the job's OIDC token, fetched
       # here, right before the compiles; every other run reads it with its runner's token: scripts/ci_cache.sh)
       - name: The shared build cache
-        if: ${{ !cancelled() && steps.affected.outputs.rust == 'true' }}
+        if: ${{ !cancelled() && (steps.affected.outputs.rust == 'true' || steps.affected.outputs.py == 'true') }}
         env:
           CI_CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: scripts/ci_cache.sh setup sccache
@@ -394,8 +397,22 @@ jobs:
           key: cargo-clippy-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-clippy-${{ needs.plan.outputs.rust }}-
+      # (no clippy, but the Python tools' tests, which build longshot-builder and the ReShade preprocessor: the rust
+      # job's cargo cache, read only, as tests-py's)
+      - name: Restore the workspace's cargo cache (the Python tools' tests)
+        if: ${{ !cancelled() && steps.affected.outputs.rust != 'true' && steps.affected.outputs.py == 'true' }}
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/cargo/registry/index
+            /opt/cargo/registry/cache
+            target
+          key: cargo-dev-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-dev-${{ needs.plan.outputs.rust }}-
+            cargo-dev-pr${{ github.event.pull_request.number }}-${{ needs.plan.outputs.rust }}-
       - name: The cached build's unchanged files dated back
-        if: ${{ !cancelled() && steps.affected.outputs.rust == 'true' }}
+        if: ${{ !cancelled() && (steps.affected.outputs.rust == 'true' || steps.affected.outputs.py == 'true') }}
         run: python3 -I scripts/ci_source_times.py apply target
       # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang, which build scripts read)
       - name: The generated shaders
@@ -445,16 +462,18 @@ jobs:
           fi
           exit "$failed"
       - name: The shared build cache's statistics (sccache)
-        if: ${{ !cancelled() && steps.affected.outputs.rust == 'true' }}
+        if: ${{ !cancelled() && (steps.affected.outputs.rust == 'true' || steps.affected.outputs.py == 'true') }}
         run: scripts/ci_cache.sh stats
       # (saved when clippy passed, whatever rustfmt said: main's step is clippy alone (main runs no Python tests here),
       # so a rustfmt slip on main no longer keeps the cache from being written and every pull request on a stale one)
       - name: Save clippy's cache
+        id: clippy-cache-prepare
         if: ${{ !cancelled() && steps.clippy.outcome == 'success' && needs.plan.outputs.save == 'true' }}
         run: |
           python3 -I scripts/ci_source_times.py record target
           python3 -I scripts/ci_cargo_prune.py target
-      - if: ${{ !cancelled() && steps.clippy.outcome == 'success' && needs.plan.outputs.save == 'true' }}
+      # (only when the hashes were recorded and the target pruned: a half-recorded target would date back files never built)
+      - if: ${{ !cancelled() && steps.clippy.outcome == 'success' && needs.plan.outputs.save == 'true' && steps.clippy-cache-prepare.outcome == 'success' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -660,7 +679,10 @@ jobs:
           files="$RUNNER_TEMP/changed-files-part2"
           if ! merge_base=$(scripts/ci_merge_base.sh "$ORIGIN" "$BASE"); then exit 0; fi
           git diff --name-only --no-renames -z "$merge_base" HEAD > "$files"
-          modtool=$(env -u GITHUB_OUTPUT python3 -I scripts/ci_rust_affected.py --no-deps --files-from "$files" | sed -n 's/^modtool=//p')
+          outs="$RUNNER_TEMP/affected-part2"   # (its outputs from a file of their own, never its standard output)
+          : > "$outs"
+          GITHUB_OUTPUT="$outs" python3 -I scripts/ci_rust_affected.py --no-deps --files-from "$files"
+          modtool=$(sed -n 's/^modtool=//p' "$outs")
           if [ "$modtool" = false ]; then
             echo "modtool is not affected: nothing to do in part 2"
             echo "idle=true" >> "$GITHUB_OUTPUT"
