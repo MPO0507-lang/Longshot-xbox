@@ -362,8 +362,8 @@ int main() {
 /// The C++ compiler the fixture is built with: `CXX`, else the first of g++ and clang++ (clang++ first on Windows, whose
 /// toolchain is clang only) that `exists`, else g++ (the test then says it skipped).
 fn pick_cxx(env: Option<String>, windows: bool, exists: impl Fn(&str) -> bool) -> String {
-    let _ = (windows, &exists);
-    env.unwrap_or_else(|| "g++".into())
+    let order = if windows { ["clang++", "g++"] } else { ["g++", "clang++"] };
+    env.unwrap_or_else(|| order.into_iter().find(|c| exists(c)).unwrap_or("g++").into())
 }
 
 fn launches(cxx: &str) -> bool {
