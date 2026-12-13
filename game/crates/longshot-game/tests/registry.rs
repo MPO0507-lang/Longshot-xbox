@@ -69,7 +69,8 @@ fn the_game_reaches_the_mods_crates_through_the_registry() {
         ("input.rs", &["cheats", "damage"]),
         ("mods_host.rs", &["cheats"]),
         ("prompts.rs", &["prompts"]),
-        ("sysmods.rs", &["controls", "scene", "shadows", "sprint_walk", "widescreen"]),
+        // HDR supplies the signed scene data carried by the host program-hook list.
+        ("sysmods.rs", &["controls", "hdr", "scene", "shadows", "sprint_walk", "widescreen"]),
     ];
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![src.clone()];

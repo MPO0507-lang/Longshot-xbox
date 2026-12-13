@@ -6,9 +6,11 @@
 use core::ffi::c_char;
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use api::services::host::{PipelineMatch, ProgramHook, ProgramHookKind, ProgramSink};
+
+use crate::sysmods::hdr_signed_scene;
 
 use crate::sysmods::world_program;
 
@@ -227,18 +229,23 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64, signed_scene: bool) 
         let owner = CString::new(h.owner.replace('\0', "")).unwrap_or_default();
         let e = entry(h, owner.as_ptr());
         out.push(e);
-        if signed_scene && h.owner == sysmod_hdr::ID && e.kind == GAME_HOOK_CURVE && hdr_curve.is_none() {
-            signed_scene_ops = api::services::curve::encode(&sysmod_hdr::psychov35::signed_scene_curve());
+        if signed_scene
+            && h.owner == hdr_signed_scene::OWNER
+            && e.kind == GAME_HOOK_CURVE
+            && hdr_curve.is_none()
+        {
+            let payload = hdr_signed_scene::payload();
+            signed_scene_ops = payload.ops;
             let mut extra = e;
             extra.kind = GAME_HOOK_SIGNED_SCENE_CURVE;
             extra.curve_ops = signed_scene_ops.as_ptr();
             extra.curve_op_count = u32::try_from(signed_scene_ops.len() / 4).unwrap_or(0);
             out.push(extra);
-            hdr_curve = Some(e.owner);
+            hdr_curve = Some((e.owner, payload.programs, payload.vertex_buffer));
         }
         texts.push(owner);
     }
-    if let Some(owner) = hdr_curve {
+    if let Some((owner, programs, vertex_buffer)) = hdr_curve {
         out.reserve(4);
         let kinds = [
             GAME_HOOK_SIGNED_SCENE_VERTEX,
@@ -246,12 +253,12 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64, signed_scene: bool) 
             GAME_HOOK_SIGNED_SCENE_AA,
             GAME_HOOK_SIGNED_SCENE_UPSCALE,
         ];
-        for (kind, program) in kinds.into_iter().zip(sysmod_hdr::psychov35::signed_scene_programs()) {
+        for (kind, program) in kinds.into_iter().zip(programs) {
             let h = ProgramHook { id: 0, owner: String::new(), kind: ProgramHookKind::Watch { program } };
             let mut e = entry(&h, owner);
             e.kind = kind;
             if kind == GAME_HOOK_SIGNED_SCENE_VERTEX {
-                e.buffer = sysmod_hdr::psychov35::SIGNED_SCENE_VERTEX_UNIFORM;
+                e.buffer = vertex_buffer;
             }
             out.push(e);
         }
@@ -268,18 +275,6 @@ fn make(generation: u64, hooks: &[ProgramHook], world: u64, signed_scene: bool) 
 
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
 
-fn signed_scene_requested() -> bool {
-    static REQUESTED: OnceLock<bool> = OnceLock::new();
-    *REQUESTED.get_or_init(|| {
-        host_sys::paths::switch(sysmod_hdr::psychov35::WIDE_DLSS_SWITCH).as_deref().is_some_and(switch_is_on)
-    })
-}
-
-// Match env_value_off's spelling and whitespace rules for the existing opt-in.
-fn switch_is_on(value: &str) -> bool {
-    let text = value.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t', '\r', '\n']);
-    !text.is_empty() && !["0", "false", "off", "no"].iter().any(|word| text.eq_ignore_ascii_case(word))
-}
 /// The watched programs' presents since their last draw, as the renderer last reported them.
 static SEEN: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
 
@@ -287,7 +282,7 @@ static SEEN: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
 pub fn publish(hooks: &[ProgramHook]) {
     let mut g = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
     let generation = g.as_ref().map_or(1, |l| l.current.list.generation + 1);
-    let new = make(generation, hooks, world_program().0, signed_scene_requested());
+    let new = make(generation, hooks, world_program().0, hdr_signed_scene::requested());
     let before = g.take().map(|l| l.current);
     *g = Some(Lists { current: new, _before: before });
 }
@@ -428,7 +423,7 @@ mod tests {
 
     #[test]
     fn only_the_hdr_system_curve_publishes_signed_scene_roles() {
-        let patch = sysmod_hdr::psychov35::patch();
+        let patch = hdr_signed_scene::stock_curve();
         let mut curve = hook(
             21,
             ProgramHookKind::Curve {
@@ -440,7 +435,7 @@ mod tests {
         assert_eq!(make(1, &[curve.clone()], 0, true).list.count, 1);
         assert_eq!(make(2, &[], 0, true).list.count, 0);
 
-        curve.owner = sysmod_hdr::ID.into();
+        curve.owner = hdr_signed_scene::OWNER.into();
         assert_eq!(make(3, &[curve.clone()], 0, false).list.count, 1);
         let published = make(4, &[curve], 0, true);
         assert_eq!(published._hooks.len(), 6);
@@ -459,18 +454,20 @@ mod tests {
                 GAME_HOOK_SIGNED_SCENE_UPSCALE,
             ]
         );
-        assert_eq!(roles.iter().map(|h| h.program).collect::<Vec<_>>(), sysmod_hdr::psychov35::signed_scene_programs(),);
-        assert_eq!(roles[0].buffer, sysmod_hdr::psychov35::SIGNED_SCENE_VERTEX_UNIFORM);
+        let payload = hdr_signed_scene::payload();
+        assert_eq!(roles.iter().map(|h| h.program).collect::<Vec<_>>(), payload.programs);
+        assert_eq!(roles[0].buffer, payload.vertex_buffer);
+        assert_eq!(published._signed_scene_ops, payload.ops);
         assert!(roles.iter().all(|h| h.owner == published._hooks[0].owner));
     }
 
     #[test]
     fn signed_scene_preserves_the_switchs_on_and_off_values() {
         for off in ["", "0", "nO", " FaLSe ", "\toff\r\n"] {
-            assert!(!switch_is_on(off), "{off:?}");
+            assert!(!hdr_signed_scene::switch_is_on(off), "{off:?}");
         }
         for on in ["1", "on", "yes", "true"] {
-            assert!(switch_is_on(on), "{on:?}");
+            assert!(hdr_signed_scene::switch_is_on(on), "{on:?}");
         }
     }
 

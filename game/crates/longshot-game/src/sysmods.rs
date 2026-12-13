@@ -5,7 +5,7 @@
 //! and the boot picture are new (they were `host/nn_hid.c`'s and `host/hos_main.c`'s own code). While a mod is off
 //! each answers as the game shipped: the buttons as they are, no walk, no plan. Beside them, the one wrap of a core fix
 //! (`hos_sound_stop_queue_add`, game_core's `fixes::sound_queue`): the wrap is always there, its lock behind
-//! `HOS_SOUND_QUEUE_LOCK`.
+//! `HOS_SOUND_QUEUE_LOCK`. The program-hook list also takes the HDR mod's signed scene data here.
 
 use core::ffi::c_int;
 use std::sync::OnceLock;
@@ -13,6 +13,48 @@ use std::sync::OnceLock;
 use guest::Ctx;
 use sysmod_sprint_walk::{Blocked, InputRead};
 use sysmod_widescreen::Picture;
+
+// ---- signed scene data for the renderer's program-hook list ----
+
+/// The HDR mod's data for the host's optional signed scene, paired with its stock curve hook.
+pub(crate) mod hdr_signed_scene {
+    use std::sync::OnceLock;
+
+    pub(crate) use sysmod_hdr::ID as OWNER;
+    use sysmod_hdr::psychov35;
+
+    pub(crate) struct Payload {
+        pub(crate) ops: Vec<u32>,
+        pub(crate) programs: [u64; 4],
+        pub(crate) vertex_buffer: u32,
+    }
+
+    pub(crate) fn payload() -> Payload {
+        Payload {
+            ops: api::services::curve::encode(&psychov35::signed_scene_curve()),
+            programs: psychov35::signed_scene_programs(),
+            vertex_buffer: psychov35::SIGNED_SCENE_VERTEX_UNIFORM,
+        }
+    }
+
+    pub(crate) fn requested() -> bool {
+        static REQUESTED: OnceLock<bool> = OnceLock::new();
+        *REQUESTED.get_or_init(|| {
+            host_sys::paths::switch(psychov35::WIDE_DLSS_SWITCH).as_deref().is_some_and(switch_is_on)
+        })
+    }
+
+    // Match env_value_off's spelling and whitespace rules for the existing opt-in.
+    pub(crate) fn switch_is_on(value: &str) -> bool {
+        let text = value.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t', '\r', '\n']);
+        !text.is_empty() && !["0", "false", "off", "no"].iter().any(|word| text.eq_ignore_ascii_case(word))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stock_curve() -> api::services::gfx_programs::CurvePatch {
+        psychov35::patch()
+    }
+}
 
 /// First controller's mapped buttons before Toggle. Save a new choice only on a completed hold.
 #[unsafe(no_mangle)]
