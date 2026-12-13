@@ -148,6 +148,57 @@ fn ground_keeps_fade_shape() {
 }
 
 #[test]
+fn a_progressive_tree_reads_the_games_own_model_lod_coefficient() {
+    // #3929: the scene's model LOD coefficient passes the model-detail sites (factor row 0) on its way to a model:
+    // where the scene stores it (lod.modelStartCoef*) if the mod hooks the store, then where a model reads it if the
+    // mod hooks the reads. At 200% a model with a progressive transition (model+0x8b bit 0: the trees) must end with
+    // the game's own coefficient (scaled, a far pine drew as a bare trunk); every other model with twice it.
+    use host_sys::fake;
+    let model = 0x9200_0000;
+    let rows = |store: bool| -> Vec<_> {
+        SITES.iter().filter(|s| s.1 == 0 && s.0.starts_with("lod.modelStartCoef") == store).collect()
+    };
+    // (the fix hooks the reads alone; main hooked the stores alone, and this test is first run there)
+    let (stores, reads) = (rows(true), rows(false));
+    assert!(!stores.is_empty() || !reads.is_empty(), "no model-detail site");
+    // (the guest as a site sees it: every x register the model, every s register the coefficient)
+    let at = |regs: &[usize], coef: f32| {
+        let mut raw = guest::Ctx::zeroed();
+        raw.x.fill(model);
+        let mut g = GuestCtx::new(&mut raw);
+        for v in 0..32 {
+            g.set_vreg_f32(v, coef);
+        }
+        apply(&mut g, regs, 2.0);
+        g.vreg_f32(regs[0])
+    };
+    // (bit 0 alone: the byte's other bits don't exempt a model)
+    for (flags, want) in [(0_u8, 2.0_f32), (1, 1.0), (2, 2.0), (3, 1.0)] {
+        fake::reset();
+        fake::map(model, 0x100);
+        assert!(mem::write(model, 0x8b, flags));
+        let stored: Vec<(&str, f32)> = if stores.is_empty() {
+            vec![("the game's store", 1.0)]
+        } else {
+            stores.iter().map(|s| (s.0, at(s.2, 1.0))).collect()
+        };
+        for (store, coef) in stored {
+            let read: Vec<(&str, f32)> = if reads.is_empty() {
+                vec![("the stored value", coef)]
+            } else {
+                reads.iter().map(|r| (r.0, at(r.2, coef))).collect()
+            };
+            for (site, value) in read {
+                assert_eq!(
+                    value, want,
+                    "{store}, then {site}: model flags {flags:#x} read {value} at 200%, not {want}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn effects_leave_original_and_lower_fog_scales_alone() {
     assert_eq!(scale(0), 0.5);
     assert_eq!(scale(1), 0.75);
