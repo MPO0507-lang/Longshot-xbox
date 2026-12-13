@@ -93,6 +93,8 @@ pub struct Game {
     pub content_key: Option<String>,
     /// The game's data `content.read` reads (`game.contentData`), the content stage's texts over it.
     pub reader: Arc<super::reader::FakeReader>,
+    /// The map screens (`game.map`): the pause map and the minimap, the layers drawn on them, the cursor.
+    pub map: Arc<super::map::FakeMap>,
     /// The actors with a pack in the fake RomFS (`game.romfs.actors`), `None`: every one.
     pub romfs_actors: Option<Vec<String>>,
     /// The mod's own sites as the fake build placed them (`game.sites`).
@@ -295,6 +297,7 @@ impl Session {
         let programs = Arc::new(super::gfx::FakePrograms::default());
         let memory = Arc::new(super::memory::FakeMemory::default());
         let reader = Arc::new(super::reader::FakeReader::default());
+        let map = Arc::new(super::map::FakeMap::default());
         services.set_hosts(api::services::host::Hosts {
             ui: Some(Arc::clone(&ui) as Arc<dyn api::services::ui::UiSink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
@@ -313,6 +316,8 @@ impl Session {
             at_start: Some(Arc::new(super::menu::FakeAtStart) as Arc<dyn api::services::host::SettingsAtStart>),
             // (a mod's screen effects compiled from its .glsl, as the game compiles them)
             shaders: Some(Arc::new(effect_compiler::Plain) as Arc<dyn api::services::host::ShaderCompiler>),
+            // (the map screens a test opens, game.map)
+            map: Some(Arc::clone(&map) as Arc<dyn api::services::map::MapGame>),
             // (the Mods tab draws the permission prompts: a test is the player who answers them, `game.answer`)
             drawn: api::services::host::Drawn {
                 prompts: true,
@@ -320,6 +325,7 @@ impl Session {
                 world: true,
                 models: true,
                 programs: true,
+                map: true,
             },
             ..Default::default()
         });
@@ -329,9 +335,16 @@ impl Session {
         let worker_rings: WorkerRings = Arc::default();
         let made = Arc::clone(&worker_rings);
         let beside = rings.clone();
-        let workers: script::worker::WorkerServices = Arc::new(move |id, root| {
+        // (a worker's content.read: the test's data, the same reader as its mod's)
+        let worker_reader: Arc<dyn api::services::host::ContentReader> = Arc::clone(&reader) as _;
+        // (the game's build and Longshot's version as the game's host gives every thread: the fake host's are a
+        // thread's, and a worker's turns run on the pool's threads, so a worker's services are given the session's)
+        let build = (host_sys::info::version(), host_sys::info::build_id());
+        let workers: script::worker::WorkerServices = Arc::new(move |id, root, grants| {
             let mut s = Services::new(config(&worker_disk, Arc::new(api::settings::options::MemOptions::default())));
             s.set_mod_root(id, Some(root.to_path_buf()));
+            s.for_worker(id, Some(Arc::clone(&worker_reader)), grants);
+            s.set_read_build(build.0.clone(), build.1.clone());
             let r = beside.beside();
             made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(r.clone());
             s.set_log_rings(r);
@@ -379,6 +392,7 @@ impl Session {
             content: None,
             content_key: None,
             reader,
+            map,
             romfs_actors: None,
             sites: super::own_sites::Sites::default(),
             sites_not_built: None,

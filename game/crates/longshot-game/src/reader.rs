@@ -12,6 +12,8 @@
 //!   place name is its name's label (its tails `_MQ`, `_Alternative`, `_Child`, `_Adult` taken off) in
 //!   `LocationMsg/Location.msbt`, else the label of the `Banc/` folder its files are in.
 //! - **Components**: the actor's pack (`Pack/Actor/<actor>.pack.zs`), the component resolved and made a document.
+//! - **Items**: the item's pack's ActorParam (`ActorNameRef`, the actor its name is under) and PouchContent
+//!   (`BundleActor`), its `_Name` in `ActorMsg/PouchContent.msbt`, and whether `UI/Tex/Icon/<actor>.bntx.zs` is served.
 //! - **Placements**: the map's `Dynamic` and `Static` files, each in the first `Banc/` folder that has it (the game's
 //!   folders and those only a mod's layer has), never kept. The answer is sent in parts of about
 //!   [`PART_BYTES`](api::services::host::PART_BYTES) ([`ContentReader::read_parts`]), as the C delivered it: the
@@ -321,6 +323,27 @@ impl RomfsReader {
         .flatten()
     }
 
+    /// What the game shows of an item (`content.read.item`): its pack's name actor (`ActorNameRef`, when another)
+    /// and bundle, its `_Name` in the pouch's message file under that actor (else its own), and the first of the two
+    /// whose icon the RomFS serves. `None` when it has no pack.
+    fn item(&self, archive: &str, actor: &str) -> Option<String> {
+        let rel = format!("Pack/Actor/{actor}.pack.zs");
+        let (alias, bundle) = self
+            .with(&rel, As::Pack, |k| {
+                let Kept::Pack(p) = k else { return None };
+                let alias = content::pack::actor_param_string(p, actor, "ActorNameRef").filter(|a| a != actor);
+                Some((alias, content::pack::bundle_actors(p, actor)))
+            })
+            .flatten()?;
+        let named = |a: &str| self.text_in(archive, NAME_FILES[0], &format!("{a}_Name"), false);
+        let name = alias.as_deref().and_then(named).or_else(|| named(actor));
+        let icon = [Some(actor), alias.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|a| served_exists(&content::read::item_icon_file(a)));
+        Some(content::read::item_json(name.as_deref(), icon, alias.as_deref(), &bundle))
+    }
+
     fn placements(map: &str, param: Option<&str>, actor: Option<&str>, whole: bool) -> Result<Option<String>, Failure> {
         let host = |m: String| (ErrorClass::Host, m);
         let folders = banc_folders().map_err(|why| host(format!("map {map}: {why}")))?;
@@ -564,6 +587,10 @@ impl ContentReader for RomfsReader {
                 let archive = self.archive(language.as_deref())?;
                 let label = format!("{actor}_Name");
                 Ok(json_text(NAME_FILES.iter().find_map(|f| self.text_in(&archive, f, &label, *tags))))
+            }
+            ReadJob::Item { language, actor } => {
+                let archive = self.archive(language.as_deref())?;
+                Ok(self.item(&archive, actor))
             }
             ReadJob::MapName { language, map, tags } => {
                 let archive = self.archive(language.as_deref())?;

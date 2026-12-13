@@ -47,6 +47,9 @@ pub(crate) struct ContentService {
     added: BTreeMap<ModId, content::plan::Content>,
     reader: Option<Sender<ReadRequest>>,
     waiting: Arc<Mutex<usize>>,
+    /// Longshot's version and the game's build for `read.version`, when the host's are not this thread's to read (the
+    /// fake game's workers: its host is a thread's); `None`, the host's.
+    build: Option<(String, String)>,
 }
 
 /// What the reader thread waits on while it sends parts: the promises let go, and a settle's wake.
@@ -323,6 +326,26 @@ impl Drop for ReadHold {
 }
 
 impl Services {
+    /// Made a worker's services (`longshot/worker`): `content.read` through `reader` (the game's, shared with its mod's),
+    /// under the permissions its mod held as it started the worker (`grants`, of those a worker's calls need). A
+    /// worker's reads count in a queue of its own, and settle into its runtime at its next turn.
+    pub fn for_worker(
+        &mut self,
+        id: &ModId,
+        reader: Option<Arc<dyn super::host::ContentReader>>,
+        grants: &[crate::bindings::Permission],
+    ) {
+        self.set_hosts(super::host::Hosts { reader, ..super::host::Hosts::default() });
+        self.content.get_mut().build = None;
+        self.perms.get_mut().started(id.as_str(), crate::perms::Grants::from_names(grants.iter().map(|p| p.name())));
+    }
+
+    /// Longshot's version and the game's build `read.version` names, in place of the host's: the fake game's workers,
+    /// whose host's are their threads' own.
+    pub fn set_read_build(&mut self, longshot: String, build: String) {
+        self.content.get_mut().build = Some((longshot, build));
+    }
+
     /// A read counted from now until the hold is dropped.
     pub(crate) fn content_read_hold(&self) -> ReadHold {
         let waiting = Arc::clone(&self.content.borrow().waiting);
@@ -335,6 +358,20 @@ impl Services {
 fn give_back(waiting: &Mutex<usize>) {
     let mut w = waiting.lock().unwrap_or_else(PoisonError::into_inner);
     *w = w.saturating_sub(1);
+}
+
+/// `content.read.version`'s token from what `read` answers from: the game's build, Longshot's version (its own data
+/// with it), the game's language (as its text archive names it) and the mods' layers' fingerprint: 16 hex digits.
+fn read_version(build: &str, longshot: &str, language: &str, layers: u64) -> String {
+    let lang = content::read::archive_code(language).unwrap_or(language);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [build.as_bytes(), longshot.as_bytes(), lang.as_bytes(), &layers.to_le_bytes()] {
+        for b in part.iter().chain(&[0xff]) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
 }
 
 fn language(o: &ReadTextOptions) -> ApiResult<Option<String>> {
@@ -415,6 +452,18 @@ impl ContentApi for Services {
 }
 
 impl ContentReadApi for Services {
+    fn version(&self, _cx: &mut CallCx<'_>) -> ApiResult<String> {
+        // (the language a read with none reads in is the reader's: a worker's reader is its mod's)
+        let language = self.hosts().reader.map_or_else(host_sys::info::game_language, |r| r.language());
+        let (longshot, build) = self
+            .content
+            .borrow()
+            .build
+            .clone()
+            .unwrap_or_else(|| (host_sys::info::version(), host_sys::info::build_id()));
+        Ok(read_version(&build, &longshot, &language, content::layers::LAYERS.fingerprint()))
+    }
+
     fn row(&self, cx: &mut CallCx<'_>, table: &str, key: &str, promise: Promise) -> ApiResult<()> {
         if !word_ok(table, 64, false) {
             return Err(ApiError::argument("a table's name is 1 to 64 letters and digits, as ActorInfo"));
@@ -463,6 +512,15 @@ impl ContentReadApi for Services {
         }
         let job = ReadJob::ActorName { language: language(options)?, actor, tags: options.tags == Some(true) };
         self.read_enqueue(job, promise, resolve::content_read_actor_name)
+    }
+
+    fn item(&self, cx: &mut CallCx<'_>, actor: &str, options: &ReadTextOptions, promise: Promise) -> ApiResult<()> {
+        let actor = self.named(cx, actor);
+        if actor.is_empty() || actor.len() > 63 || actor.contains('\0') || actor.contains('/') {
+            return Err(ApiError::argument("an item's actor is 1 to 63 bytes, as Obj_HeartPiece"));
+        }
+        let job = ReadJob::Item { language: language(options)?, actor };
+        self.read_enqueue(job, promise, resolve::content_read_item)
     }
 
     fn map_name(&self, _cx: &mut CallCx<'_>, map: &str, options: &ReadTextOptions, promise: Promise) -> ApiResult<()> {
@@ -544,6 +602,21 @@ mod tests {
     use crate::call::Settled;
     use crate::disk::MemDisk;
     use crate::value::Value;
+
+    #[test]
+    fn the_read_version_changes_with_what_read_answers_from() {
+        let v = read_version("0100abcd", "1.2.0 (source 1f)", "en-US", 7);
+        assert_eq!(v.len(), 16);
+        assert_eq!(v, read_version("0100abcd", "1.2.0 (source 1f)", "USen", 7), "a language as its archive names it");
+        for other in [
+            read_version("0100abce", "1.2.0 (source 1f)", "en-US", 7),
+            read_version("0100abcd", "1.2.1 (source 2a)", "en-US", 7),
+            read_version("0100abcd", "1.2.0 (source 1f)", "fr-FR", 7),
+            read_version("0100abcd", "1.2.0 (source 1f)", "en-US", 8),
+        ] {
+            assert_ne!(v, other);
+        }
+    }
 
     /// A reader whose every answer waits until the test lets it go (one message on `go` a read).
     struct HeldReader {

@@ -566,9 +566,11 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     services.set_log_rings(rings.clone());
     let worker_rings = rings.clone();
     let worker_root = paths::modpack().unwrap_or(user).join("modstore");
-    let worker_services: script::worker::WorkerServices = Arc::new(move |id, root| {
-        // (a worker reaches longshot/log and longshot/files only: services of its own over the same places, its mod's
-        // folder read through the game's disk, a store mod's too)
+    // (the workers' content.read: one reader of the RomFS the game is served, for every worker)
+    let worker_reader: Arc<dyn api::services::host::ContentReader> = Arc::new(crate::reader::RomfsReader::default());
+    let worker_services: script::worker::WorkerServices = Arc::new(move |id, root, grants| {
+        // (a worker reaches longshot/log, longshot/files and content.read only: services of its own over the same
+        // places, its mod's folder read through the game's disk, a store mod's too)
         let mut s = Services::new(ServicesConfig {
             disk: disk(),
             storage_root: worker_root.clone(),
@@ -582,6 +584,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
         });
         s.set_mod_root(id, Some(root.to_path_buf()));
         s.set_log_rings(worker_rings.clone());
+        s.for_worker(id, Some(Arc::clone(&worker_reader)), grants);
         Box::new(s) as Box<dyn api::bindings::ApiServices>
     });
     let scripts = QuickJsHost::new(script::NATIVES, Box::new(script::ServiceHooks), worker_services);
@@ -653,6 +656,11 @@ pub fn frame(main: &MainThread, frame: u64) {
         }
         if fog_moved {
             rt.services.refresh_menu_settings();
+        }
+        // (the maps' places are in the UI's target pixels, `ui.screen()`'s: before the services read the maps)
+        if let Some([w, h]) = game_ui::core::picture() {
+            #[allow(clippy::cast_precision_loss)]
+            game_core::map::set_hud_size([w as f32, h as f32]);
         }
         // (the workers' messages are delivered at the services' together step)
         game_sites::cost_step!("services", rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts));
