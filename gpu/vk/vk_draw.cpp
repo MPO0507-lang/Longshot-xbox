@@ -12328,6 +12328,56 @@ static void motion_capture(VkCommandBuffer cmd, const Program& p, const NvnState
     vkCmdSetRasterizerDiscardEnable(cmd, VK_FALSE);
 }
 
+/// (longshot, #1449) After a game's indexed draw, the motion capture: a listed program's triangle list into a scene-sized
+/// depth target, with the scene's colour or none (a mesh's depth-only draw), is captured once more for its motion
+/// (vk_temporal.h temporal_capture_take; a capture into another depth target than the scene's is drawn only for a
+/// scroll). A query begun for the game's draw ends first (occ); none while RX_VK_DRAW_STATS's own query runs (stats).
+/// A function of its own, outside the draw's tail: the tail is cut for a game-free check (tests/draw u8_tail)
+template <class Query>
+static void motion_capture_after(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
+                                 const DrawArgs& d, uint32_t first_index, bool stats, Query& occ) {
+    const bool listed = temporal_capture_program(p.key);
+    if (listed) [[unlikely]] {   // (why a listed program's draw is not captured, once each)
+        static std::mutex told_mu;
+        static std::unordered_set<uint64_t> told;   // (program key ^ the reason's address: one line each, 64 at most)
+        const char* why = stats ? "RX_VK_DRAW_STATS" : d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES ? "not a triangle list"
+                        : d.count < 3 ? "under 3 indices" : d.indirect ? "indirect" : !at.depth ? "no depth target"
+                        : !temporal_scene_size(at.width, at.height) ? "not scene-sized"
+                        : (at.n && at.color[0] && !temporal_scene_format(at.color_format[0])) ? "not the scene's colour format"
+                        : !temporal_capture_on() ? "capture off" : nullptr;
+        bool first = false;
+        if (why) {
+            std::lock_guard lk(told_mu);
+            first = told.size() < 64 && told.insert(p.key ^ (uint64_t)(uintptr_t)why).second;
+        }
+        if (first)
+            logf("vk: upscaler: motion capture: program %016llx not captured: %s (prim %d, %d indices, %ux%u, colour format %d)",
+                 (unsigned long long)p.key, why, (int)d.prim, d.count, at.width, at.height, at.n ? (int)at.color_format[0] : -1);
+    }
+    if (listed && !stats && d.prim == NVN_DRAW_PRIMITIVE_TRIANGLES && d.count >= 3 &&
+        !d.indirect && at.depth && temporal_scene_size(at.width, at.height) &&
+        (!at.n || !at.color[0] || temporal_scene_format(at.color_format[0])) && temporal_capture_on()) [[unlikely]] {
+        const uint32_t corners = (uint32_t)d.count * (uint32_t)std::max(1, d.instances);
+        const uint64_t model = dlss_actor::key(s.vbuf[0].address, d.ibuf, d.count, d.base_vertex, p.key, 0);
+        // (a flow-map water: its three UVs captured too, its flow map, foam mask and constants read here, as the draw had them)
+        CaptureFlow flow{};
+        const bool is_flow = flow_water(p, s, flow);
+        // (a fragment-stage scroll: its UV at Location 6 captured too, its clock and speeds read here, as the draw had them.
+        // One that cannot be read is not captured)
+        CaptureScroll scroll{};
+        const UvScroll* known = is_flow ? nullptr : uv_scroll_of(p.key);
+        const bool is_scroll = known && uv_scroll(*known, p, s, scroll);
+        VkBuffer buf = VK_NULL_HANDLE;
+        VkDeviceSize off = 0;
+        if ((!known || is_scroll) &&
+            temporal_capture_take(model, corners, at.depth, &buf, &off, is_flow ? 64 : is_scroll ? 32 : 16, is_flow ? &flow : nullptr,
+                                  is_scroll ? &scroll : nullptr)) {
+            occ.end();
+            motion_capture(cmd, p, s, at, topo, d, first_index, buf, off, corners, is_flow ? 1 : is_scroll ? 2 : 0);
+        }
+    }
+}
+
 static bool writes_memory(const Program& p) {
     for (const Stage& st : p.stages) {
         const auto& info = st.info;
@@ -13561,50 +13611,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex,
                          (uint32_t)d.base_instance);
-        // (longshot, #1449) the motion capture: a listed program's triangle list into a scene-sized depth target, with the
-        // scene's colour or none (a mesh's depth-only draw), captured once more for its motion (vk_temporal.h
-        // temporal_capture_take; a capture into another depth target than the scene's is drawn only for a scroll). A query begun for the
-        // game's draw ends first; none while RX_VK_DRAW_STATS's own query runs
-        const bool listed = temporal_capture_program(p.key);
-        if (listed) [[unlikely]] {   // (why a listed program's draw is not captured, once each)
-            static std::mutex told_mu;
-            static std::unordered_set<uint64_t> told;   // (program key ^ the reason's address: one line each, 64 at most)
-            const char* why = stats_query.cmd ? "RX_VK_DRAW_STATS" : d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES ? "not a triangle list"
-                            : d.count < 3 ? "under 3 indices" : d.indirect ? "indirect" : !at.depth ? "no depth target"
-                            : !temporal_scene_size(at.width, at.height) ? "not scene-sized"
-                            : (at.n && at.color[0] && !temporal_scene_format(at.color_format[0])) ? "not the scene's colour format"
-                            : !temporal_capture_on() ? "capture off" : nullptr;
-            bool first = false;
-            if (why) {
-                std::lock_guard lk(told_mu);
-                first = told.size() < 64 && told.insert(p.key ^ (uint64_t)(uintptr_t)why).second;
-            }
-            if (first)
-                logf("vk: upscaler: motion capture: program %016llx not captured: %s (prim %d, %d indices, %ux%u, colour format %d)",
-                     (unsigned long long)p.key, why, (int)d.prim, d.count, at.width, at.height, at.n ? (int)at.color_format[0] : -1);
-        }
-        if (listed && !stats_query.cmd && d.prim == NVN_DRAW_PRIMITIVE_TRIANGLES && d.count >= 3 &&
-            !d.indirect && at.depth && temporal_scene_size(at.width, at.height) &&
-            (!at.n || !at.color[0] || temporal_scene_format(at.color_format[0])) && temporal_capture_on()) [[unlikely]] {
-            const uint32_t corners = (uint32_t)d.count * (uint32_t)std::max(1, d.instances);
-            const uint64_t model = dlss_actor::key(s.vbuf[0].address, d.ibuf, d.count, d.base_vertex, p.key, 0);
-            // (a flow-map water: its three UVs captured too, its flow map, foam mask and constants read here, as the draw had them)
-            CaptureFlow flow{};
-            const bool is_flow = flow_water(p, s, flow);
-            // (a fragment-stage scroll: its UV at Location 6 captured too, its clock and speeds read here, as the draw had them.
-            // One that cannot be read is not captured)
-            CaptureScroll scroll{};
-            const UvScroll* known = is_flow ? nullptr : uv_scroll_of(p.key);
-            const bool is_scroll = known && uv_scroll(*known, p, s, scroll);
-            VkBuffer buf = VK_NULL_HANDLE;
-            VkDeviceSize off = 0;
-            if ((!known || is_scroll) &&
-                temporal_capture_take(model, corners, at.depth, &buf, &off, is_flow ? 64 : is_scroll ? 32 : 16, is_flow ? &flow : nullptr,
-                                      is_scroll ? &scroll : nullptr)) {
-                occ.end();
-                motion_capture(cmd, p, s, at, topo, d, first_index, buf, off, corners, is_flow ? 1 : is_scroll ? 2 : 0);
-            }
-        }
+        // (longshot, #1449) the motion capture of a listed program's draw (motion_capture_after)
+        motion_capture_after(cmd, p, s, at, topo, d, first_index, !!stats_query.cmd, occ);
         if (rt::on() && rt::scene_xfb_wanted(p)) {
             // (the capture ends the pass: a query begun in it for the game's draw ends first, never across vkCmdEndRendering.
             // RX_VK_DRAW_STATS's own query would straddle it the same way: no capture while it runs)
