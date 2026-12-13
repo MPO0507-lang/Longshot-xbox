@@ -424,8 +424,8 @@ impl Output {
 }
 
 /// The controls held in presents merged into one ([`Input::pad_trail`]), oldest first, each change once. At most
-/// [`PadTrail::N`] changes: past them the last kept is the newest (a pad Keybind's capture ends at the first let-go of
-/// every control it took, long before).
+/// [`PadTrail::N`] changes: the UI's handoff keeps a present apart rather than fill it past them
+/// ([`Input::pads_apart`]); past them (an `absorb` of its own) the last kept is the newest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PadTrail {
     held: [u32; PadTrail::N],
@@ -448,6 +448,12 @@ impl PadTrail {
         } else {
             self.held[Self::N - 1] = pad;
         }
+    }
+
+    /// The changes kept.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        usize::from(self.n)
     }
 
     /// The controls held, oldest first.
@@ -666,6 +672,13 @@ impl Input {
     #[must_use]
     pub fn wheel_point(&self) -> [f32; 2] {
         self.wheel_at.unwrap_or(self.pointer)
+    }
+
+    /// Taking `earlier` into this one ([`Self::absorb`]) could fill [`Self::pad_trail`] past [`PadTrail::N`]: they are
+    /// two ticks, so no change of the controls (the let-go that ends a pad Keybind's chord) is written over.
+    #[must_use]
+    pub fn pads_apart(&self, earlier: &Input) -> bool {
+        earlier.pad_trail.len() + 1 + self.pad_trail.len() > PadTrail::N
     }
 
     /// This one and `earlier` both turned the wheel, at two points: each scrolls what it turned over, so they are not

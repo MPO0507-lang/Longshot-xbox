@@ -127,8 +127,11 @@ struct Present {
 /// its presses and moves in this one, not dropped, and its messages before this one's.
 fn hand_in(g: &mut Shared, msgs: Vec<Msg>, input: Input, width: u32, height: u32) {
     let mut p = Present { input, width, height, msgs };
-    // (wheels at two points are two ticks, each with its own present's messages: each scrolls what it turned over)
-    if g.input.back().is_some_and(|earlier| !p.input.wheels_apart(&earlier.input))
+    // (wheels at two points are two ticks, each with its own present's messages: each scrolls what it turned over; so
+    // are presents whose controls' changes one trail cannot keep)
+    if g.input
+        .back()
+        .is_some_and(|earlier| !p.input.wheels_apart(&earlier.input) && !p.input.pads_apart(&earlier.input))
         && let Some(earlier) = g.input.pop_back()
     {
         p.input.absorb(earlier.input);
@@ -440,6 +443,32 @@ mod tests {
             ([0.0, 1.0], [10.0, 10.0], [800.0, 600.0], 4)
         );
         assert!(take_work(&mut g).1.is_none());
+    }
+
+    /// More changes of the controls than one present's trail keeps, all before the thread takes them: L held while R is
+    /// tapped ten times, both let go, then Up. Every change reaches the thread in its order (the let-go of both, which
+    /// ends a pad Keybind's l+r, is never written over by Up).
+    #[test]
+    fn every_change_of_the_controls_reaches_the_thread_in_order() {
+        use crate::input::Input;
+        const L: u32 = 1 << 4;
+        const R: u32 = 1 << 5;
+        const UP: u32 = 1 << 13;
+        let mut g = Shared::default();
+        let mut sent = vec![L];
+        for _ in 0..10 {
+            sent.extend([L | R, L]);
+        }
+        sent.extend([0, UP]);
+        for &pad in &sent {
+            hand_in(&mut g, Vec::new(), Input { pad, ..Input::default() }, 1920, 1080);
+        }
+        let mut seen = Vec::new();
+        while let (_, Some((i, _, _))) = take_work(&mut g) {
+            seen.extend(i.pad_trail.iter().chain([i.pad]));
+        }
+        seen.dedup();
+        assert_eq!(seen, sent);
     }
 
     /// The mouse moved in one present and still in the next, both before the thread takes them: moved, so the focus ring
