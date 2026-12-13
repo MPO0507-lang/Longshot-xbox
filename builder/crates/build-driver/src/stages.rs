@@ -340,6 +340,8 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     o.codegen.watch_stores = env("LONGSHOT_WATCH_STORES").is_some_and(|v| v == "1");
     // (the float fast paths without their check, MXCSR following FPCR.FZ: on unless LONGSHOT_FP_NATIVE is an off word)
     o.fp_native = fp_native_on(env("LONGSHOT_FP_NATIVE").as_deref());
+    // (the marks, the slow calls and the sync written smaller, LONGSHOT_SLIM: off by default)
+    o.codegen.slim = slim(env("LONGSHOT_SLIM").as_deref())?;
     // (the skip list is not even read with the switch off, the default)
     let on = env("LONGSHOT_FP_NAN_MID");
     let skip = if fp_nan_mid_on(on.as_deref()) { env("LONGSHOT_FP_NAN_MID_SKIP") } else { None };
@@ -356,6 +358,17 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
 /// Market level; the Steam Deck spent 12-20 % less CPU a frame with its first form (#2235).
 pub fn fp_native_on(v: Option<&str>) -> bool {
     v.is_none_or(|v| build_core::switch(v) != Some(false))
+}
+
+/// The parts of the lifted code `LONGSHOT_SLIM`'s value `v` has written smaller ([`lift::whole::Slim`]): none when unset or an
+/// off word ([`build_core::switch`]), [`lift::whole::Slim::ON`] for an on word, else the parts it names (`marks,sync`).
+pub fn slim(v: Option<&str>) -> Result<lift::whole::Slim> {
+    let Some(v) = v else { return Ok(lift::whole::Slim::default()) };
+    match build_core::switch(v) {
+        Some(true) => Ok(lift::whole::Slim::ON),
+        Some(false) => Ok(lift::whole::Slim::default()),
+        None => lift::whole::Slim::parse(v).map_err(|e| Error::format("LONGSHOT_SLIM", e)),
+    }
 }
 
 /// Whether `LONGSHOT_FP_NAN_MID`'s value `v` turns the middle path on: only an on word ([`build_core::switch`]: `1`,
@@ -627,7 +640,7 @@ impl Stages<'static> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LiftAsk, fp_nan_mid, fp_native_on, lift_options_from, lift_texts_from, unicode_switches};
+    use super::{LiftAsk, fp_nan_mid, fp_native_on, lift_options_from, lift_texts_from, slim, unicode_switches};
     use std::collections::BTreeSet;
 
     /// Rust code without its `//` and `/* */` comments (block comments nest, as Rust's do), each string left as `""` (a
@@ -1069,6 +1082,21 @@ mod tests {
         assert!(lift_options_from(&ask, &|_: &str| None).unwrap().fp_native, "a build with no switch set");
         let off = |name: &str| (name == "LONGSHOT_FP_NATIVE").then(|| "0".to_string());
         assert!(!lift_options_from(&ask, &off).unwrap().fp_native);
+    }
+
+    #[test]
+    fn the_smaller_code_is_off_unless_the_switch_asks_for_it_whole_or_by_part() {
+        for off in [None, Some("0"), Some(""), Some("off"), Some("no"), Some("false")] {
+            assert_eq!(slim(off).unwrap(), lift::whole::Slim::default(), "{off:?}");
+        }
+        for on in ["1", "on", "yes", "true", " ON "] {
+            assert_eq!(slim(Some(on)).unwrap(), lift::whole::Slim::ON, "{on:?}");
+        }
+        let marks = lift::whole::Slim { marks: true, ..lift::whole::Slim::default() };
+        assert_eq!(slim(Some("marks")).unwrap(), marks);
+        assert_eq!(slim(Some("marks, slow,sync")).unwrap(), lift::whole::Slim::ON);
+        let e = slim(Some("marks,snyc")).unwrap_err().to_string();
+        assert!(e.contains("\"snyc\""), "{e}");
     }
 
     #[test]

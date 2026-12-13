@@ -186,3 +186,13 @@ replace = [["4096);\n    return collect_summary_wanted() ? collect_sum(ranges, n
             "4096);\n    return collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages);"],
            ["pages) {\n    return collect_summary_wanted() ? collect_sum(ranges, n, pages) : collect_in(ranges, n, pages);",
             "pages) {\n    return collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages);"]]
+
+# The pages a GPU mapping sets in the bitmap (first_page.c).
+[gpu_pages_set]
+source = "host/mark_bitmap.c"
+block = "void hos_gpu_pages_set(uint64_t guest, uint64_t size) {"
+
+[[gpu_pages_set.mutant]]
+name = "the page before a mapping is not set"
+replace = [["guest >> 12 ? (guest >> 12) - 1 : 0", "guest >> 12"]]
+output = "writes a mapped page and is left out"
