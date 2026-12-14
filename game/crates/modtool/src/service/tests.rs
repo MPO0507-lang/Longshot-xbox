@@ -2181,12 +2181,11 @@ fn signed_pack_preview_shows_a_withdrawn_release_without_installing_it() {
     });
 }
 
-/// A source's listing that can't be written (its folder read-only): adding the source says so and keeps nothing; a
-/// refresh keeps it as the source's error, and the listing before stays.
-#[cfg(unix)]
+/// A source's listing that can't be written (a folder where `listing-2.json` goes, which no file is renamed over,
+/// whatever the test's privileges): adding the source says so and keeps nothing, not even the older builders'
+/// listing made for it; a refresh keeps it as the source's error.
 #[test]
 fn a_listing_that_cant_be_written_fails_an_add_and_is_a_refreshs_error() {
-    use std::os::unix::fs::PermissionsExt as _;
     let w = World::new("unwritable-listing");
     let one = mod_files("a/hud", "1.0.0", "");
     w.net.serve("https://cdn.example/1.lsmod", lsmod(&borrowed(&one)));
@@ -2205,23 +2204,20 @@ fn a_listing_that_cant_be_written_fails_an_add_and_is_a_refreshs_error() {
         error: None,
     };
     let at = place.dir_of(&probe);
-    let lock = |mode: u32| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
-    std::fs::create_dir_all(&at).unwrap();
-    lock(0o555);
+    let (new, older) = (at.join("listing-2.json"), at.join("listing.json"));
+    std::fs::create_dir_all(&new).unwrap();
     let added = w.op(Caller::Cli, Op::SourceAdd(SourceAdd { url: url.into(), yes: true, ..SourceAdd::default() }));
-    lock(0o755);
     let e = added.expect_err("an add whose listing can't be written fails");
-    assert!(e.text.contains("listing"), "{}", e.text);
+    assert!(e.text.contains("listing-2.json"), "{}", e.text);
     assert!(place.read().unwrap().sources.iter().all(|s| s.url != url), "the source is not kept");
-    // (added for real, then its folder read-only: a refresh keeps the failure as the source's error)
+    assert!(!older.exists(), "nor the older builders' listing made for it");
+    // (added for real, then the same in its way: a refresh keeps the failure as the source's error)
+    std::fs::remove_dir(&new).unwrap();
     w.add(url);
-    let before = std::fs::read(at.join("listing-2.json")).unwrap();
-    std::fs::remove_file(at.join("listing.json")).unwrap();
-    lock(0o555);
-    let list = w.op(Caller::Cli, Op::Sources(SourcesArgs { refresh: true }));
-    lock(0o755);
-    let list = list.unwrap();
+    std::fs::remove_file(&new).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    let list = w.cli(Op::Sources(SourcesArgs { refresh: true }));
     let mine = list.as_array().unwrap().iter().find(|s| s["url"] == url).unwrap().clone();
-    assert!(mine["error"].as_str().is_some_and(|e| e.contains("listing")), "{mine}");
-    assert_eq!(std::fs::read(at.join("listing-2.json")).unwrap(), before, "the listing before stays");
+    assert!(mine["error"].as_str().is_some_and(|e| e.contains("listing-2.json")), "{mine}");
+    assert!(older.exists(), "the older builders' listing from the add stays");
 }
