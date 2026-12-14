@@ -16,7 +16,7 @@ use crate::wide::{
     is_mod_hidden_screen, restore_projection,
 };
 
-use crate::hud::{DEFAULT_PLACEMENT, IDENTITY, hud_transform};
+use crate::hud::{DEFAULT_PLACEMENT, IDENTITY};
 use crate::panes::Scope;
 use crate::state::{RUNNING, with_ui};
 use crate::ui::MapMode;
@@ -154,18 +154,11 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
     // (UIMapMenuScreen runs both maps: IsMiniMap scopes the minimap's clip, contents and small-key counter to their
     // shared transform; the full map's badges stay in its equipment strip)
     let mini = is_minimap(screen);
-    let (packed, ex, ey, (half_x, half_y)) =
-        with_ui(|ui| (ui.minimap_placement, ui.shape.hud_ex, ui.shape.hud_ey, ui.viewport));
+    let (packed, placed) = with_ui(|ui| (ui.minimap_placement, ui.minimap_transform()));
     let mode = if mini { MapMode::Minimap } else { MapMode::Page };
     let previous = scope();
     refresh_map_mode(screen, mode);
-    let minimap = if mini && packed != DEFAULT_PLACEMENT {
-        // (moved with the HUD's sides, and kept inside its area)
-        let [x0, x1, y0, y1] = MINIMAP_FRAME;
-        hud_transform(packed, x0 + ex, x1 + ex, y0 - ey, y1 - ey, half_x, half_y)
-    } else {
-        IDENTITY
-    };
+    let minimap = if mini && packed != DEFAULT_PLACEMENT { placed } else { IDENTITY };
     SCOPE.with(|c| c.set(Scope { map: mode, minimap, pause_fit: None }));
     u.previous = Some(previous);
     if mini && (hidden || by_a_mod) {

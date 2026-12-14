@@ -881,9 +881,12 @@ mod tests {
         };
         for _ in 0..3 {
             ui.tick(&inp, mem);
+            // (each frame the game places its panes again, at their own size)
             for &(p, x, y) in &rest {
                 mem.set_x(p, x);
                 mem.set_y(p, y);
+                let q = mem.panes.get_mut(&p).unwrap();
+                (q.xx, q.yy) = (1.0, 1.0);
             }
             ui.placed(mem, ROOT, 0, Scope::default());
             for p in [HEARTS, MAP, MIDDLE].iter().chain(extra) {
@@ -937,6 +940,39 @@ mod tests {
         let left = hearts_left(HudArea::new(0.85, 1.0));
         assert!(left >= -edge && left < -1562.0 + 1.0, "moved left, inside the area: {left}");
         assert!(hearts_left(HudArea::WHOLE) < -edge, "the whole picture lets them past");
+    }
+
+    #[test]
+    fn the_custom_placement_keeps_an_enlarged_group_inside_the_hud_area() {
+        // (16:9 in an area of 20% x 20%, held to what holds the HUD's panes at their size: the minimap at 125%, and the
+        // hearts and magic at 125% with a magic gauge 900 wide, are bigger than that. The area is held to what holds
+        // them at their placement's size: each inside it, at the size asked for)
+        const MAGIC: u64 = 0x1_0310;
+        let mut mem = hud();
+        mem.add(MAGIC, HUD, ("PlayerStatus_00", "Pa_MpGauge_00"), [-1350.0, 850.0, 900.0, 60.0]);
+        let enlarged = crate::hud::pack_placement(0, 0, 125);
+        let placements = [enlarged, DEFAULT_PLACEMENT, crate::hud::pack_placement(15, 15, 125)];
+        let ui =
+            in_area(&mut mem, 0.0, HudArea::new(0.2, 0.2), crate::settings::HUD_LAYOUT_CUSTOM, placements, &[MAGIC]);
+        let (edge_x, edge_y) = ui.viewport;
+        let t = ui.minimap_transform();
+        assert_eq!(t.scale, 1.25, "the minimap's size kept");
+        let [x0, x1, y0, y1] = crate::screen::MINIMAP_FRAME;
+        let (ex, ey) = (ui.shape().hud_ex, ui.shape().hud_ey);
+        let at = |v: f32, by: f32| (v + by) * t.scale;
+        let (left, right) = (at(x0, ex) + t.x, at(x1, ex) + t.x);
+        let (bottom, top) = (at(y0, -ey) + t.y, at(y1, -ey) + t.y);
+        assert!(left >= -edge_x && right <= edge_x, "the minimap across: {left} to {right}, the area {edge_x}");
+        assert!(bottom >= -edge_y && top <= edge_y, "the minimap up: {bottom} to {top}, the area {edge_y}");
+        // (the hearts and magic: the group drawn at 125%, inside the same edges, as the HUD's own panes are)
+        for p in [HEARTS, MAGIC] {
+            let q = mem.get(p);
+            assert!((q.xx - 1.25).abs() < 1e-6, "{p:x} at 125%");
+            let (half_w, half_h) = (q.w * q.xx * 0.5, q.h * q.yy * 0.5);
+            let (x0, x1, y0, y1) = (q.x - half_w, q.x + half_w, q.y - half_h, q.y + half_h);
+            assert!(x0 >= -edge_x && x1 <= edge_x && y0 >= -edge_y && y1 <= edge_y, "{p:x}: {x0} {x1} {y0} {y1}");
+        }
+        assert!((CANVAS_HALF + ui.shape().hud_ex - edge_x).abs() < 1e-3, "the HUD's panes move to the same edges");
     }
 
     #[test]

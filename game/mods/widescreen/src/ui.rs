@@ -24,7 +24,7 @@ pub(crate) use game_core::menus::pause_pages::PAGE_STRIDE;
 use crate::layout::{CANVAS_HALF, CANVAS_HALF_Y};
 use crate::wide::{HUD_FULL, HUD_MAX, UiShape};
 
-use crate::hud::{DEFAULT_PLACEMENT, HudTransform, IDENTITY, hud_transform};
+use crate::hud::{DEFAULT_PLACEMENT, HudTransform, IDENTITY, PLACE_MARGIN, hud_transform, placement_scale};
 use crate::names::{Class, Group, LayoutKind, Rule};
 use crate::panes::PaneMem;
 use crate::picture::{KEEP_COMMON, KEEP_LOADING_FADE, KEEP_SYSTEM_OVERLAY};
@@ -366,6 +366,8 @@ pub struct Ui {
     /// The panes remake their transforms while this is above 0 (counted down a present).
     pub(crate) force: u32,
     group_placement: [i32; 3],
+    /// Each custom group's size across and up at the game's, as the last plan measured it.
+    group_size: [[f32; 2]; 3],
     /// How far, in canvas units from the middle, the custom placement keeps its groups: the HUD area's edges.
     pub(crate) viewport: (f32, f32),
     pub(crate) group_plan: [HudTransform; 3],
@@ -403,6 +405,7 @@ impl Ui {
             menu_generation: 0,
             force: 0,
             group_placement: [DEFAULT_PLACEMENT; 3],
+            group_size: [[0.0; 2]; 3],
             viewport: (CANVAS_HALF, CANVAS_HALF_Y),
             group_plan: [IDENTITY; 3],
             minimap_placement: DEFAULT_PLACEMENT,
@@ -501,7 +504,10 @@ impl Ui {
         let moves = inp.hud_layout != crate::settings::HUD_LAYOUT_MIDDLE;
         let ui = UiShape::of(r, moves, HUD_MAX, HUD_FULL, inp.menus_extended);
         // (the HUD's own panes: its sides and corners inside its area; the rest the picture's)
-        let hud = ui.in_area(area.w, area.h, self.hud_reach);
+        // (... never smaller than holds its panes, and the custom placement's groups at the size it draws them)
+        let custom_reach = if custom { self.custom_reach(&inp.placements) } else { [0.0; 2] };
+        let reach = [self.hud_reach[0].max(custom_reach[0]), self.hud_reach[1].max(custom_reach[1])];
+        let hud = ui.in_area(area.w, area.h, reach);
         let mut keep_mask = inp.keep_mask;
         // (the system overlay's screen is squeezed with the others where the menus are placed; a mask forced by the
         // switch stands, and the overlay's layout is planned as its bit says)
@@ -516,7 +522,7 @@ impl Ui {
         let title_ex = if moves { title_reach(r, ui.ex) } else { 0.0 };
         if custom {
             // (the groups placed are the HUD's: kept inside its area)
-            self.viewport = ui.area_edges(area.w, area.h, self.hud_reach);
+            self.viewport = ui.area_edges(area.w, area.h, reach);
             self.group_placement = [inp.placements[0], inp.placements[1], inp.placements[1]];
         }
         let map_placement = if custom { inp.placements[2] } else { DEFAULT_PLACEMENT };
@@ -723,6 +729,37 @@ impl Ui {
         self.s.ext_ylo[i] = lo;
         self.s.ext_yhi[i] = hi;
         self.s.ext_ydone[i] = true;
+    }
+
+    /// What the custom placement's groups need of the HUD area, as [`Ui::hud_reach`] counts: each group (the minimap's
+    /// frame, the others as the last plan measured them) at the size its placement draws it fits between the area's
+    /// edges, inside the share [`hud_transform`] keeps it in.
+    fn custom_reach(&self, placements: &[i32; 3]) -> [f32; 2] {
+        let [x0, x1, y0, y1] = crate::screen::MINIMAP_FRAME;
+        let groups = [
+            (placements[0], self.group_size[Group::Health.index()]),
+            (placements[1], self.group_size[Group::Items.index()]),
+            (placements[1], self.group_size[Group::Action.index()]),
+            (placements[2], [x1 - x0, y1 - y0]),
+        ];
+        let mut reach = [0.0f32; 2];
+        for (packed, size) in groups {
+            if packed == DEFAULT_PLACEMENT {
+                continue; // (not placed: its panes count as the HUD's own)
+            }
+            let scale = placement_scale(packed);
+            for (r, s) in reach.iter_mut().zip(size) {
+                *r = r.max(s * scale / PLACE_MARGIN);
+            }
+        }
+        reach
+    }
+
+    /// The minimap's custom placement: its frame moved with the HUD's sides and kept inside the HUD's area.
+    pub(crate) fn minimap_transform(&self) -> HudTransform {
+        let [x0, x1, y0, y1] = crate::screen::MINIMAP_FRAME;
+        let (ex, ey) = (self.shape.hud_ex, self.shape.hud_ey);
+        hud_transform(self.minimap_placement, x0 + ex, x1 + ex, y0 - ey, y1 - ey, self.viewport.0, self.viewport.1)
     }
 
     /// Whether a pane is one of the HUD's own, moved to its area's sides: not the loading fade's icon or a held
@@ -990,6 +1027,9 @@ impl Ui {
         }
         let mut changed = false;
         for g in 0..3 {
+            if left[g] < right[g] && bottom[g] < top[g] {
+                self.group_size[g] = [right[g] - left[g], top[g] - bottom[g]];
+            }
             let next = hud_transform(
                 self.group_placement[g],
                 left[g],
