@@ -1,0 +1,5 @@
+# (report_host: the CRASH lines' host part, the registers and the code around rip, both sides' code)
+[report_crash]
+source = "host/mkw_glue.c"
+block = "static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {"
+

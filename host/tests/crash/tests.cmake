@@ -4,3 +4,9 @@ ls_test(crash_record OPTIMIZE SOURCES record.cpp record_child.c "${REPO}/host/ho
 # (batch 33-34: one random report id per process)
 ls_test(report_run SOURCES report_run.cpp "${REPO}/host/hos_report_run.c" NO_DOCTEST
         LIBS $<$<PLATFORM_ID:Windows>:advapi32> FLAGS $<$<COMPILE_LANGUAGE:C>:-std=c11> WARN)
+# (the CRASH lines' host registers and code bytes, each side's code: Linux's record keeps no host context)
+foreach(side 0 1)
+  ls_test(crash_report_host_${side} SOURCES report_host.c NO_DOCTEST CUTS report_crash INCLUDES "${REPO}/host"
+          DEFINES FIXTURE_LINUX=${side}
+          FLAGS -std=gnu11 WARN TIMEOUT 30)
+endforeach()
