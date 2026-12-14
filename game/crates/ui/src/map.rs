@@ -185,14 +185,9 @@ pub fn click_rects(clip: [f32; 4], round: bool, b: [f32; 4]) -> Vec<[f32; 4]> {
     let mut y0 = r[1];
     while y0 < r[3] {
         let y1 = (y0 + band).min(r[3]);
-        // (the ellipse's narrowest across the strip: at its edge farther from the middle; the middle row inside it)
-        let far = if y1 <= cy {
-            y0
-        } else if y0 >= cy {
-            y1
-        } else {
-            cy
-        };
+        // (the ellipse's narrowest across the strip: at its edge farther from the middle row, a strip across that row
+        // included, so every point of the strip is inside)
+        let far = if (y0 - cy).abs() >= (y1 - cy).abs() { y0 } else { y1 };
         let d = (far - cy) / bb;
         if d.abs() < 1.0 {
             let hw = a * (1.0 - d * d).sqrt();
@@ -424,6 +419,15 @@ mod tests {
         assert!(in_rects(&rs, [638.0, 357.0]), "the part in the circle");
         // (wholly past the circle: none)
         assert!(click_rects(clip, true, [482.0, 272.0, 500.0, 290.0]).is_empty());
+        // (a box at the ellipse's left edge, with a strip across its middle row: that strip too stays inside)
+        let rs = click_rects(clip, true, [470.0, 502.0, 520.0, 582.0]);
+        assert!(rs.iter().any(|r| r[1] < 540.0 && r[3] > 540.0), "a strip crosses the middle row: {rs:?}");
+        for r in &rs {
+            for c in [[r[0], r[1]], [r[2], r[1]], [r[0], r[3]], [r[2], r[3]]] {
+                assert!(inside(clip, true, c), "{r:?}");
+            }
+        }
+        assert!(!in_rects(&rs, [480.0, 538.0]), "the ellipse's edge, beside the middle row");
     }
 
     #[test]
