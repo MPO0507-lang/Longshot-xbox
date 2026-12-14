@@ -277,9 +277,11 @@ impl DocOptions {
     /// The Aspect ratio and the Output resolution as one picture, as the menu keeps them (`api::services::output::
     /// pair_move`): a file where they part (an older Longshot's, a launcher's, one edited by hand) moved at the shape
     /// of the monitor the host widened to (`r`, the menu's: the saved fullscreen monitor when Fullscreen is on, else the
-    /// main one), as the run's start: the host drew that picture already (a 16:9 size widened to it, the game's own
-    /// never), so no restart is asked ([`PAIR_HANDED`]). Not under the Handheld profile or `HOS_ASPECT`, nor for a line
-    /// the run sets. True when a line changed.
+    /// main one). Where the host drew that picture already (a 16:9 size widened to it within its budget, the game's own
+    /// never widened, a size of the monitor's shape drawn as it is) it is the run's start, no restart asked
+    /// ([`PAIR_HANDED`]); else (a twin past the host's widening budget, a 16:9 size it widened that has no twin the game
+    /// draws) the change applies after a restart, as the player's would. Not under the Handheld profile or
+    /// `HOS_ASPECT`, nor for a line the run sets. True when a line changed.
     fn pair_aspect_output(&self, r: f64) -> bool {
         use api::services::output::{PairMove, pair_move};
         let handheld = self.line("handheld_profile").is_some_and(|t| options_store::atoi(&t) != 0);
@@ -296,11 +298,16 @@ impl DocOptions {
         let side = |v: u32| i32::try_from(v).unwrap_or(0);
         let moved = match pair_move((w, h), r, ultrawide) {
             Some(PairMove::Output((to_w, to_h))) => self.put("output_res", &format!("{to_w}x{to_h}")).then(|| {
-                let _ = PAIR_HANDED.set(PairHanded { output: Some((side(to_w), side(to_h))), ultrawide: None });
+                if api::services::devices::widens_to((to_w, to_h)) {
+                    let _ = PAIR_HANDED.set(PairHanded { output: Some((side(to_w), side(to_h))), ultrawide: None });
+                }
                 format!("the Output resolution {w}x{h} -> {to_w}x{to_h}, the Aspect ratio's monitor's shape")
             }),
             Some(PairMove::Aspect(on)) => self.put("ultrawide", if on { "1" } else { "0" }).then(|| {
-                let _ = PAIR_HANDED.set(PairHanded { output: None, ultrawide: Some(i32::from(on)) });
+                // (the game's 16:9 for a size the host widened: a picture it did not draw)
+                if on || (w, h) == api::services::output::GAME {
+                    let _ = PAIR_HANDED.set(PairHanded { output: None, ultrawide: Some(i32::from(on)) });
+                }
                 format!(
                     "the Aspect ratio -> {}, the picture the Output resolution {w}x{h} draws",
                     if on { "the monitor's shape" } else { "the game's 16:9" }
@@ -652,10 +659,11 @@ impl DocOptions {
             resolution: i64::from(caps.auto_resolution),
         };
         let mut changed = false;
-        // (a new install's Output resolution, as soon as the capabilities are there)
-        if !output_taken {
+        // (a new install's Output resolution, as soon as the capabilities are there; a file's pair once the monitor
+        // the host widened to is known too)
+        if !output_taken && let Some(c) = self.output_fact(&caps) {
             facts.output_taken.store(true, Ordering::Release);
-            changed |= self.output_fact(&caps);
+            changed |= c;
         }
         // (the card's facts once Auto (this PC)'s profile is made: the window known, auto_settings.h's hardware read)
         if !started && caps.auto_fingerprint == 0 {
@@ -740,8 +748,9 @@ impl DocOptions {
         changed
     }
 
-    /// A new install's Output resolution, once the capabilities are there ([`Self::take_facts`]): true when set.
-    fn output_fact(&self, caps: &host_sys::settings_link::LsCapabilities) -> bool {
+    /// A new install's Output resolution, once the capabilities are there ([`Self::take_facts`]), or a file's pair made
+    /// one picture: true when set; `None` to ask again (the Output not made yet: the monitor it widens to unknown).
+    fn output_fact(&self, caps: &host_sys::settings_link::LsCapabilities) -> Option<bool> {
         let mut changed = false;
         // (a new install's Output resolution: the size the host started at, the game's 2560x1440 or the screen's where
         // smaller, kept from now on so the two never part; the start's, not a change for the restart question. Not
@@ -757,9 +766,12 @@ impl DocOptions {
             ));
         } else if !chosen_by_run(self) && !handheld {
             // (a file's pair made one picture, at the monitor the menu and the host widen to)
+            if !api::services::devices::output_made() {
+                return None;
+            }
             changed |= self.pair_aspect_output(api::services::devices::widened_ratio());
         }
-        changed
+        Some(changed)
     }
 
     /// Auto (this PC)'s tuning takes a measurement ([`engine_rules::auto_tune`]): true when a line changed.
@@ -1573,7 +1585,9 @@ impl api::services::host::SettingsAtStart for AtStart {
         // SAFETY: as changed_since_start: read at once.
         let now = unsafe { game_settings().as_ref() }?;
         let size = |(w, h): (i32, i32)| (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
-        Some((size(started_output(start)), size((now.output_res_w, now.output_res_h))))
+        // (the size the host runs at: a file's pair moved at the start is not one, PAIR_HANDED)
+        let running = started_size((start.output_res_w, start.output_res_h), OUTPUT_HANDED.get().copied());
+        Some((size(running), size((now.output_res_w, now.output_res_h))))
     }
 
     fn reset_controls(&self) -> bool {

@@ -1548,7 +1548,9 @@ impl Settings {
             );
             ("ultrawide", J::from(i64::from(monitor)), said)
         };
-        if self.locked_now.contains_key(&(id.to_owned(), other.to_owned())) {
+        // (Custom's text writes the Output resolution's line: a run's or a mod's lock on that row holds it too)
+        let held = |k: &str| self.locked_now.contains_key(&(id.to_owned(), k.to_owned()));
+        if held(other) || (other == "custom_output_size" && held("output_res")) {
             return;
         }
         let Some((i, n)) = self.native_spec(id, other) else { return };

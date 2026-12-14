@@ -405,13 +405,18 @@ fn the_output_moves_with_the_aspect_ratio_at_the_widened_to_monitor() {
     assert_eq!((c.boot_output_w, c.boot_output_h), (2560, 1440), "the game's 16:9");
 }
 
-/// An options line's Output resolution as the host reads it, and the way back to 16:9 by a listed size: a size comes
+/// An options line's Output resolution as the host reads it (sscanf's "%u%*[xX]%u", then atoi), and the way back to 16:9 by a listed size: a size comes
 /// back as it went (1360x768 at 21:9 is 1832x768, back 1360x768, not 1368x768), and none the game cannot draw.
 #[test]
 fn a_size_comes_back_as_it_went_and_lines_read_as_the_host_reads_them() {
     for (line, size) in [
         ("1920x1080", (1920, 1080)),
-        (" 2584 x 1080 ", (2584, 1080)),
+        (" 2584x 1080", (2584, 1080)),
+        ("2584 x1080", GAME),
+        ("1920xX1080", (1920, 1080)),
+        ("1920x1080junk", (1920, 1080)),
+        ("3abc", (1920, 1080)),
+        ("x1080", GAME),
         ("2583x1081", (2576, 1080)),
         ("0x0", GAME),
         ("100x100", GAME),
@@ -429,6 +434,13 @@ fn a_size_comes_back_as_it_went_and_lines_read_as_the_host_reads_them() {
     let wide = o.aspect_output((1360, 768), true).expect("a 16:9 size");
     assert_eq!(wide, (1832, 768));
     assert_eq!(o.aspect_output(wide, false), Some((1360, 768)), "the listed size, not 1368x768");
+    let o = Output::new(
+        Start::default(),
+        Screens { modes: vec![(3440, 1440), (1360, 768), (1368, 768)], window: screen, main: screen },
+    );
+    assert_eq!(o.aspect_output(wide, false), Some((1368, 768)), "its own size where that is listed");
+    assert!(o.widens_to((2584, 1080)) && o.widens_to((5120, 2160)), "within the host's widening budget");
+    assert!(!o.widens_to((5160, 2160)), "past it: the host draws it shorter");
     let o =
         Output::new(Start::default(), Screens { modes: vec![(1600, 1200)], window: Some((1600, 1200)), main: None });
     assert_eq!(o.aspect_output((4400, 3304), false), None, "5872x3304: none the game draws");

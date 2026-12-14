@@ -405,6 +405,18 @@ pub fn aspect_output(size: output::Size, monitor: bool) -> Option<output::Size> 
     with_output(|o| o.as_ref()?.aspect_output(size, monitor))
 }
 
+/// Whether the host widens a 16:9 size to `twin` as it is (`output::Output::widens_to`); false before the Output.
+#[must_use]
+pub fn widens_to(twin: output::Size) -> bool {
+    with_output(|o| o.as_ref().is_some_and(|o| o.widens_to(twin)))
+}
+
+/// Whether the Output is made (the first snapshot handed to the renderer): the monitor it widens to known.
+#[must_use]
+pub fn output_made() -> bool {
+    with_output(|o| o.is_some())
+}
+
 /// The Aspect ratio an Output resolution of `size` draws (`output::Output::output_aspect`).
 #[must_use]
 pub fn output_aspect(size: output::Size) -> Option<bool> {

@@ -213,16 +213,29 @@ pub fn game_size(size: Size, r: f64) -> Option<Size> {
 }
 
 /// The Output resolution an options line says (`output_res=`), as the host reads it (host/nn_applet.c
-/// hos_output_parse): a size, each side rounded down to 8; an older build's number its size (1 2560x1440, 2 3840x2160,
-/// 3 1920x1080, 4 5120x1440, 5 5120x2880); anything else, and a size the game cannot draw, the game's own.
+/// hos_output_parse, `sscanf("%u%*[xX]%u")` then `atoi`): a number, `x`s right after it, a number (blanks before each
+/// number, anything after the second), each side rounded down to 8; else an older build's number, its size (1
+/// 2560x1440, 2 3840x2160, 3 1920x1080, 4 5120x1440, 5 5120x2880); anything else, and a size the game cannot draw, the
+/// game's own.
 #[must_use]
 pub fn line_size(text: &str) -> Size {
-    let t = text.trim();
-    let size = t.split_once(['x', 'X']).and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+    // (a C %u: blanks skipped, then digits; the rest after them. `None` for no digits; a number past u32 none either)
+    fn number(t: &str) -> Option<(u32, &str)> {
+        let t = t.trim_start();
+        let end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+        Some((t[..end].parse().ok()?, &t[end..]))
+    }
+    let size = number(text).and_then(|(w, rest)| {
+        let after = rest.trim_start_matches(['x', 'X']);
+        (after.len() < rest.len()).then_some(())?;
+        Some((w, number(after)?.0))
+    });
     match size {
         Some(size) if valid(rounded(size)) => rounded(size),
         Some(_) => GAME,
-        None => t.parse::<usize>().ok().and_then(|n| BEFORE.get(n.checked_sub(1)?).copied()).unwrap_or(GAME),
+        None => number(text)
+            .and_then(|(n, _)| BEFORE.get(usize::try_from(n).ok()?.checked_sub(1)?).copied())
+            .unwrap_or(GAME),
     }
 }
 
@@ -544,10 +557,19 @@ impl Output {
             return monitor_size(size, r).filter(|&s| valid(s));
         }
         let back = game_size(size, r)?;
-        let listed = self.all().into_iter().find(|&(w, h)| {
-            h == back.1 && !own_shape((w, h)) && w.abs_diff(back.0) <= 8 && (w, h) != back && valid((w, h))
-        });
+        let listed = self
+            .all()
+            .into_iter()
+            .filter(|&(w, h)| h == back.1 && !own_shape((w, h)) && w.abs_diff(back.0) <= 8 && valid((w, h)))
+            .min_by_key(|&(w, _)| w.abs_diff(back.0));
         Some(listed.unwrap_or(back)).filter(|&s| valid(s))
+    }
+
+    /// Whether the host widens a 16:9 Output resolution to `twin` ([`monitor_size`]'s) as it is: one within its widening
+    /// budget (`HOS_WIDE_MAX_PX`, 5120x2160's pixels), which it otherwise draws shorter.
+    #[must_use]
+    pub fn widens_to(&self, twin: Size) -> bool {
+        f64::from(twin.0) * f64::from(twin.1) <= self.max_pixels()
     }
 
     /// The Aspect ratio an Output resolution of `size` draws: `Some(true)` the widened-to monitor's shape, `Some(false)`
