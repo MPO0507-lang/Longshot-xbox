@@ -182,9 +182,13 @@ std::string driver_text() {
 std::string device_name_text() { return std::string(dev.props.deviceName, strnlen(dev.props.deviceName, sizeof dev.props.deviceName)); }
 
 int part_adaptive_mode() {
-    static const int base = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE"));
+    static const int base = [] {
+        const int mode = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE"));
+        logf("vk: replay parts: RX_VK_PART_ADAPTIVE=%d before A/B overrides", mode);
+        return mode;
+    }();
     const int v = host && host->ab_value ? host->ab_value("RX_VK_PART_ADAPTIVE", base) : base;
-    return std::clamp(v, 0, 2);
+    return v == 5 ? v : std::clamp(v, 0, 2);
 }
 
 /// (longshot) Milliseconds on the steady clock: the log's last line and the preparation's watchdog
@@ -518,7 +522,8 @@ bool create_device() {
     optional(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME, dev.dynamic_state3);
     optional(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, dev.depth_clip_control);
     optional(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, dev.null_descriptor);
-    optional(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, dev.index_uint8);
+    // (RX_VK_INDEX_UINT8=0, a test: 8-bit index buffers not asked for, as on RADV on GFX6 and GFX7; their indices are widened instead)
+    if (const char* u8 = getenv("RX_VK_INDEX_UINT8"); !u8 || !env_value_off(u8)) optional(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, dev.index_uint8);
     optional(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, dev.push_descriptor);
     optional(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME, dev.conditional_rendering);
     optional(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, dev.provoking_vertex);

@@ -46,7 +46,14 @@ pub(super) fn current(cx: &BuilderCx<'_>, version: Option<&str>) -> Value {
     });
     let features = api::services::features::present(
         true,
-        api::services::host::Drawn { prompts: true, effects: true, world: true, models: true, programs: true },
+        api::services::host::Drawn {
+            prompts: true,
+            effects: true,
+            world: true,
+            models: true,
+            programs: true,
+            map: false,
+        },
     );
     json!({"version":version.or(local.as_deref()).unwrap_or("main"),"api":api::bindings::API_VERSION,"features":features,"system_mods":systems(),"game_build":game_files::checks::SUPPORTED_BUILD})
 }
@@ -96,7 +103,7 @@ fn resolve_list(info: &Info, list: &[ListEntry<'_>], mods: &[ModManifest]) -> Re
     let input = Input {
         installed: &installed,
         list,
-        longshot: version.unwrap_or(Version::new(65535, 65535, 65535)),
+        longshot: version.unwrap_or(resolve::UNRELEASED),
         api: (api.0.parse().map_err(failed)?, api.1.parse().map_err(failed)?),
         game_build: info.game_build.as_deref(),
         features: Some(&features),

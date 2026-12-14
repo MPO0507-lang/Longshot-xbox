@@ -16,7 +16,7 @@ between = ["std::atomic<int64_t> st_early_splits{0};", "/// The recording's part
 
 [replay_split_parts]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{block = "bool part_ends_before_draw() {"}, {between = ["struct PartLimits {", "void maybe_split(VkCommandBuffer& cmd) {"]},
+parts = [{block = "int feedback_index(uint64_t part, int parts) {"}, {block = "bool part_ends_before_draw() {"}, {between = ["struct PartLimits {", "void maybe_split(VkCommandBuffer& cmd) {"]},
          {block = "void maybe_split(VkCommandBuffer& cmd) {"}, {block = "void split_part(VkCommandBuffer& cmd) {"},
          {block = "void early_split(VkCommandBuffer& cmd) {"}]
 strip = ["tracy"]
@@ -24,6 +24,10 @@ strip = ["tracy"]
 [[replay_split_parts.mutant]]
 name = "the writer's part ends at once where parts end only before a plain draw"
 replace = [["if (part_ends_before_draw()) {   // (at the next plain draw: replay())", "if (false) {"]]
+
+[[replay_split_parts.mutant]]
+name = "ignore direct submissions when estimating backlog"
+replace = [["sent = rec::parts_wanted() ? rec_seq_sent.load(std::memory_order_acquire) : rec_seq;", "sent = rec_seq_sent.load(std::memory_order_acquire); (void)rec::parts_wanted(); (void)rec_seq;"]]
 
 [replay_split_loop_before]
 source = "gpu/vk/vk_replay.cpp"
@@ -473,6 +477,10 @@ block = "bool occ_queries_on()"
 source = "gpu/vk/vk_replay.cpp"
 parts = [{between = ["bool submit_retry_on() {", "// (longshot) The present gate ("]}, {block = "VkResult submit_or_retry(const VkSubmitInfo2& "}]
 
+[[submit_or_retry.mutant]]
+name = "a refused pause surface published"
+replace = [["ui::pause_body_submitted(si, res == VK_SUCCESS);", "ui::pause_body_submitted(si, true);"]]
+
 # (batch 23-24: the timeline values the submit and present paths take, ordered, direct and queued)
 [tm_do_submit]
 source = "gpu/vk/vk_replay.cpp"
@@ -540,3 +548,7 @@ parts = [{block = "void update_blocked() {"}, {between = ["std::atomic<int> gpu_
 [swe_signal]
 source = "gpu/vk/vk_replay.cpp"
 block = "void event_signal_queued(uint64_t gpu, uint32_t value) {"
+
+[[wo_fill.mutant]]
+name = "small clear missing from timeline"
+replace = [["if (in_stream) u8_writes_note_gpu(at, k);", "if (in_stream) {}"]]

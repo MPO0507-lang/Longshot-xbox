@@ -456,11 +456,20 @@ static UNKNOWN_DUNGEON_SAID: core::sync::atomic::AtomicBool = core::sync::atomic
 /// `Obj_TBox_GlassTruth_A_01`, in every map read (a chest's pedestal, `Obj_TBoxPedestal_A_01`, is not one).
 const CHEST_ACTOR: &[u8] = b"Obj_TBox_";
 
+/// The first bytes of the Treasure Chest Shop's chests' actor file's name (`Obj_HrlCity_Shop_TBox_A_01`): not game
+/// chests by [`CHEST_ACTOR`] (they keep no opened state; their item is the shop's game's).
+const SHOP_CHEST_ACTOR: &[u8] = b"Obj_HrlCity_Shop_TBox_";
+
+/// Whether an actor's file's name starts with `prefix` (at most 32 bytes). Bounded reads.
+fn file_starts(actor: u64, prefix: &[u8]) -> bool {
+    let mut name = [0u8; 32];
+    let Some(name) = name.get_mut(..prefix.len()) else { return false };
+    crate::layout::rules::ACTOR_FILE.read_ptr(actor).is_some_and(|f| mem::read_bytes(f, 0, name)) && name == prefix
+}
+
 /// Whether an actor is one of the game's chests, by its actor file's name ([`CHEST_ACTOR`]). Bounded reads.
 fn is_chest(actor: u64) -> bool {
-    let mut name = [0u8; CHEST_ACTOR.len()];
-    crate::layout::rules::ACTOR_FILE.read_ptr(actor).is_some_and(|f| mem::read_bytes(f, 0, &mut name))
-        && name == CHEST_ACTOR
+    file_starts(actor, CHEST_ACTOR)
 }
 
 /// Item names the run keeps as texts (one an item: a mod's rewards name a few hundred items at most), each in a slot
@@ -649,6 +658,8 @@ thread_local! {
     // (the dungeon's item by Longshot's name rewards.gift found for the game's item of its kind on this thread, given
     // by rewards.giftCount once the action's count says it gives: its frame, the item, its count (0: the action's))
     static DUNGEON_GIFT: Cell<Option<(u64, ItemName, i32)>> = const { Cell::new(None) };
+    // (gifts held off on this thread, [`without_gifts`])
+    static NO_GIFTS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The gifts from now on, with the rewards by place of a dungeon's item by Longshot's name (`places`,
@@ -675,6 +686,20 @@ pub fn gifts_given() -> u32 {
     GIFTS_GIVEN.load(Ordering::Relaxed)
 }
 
+/// Runs `f` with gifts held off on this thread: an action it calls gives the item it names, at its count (the undo
+/// journal's give back of what a take took, and every take: a gift is never what is taken).
+pub fn without_gifts<R>(f: impl FnOnce() -> R) -> R {
+    // (put back however `f` ends, a panic too)
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NO_GIFTS.set(self.0);
+        }
+    }
+    let _restore = Restore(NO_GIFTS.replace(true));
+    f()
+}
+
 /// The map the gifts compare: the game's current map, cut as the C's 64-byte buffer was.
 fn current_map() -> Vec<u8> {
     let mut m = GameData::current().and_then(crate::state::map).unwrap_or_default().into_bytes();
@@ -697,7 +722,10 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     GIFT_COUNT.set(None);
     DUNGEON_GIFT.set(None);
     dungeon_hold_set(None);
-    if (table.gifts.is_empty() && table.places.is_empty() && !loaded_any()) || frame < layout::GIFT_NAME_BELOW {
+    if NO_GIFTS.get()
+        || (table.gifts.is_empty() && table.places.is_empty() && !loaded_any())
+        || frame < layout::GIFT_NAME_BELOW
+    {
         return;
     }
     let Some(text) = mem::read_ptr(frame - layout::GIFT_NAME_BELOW, 0) else { return };
@@ -831,6 +859,12 @@ fn starter_key() -> u64 {
 /// dungeon's item ([`LOADED`]) is given (a placement of another actor, rewarded so, gives its own item).
 fn chest_starter_key() -> u64 {
     event_starter().filter(|&a| is_chest(a)).and_then(flags::actor_placement_key).unwrap_or(0)
+}
+
+/// The placement id of the event's starter when it is one of the Treasure Chest Shop's chests ([`SHOP_CHEST_ACTOR`]),
+/// 0 otherwise: the chest an opening of the shop's game names (`items.checked`).
+pub(crate) fn shop_chest_starter_key() -> u64 {
+    event_starter().filter(|&a| file_starts(a, SHOP_CHEST_ACTOR)).and_then(flags::actor_placement_key).unwrap_or(0)
 }
 
 /// The game's add of a dungeon item of `kind` to the dungeon the player is in (x0 that dungeon's part of the scene,
@@ -1231,6 +1265,36 @@ mod tests {
         fake::write(BASE, b"Item_A\0");
         gift(&t, frame, 0);
         assert_eq!(fake::read(BASE, 7), b"Item_A\0");
+    }
+
+    /// F3: a give the undo journal makes puts back the item it took, whatever gifts the running mods set: while gifts
+    /// are held off, no gift names the action's item, nor gives its count.
+    #[test]
+    fn no_gift_is_written_while_gifts_are_held_off() {
+        fake::reset();
+        crate::locations::fake::reset();
+        fake::map(BASE, 0x1000);
+        let frame = BASE + 0x800;
+        let text = frame - 0x80;
+        fake::write_u64(frame - layout::GIFT_NAME_BELOW, text);
+        fake::write_u32(frame - layout::GIFT_CAP_BELOW, 32);
+        fake::write(text, b"Item_A\0");
+        let t = GiftTable::new(
+            &[Gift { gives: ItemName::new("Item_A"), item: ItemName::new("Item_B"), count: 3, ..Gift::default() }],
+            &[],
+        )
+        .expect("a gift");
+        without_gifts(|| gift(&t, frame, 0));
+        assert_eq!(fake::read(text, 7), b"Item_A\0");
+        assert_eq!(gift_count(frame, 1), 1, "the action's count");
+        gift(&t, frame, 0);
+        assert_eq!(fake::read(text, 7), b"Item_B\0", "gifts again after");
+        // (and after a panic inside)
+        fake::write(text, b"Item_A\0");
+        let _ = gift_count(frame, 1);
+        assert!(std::panic::catch_unwind(|| without_gifts(|| panic!("in the action"))).is_err());
+        gift(&t, frame, 0);
+        assert_eq!(fake::read(text, 7), b"Item_B\0", "gifts again after a panic");
     }
 
     #[test]

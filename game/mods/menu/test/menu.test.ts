@@ -129,6 +129,8 @@ function wantKeys(page: string): string[] {
   for (const e of panelOf(bind ? "controls_page" : page).entries) {
     if (page === "controls_page" && isBind(e))
       continue;
+    if (page === "sim_turf_settings" && typeof e === "string" && e.startsWith("sim_turf_actor_") && e !== "sim_turf_actor_renderer")
+      continue; // Auto uses Original on the fake GPU.
     if (e === "save" || e === "restart" || e === "quit")
       continue;   // (the banner's power menu's)
     if (bind && (!isBind(e) || typeof e !== "string")) {
@@ -278,6 +280,27 @@ async function press(game: Game, key: string) {
   await drawn(game);
 }
 
+/** The menu opened with the Controls tab's bindings `keys`, each with two gamepad inputs and a key. */
+async function startedBindings(game: Game, keys: readonly string[]) {
+  await started(game, [
+    { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
+    ...keys.map((key) => ({ page: "controls_page", section: "bindings", kind: "binding", key, label: key, opens: "" })),
+  ]);
+  for (const key of keys)
+    game.menu.setBinding(key, { pad: [0, 1], keys: [0x20, 0] });
+}
+
+/** A direction or a button pressed `times`: the focused control's key after each. */
+async function walked(game: Game, nav: string, times: number): Promise<(string | undefined)[]> {
+  const seen: (string | undefined)[] = [];
+  for (let i = 0; i < times; i++) {
+    game.ui.nav(nav);
+    await game.frames(2);
+    seen.push(focusedKey(game));
+  }
+  return seen;
+}
+
 /** The focus walked down to a row. */
 async function focusOn(game: Game, key: string) {
   for (let i = 0; i < 120 && game.ui.focused().control !== input(game, key).id; i++) {
@@ -364,7 +387,7 @@ const TABLE_PAGES = ["display", "hdr_custom", "graphics", "gameplay", "hud_custo
 const ACTIONS = new Set(["Save", "Restart", "Quit"]);
 const OWN_LABELS: Record<string, string> = { microphone_level: "Microphone level" };
 // (the lines with no default: actions and the meter)
-const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Controls", "Keyboard", "Controller", "Discord status", "Bug report", "Tap tag", "Remove tag",
+const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Button mapping", "Keyboard", "Controller", "Discord status", "Bug report", "Tap tag", "Remove tag",
   "Scan tag on controller", "Rescan ReShade presets", "Microphone level"]);
 
 /** The table's lines ([tab, option, choices, default]), up to the Debug tab's unless `debug`. */
@@ -415,8 +438,8 @@ const PLACED: Record<string, readonly string[]> = {
     "# global", "quality_preset", "handheld_profile", "frame_rate_cap", "frame_rate_cap_custom", "fps_counter",
     "> fps_details", "# resolution", "dlss", "dlss_model", "fsr4_model", "dlss_pre_bloom", "game_aa",
     "dynamic_resolution", "drs_target_fps", "drs_min_scale", "resolution", "sharpness", "# neural", "dlss5", "> dlss5_settings", "# detail",
-    "ray_tracing_preset", "> ray_tracing_settings", "anisotropic_filtering", "shadow_resolution", "shadow_steady_fit",
-    "character_shadow_bias", "sun_shadow_bias", "grass_distance", "> sim_turf_settings", "> fog_settings",
+    "ray_tracing_preset", "> ray_tracing_settings", "anisotropic_filtering", "bloom_resolution", "shadow_resolution", "shadow_steady_fit",
+    "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "> fog_settings",
     "tree_shadow_smoothing", "tree_shadow_radius", "# more", "gpu_device", "headset",
     "# benchmark", "benchmark_preset", "run_benchmark", "last_benchmark",
   ],
@@ -428,7 +451,7 @@ const PLACED: Record<string, readonly string[]> = {
   gameplay: [
     "# hud", "hud_layout", "> hud_custom", "ultrawide_menus", "fill_title_screen", "# interface",
     "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language", "# general", "game_speed",
-    "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen", "save_autosaves", "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "save",
+    "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen", "save_autosaves", "disable_low_health_warning", "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "save",
     "restart", "quit", "# progress", "progress_open", "progress_corner", "progress_marks", "progress_marks_distance",
   ],
   hud_custom: [
@@ -440,7 +463,7 @@ const PLACED: Record<string, readonly string[]> = {
     "controller_in_background", "stick_dead_zone_percent", "stick_range", "invert_camera_x", "invert_camera_y", "invert_aim_x",
     "invert_aim_y", "ocarina_controls", "vibration",
     "rumble_strength", "test_vibration", "dualsense_hd_haptics", "dualsense_hd_triggers", "dualsense_light_bar", "touchpad_map_pause", "hookshot_deep_fire", "hookshot_cancel", "> motion", "dualsense_crisp_notes", "rumble_low_boost", "xbox_rumble_direct", "xbox_rumble_detail", "xbox_rumble_accents", "xbox_trigger_mix",
-    "controller_menu_button",
+    "minimap_button", "controller_menu_button",
     "# keyboard_mouse", "keyboard", "mouse_camera", "mouse_sensitivity", "mouse_aim_sensitivity",
     "invert_mouse_vertical",
     "invert_mouse_horizontal", "mouse_item_choice", "walk_mode", "walk_speed", "menu_shortcut", "compact_menu_key", "command_palette_key",
@@ -522,11 +545,12 @@ const PLACED: Record<string, readonly string[]> = {
     "stop_playback", "last_recording", "= no_recordings",
   ],
   sim_turf_settings: [
-    "sim_turf_actor_renderer", "sim_turf_actor_preset", "sim_turf_actor_blades", "sim_turf_actor_reach",
-    "sim_turf_actor_fade_start",
+    "# world", "view_distance_preset", "lod_distance", "# vegetation", "foliage_distance", "ground_detail_distance", "grass_distance",
+    "# simulated", "sim_turf_actor_renderer", "sim_turf_actor_preset", "sim_turf_actor_blades", "sim_turf_actor_reach",
+    "sim_turf_actor_fade_start", "# sun", "shadow_distance", "view_reset_auto", "view_reset_original",
   ],
   fog_settings: [
-    "fog_volumetric_off", "fog_preset", "fog_use_global_settings", "# fog_ground",
+    "fog_volumetric_off", "fog_resolution_limit", "fog_preset", "fog_use_global_settings", "# fog_ground",
     "fog_ground_enabled", "fog_ground_near_density", "fog_ground_far_density", "fog_ground_noise",
     "fog_ground_scattering_percent", "fog_ground_absorption", "fog_ground_emission_percent", "fog_reset_ground", "# fog_sky",
     "fog_sky_enabled", "fog_sky_near_density", "fog_sky_far_density", "fog_sky_noise",
@@ -714,6 +738,12 @@ export default {
         const rows = under.filter((x): x is string => typeof x === "string");
         // (Neural Rendering: DLSS 5 and its page's link alone, on purpose: the whole section, title too, only where
         //  DLSS 5 runs (pageLines draws a heading only over a row shown))
+        if (p.key === "sim_turf_settings" && e.heading === "simulated") {
+          assert.equal(rows[0], "sim_turf_actor_renderer");
+          assert.ok(always(rows[0]!), "the renderer explains the fallback even without turf pools");
+          assert.ok(rows.length > 1 && rows.slice(1).every(k => decls.get(k)?.needs === "simTurf"),
+            "only the renderer-specific controls require turf pools");
+        }
         if (p.key === "graphics" && e.heading === "neural") {
           assert.deepEqual(rows, ["dlss5"], "Neural Rendering: DLSS 5 alone");
           return;
@@ -735,9 +765,9 @@ export default {
       fixed: false, text: "", hint: "", locked: "",
     })).map((line) => "heading" in line ? `# ${line.heading.key}` : line.row.key);
 
-    for (const key of PLACED.fog_settings.slice(2).filter((key) => !key.startsWith("#")))
+    for (const key of PLACED.fog_settings.slice(3).filter((key) => !key.startsWith("#")))
       assert.equal(declOf(key)?.shownIf, "fog_preset", `${key} is conditional on the fog preset`);
-    assert.deepEqual(visible(false), ["fog_volumetric_off", "fog_preset"]);
+    assert.deepEqual(visible(false), ["fog_volumetric_off", "fog_resolution_limit", "fog_preset"]);
     assert.deepEqual(visible(true), PLACED.fog_settings);
   },
 
@@ -1304,10 +1334,16 @@ export default {
     await started(game, menuDecls(game));
     await showTabOf(game, "graphics");
     assert.ok(inOrder(drawnKeys(game), ["quality_preset", "handheld_profile", "dlss", "anisotropic_filtering",
-      "shadow_resolution", "grass_distance", "sim_turf_settings", "fog_settings", "tree_shadow_smoothing"]),
+      "shadow_resolution", "sim_turf_settings", "fog_settings", "tree_shadow_smoothing"]),
       `the preset and Profile, Upscaling, then Detail: ${drawnKeys(game)}`);
     await press(game, "sim_turf_settings");
     assert.ok(drawnKeys(game).includes("sim_turf_actor_renderer"), "a page of the tab");
+    game.menu.setRow("view_distance_preset", { value: 0 });
+    game.menu.setRow("grass_distance", { value: 1 });
+    await reread(game);
+    const choices = input(game, "view_distance_preset").props.options as string[];
+    assert.equal(choices[0], "Auto", "the dropdown still names the preset under Custom");
+    assert.equal(choices[2], "Original");
     await press(game, "@back");
     assert.ok(drawnKeys(game).includes("anisotropic_filtering"), "Back: the Graphics tab");
   },
@@ -1459,7 +1495,7 @@ export default {
     const type = async (text: string) => {
       // (from whichever tab is shown: its page's search)
       game.ui.change(input(game, "@search"), text);
-      for (let i = 0; i < 400 && (shows(game, "Searching…") || i < 120); i++)
+      for (let i = 0; i < 400 && (i < 120 || shows(game, "Searching…")); i++)
         await game.frames(1);
       await drawn(game);
     };
@@ -2032,6 +2068,25 @@ export default {
     assert.ok(checked > 50, `rows checked: ${checked}`);
   },
 
+  "a link's row is lit whole: the link's own fills reach the row's edges": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    let checked = 0;
+    for (const [i, tab] of TABS.entries()) {
+      await showTab(game, i);
+      for (const l of links().filter((x) => x.from === tab.key)) {
+        await focusOn(game, l.link);
+        const lit = game.ui.litRow();
+        assert.ok(lit !== null, `${l.link}: its row lit`);
+        const row = game.ui.layout(lit), link = game.ui.layout(input(game, l.link).id);
+        assert.deepEqual([link.x, link.width], [row.x, row.width], `${l.link}: from the row's start to its end`);
+        // (the row's fill alone: one of the link's own over it would make it brighter than a focused choice's row)
+        assert.equal(game.ui.look(input(game, l.link).id).background[3], 0, `${l.link}: no fill of its own`);
+        checked++;
+      }
+    }
+    assert.ok(checked > 3, `links checked: ${checked}`);
+  },
+
   "every page a link opens has the header, a Back button before its title; no tab's page has one": async (
     game: Game, assert: Assert) => {
     await started(game, menuDecls(game));
@@ -2555,16 +2610,64 @@ export default {
 
   "the Keyboard and Controller pages: every control's inputs reached by the keys, the page's own Reset hint": async (
     game: Game, assert: Assert) => {
-    await started(game, menuDecls(game));
+    await startedBindings(game, ["bind_a", "bind_b"]);
     await showTabOf(game, "controls");
     await press(game, "controls_page");
     for (const sub of ["controls_keys", "controls_pad"]) {
       await press(game, sub);
+      await reread(game);
+      // (a page with no binding drawn would miss none)
+      assert.ok(drawnKeys(game).includes("bind_b:toggle"), `${sub}: its bindings are drawn: ${drawnKeys(game)}`);
       const { missed } = game.ui.reachable({ surface: "settings", focusKeyOnly: true });
       assert.deepEqual(missed.map((n: Node) => n.props?.focusKey), [], `${sub}: none missed: ${JSON.stringify(missed.map((n: Node) => n.props?.focusKey))}`);
       assert.deepEqual(game.ui.hints().map((h: { label: string }) => h.label), ["Reset"], `${sub}: its hint`);
       await press(game, "@back");
     }
+  },
+
+  "the Controller and Keyboard pages: Up and Down go from a control to its Toggle and the next control": async (
+    game: Game, assert: Assert) => {
+    await startedBindings(game, ["bind_a", "bind_b"]);
+    await showTabOf(game, "controls");
+    await press(game, "controls_page");
+    for (const [page, slot] of [["controls_pad", "pad0"], ["controls_keys", "key2"]] as const) {
+      await press(game, page);
+      await reread(game);
+      const order = ["bind_a", "bind_b"].flatMap((k) => [`${k}:${slot}`, `${k}:toggle`]);
+      await focusOn(game, order[0]!);
+      assert.deepEqual(await walked(game, "down", 3), order.slice(1), `${page}: Down`);
+      assert.deepEqual(await walked(game, "up", 3), order.slice(0, -1).reverse(), `${page}: Up`);
+      await press(game, "@back");
+    }
+  },
+
+  "the Controller page: A enters a control, Left and Right choose its input, A opens its list, B leaves": async (
+    game: Game, assert: Assert) => {
+    await startedBindings(game, ["bind_a", "bind_b"]);
+    await showTabOf(game, "controls");
+    await press(game, "controls_page");
+    await press(game, "controls_pad");
+    await reread(game);
+    await focusOn(game, "bind_a:pad0");
+    const values = () => ["bind_a:pad0", "bind_a:pad1"].map((k) => input(game, k).value);
+    const were = values();
+    assert.deepEqual(await walked(game, "right", 1), ["bind_a:pad0"], "Right does nothing before A");
+    assert.deepEqual(await walked(game, "confirm", 1), ["bind_a:pad0"], "A enters the row");
+    assert.ok(!game.ui.dropdown(), "and opens nothing yet");
+    assert.deepEqual(await walked(game, "right", 2), ["bind_a:pad1", "bind_a:pad1"], "Right: the second input");
+    assert.deepEqual(await walked(game, "left", 1), ["bind_a:pad0"], "Left: the first");
+    await walked(game, "right", 1);
+    assert.deepEqual(values(), were, "no input changed by Left and Right");
+    await walked(game, "confirm", 1);
+    assert.equal(game.ui.dropdown()?.control, input(game, "bind_a:pad1").id, "A again: the second input's list");
+    await walked(game, "back", 1);
+    assert.ok(!game.ui.dropdown(), "B shuts the list");
+    assert.deepEqual(await walked(game, "left", 1), ["bind_a:pad0"], "the row still entered");
+    assert.deepEqual(await walked(game, "down", 2), ["bind_a:pad1", "bind_a:pad1"], "Down stays in it");
+    assert.deepEqual(await walked(game, "up", 2), ["bind_a:pad0", "bind_a:pad0"], "and Up");
+    await walked(game, "back", 1);
+    assert.deepEqual(await walked(game, "right", 1), ["bind_a:pad0"], "B left the row, not the page");
+    assert.deepEqual(await walked(game, "down", 1), ["bind_a:toggle"], "Down goes on from it");
   },
 
   "Sprint's Toggle cell says what its toggle does": async (game: Game, assert: Assert) => {

@@ -30,6 +30,7 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "vk_rt.h"
 #include "vk_temporal.h"
@@ -389,6 +390,7 @@ VkResult submit_or_retry(const VkSubmitInfo2& si_in, VkFence fence) {
             return last = refuse ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkQueueSubmit2(dev.queue, 1, &si, fence);
         },
         [&](int tried) { submit_give_back(tried, last); }, [] { return submit_retry_on(); });
+    ui::pause_body_submitted(si, res == VK_SUCCESS);
     if (res != VK_SUCCESS) failed_submit_epoch.fetch_add(1, std::memory_order_release);
     if (tries > 1) {
         static std::atomic<int> told{0};
@@ -1725,12 +1727,26 @@ bool gpu_put(VkCommandBuffer cmd, const BufferRef& b, const uint8_t* d, uint64_t
 /// import holds goes on the GPU, an unaligned one too, one import at a time; only bytes no import holds are written on the CPU,
 /// at record time, which is exact outside every pool: no import there, so the GPU neither reads nor writes them. An unaligned
 /// write, or one across two game pools, went on the CPU whole: out of command order, ahead of the draws recorded before it
+/// (longshot) k bytes from gpu the GPU writes on its timeline, noted for the widening of 8-bit indices on a card without
+/// 8-bit index buffers (memory_u8_writes_note): guest memory has them once that work is done (BeanBot's L4 on #3614). The
+/// GPU's own addresses a page at a time, as the guest pages they map to, pages apart
+void u8_writes_note_gpu(uint64_t gpu, uint64_t k, const uint8_t* data = nullptr) {
+    if (dev.index_uint8) return;
+    for (uint64_t at = 0; at < k;) {
+        const uint64_t a = gpu + at;
+        const uint64_t bytes = a < (1ull << 40) ? k - at : std::min<uint64_t>(k - at, 4096 - (a & 4095));
+        memory_u8_writes_note(a < (1ull << 40) ? a : host->gpu_guest(a), bytes);
+        at += bytes;
+    }
+    if (data) memory_u8_patch(gpu, data, k);
+}
 void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) {
     const uint8_t* d = (const uint8_t*)data;
     while (n) {
         uint64_t k = std::min<uint64_t>(n, 65536);
         const BufferRef b = gpu_piece_bind(gpu, k);
         if (!b || !gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);   // (no import, a failed one, or a full stream: on the CPU)
+        else u8_writes_note_gpu(gpu, k, d);
         gpu += k, d += k, n -= k;
     }
 }
@@ -1764,7 +1780,8 @@ bool gpu_fill(VkCommandBuffer cmd, uint64_t gpu, uint64_t n, uint32_t value, boo
             if (tail) r[nr++] = {s.offset + head, b.offset + head + mid, tail};
             if (nr) vkCmdCopyBuffer(cmd, s.buffer, b.buffer, nr, r);
             const uint64_t guest = host->gpu_guest(at);
-            if (guest && !in_stream) memory_stamp_gpu(guest, k);
+            if (in_stream) u8_writes_note_gpu(at, k);
+            else if (guest) memory_stamp_gpu(guest, k);
         } else if (!in_stream) {   // (no import, a failed one, or a full stream: on the CPU)
             uint32_t buf[1025];
             for (auto& x : buf) x = value;
@@ -2087,9 +2104,11 @@ void flush_ub_updates(VkCommandBuffer cmd) {
                     ub_batch_emit(cmd, batch);
                     ub_batch_add(batch, s.buffer, b.buffer, s.offset, b.offset, k);
                 }
+                u8_writes_note_gpu(gpu, k, d);   // (on the GPU's timeline, as gpu_write's)
             } else if (b) {   // (a full stream: after what the batch holds, as an update where it can be one)
                 ub_batch_emit(cmd, batch);
                 if (!gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);
+                else u8_writes_note_gpu(gpu, k, d);
             } else {
                 guest_cpu_write(gpu, d, k);   // (no import, or a failed one: on the CPU, as gpu_write)
             }
@@ -2447,7 +2466,7 @@ template <bool kReal, class Gens, class Cond>
 // ---- the part plan (RX_VK_PART_PLAN): a walk of a command buffer ahead of its replay, with the state alone (no recording):
 // where its parts would end (maybe_split's rule) and the state each would begin with (NvnState, the ubo gens, the
 // uniform updates before it), so that another thread could record a part from there. =check: walked at each replay()
-// and checked against the replay as it goes ("vk: part plan" lines); the recording is the same as without it.
+// and checked against the replay as it goes ("vk: part plan" lines); mode 5 uses the deterministic ramp for both walks.
 // =check-fault: the walk leaves out the texture binds, so the check must find differences (its control).
 // docs/dev/reference/parallel-replay.md ----
 struct PlanCut {
@@ -2765,6 +2784,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             if (s.render_enabled && !s.raster_discard) {
                 da.prim = d.prim, da.first = d.first, da.count = d.count;
                 da.base_instance = d.base_instance, da.instances = d.instances;
+                if (avail == sizeof(nvn_p_pause_draw)) da.pause_body = payload<nvn_p_pause_draw>(a, avail).page;
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
@@ -2778,6 +2798,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 da.prim = d.prim, da.indexed = true, da.itype = d.itype, da.count = d.count;
                 da.base_vertex = d.base_vertex, da.base_instance = d.base_instance, da.instances = d.instances;
                 da.ibuf = d.ibuf;
+                if (avail == sizeof(nvn_p_pause_draw_idx)) da.pause_body = payload<nvn_p_pause_draw_idx>(a, avail).page;
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
@@ -2919,6 +2940,24 @@ namespace {
 struct {
     int64_t at_pass_end = 0, ceiling = 0;
 } part_st;
+// Called under replay_mu. The diagnostic plan predicts future cuts without
+// running the GPU, so it and the actual replay both use the deterministic ramp.
+int feedback_index(uint64_t part, int parts) {
+    if (part_plan_mode()) return parts;
+    static part_adaptive_fast::PartFeedback feedback;
+    return feedback.choose(part, parts, [](uint64_t& sent, uint64_t& done) {
+        if (!rec_timeline) return false;
+        // Only the recorder hand-off advances rec_seq_sent. Direct submits
+        // have already run under replay_mu by the time the next part starts.
+        sent = rec::parts_wanted() ? rec_seq_sent.load(std::memory_order_acquire) : rec_seq;
+        // A refused submit leaves a hole in the timeline. Use the query-failure
+        // threshold for the rest of the run if sequence counts are unreliable.
+        if (failed_submit_epoch.load(std::memory_order_acquire)) return false;
+        // A progress read needs no recorder boundary, even in deferred mode.
+        return (::vkx::vkGetSemaphoreCounterValue)(dev.device, rec_timeline, &done) == VK_SUCCESS;
+    });
+}
+
 /// The draws or dispatches a part is long (maybe_split, plan_run): {min, max, first}
 struct PartLimits {
     int64_t min, max, first;
@@ -2938,18 +2977,21 @@ const PartLimits& part_limits() {
     return l;
 }
 /// Whether the parts' lengths ramp (32, 120, 240, 512) in RX_VK_PART_ADAPTIVE's mode: maybe_split's and plan_run's both
-bool part_ramps(int mode) { return mode == 1; }
+bool part_ramps(int mode) { return mode == 1 || mode == 5; }
 void maybe_split(VkCommandBuffer& cmd) {
     const PartLimits& lim = part_limits();
     const int64_t kPartMin = lim.min, kPartMax = lim.max, kPartFirst = lim.first;
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
-    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
+    const bool can_split = rec_cur && rec_parts + 1 < kMaxParts && !dump_on();
+    const int index = mode == 5 && can_split && rec_parts >= 2 && part_work + 1 >= kPartMin
+        ? feedback_index(rec_cur->part, rec_parts) : rec_parts;
+    const int64_t need = part_adaptive_fast::part_threshold(index, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
             part_adaptive_check.mismatches.fetch_add(1, std::memory_order_relaxed);
     }
-    if (++part_work < need || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    if (++part_work < need || !can_split) return;
     const bool ceiling = part_work >= kPartMax;
     if (!ceiling && draw_pass_open()) return;   // (the next place the game ends its pass)
     (ceiling ? part_st.ceiling : part_st.at_pass_end)++;
@@ -6342,6 +6384,31 @@ std::deque<ShotAsk> shot_asks;   // (shot_ask_mu)
 size_t shot_outstanding = 0;   // (shot_ask_mu: queued, in readback, or with a PNG writer)
 size_t shot_writers = 0;       // (shot_ask_mu: at most two copied pixel sets outside GPU readback)
 struct { bool on, annotated; uint64_t value, submit_epoch; int64_t present; ShotAsk ask; } shot_asked{};   // (replay_mu: the one being read back)
+// One choice for all the native draws that feed this present (replay_mu). A late ask waits for a clean scene.
+enum class PauseLayer { None, Pending, Scene, Overlay, TimedOverlay };
+PauseLayer pause_layer = PauseLayer::None;
+uint64_t pause_marker = 0;   // display visit recorded with the first native pause draw (replay_mu)
+thread_local uint64_t present_pause_display = 0;   // visit already in the picture, zero for presenter fallback
+
+const char* shot_directory() {
+    static const char* dir = getenv("RX_VK_SHOTS");
+    return dir;
+}
+
+// Before the first native pause draw, or at present if there was none. Sample the file trigger
+// just once so a change between draw and readback cannot put the pause body into a clean shot.
+bool timed_shot_due(int64_t at) {
+    if (pause_layer != PauseLayer::None) return pause_layer == PauseLayer::TimedOverlay;
+    if (!shot_directory()) return false;
+    static const int every = getenv("RX_VK_SHOT_EVERY") ? std::max(1, atoi(getenv("RX_VK_SHOT_EVERY"))) : 300;
+    static const int64_t from = getenv("RX_VK_SHOT_FROM") ? atoll(getenv("RX_VK_SHOT_FROM")) : -1;
+    static const int64_t to = getenv("RX_VK_SHOT_TO") ? atoll(getenv("RX_VK_SHOT_TO")) : -1;
+    if (at % every == 0 || (at >= from && at <= to)) return true;
+    static const char* go = getenv("RX_VK_SHOT_GO");
+    struct stat sb;
+    return go && stat(go, &sb) == 0;
+}
+
 uint32_t ask_w = 0, ask_h = 0;   // (replay_mu: the size ask_image and ask_buf were made at)
 VkImage ask_image = VK_NULL_HANDLE;
 VmaAllocation ask_image_alloc = nullptr, ask_buf_alloc = nullptr;
@@ -6453,7 +6520,11 @@ bool shot_ask_init(uint32_t w, uint32_t h, bool pair) {
 /// (do_present, replay_mu) the copy of this present for the first shot asked for before it, unless one is being read back
 void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh, const int crop[4], uint64_t value,
                      std::unique_lock<std::mutex>& ui_lock) {
-    if (shot_asked.on || !src) return;
+    const auto layer = std::exchange(pause_layer, PauseLayer::None);
+    // A discarded or unmarked header draw can leave a live page without a native layer.
+    // The presenter checks this frame's header and page before drawing the fallback.
+    present_pause_display = layer == PauseLayer::Scene ? pause_marker : 0;
+    if (layer == PauseLayer::Scene || shot_asked.on || !src) return;
     ShotAsk a;
     {
         std::lock_guard lk(shot_ask_mu);
@@ -6477,9 +6548,17 @@ void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh,
     vkCmdCopyImageToBuffer(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ask_buf, 1, &c);
     capture_host_read_barrier(cmd, ask_buf, (VkDeviceSize)w * h * 4);
     if (a.pair_done) {
+        // A held present can reuse a completed logical value. Keep the capture
+        // vertices and both readbacks until a signal covers this recording.
+        value = std::max(value, vk_retirement_value());
         shot_asked.submit_epoch = failed_submit_epoch.load(std::memory_order_acquire);
         image_barrier(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        if (!record_test_capture(cmd, ask_image, ask_view, w, h)) {
+        // A windowed pair uses the preceding UI tick. Lend it this picture's marker only
+        // while it annotates the clean copy, then leave the window free to restore the body.
+        present_pause_display = layer == PauseLayer::None ? 0 : pause_marker;
+        const bool annotated = record_test_capture(cmd, ask_image, ask_view, w, h);
+        present_pause_display = 0;
+        if (!annotated) {
             // The clean buffer was submitted too. Keep it owned until its
             // timeline value completes, and return a failed pair from take().
             shot_asked.annotated = false;
@@ -6567,7 +6646,7 @@ thread_local int64_t present_shown_at = 0, present_shown_wait = 0;
 // included): the game's own thread's wait in its present, handed to the present pacer with the frame (present_hand_off)
 thread_local int64_t present_drain_wait = 0;
 struct PresentShownScope {   // (do_present's: present_shown_* cleared on each of its returns)
-    ~PresentShownScope() { present_shown_at = present_shown_wait = 0; }
+    ~PresentShownScope() { present_shown_at = present_shown_wait = 0; present_pause_display = 0; }
 };
 struct PendingShot {
     bool on = false;
@@ -6834,8 +6913,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         static const int64_t at = getenv("RX_VK_PASS_TRACE_AT") ? atoll(getenv("RX_VK_PASS_TRACE_AT")) : 0;
         if (at && ++seen % at == 0) pass_traces_log(texture_frame_no() - 1, texture_frame_no());
     }
-    static const char* shots = getenv("RX_VK_SHOTS");
-    static const int shot_every = getenv("RX_VK_SHOT_EVERY") ? std::max(1, atoi(getenv("RX_VK_SHOT_EVERY"))) : 300;
+    const char* shots = shot_directory();
     VkImage src = VK_NULL_HANDLE;
     VkImageView direct_view = VK_NULL_HANDLE;
     uint32_t sw = 0, sh = 0;
@@ -6966,7 +7044,6 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         }
         ts_anchor_ns = host->ticks() * 32;
         dump_present(presents);
-        if (src && headset::on()) headset::present(r.cmd, {src, sw, sh, 1, crop}, value);
         if (src && (dev.offscreen || shots) && offscreen_init()) {
             if (dev.offscreen) {
                 image_barrier(r.cmd, off_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -6983,16 +7060,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                     blit_crop(r.cmd, src, sw, sh, crop, off_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                               dev.swap_extent.width, dev.swap_extent.height);
             }
-            // (RX_VK_SHOT_FROM / _TO: every present in that range too)
-            static const int64_t shot_from = getenv("RX_VK_SHOT_FROM") ? atoll(getenv("RX_VK_SHOT_FROM")) : -1;
-            static const int64_t shot_to = getenv("RX_VK_SHOT_TO") ? atoll(getenv("RX_VK_SHOT_TO")) : -1;
-            shot = shots && (presents % shot_every == 0 || (presents >= shot_from && presents <= shot_to));
-            // (RX_VK_SHOT_GO=<file>: every present while that file is there too, a test's run of frames)
-            static const char* shot_go = getenv("RX_VK_SHOT_GO");
-            if (shots && shot_go && !shot) {
-                struct stat sb;
-                shot = stat(shot_go, &sb) == 0;
-            }
+            shot = timed_shot_due(presents);
             // (RX_VK_SHOT_MENU=1, a debug aid: without a window neither the Insert menu nor the mods' UI is ticked or drawn;
             // this ticks both at each present (renderer_tick, ui_tick first) and draws into the shots what a window's present
             // draws over the game (record_overlays_image: the mods' HUDs, windows and world labels, then the menu and its page))
@@ -7037,8 +7105,25 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         std::unique_lock shot_ui_lock(present_image_mu, std::defer_lock);
+        // Only a marker ties the published surface to this picture. With none, let the
+        // presenter draw the live UI so an old surface cannot be copied into gameplay.
+        const bool pause_marked = pause_layer != PauseLayer::None;
         shot_ask_record(r.cmd, headless_fx ? headless_fx : src, headless_fx ? kShotW : sw, headless_fx ? kShotH : sh,
                         headless_fx ? nullptr : crop, value, shot_ui_lock);
+        // After any clean copies, restore the published surface or retry a missed draw before scaling,
+        // effects and SDR-to-HDR expansion. If that still fails, the window draws the current body.
+        // An inline RX_VK_SHOT_MADE recording already took the picture. Keep the presenter fallback for it too.
+        if (!present_pause_display && tex && pause_marked && !dev.offscreen && !interpolated &&
+            tex->samples == VK_SAMPLE_COUNT_1_BIT && (tex->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+            const auto at = texture_attachment(tex, t, nullptr);
+            const auto picture = present_source_rect(sw, sh, crop);
+            if (at.view && !at.blocks && record_pause_body(r.cmd, at.view, at.format, picture, value, pause_marker, true)) {
+                texture_written(tex);
+                present_pause_display = pause_marker;
+            }
+        }
+        // The headset takes the live game image too, after the clean copies and before window effects.
+        if (src && headset::on()) headset::present(r.cmd, {src, sw, sh, 1, crop}, value);
         memory_end_submission(r.cmd, r.part);
         full_barrier(r.cmd);
         submit_recording(r);   // (nothing is stopped at a present: drain)
@@ -7059,7 +7144,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         if (swapchain_framegen() < 2 && !framegen_auto_dlss_keeps()) dlss_fg_idle();
         if (interpolated) {   // (NVIDIA Reflex: the game frame's rendering is submitted; the display thread presents it later)
             reflex_game_submitted();
-            framegen_queue(value);
+            framegen_queue(value, present_pause_display);
         }
         else note_shown_frame(true);   // (the FPS counter's, as frame generation's thread counts what it shows)
         // (and the built-in interpolation's and FSR 3.1's images, off for a while: after the queue, so a set this present recorded
@@ -7360,6 +7445,24 @@ void take_output_trial_image(const nvn_tex* t, const VkImageCreateInfo& shape, V
 }
 
 int shot_ask_next(const char* path, void (*done)(void* ctx, int64_t present, int ok), void* ctx) { return shot_ask(path, -1, done, ctx); }
+
+bool pause_body_in_scene(uint64_t display) {
+    if (pause_layer != PauseLayer::None) return pause_layer == PauseLayer::Pending && pause_marker == display;
+    pause_marker = display;
+    if (timed_shot_due(presents + 1)) {
+        pause_layer = PauseLayer::TimedOverlay;
+    } else {
+        std::lock_guard lk(shot_ask_mu);
+        // presents advances before shot_ask_record. Keep the scene clean even if the UI lock later postpones a pair.
+        const bool due = !shot_asked.on && !shot_asks.empty() && shot_asks.front().after <= presents;
+        // Missing bindings, failed uploads and skipped draws leave Pending for the presenter.
+        pause_layer = due ? PauseLayer::Overlay : PauseLayer::Pending;
+    }
+    return pause_layer == PauseLayer::Pending;
+}
+
+void pause_body_recorded() { pause_layer = PauseLayer::Scene; }
+uint64_t pause_scene_display() { return present_pause_display; }
 
 // (longshot) RX_VK_FRAMELOG=<file>: every frame shown, the game's and the made ones, as they go to the screen, 320x180, while
 // <file>.go exists (scripts/flash.py framelog finds the flashes). Taken at the last step and written on a thread of its own, so
@@ -8149,7 +8252,9 @@ bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t 
                                 VkFormat full_format, VkImage* image, VkImageView* out_view);
 
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb,
-                   bool allow_scale, VkFormat framegen_format) {
+                   bool allow_scale, VkFormat framegen_format, uint64_t pause_display) {
+    const PresentShownScope shown_scope;
+    present_pause_display = pause_display;
     present_image_with_trial(src, sw, sh, crop, view, source_srgb, allow_scale, {}, framegen_format);
 }
 

@@ -95,6 +95,12 @@ test('the fullscreen monitor selector keeps the table\'s choices and default and
   assert.equal(setting.id, 'setting-fullscreen-monitor');
 });
 
+test('the Button mapping card keeps the anchor it had as Controls', () => {
+  const setting = readGraphicsSettings(page, menu).flatMap(group => group.settings)
+    .find(setting => setting.name === 'Button mapping');
+  assert.equal(setting.id, 'setting-controls-controls');
+});
+
 test('HDR Native condition accepts current prose but remains required', () => {
   for (const wording of ['with HDR set to Native', 'shown only with HDR set to Native']) {
     const text = page.replaceAll('with HDR set to Native)', `${wording})`);
@@ -193,13 +199,13 @@ test('ReShade actions and user selector are accounted for', () => {
   assert.throws(() => readGraphicsSettings(page.replaceAll('with User selected', 'when selected'), menu), /no condition for User preset file/);
 });
 
-test('the Simulated turf link, the menu\'s own, has its card in the Detail section', () => {
+test('the View Distance & Vegetation link, the menu\'s own, has its card in the Detail section', () => {
   const groups = readGraphicsSettings(page, menu);
-  const setting = groups.find(group => group.name === 'Detail').settings.find(setting => setting.name === 'Simulated turf');
-  assert.equal(setting.id, 'setting-simulated-turf');
+  const setting = groups.find(group => group.name === 'Detail').settings.find(setting => setting.name === 'View Distance & Vegetation');
+  assert.equal(setting.id, 'setting-view-distance-vegetation');
 });
 
-test('the Volumetric Fog link follows Simulated turf in Graphics Detail', () => {
+test('the Volumetric Fog link follows View Distance & Vegetation in Graphics Detail', () => {
   const rows = readMenuRows(menu);
   const turf = rows.findIndex(row => row.key === 'sim_turf_settings');
   assert(turf >= 0);
@@ -247,7 +253,7 @@ test('the menu\'s rows are the declarations as the menu lays them out, each hidd
     'Customize HUD Placement', 'Customize FPS Counter']) assert.equal(row(name).shown, false, name);
   assert.equal(row('Fullscreen').shown, true);
   // (the menu's own lines and links are rows too; the bindings' grid is not, and the Debug tab is left out)
-  assert(row('Microphone level') && row('Motion') && row('Simulated turf'));
+  assert(row('Microphone level') && row('Motion') && row('View Distance & Vegetation'));
   assert(!rows.some(row => row.key.startsWith('bind_') || row.key === 'debug_tools'));
   assert.equal(row('GPU device').restart, true);
   assert.equal(row('Fullscreen').restart, false);

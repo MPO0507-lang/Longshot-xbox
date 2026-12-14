@@ -287,12 +287,44 @@ struct HeldPrompt {
     seq: u64,
 }
 
+/// HUD elements supported by the scripting API.
+pub use game_core::hud::{Element as HudElement, dpad::Direction as DpadHudDirection};
+
+/// The centre of a suppressed native shortcut in the mod UI's virtual screen coordinates.
+pub fn dpad_icon_anchor(direction: DpadHudDirection) -> Option<[f32; 2]> {
+    let ([w, h], scale) = super::ui::screen_now()?;
+    let point = game_core::hud::dpad::anchor(direction)?;
+    let aspect = (!super::menu_input::offscreen()).then(game_core::camera::lens::picture);
+    Some(dpad_screen_point(point, w as f32, h as f32, aspect, scale))
+}
+
+// Match the renderer's picture_rect in vk_ui.cpp, including which side gets the odd pixel.
+// The native HUD occupies the picture, but mod HUD coordinates span the entire target.
+fn dpad_screen_point([x, y]: [f32; 2], w: f32, h: f32, aspect: Option<f32>, scale: f32) -> [f32; 2] {
+    // vk_replay.cpp blits the source across the full offscreen shot before recording overlays.
+    let Some(aspect) = aspect else { return [x * w / scale, y * h / scale] };
+    let (pw, ph) = if w / h > aspect { ((h * aspect).round(), h) } else { (w, (w / aspect).round()) };
+    let left = ((w - pw) * 0.5).floor();
+    let top = ((h - ph) * 0.5).floor();
+    [(left + x * pw) / scale, (top + y * ph) / scale]
+}
+
+struct HeldElement {
+    key: LiveKey,
+    element: HudElement,
+    visible: bool,
+    seq: u64,
+}
+
 /// The camera's state: the last whole view, the override, the pauses and hides, the frame's projection.
 pub(crate) struct CameraService {
     seen: Option<View>,
     over: Slots<Override>,
     pauses: Slots<LiveKey>,
     hides: Slots<LiveKey>,
+    elements: Slots<HeldElement>,
+    element_seq: u64,
+    hud: game_core::hud::Hud,
     /// The action ring's prompts the mods hold (`showActionPrompt`): each its live key, its button, its command and
     /// when it was asked (the newest shows).
     prompts: Slots<HeldPrompt>,
@@ -312,6 +344,9 @@ impl Default for CameraService {
             over: Slots::new(HandleType::CameraOverride, 1),
             pauses: Slots::new(HandleType::GamePause, HOLDS_MAX),
             // (a hide's handle is the UI's function, not a script's handle: the type only keeps the slots apart)
+            elements: Slots::new(HandleType::GamePause, HOLDS_MAX),
+            element_seq: 0,
+            hud: game_core::hud::Hud::default(),
             hides: Slots::new(HandleType::GamePause, HOLDS_MAX),
             prompts: Slots::new(HandleType::GamePause, HOLDS_MAX),
             prompt_seq: 0,
@@ -431,6 +466,21 @@ fn orthonormal(rows: &[[f64; 4]; 3]) -> bool {
 }
 
 impl CameraService {
+    fn publish_dpad(&self, element: HudElement) {
+        if let HudElement::Dpad(direction) = element {
+            game_core::hud::dpad::visible(direction, self.requested(element) != Some(false));
+        }
+    }
+
+    fn requested(&self, element: HudElement) -> Option<bool> {
+        self.elements
+            .iter()
+            .map(|(_, _, entry)| entry)
+            .filter(|entry| entry.element == element)
+            .max_by_key(|entry| entry.seq)
+            .map(|entry| entry.visible)
+    }
+
     /// The game's view now (a torn read keeps the last one).
     fn read_view(&mut self) -> Option<View> {
         match game_core::camera::last() {
@@ -666,6 +716,49 @@ impl Services {
         Some(key)
     }
 
+    /// Override one gameplay HUD element until release or mod unload.
+    pub fn hud_element(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        element: game_core::hud::Element,
+        visible: bool,
+    ) -> ApiResult<Handle> {
+        if matches!(element, HudElement::Dpad(_)) && !game_core::hud::dpad::available() {
+            return Err(ApiError::not_available("ui.setHudVisibility"));
+        }
+        let mut c = self.camera.borrow_mut();
+        c.element_seq += 1;
+        let seq = c.element_seq;
+        let h = c
+            .elements
+            .insert(id, HeldElement { key: LiveKey::default(), element, visible, seq })
+            .ok_or_else(|| ApiError::limit("too many HUD element overrides"))?;
+        c.publish_dpad(element);
+        drop(c);
+        let owner = id.clone();
+        let key = self.live_add(main, id, format!("HUD element {element:?}"), move |s, _| {
+            let mut c = s.camera.borrow_mut();
+            if c.elements.remove(&owner, h).is_some() {
+                c.publish_dpad(element);
+            }
+        });
+        if let Some(entry) = self.camera.borrow_mut().elements.get_mut(id, h) {
+            entry.key = key;
+        }
+        Ok(h)
+    }
+
+    /// Release this mod's override. The newest remaining request wins.
+    pub fn hud_element_release(&self, id: &ModId, h: Handle) {
+        let mut c = self.camera.borrow_mut();
+        if let Some(entry) = c.elements.remove(id, h) {
+            c.publish_dpad(entry.element);
+            drop(c);
+            self.live_end(entry.key);
+        }
+    }
+
     /// The game's HUD hidden for a mod (`hideGameHud`): the hide's handle, to give back with [`Services::hud_show`].
     pub fn hud_hide(&self, main: &MainThread, id: &ModId) -> ApiResult<Handle> {
         let mut c = self.camera.borrow_mut();
@@ -798,6 +891,14 @@ impl Services {
         if self.camera.borrow().hides.len() > 0 {
             game_core::pause::hud_frame(main);
         }
+        // Guest calls can re-enter services, so leave no RefCell borrow across them.
+        let (mut hud, request) = {
+            let mut c = self.camera.borrow_mut();
+            let request = c.requested(HudElement::Minimap);
+            (std::mem::take(&mut c.hud), request)
+        };
+        hud.frame(main, request);
+        self.camera.borrow_mut().hud = hud;
     }
 
     /// A rig's options this game build does not have refused (`NotAvailableError`), each by its feature.
@@ -1095,6 +1196,7 @@ impl GamePauseApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::bindings::CameraOffset;
     use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
     use crate::disk::MemDisk;
@@ -1102,6 +1204,45 @@ mod tests {
     use crate::perms::Grants;
     use crate::value::{CallbackId, Value};
     use std::sync::Arc;
+
+    #[test]
+    fn dpad_centres_follow_the_picture_inside_the_target() {
+        let aspect = Some(16.0 / 9.0);
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, aspect, 2.0), [540.0, 360.0]);
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, Some(3440.0 / 1440.0), 2.0), [430.0, 360.0]);
+        assert_eq!(dpad_screen_point([0.0, 0.25], 1920.0, 1201.0, aspect, 1.0), [0.0, 330.0]);
+        assert_eq!(dpad_screen_point([1.0, 1.0], 3441.0, 1440.0, aspect, 1.0), [3000.0, 1440.0]);
+    }
+
+    #[test]
+    fn dpad_centres_follow_the_full_offscreen_blit() {
+        assert_eq!(dpad_screen_point([0.25, 0.5], 3440.0, 1440.0, None, 2.0), [430.0, 360.0]);
+    }
+
+    #[test]
+    fn hud_element_handles_are_owned_and_released_once() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let a = ModId::new("test/first");
+        let b = ModId::new("test/second");
+        for id in [&a, &b] {
+            let json = format!(r#"{{"id":"{id}","name":"X","version":"1.0.0","permissions":["ui.hud"]}}"#);
+            let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+            s.mod_starting(&main, id, &m, &Grants::from_names(["ui.hud"]), true);
+        }
+        let first = s.hud_element(&main, &a, HudElement::Minimap, false).unwrap();
+        let second = s.hud_element(&main, &b, HudElement::Minimap, true).unwrap();
+        s.hud_element_release(&a, second);
+        assert_eq!(s.camera.borrow().requested(HudElement::Minimap), Some(true));
+        s.hud_element_release(&b, second);
+        s.hud_element_release(&b, second);
+        assert_eq!(s.camera.borrow().requested(HudElement::Minimap), Some(false));
+        s.mod_stopped(&main, &a);
+        assert_eq!(s.camera.borrow().requested(HudElement::Minimap), None);
+        s.hud_element_release(&a, first);
+        s.mod_stopped(&main, &b);
+        assert_eq!(s.camera.borrow().elements.len(), 0);
+    }
 
     struct Host(Arc<Settlements>);
 

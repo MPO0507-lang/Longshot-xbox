@@ -37,6 +37,30 @@ params = [{ name = "name", type = "string", doc = "The flag's name, as `get` tak
 returns = { type = "bool", doc = "True when `get` would find it." }
 
 [[function]]
+name = "exists"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Whether the game has a flag of that name of any kind: one `get` reads, a float, a text or a BoolExp (`kind` \
+says which). False before the game's flags are made (before the title screen) for any but a BoolExp, and for a \
+name it does not have."""
+params = [{ name = "name", type = "string", doc = "The flag's name, as `get` takes it." }]
+returns = { type = "bool", doc = "True when the game has it." }
+
+[[function]]
+name = "kind"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """What kind of flag the game keeps under a name, and so which read takes it: `boolean`, `integer`, `natural` \
+and `enumeration` are `get`'s (an enum's name is `enumValue`'s), `text` is `text`'s, `boolExp` is `evaluate`'s, and \
+`floatingPoint` none's. \
+Null when the game has none of that name, or its flags are not made yet (before the title screen; a BoolExp is \
+known once the game's list is read)."""
+params = [{ name = "name", type = "string", doc = "The flag's name, as `get` takes it." }]
+returns = { type = "GameFlagKind?", doc = "Its kind, or null." }
+
+[[function]]
 name = "evaluate"
 since = "0.1"
 permission = "state.read"
@@ -114,11 +138,12 @@ name = "placement"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = """Whether a placement of the game's is done, as the save keeps it: its Bool64bitKey flag, which the game names by \
-the placement's 64-bit id in the map's file (a chest opened, a piece of heart or a heart container taken; \
-`items.checked` tells the moment one becomes done). Null when the game's data has no flag of that id (the game makes \
-one when the placement is first done or loaded, so a place never seen may have none) or there is no game data yet \
-(before the title screen). The read is one entry once the flag was found."""
+doc = """Whether a placement of the game's is done, as the save keeps it (a chest opened, a piece of heart or a heart \
+container taken; `items.checked` tells the moment one becomes done). A chest by its own switch, \
+`IsTreasureBoxOpen.<its id, in decimal>` (its Bool64bitKey entry stays 0); any other placement by its Bool64bitKey \
+flag, which the game names by the placement's 64-bit id in the map's file. Null when the game's data has neither for \
+that id (the game makes a Bool64bitKey flag when the placement is first done or loaded, so a place never seen may have \
+none) or there is no game data yet (before the title screen). The read is one entry of each once the flag was found."""
 params = [{ name = "id", type = "string", doc = "The placement's id, 16 hex digits, a `0x` before them or not (`content.read.placements`' and `items.checked`'s `id`); an ArgumentError otherwise." }]
 returns = { type = "bool?", doc = "Whether it is done; null when not known." }
 
@@ -140,9 +165,9 @@ name = "placements"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = """Many placements' done flags in one call: what `placement` gives each, read in one pass over the game's \
-Bool64bitKey list (`placement` searches it once per id it has not seen yet). At most 4096 ids a call; more, or an id \
-that is not one, is an ArgumentError."""
+doc = """Many placements' done flags in one call: what `placement` gives each, their Bool64bitKey flags read in one \
+pass over the game's list (`placement` searches it once per id it has not seen yet) and each one's chest switch looked \
+up. At most 4096 ids a call; more, or an id that is not one, is an ArgumentError."""
 params = [{ name = "ids", type = "value", doc = "The placements' ids (a list of strings), as `placement` takes them." }]
 returns = { type = "value", doc = "Whether each is done, in the order of `ids`: true, false, or null when not known." }
 ts = "placements(ids: string[]): (boolean | null)[]"
@@ -196,14 +221,6 @@ minimap in the save for good (Hookshot issues 2217 and 2588); the Debug tab's te
 setter when it leaves such an area (game_core::travel)."""
 
 [[deny]]
-flag = "PlayerStatus.MaxLife"
-since = "0.1"
-doc = """Link's heart containers. A heart is progress the game gives with a Heart Container or the fourth Piece of \
-Heart, with the pieces held beside it: written alone, the hearts and the pieces disagree for the rest of the save, \
-and the pieces-found count (the heart-containers system mod, game/mods/heart-containers) goes wrong. A mod gives pieces of heart with \
-`items.grant` instead ([items.md](items.md)); heart containers are not items there."""
-
-[[deny]]
 flag = "OptionData.VoiceLanguage"
 since = "0.1"
 doc = """The Voice Language option. Longshot follows it to load the matching voices (the voice-language system mod, game/mods/voice-language); a change \
@@ -212,7 +229,21 @@ its kind too.)"""
 
 # ---- ranges: flags whose values are bounded more than their kind ----
 # field: the PlayerState field the same value is (player.state() reads it, player.set's record of changes writes it).
-# maxFlag, maxField: a flag (and its PlayerState field) that bounds the value from above, read at the call.
+# maxFlag, maxField: a flag (and its PlayerState field) that bounds the value from above, read at the call; maxField alone when
+# the bound is a flag with no name (the wallet's size).
+
+[[range]]
+flag = "PlayerStatus.MaxLife"
+field = "maxLife"
+since = "0.1"
+min = 4
+max = 80
+doc = """Link's heart containers, in quarter hearts: 4 (1 heart) to 80 (20), a whole number of hearts (a multiple of 4), \
+as the game keeps them. Written by `player.set({ maxLife })`, or `flags.set` by name, with the same checks. The game gives a \
+heart with a Heart Container or the fourth Piece of Heart, with the pieces held beside it: a mod that sets hearts takes \
+that on, and `player.state().heartPieces` (4 x (hearts - 3 - the boss containers taken) + the pieces held) counts the \
+hearts it set as pieces found (null whenever the counts do not add up: fewer than 3 hearts, or fewer than the 3 he starts with plus the boss containers taken). Lowering it below his life lowers his life to it, in the same `player.set` or a `flags.set` alike; `life` given \
+with it is bounded by the new `maxLife`, not the old one."""
 
 [[range]]
 flag = "PlayerStatus.Life"
@@ -223,15 +254,15 @@ max = 2147483647
 maxFlag = "PlayerStatus.MaxLife"
 maxField = "maxLife"
 doc = """Link's health in quarter hearts, from 0 to his heart containers (`maxLife`). More would show hearts he does \
-not have and be saved; less than 0 is not a health."""
+not have and be saved; less than 0 is not a health. 0 defeats him, as `player.kill` does: a deadly hit from himself \
+through the game's damage path, never undone (nothing is done when he is already defeated)."""
 
 [[range]]
 flag = "PlayerStatus.CurrentRupee"
 field = "rupees"
 since = "0.1"
 min = 0
-max = 999
-doc = """The rupees Link carries, from 0 to 999, a three-digit count. His wallet's size is read now \
-(`player.state().maxRupees`), but this bound stays 999: a count above the wallet the player has is the game's to \
-handle, and whether it clamps it is not yet checked in the game, so a mod that means to stay within the wallet checks \
-`maxRupees` itself."""
+max = 1000
+maxField = "maxRupees"
+doc = """The rupees Link carries, from 0 to his wallet's size (`maxRupees`: 200, 500 or 1000 rupees). More would show \
+rupees he cannot hold and be saved."""

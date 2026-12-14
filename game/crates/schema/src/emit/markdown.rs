@@ -398,7 +398,8 @@ pub fn reference(s: &Schema) -> String {
             (Some(mf), field) => {
                 format!("{} to `{mf}` (`{}`) now, at most {}", r.min, field.as_deref().unwrap_or("None"), r.max)
             }
-            (None, _) => format!("{} to {}", r.min, r.max),
+            (None, Some(field)) => format!("{} to `{field}` now, at most {}", r.min, r.max),
+            (None, None) => format!("{} to {}", r.min, r.max),
         };
         let field = r.field.as_ref().map_or_else(String::new, |f| format!("`{f}`"));
         o += &format!("| `{}` | {field} | {bound} | {} | {} |\n", r.flag, r.since, squash(&r.doc));
@@ -567,9 +568,16 @@ pub fn reference(s: &Schema) -> String {
     }
     for r in &s.records {
         o += &format!("### {} (record)\n\n", r.name);
+        let all_optional = r.all_optional();
         o += &format!(
             "{} {} Since {}.\n\n",
-            if r.options { "An options record: every field may be left out." } else { "A record." },
+            if r.exclusive {
+                "Supply at most one field."
+            } else if all_optional {
+                "An options record: every field may be left out."
+            } else {
+                "A record."
+            },
             squash(&r.doc),
             r.since
         );
@@ -579,7 +587,8 @@ pub fn reference(s: &Schema) -> String {
         o += "| Field | Type | Meaning | Feature |\n|---|---|---|---|\n";
         for f in &r.fields {
             let feat = f.feature.as_ref().map_or_else(String::new, |x| format!("`{x}` (null without it)"));
-            o += &format!("| `{}` | {} | {} | {feat} |\n", f.name, md_type_link(&f.ty), squash(&f.doc));
+            let optional = if f.optional && !all_optional { " (optional)" } else { "" };
+            o += &format!("| `{}`{optional} | {} | {} | {feat} |\n", f.name, md_type_link(&f.ty), squash(&f.doc));
         }
         o += "\n";
     }
