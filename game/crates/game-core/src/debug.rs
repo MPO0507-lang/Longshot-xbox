@@ -741,17 +741,15 @@ fn key_axis(up: &str, down: &str) -> i32 {
 }
 
 /// The gameplay camera's right on the ground, unit; `(1, 0)` with no gameplay view. While the view's matrix is a mod's
-/// turn of the game's view ([`VIEW_TURNED`]), the game's own right, from its eye and target: a turn of the picture alone
+/// turn of the game's view ([`VIEW_TURNED`]), the game's own right, kept from the matrix before the turn: a turn of the picture alone
 /// does not steer the flight (an override's view does, as it did).
 fn camera_right() -> (f32, f32) {
     gameplay_view()
         .filter(|&v| is_gameplay_view(v))
         .and_then(|v| {
             if VIEW_TURNED.load(Ordering::Relaxed) {
-                let (eye, target) = (read_vec3_f64(v, layout::VIEW_EYE)?, read_vec3_f64(v, layout::VIEW_TARGET)?);
-                let r = game_view_right(eye, target);
-                #[allow(clippy::cast_possible_truncation, reason = "a unit axis: an f32 holds it")]
-                return Some((r[0] as f32, r[2] as f32));
+                let bits = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+                return Some((bits(&NATIVE_RIGHT_X), bits(&NATIVE_RIGHT_Z)));
             }
             Some((layout::VIEW_RIGHT_X.read(v)?, layout::VIEW_RIGHT_Z.read(v)?))
         })
@@ -1071,16 +1069,14 @@ impl FreeCamera {
     }
 }
 
-/// The right axis of the view the game builds from `eye` toward `target` (unrolled, as [`mod_view`] lays a view out).
-#[must_use]
-pub fn game_view_right(eye: [f64; 3], target: [f64; 3]) -> [f64; 3] {
-    let (x, y, z) = (eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]);
-    view_axes(x.atan2(z), y.atan2(x.hypot(z)))[0]
-}
-
 /// The gameplay view's matrix is a mod's turn of the game's view (`camera.setViewTurn`), written by the view site last:
 /// the flight steers by the game's own right then ([`camera_right`]).
 static VIEW_TURNED: AtomicBool = AtomicBool::new(false);
+
+/// The game's own right on the ground (x, z as f32 bits), read from its matrix before a mod's view is written over it:
+/// a vertical view (looking straight down) has a right its eye and target do not give back.
+static NATIVE_RIGHT_X: AtomicU32 = AtomicU32::new(0);
+static NATIVE_RIGHT_Z: AtomicU32 = AtomicU32::new(0);
 
 /// A script mod's camera override or turn of the view, at the free camera's place (`game_mod_view`): the game's eye and
 /// target recorded, and the view to draw written in place of the game's matrix. `turn`: a turn of the game's view may
@@ -1098,6 +1094,12 @@ fn mod_view(view: u64, turn: bool) -> Option<bool> {
         return None;
     }
     let d = crate::camera::view_hook(eye, target, turn)?;
+    if let (Some(x), Some(z)) = (layout::VIEW_RIGHT_X.read(view), layout::VIEW_RIGHT_Z.read(view)) {
+        NATIVE_RIGHT_X.store(x.to_bits(), Ordering::Relaxed);
+        NATIVE_RIGHT_Z.store(z.to_bits(), Ordering::Relaxed);
+    } else {
+        return None;
+    }
     let (oe, ot) = (d.eye, d.target);
     let (x, y, z) = (oe[0] - ot[0], oe[1] - ot[1], oe[2] - ot[2]);
     // (the roll comes with the view it belongs to: an override's, read with it)
@@ -1423,11 +1425,15 @@ mod tests {
         assert_eq!(float_within(0.5), 0.5);
     }
 
+    /// The tests that set the core's turn take this: it is one value for the process.
+    static VIEW_TURN_TEST: Mutex<()> = Mutex::new(());
+
     /// A mod's turn of the view at the view site (`camera.setViewTurn`): the matrix is turned while the free camera is
     /// off, and the flight steers by the game's own right then; with the free camera on, it keeps flying, from the
-    /// game's view and unturned. (The only test that sets the core's turn: the view site reads the one the API sets.)
+    /// game's view and unturned. (The tests that set the core's turn hold `VIEW_TURN_TEST`: it is one value.)
     #[test]
     fn a_view_turn_turns_the_matrix_but_not_the_flight_or_the_free_camera() {
+        let _turn = lock(&VIEW_TURN_TEST);
         const R: u64 = 0x9100_0000;
         let (holder, manager, cameras, camera, view) = (R, R + 0x100, R + 0x200, R + 0x300, R + 0x400);
         fake::reset();
@@ -1474,6 +1480,43 @@ mod tests {
         free_view(view);
         assert!(!VIEW_TURNED.load(Ordering::Relaxed));
         assert_eq!(lock(&FREE).active_view, 0);
+    }
+
+    /// A vertical view (looking straight down): its right is the game's own, which the eye and target do not give back;
+    /// the flight keeps steering by it through a mod's turn of the picture.
+    #[test]
+    fn a_turned_vertical_view_keeps_the_games_own_right_for_the_flight() {
+        let _turn = lock(&VIEW_TURN_TEST);
+        const R: u64 = 0x9200_0000;
+        let (holder, manager, cameras, camera, view) = (R, R + 0x100, R + 0x200, R + 0x300, R + 0x400);
+        fake::reset();
+        fake::map(layout::CAMERA_HOLDER, 8);
+        fake::map(R, 0x1000);
+        let ptr = |at: u64, v: u64| fake::write(at, &v.to_le_bytes());
+        ptr(layout::CAMERA_HOLDER, holder);
+        ptr(holder, manager);
+        fake::write(manager + layout::CAMERA_COUNT.offset(), &1u32.to_le_bytes());
+        ptr(manager + layout::CAMERA_LIST.offset(), cameras);
+        ptr(cameras, camera);
+        ptr(camera + layout::CAMERA_VIEW.offset(), view);
+        ptr(view, layout::VIEW_VTABLE);
+        let (eye, target) = ([1.0f64, 20.0, 3.0], [1.0f64, 2.0, 3.0]);
+        for (i, v) in eye.iter().chain(&target).enumerate() {
+            fake::write(view + layout::VIEW_EYE + 8 * i as u64, &v.to_le_bytes());
+        }
+        // (the game's matrix: its right (0.6, 0, 0.8), which no yaw of the reconstruction gives for this view)
+        let mut game = view_matrix(eye, view_axes(0.0, core::f64::consts::FRAC_PI_2));
+        game[0] = 0.6;
+        game[2] = 0.8;
+        write_matrix(view + layout::VIEW_MATRIX, &game);
+        set_free_camera(false);
+        crate::camera::set_view_turn(0.0, 30.0);
+        free_view(view);
+        assert!(VIEW_TURNED.load(Ordering::Relaxed));
+        let (x, z) = camera_right();
+        assert!((x - 0.6).abs() < 1e-5 && (z - 0.8).abs() < 1e-5, "the game's own right: {x} {z}");
+        crate::camera::set_view_turn(0.0, 0.0);
+        free_view(view);
     }
 
     #[test]
