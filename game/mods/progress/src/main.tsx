@@ -645,12 +645,15 @@ function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPi
   const lines = useMemo(() => rows.flatMap((r) => ("line" in r ? [r.line] : [])), [rows]);
   // (the maps Link's age and his map give the places; the points worked out again when the map read or they change)
   const maps = areaMaps(mapAreaOf(chosen), adult, g.map ?? null);
-  const pointsOn = (f: AreaMap["frame"]): MapPoint[] => (here ? mapPoints(c, lines, (l) => placeIn(l, here.places, maps)?.at, f)
-    : []);
-  // (of the area's maps, the one that draws most of its points: bestMap)
-  const frame = useMemo(() => (here?.maps.length ? here.maps[bestMap(here.maps.map((m) => m.frame), pointsOn)].frame : null),
-    [here?.maps, here?.places, lines, maps.join("|")]);
-  const points = useMemo(() => (frame ? pointsOn(frame) : []), [frame, here?.places, lines, maps.join("|")]);
+  const pointsOn = (f: AreaMap["frame"], of: readonly number[]): MapPoint[] => (here
+    ? mapPoints(c, of, (l) => placeIn(l, here.places, maps)?.at, f) : []);
+  // (of the area's maps, the one that draws most of the area's points, every line's (bestMap): the same picture
+  //  whatever the list shows or the rewards filter leaves out)
+  const all = useMemo(() => c.lines.flatMap((l, i) => (l.area === chosen ? [i] : [])), [chosen]);
+  const frame = useMemo(() => (here?.maps.length
+    ? here.maps[bestMap(here.maps.map((m) => m.frame), (f) => pointsOn(f, all))].frame : null),
+    [here?.maps, here?.places, all, maps.join("|")]);
+  const points = useMemo(() => (frame ? pointsOn(frame, lines) : []), [frame, here?.places, lines, maps.join("|")]);
   const pickedLine = (rows[pickRow] as { line?: number } | undefined)?.line;
   const picked = points.find((p) => p.line === pickedLine) ?? points[0];
   const floors = frame?.floors ?? [];
