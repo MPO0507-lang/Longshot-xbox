@@ -963,3 +963,64 @@ fn an_emulator_mod_exported_into_a_pack_installs_with_the_same_content_hash() {
         assert!(Profile::read(&pack).unwrap().entry(&id).is_some());
     });
 }
+
+/// What the prefetch got is the pin's it was got for: a pack that changed between the prefetch and the op's locks
+/// (the same id pinned to another GameBanana file and content hash) is fetched again under them, never served the
+/// first pin's files or its failure.
+#[test]
+fn a_pin_changed_since_the_prefetch_is_fetched_again_under_the_lock() {
+    let (s, b) = setup("pack-gb-prefetch-key");
+    let dir = s.path().join("profile");
+    let net = std::rc::Rc::new(crate::net::FakeNet::default());
+    let manifest =
+        |extra: &str| format!("id = \"mooki/hud\"\nname = \"Hud\"\nversion = \"1.0.0\"\n{extra}").into_bytes();
+    let (one, two) = (manifest(""), manifest("description = \"two\"\n"));
+    let hash_of = |m: &[u8]| crate::hash::of_files([("mod.toml", m)]);
+    let zip_of = |m: &[u8]| crate::zip::make([("mod.toml", m)].into_iter()).unwrap();
+    crate::gamebanana::tests::serve_page(
+        &net,
+        &crate::gamebanana::tests::profile_page(5, "Hud", &[(8, "hud.zip", false), (9, "hud_two.zip", false)]),
+    );
+    net.serve("https://gamebanana.com/dl/8", zip_of(&one));
+    net.serve("https://gamebanana.com/dl/9", zip_of(&two));
+    fs::write(s.path().join("hud.zip"), zip_of(&one)).unwrap();
+    crate::net::with_test(net.clone(), || {
+        run(&b, &["gamebanana", "on"]);
+        run(&b, &["modpack", "new", "--name", "Hud Pack"]);
+        let source = resolve(&dir, "local.hud-pack").unwrap();
+        let mut author = FakeBuilder::new("pack-gb-prefetch-key-author");
+        author.profile_dir = Some(source);
+        author.output = OutputMode::Json;
+        run(&author, &["gamebanana", "on"]);
+        run(&author, &["add", s.path().join("hud.zip").to_str().unwrap()]);
+        run(&author, &["gamebanana", "adopt", "mooki/hud", "5", "8"]);
+        let out = s.path().join("hud-1.0.0.lsmodpack");
+        let out = out.to_str().unwrap();
+        run(&b, &["modpack", "export", "local.hud-pack", "--id", "me/hud", "--version", "1.0.0", "--out", out]);
+        let open = || {
+            let a = content::archive::Archive::open(Path::new(out), Some(&format::limits(false))).unwrap();
+            format::Package::open(&a, false).unwrap()
+        };
+        let (first, mut changed) = (open(), open());
+        let pin = changed.manifest.mods.iter_mut().find(|m| m.id == "mooki/hud").unwrap();
+        assert_eq!(pin.sha256, hash_of(&one));
+        pin.gamebanana = Some(format::GamebananaPin { mod_id: 5, file: 9, name: None });
+        pin.sha256 = hash_of(&two);
+        let downloads = |f: u64| net.log.lock().unwrap().iter().filter(|u| u.ends_with(&format!("/dl/{f}"))).count();
+        let (eight, nine) = (downloads(8), downloads(9));
+        let a = crate::args::Args::default();
+        let r = b.with(|cx| {
+            let folder = disk::available(&dir, "me.hud").unwrap();
+            let prefetched = merge::prefetch(cx, &dir, &folder, &first, &a, "install");
+            let op = merge::Op { verb: "install", source: "", prefetched };
+            let r = merge::apply(cx, &dir, &folder, &changed, &a, op).unwrap();
+            (r, folder)
+        });
+        let (r, folder) = r;
+        assert_eq!(r["missing"], json!([]), "{r}");
+        assert_eq!((downloads(8) - eight, downloads(9) - nine), (1, 1), "the changed pin fetched under the lock");
+        let entry = Profile::read(&folder).unwrap().entry("mooki/hud").cloned().unwrap();
+        let got = b.with(|cx| profile::files_of(cx, &folder, &entry).unwrap().files().hash().to_owned());
+        assert_eq!(got, hash_of(&two), "the changed pin's files, not the prefetched ones");
+    });
+}

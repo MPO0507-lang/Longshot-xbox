@@ -197,12 +197,22 @@ fn inspect_gamebanana(
     Ok((pinned, man, code))
 }
 
-/// The GameBanana pins' files [`prefetch`] got for an op before its locks were taken, by id (or why not).
+/// The GameBanana pins' files [`prefetch`] got for an op before its locks were taken (or why not), by the whole pin
+/// ([`pin_key`]): under the locks a pin found otherwise (the pack changed in between) is fetched then, never served
+/// what another pin got.
 #[derive(Default)]
 pub(super) struct Prefetched {
-    pins: BTreeMap<String, std::result::Result<service::gamebanana::Pinned, String>>,
+    pins: BTreeMap<PinKey, std::result::Result<service::gamebanana::Pinned, String>>,
     /// (the prefetch's own pass: it fetches, and decides and writes nothing)
     only: bool,
+}
+
+/// A GameBanana pin whole: its id, version and content hash, and GameBanana's mod, file and the name a mod at the
+/// file's root is converted under.
+type PinKey = (String, String, String, u64, u64, Option<String>);
+
+fn pin_key(m: &Member, g: &format::GamebananaPin) -> PinKey {
+    (m.id.clone(), m.version.clone(), m.sha256.clone(), g.mod_id, g.file, g.name.clone())
 }
 
 /// What [`apply`] does: `verb` (install, update, plan or reset) of a pack from `source`, with the files `prefetched`.
@@ -392,9 +402,10 @@ fn run(cx: &BuilderCx<'_>, dir: &Path, folder: &Path, p: &Package, a: &Args, op:
             }
             Some(found)
         } else if let (Some(g), false) = (&pin.gamebanana, kept) {
-            let got = op.prefetched.pins.remove(&pin.id).unwrap_or_else(|| fetch_gamebanana(cx, pin, g));
+            let key = pin_key(pin, g);
+            let got = op.prefetched.pins.remove(&key).unwrap_or_else(|| fetch_gamebanana(cx, pin, g));
             if only {
-                op.prefetched.pins.insert(pin.id.clone(), got);
+                op.prefetched.pins.insert(key, got);
                 continue;
             }
             match got.and_then(|pinned| inspect_gamebanana(pin, pinned)) {
