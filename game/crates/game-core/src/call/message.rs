@@ -16,28 +16,34 @@ use crate::layout::message as layout;
 use crate::locations::Location;
 use crate::mem;
 
+/// A pointer at `base + off`, copied without faulting (`mem::copy`): `None` when it may not be read or is 0. The UI's
+/// objects followed here come and go with its screens, and nothing holds them while they are read, so a pointer read
+/// through one torn down answers `None` rather than faulting (as the pickup window's reads of the same manager).
+fn ptr(base: u64, off: u64) -> Option<u64> {
+    mem::copy::<u64>(base, off).filter(|&p| p != 0)
+}
+
 /// The message box layout, `None` when the UI has none now (or this build names no message locations).
 fn find(caller: &mut impl Caller) -> Result<Option<u64>, GameCallError> {
-    let Some(mgr) = mem::read_ptr(Location::saves_screenMgrRef.addr(), 0).and_then(|h| mem::read_ptr(h, 0)) else {
+    let Some(mgr) = ptr(Location::saves_screenMgrRef.addr(), 0).and_then(|h| ptr(h, 0)) else {
         return Ok(None);
     };
     // (the type's static init has not run: the game has made no box yet)
-    let ready = mem::read_ptr(Location::message_boxTypeGuard.addr(), 0)
-        .and_then(|g| mem::read::<u8>(g, 0))
-        .is_some_and(|b| b & 1 != 0);
-    let Some(ty) = mem::read_ptr(Location::message_boxType.addr(), 0).filter(|_| ready) else { return Ok(None) };
-    let Some(table) = layout::MANAGER_TABLE.read_ptr(mgr) else { return Ok(None) };
-    let Some(index_of) = mem::read_ptr(table, 0).and_then(|vt| mem::read_ptr(vt, layout::INDEX_OF_SLOT)) else {
+    let ready =
+        ptr(Location::message_boxTypeGuard.addr(), 0).and_then(|g| mem::copy::<u8>(g, 0)).is_some_and(|b| b & 1 != 0);
+    let Some(ty) = ptr(Location::message_boxType.addr(), 0).filter(|_| ready) else { return Ok(None) };
+    let Some(table) = ptr(mgr, layout::MANAGER_TABLE.offset()) else { return Ok(None) };
+    let Some(index_of) = ptr(table, 0).and_then(|vt| ptr(vt, layout::INDEX_OF_SLOT)) else {
         return Ok(None);
     };
     let index_of = fixed(GameFn(index_of), "the UI manager's index by hash")?;
     let index = caller.call(index_of, &[table, layout::BOX_HASH])? as u32;
-    let count = layout::MANAGER_COUNT.read(mgr).unwrap_or(0);
+    let count = layout::MANAGER_COUNT.copy(mgr).unwrap_or(0);
     let index = if index < count { u64::from(index) } else { 0 };
-    let Some(object) = layout::MANAGER_ARRAY.read_ptr(mgr).and_then(|a| mem::read_ptr(a, index * 8)) else {
+    let Some(object) = ptr(mgr, layout::MANAGER_ARRAY.offset()).and_then(|a| ptr(a, index * 8)) else {
         return Ok(None);
     };
-    let Some(cast) = mem::read_ptr(object, 0).and_then(|vt| mem::read_ptr(vt, layout::CAST_SLOT)) else {
+    let Some(cast) = ptr(object, 0).and_then(|vt| ptr(vt, layout::CAST_SLOT)) else {
         return Ok(None);
     };
     let cast = fixed(GameFn(cast), "a layout's cast")?;
@@ -48,8 +54,8 @@ fn find(caller: &mut impl Caller) -> Result<Option<u64>, GameCallError> {
 /// Whether the layout's bytes say a box is up: opening or shown with no close asked for, or an open asked for and
 /// not yet taken.
 fn up(layout: u64) -> bool {
-    let state = layout::STATE.read(layout).unwrap_or(0);
-    let request = layout::REQUEST.read(layout).unwrap_or(0);
+    let state = layout::STATE.copy(layout).unwrap_or(0);
+    let request = layout::REQUEST.copy(layout).unwrap_or(0);
     (matches!(state, 1 | 2) && request >= 0) || (state == 0 && request > 0)
 }
 
@@ -124,7 +130,7 @@ pub fn close(caller: &mut impl Caller, instant: bool) -> Result<bool, GameCallEr
     if !find(caller)?.is_some_and(up) {
         return Ok(false);
     }
-    let Some(messages) = mem::read_ptr(Location::message_system.addr(), 0).and_then(|h| mem::read_ptr(h, 0)) else {
+    let Some(messages) = ptr(Location::message_system.addr(), 0).and_then(|h| ptr(h, 0)) else {
         return Ok(false);
     };
     caller.call(f, &[messages, u64::from(instant)])?;
