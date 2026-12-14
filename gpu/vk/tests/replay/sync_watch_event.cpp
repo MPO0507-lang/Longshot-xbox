@@ -134,9 +134,10 @@ using namespace mkwvk;
 static int run_case(const char* name) {
     const std::string c = name;
     if (c == "idle") {
+        order_pin = 0;
         start_watch();
         asleep_idle();
-        EXPECT(pin_keeps == 0);   // (RX_VK_ORDER_PIN unset: pinned per replay, as before)
+        EXPECT(pin_keeps == 0);   // (RX_VK_ORDER_PIN=0: pinned per replay, as before)
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         EXPECT(sleeps == 0 && looks == 0);   // (nothing stopped: asleep)
         hold = 200;
@@ -237,8 +238,7 @@ static int run_case(const char* name) {
         for (int i = 0; i < 50; i++) stop(1), signal(), go(1);
         stop(1, true), stop(2), signal();
         EXPECT(mkwvk::st_watch_kicks.load() == 0 && blocked_since_ns.load() == 0);
-    } else if (c == "order_pin") {   // (RX_VK_ORDER_PIN=1: the watch keeps its pin once, before it first sleeps, and not again)
-        order_pin = 1;
+    } else if (c == "order_pin") {   // (RX_VK_ORDER_PIN unset, so on: the watch keeps its pin once, before it first sleeps, and not again)
         hold = 50;
         start_watch();
         asleep_idle();

@@ -3917,7 +3917,7 @@ struct ReplayPin {
     ReplayPin(const ReplayPin&) = delete;
     ReplayPin& operator=(const ReplayPin&) = delete;
 };
-/// (longshot, RX_VK_ORDER_PIN=1, opt-in) The order thread (sync_watch) runs nothing of the game's: its replays and its waits.
+/// (longshot, RX_VK_ORDER_PIN, on unless =0) The order thread (sync_watch) runs nothing of the game's: its replays and its waits.
 /// Kept on the replay's core for good, its ReplayPins are inner ones and make no affinity call: on the Steam Deck each of its
 /// replays was moved there and back, two calls that migrate the thread. True: kept; false: not (async, no reserved core, the
 /// mask refused, or a pin already held), and its ReplayPins work as before
@@ -4189,8 +4189,8 @@ std::chrono::steady_clock::time_point watch_hold_until() {   // (a millisecond p
 }
 void sync_watch() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk order");
-    if (env_on_or("RX_VK_ORDER_PIN", 0))
-        logf("vk: RX_VK_ORDER_PIN=1: the order thread %s", replay_pin_keep() ? "stays on the replay's core" : "could not keep the replay's core, using normal replay affinity");
+    if (env_on_or("RX_VK_ORDER_PIN", 1))
+        logf("vk: RX_VK_ORDER_PIN on: the order thread %s", replay_pin_keep() ? "stays on the replay's core" : "could not keep the replay's core, using normal replay affinity");
     const bool by_event = order_watch_on.load(std::memory_order_acquire);   // (set before this thread was made)
     bool poll = false;   // (by_event: the next look in a millisecond, as before, not at the next kick)
     for (;;) {
