@@ -900,7 +900,7 @@ fn gpu_page_test(lines: &[String], v: &str, what: &str) {
                             *end == format!("br label {join}")
                                 && rest.iter().any(|l| store_to(l).is_some())
                                 && rest.iter().all(|l| {
-                                    store_to(l).is_some_and(|p| into_dirty(p))
+                                    store_to(l).is_some_and(into_dirty)
                                         || l.split_whitespace().nth(2).is_some_and(|op| {
                                             ["getelementptr", "lshr", "and", "add", "or", "trunc", "zext"].contains(&op)
                                         })
