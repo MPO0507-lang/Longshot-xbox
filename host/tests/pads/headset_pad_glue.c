@@ -98,8 +98,8 @@ int main(void) {
         have_pad = 1, pad.hand[1].trigger = 0.6f;
         /* the Hookshot's pull, the deeper of a pad's and the VR controller's; the VR controller gone is no let-go */
         int gone = -1;
-        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 600 && gone == 0);
         CHECK(hos_headset_hookshot_pull(800, 1, &gone) == 800 && gone == 0);
+        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 600 && gone == 0);
         pad.hand[1].active = 0;   /* (disconnected, a pad's R2 at rest) */
         CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 0 && gone == 1);
         CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 0 && gone == 0);   /* (once: then a pad's alone) */
@@ -107,6 +107,25 @@ int main(void) {
         CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 600 && gone == 0);
         CHECK(hos_headset_hookshot_pull(0, 0, &gone) == 0 && gone == 1);   /* (its input no longer counting) */
         CHECK(hos_headset_hookshot_pull(-1, 0, &gone) == -1 && gone == 0);   /* (a stale pad, no VR: none) */
+        /* the VR controller going while it was not the one pulling leaves the pad's Hookshot as it is: not blocked, so the
+           assist keeps a Hookshot the pad's R2 fired and holds, and no fresh ZR press comes through (review F13) */
+        pad.hand[1].active = 1, pad.hand[1].trigger = 0;   /* (idle, beside a pad squeezing R2 all the way) */
+        CHECK(hos_headset_hookshot_pull(1000, 1, &gone) == 1000 && gone == 0);
+        pad.hand[1].active = 0;
+        CHECK(hos_headset_hookshot_pull(1000, 1, &gone) == 1000 && gone == 0);
+        pad.hand[1].active = 1, pad.hand[1].trigger = 0.7f;   /* (pulled, beside a pad that holds its trigger) */
+        CHECK(hos_headset_hookshot_pull(600, 1, &gone) == 700 && gone == 0);
+        pad.hand[1].active = 0;
+        CHECK(hos_headset_hookshot_pull(600, 1, &gone) == 600 && gone == 0);
+        pad.hand[1].active = 1, pad.hand[1].trigger = 0.1f;   /* (a light pull, beside a pad squeezing deeper) */
+        CHECK(hos_headset_hookshot_pull(200, 1, &gone) == 200 && gone == 0);
+        pad.hand[1].active = 0;
+        CHECK(hos_headset_hookshot_pull(200, 1, &gone) == 200 && gone == 0);
+        pad.hand[1].active = 1, pad.hand[1].trigger = 0.6f;   /* (pulling, beside a pad's light pull that holds no ZR) */
+        CHECK(hos_headset_hookshot_pull(100, 1, &gone) == 600 && gone == 0);
+        pad.hand[1].active = 0;
+        CHECK(hos_headset_hookshot_pull(100, 1, &gone) == 100 && gone == 1);
+        pad.hand[1].active = 1;
         pad.hand[0].trigger = pad.hand[1].trigger = 0;
     }
     /* ---- the motion: once a pose, over the poses' times ---- */

@@ -139,7 +139,19 @@ replace = [["if (!headset_on() || !hos_headset_read(&p) || !p.hand[1].active) re
 
 [[headset_pad_glue.mutant]]
 name = "a VR controller gone read as a let-go"
-replace = [["*gone = vr < 0 && was >= 0;", "*gone = 0;"]]
+replace = [["*gone = vr < 0 && was > 0 && was > pad && pad < HS_PAD_R2_HOLDS;", "*gone = 0;"]]
+
+[[headset_pad_glue.mutant]]
+name = "an idle VR controller's going clears a pad's held Hookshot"
+replace = [["*gone = vr < 0 && was > 0 && was > pad && pad < HS_PAD_R2_HOLDS;", "*gone = vr < 0 && was >= 0;"]]
+
+[[headset_pad_glue.mutant]]
+name = "a pad holding its trigger cleared by the VR controller going"
+replace = [["was > pad && pad < HS_PAD_R2_HOLDS;", "was > pad;"]]
+
+[[headset_pad_glue.mutant]]
+name = "a deeper pad's squeeze cleared by the VR controller going"
+replace = [["was > 0 && was > pad && pad < HS_PAD_R2_HOLDS;", "was > 0 && pad < HS_PAD_R2_HOLDS;"]]
 
 [[headset_pad_glue.mutant]]
 name = "a VR controller's pull read where its ZR doesn't count"
