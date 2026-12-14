@@ -1036,6 +1036,62 @@ mod tests {
     }
 
     #[test]
+    fn the_refreshed_autosave_card_precedes_latest_and_sort_in_both_quests() {
+        for (n, slot) in [(6, 2), (50, 6)] {
+            for master in [false, true] {
+                for reused in [false, true] {
+                    let mut lay = (0..n).map(boot).collect::<Vec<_>>();
+                    for r in &mut lay[..slot] {
+                        r.save = Some(0);
+                    }
+                    lay[slot].save = reused.then_some(1);
+                    manager_in(&lay, master);
+                    let check = || power::record_for(MGR, slot as i32, n as i32);
+                    let (target, present) = check().unwrap();
+                    assert_eq!(present, reused);
+                    assert_eq!(target.file, crate::files::file_slot(master, slot as u32));
+                    let mut started = false;
+                    let mut calls = Vec::new();
+                    assert_eq!(
+                        power::update_card(target, MGR, &mut started, present, |at, _| {
+                            calls.push(at);
+                            true
+                        }),
+                        Ok(false)
+                    );
+                    assert_eq!(calls, [Location::saves_recordRefresh]);
+                    assert!(mem::write::<u8>(target.record, l::REC_STATE, 0));
+                    assert!(check().is_err());
+                    lay[slot].save = Some(0);
+                    manager_in(&lay, master);
+                    assert!(check().is_err());
+                    lay[slot].save = Some(1);
+                    manager_in(&lay, master);
+                    assert_eq!(check(), Ok((target, true)));
+                    assert_eq!(
+                        power::update_card(target, MGR, &mut started, true, |at, _| {
+                            calls.push(at);
+                            true
+                        }),
+                        Ok(true)
+                    );
+                    assert_eq!(
+                        calls,
+                        [Location::saves_recordRefresh, Location::saves_setLatest, Location::saves_sortCaptions]
+                    );
+                    assert!(
+                        power::update_card(target, MGR, &mut started, true, |at, _| {
+                            assert_eq!(at, Location::saves_setLatest);
+                            false
+                        })
+                        .is_err()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_six_slot_autosave_preserves_every_manual_record() {
         for mq in [false, true] {
             let mut lay = (0..6).map(boot).collect::<Vec<_>>();
