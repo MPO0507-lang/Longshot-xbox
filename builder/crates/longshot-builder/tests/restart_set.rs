@@ -1,14 +1,16 @@
 //! A restart the game asks for (the menu's Restart now) through `play`, with this test's own program in the game's
-//! place (Linux): the restarted game is given the run's `--set` Headset entry alone, the rest being the first start's.
+//! place (Linux): the restarted game is given the run's `--set` Headset entry alone, the rest being the first start's;
+//! from an inherited `LONGSHOT_SET` too, though another of its entries is not Unicode (the game reads it lossily).
 
 #![cfg(target_os = "linux")]
 
 use build_driver::{GameSource, Upscaler, folder::Record, play};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::Path,
     process::Command,
 };
@@ -24,7 +26,25 @@ fn a_restart_keeps_the_runs_headset_set_entry_alone() {
     if let Some(starts) = std::env::var_os(STARTS_VAR) {
         return stand_in_game(Path::new(&starts));
     }
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("restart-set");
+    assert_eq!(
+        restarted("restart-set", &["system/graphics:headset=on", "system/cheats:debug_tools=1"], None),
+        ["system/graphics:headset=on,system/cheats:debug_tools=1", "system/graphics:headset=1"],
+        "the first start has the run's --set; the restart its Headset entry alone, as a toggle the game takes"
+    );
+    // (a LONGSHOT_SET the builder inherited, another of its entries not Unicode: the Headset's is still kept)
+    let mut inherited = b"system/graphics:headset=1,system/cheats:name=".to_vec();
+    inherited.push(0xff);
+    assert_eq!(
+        restarted("restart-set-inherited", &[], Some(OsStr::from_bytes(&inherited))),
+        ["system/graphics:headset=1,system/cheats:name=\u{fffd}", "system/graphics:headset=1"],
+        "the restart keeps the Headset entry of an inherited value with bytes that are not Unicode"
+    );
+}
+
+/// `play` of a profile with the stand-in in the game's place, in the home `name`, with `--set` of each of `sets` and the
+/// builder's own `LONGSHOT_SET` `inherited`: each start's `LONGSHOT_SET` (lossily), in order.
+fn restarted(name: &str, sets: &[&str], inherited: Option<&OsStr>) -> Vec<String> {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&home);
     let profile = home.join("profiles/default");
     fs::create_dir_all(&profile).unwrap();
@@ -43,7 +63,9 @@ fn a_restart_keeps_the_runs_headset_set_entry_alone() {
     // (the game: this test again, as the stand-in; its stdout, the test harness's, kept off the builder's JSON)
     let program = play::game_program(&build);
     let me = std::env::current_exe().unwrap();
-    let script = format!("#!/bin/sh\nexec '{}' --exact {TEST} --quiet --test-threads=1 >&2\n", me.display());
+    // (the path single-quoted for the shell, an apostrophe in it as '\'')
+    let me = me.display().to_string().replace('\'', "'\\''");
+    let script = format!("#!/bin/sh\nexec '{me}' --exact {TEST} --quiet --test-threads=1 >&2\n");
     fs::write(&program, script).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     let meta = fs::metadata(&builder).unwrap();
@@ -56,10 +78,16 @@ fn a_restart_keeps_the_runs_headset_set_entry_alone() {
     built.write(&build).unwrap();
 
     let starts = home.join("starts.txt");
-    let out = Command::new(&builder)
-        .args(["play", "--output", "json", "--profile"])
-        .arg(&profile)
-        .args(["--set", "system/graphics:headset=on", "--set", "system/cheats:debug_tools=1"])
+    let mut cmd = Command::new(&builder);
+    cmd.args(["play", "--output", "json", "--profile"]).arg(&profile);
+    for set in sets {
+        cmd.args(["--set", set]);
+    }
+    match inherited {
+        Some(value) => cmd.env(play::SET_VAR, value),
+        None => cmd.env_remove(play::SET_VAR),
+    };
+    let out = cmd
         // The stand-in games must not inhibit the developer's screen saver or register with GameMode.
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
         .env("LONGSHOT_LAUNCHER_HOME", &home)
@@ -67,20 +95,14 @@ fn a_restart_keeps_the_runs_headset_set_entry_alone() {
         .env("HOS_HEADLESS", "1")
         .env_remove("HOS_SANDBOX")
         .env_remove("HOS_ENV_FILE")
-        .env_remove(play::SET_VAR)
         .env(STARTS_VAR, &starts)
         .env(STAMP_VAR, &stamp)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "the game's own status: {out:?}");
-    let starts = fs::read_to_string(&starts).unwrap();
-    let starts: Vec<&str> = starts.lines().collect();
-    assert_eq!(
-        starts,
-        ["system/graphics:headset=on,system/cheats:debug_tools=1", "system/graphics:headset=1"],
-        "the first start has the run's --set; the restart its Headset entry alone, as a toggle the game takes"
-    );
+    let starts: Vec<String> = fs::read_to_string(&starts).unwrap().lines().map(str::to_owned).collect();
     fs::remove_dir_all(&home).unwrap();
+    starts
 }
 
 /// The game: its `LONGSHOT_SET` written down; at its first start, `hello` and `restart` over its channel to the builder,
@@ -88,7 +110,7 @@ fn a_restart_keeps_the_runs_headset_set_entry_alone() {
 #[allow(unsafe_code)]
 fn stand_in_game(starts: &Path) {
     let first = !starts.exists();
-    let set = std::env::var(play::SET_VAR).unwrap_or_else(|_| "<none>".into());
+    let set = std::env::var_os(play::SET_VAR).map_or_else(|| "<none>".into(), |v| v.to_string_lossy().into_owned());
     let mut file = fs::OpenOptions::new().create(true).append(true).open(starts).unwrap();
     writeln!(file, "{set}").unwrap();
     if !first {

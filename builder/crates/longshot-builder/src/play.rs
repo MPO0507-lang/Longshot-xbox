@@ -590,11 +590,10 @@ impl Host for Player<'_> {
         play::game_profile(&mut c, profile);
         // (a restart the game asked for: not a Safe start again, nor --set's settings, which were the first start's; but
         // --set's Headset entry stays, so a play in the headset comes back in it: play::set_kept_on_restart)
+        // (read as the game reads it, its bytes not Unicode replaced: another entry's cannot lose the Headset's)
         if again {
-            let kept = build_core::game_env::effective(&c)
-                .into_iter()
-                .find(|(name, _)| build_core::game_env::same_name(name, play::SET_VAR))
-                .and_then(|(_, value)| play::set_kept_on_restart(&value));
+            let kept = build_core::game_env::real(&c)(play::SET_VAR)
+                .and_then(|value| play::set_kept_on_restart(&value.to_string_lossy()));
             for var in play::ONE_OFF_VARS {
                 c.env_remove(var);
             }
