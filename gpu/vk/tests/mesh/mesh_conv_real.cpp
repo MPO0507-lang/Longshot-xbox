@@ -104,8 +104,8 @@ struct FallbackRotation {
     explicit FallbackRotation(uint64_t area_words) : area(area_words), records(area_words) {}
 };
 thread_local FallbackRotation fallback_rotation;
-FallbackRotation provoking_fallback(const Program&, const DrawArgs&, const FallbackBuffers& f) {
-    return FallbackRotation(f.area_words);
+FallbackRotation provoking_fallback(const Program&, const DrawArgs&, uint64_t area_words) {
+    return FallbackRotation(area_words);
 }
 thread_local FallbackBuffers* mesh_batch_slot = nullptr;
 bool mesh_batch_holds(VkCommandBuffer) { return false; }
