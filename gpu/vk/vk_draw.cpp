@@ -15403,6 +15403,10 @@ uint64_t quad_stream_vertices(const NvnState& s, const Program& p) {
     }
     return most;
 }
+/// The most indirect records one call draws on this device (1 without multiDrawIndirect)
+uint32_t quad_draw_most() {
+    return dev.features.multiDrawIndirect ? std::max(1u, dev.props.limits.maxDrawIndirectCount) : 1u;
+}
 /// What an indirect quad draw is drawn from: its rewritten records and the index buffer they index
 struct QuadDraw {
     BufferRef records;
@@ -15428,6 +15432,10 @@ bool quad_rewrite(VkCommandBuffer cmd, const NvnState& s, const Program& p, cons
     if (d.indexed && !ib) return quad_lost(d, "its index extent is in no pool");
     if (!count_draws::words(args.offset, stride, cnt ? cnt.offset : 0))
         return quad_lost(d, "its records, their stride or its count are not on 4-byte boundaries (invalid on every driver)");
+    // (drawn below as many records to a call as the device draws at once; the draw index starts again at each call, so a program
+    // that reads it is drawn only in one call)
+    if (max_draws > quad_draw_most() && program_reads_draw_index(p))
+        return quad_lost(d, "more records than the device draws in one call, and its program reads the draw index");
     const QuadPipe& qp = quad_pipe();
     if (!qp.pipe) return quad_lost(d, "no pipeline for the rewrite");
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 4);
@@ -16965,6 +16973,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // segment gathers (whose copies of the records and the index extent it reads), and drawn below with one vkCmdDrawIndexedIndirect
     // of maxDrawCount records. Not done, it is left out, loudly. A count no pool holds is drawn as on every driver: its maximum
     QuadDraw quad_records{};
+    // (a count draw of maxDrawCount 0 draws nothing: it is not promoted to one record, which its count could then draw)
+    if (d.prim == NVN_DRAW_PRIMITIVE_QUADS && d.indirect && d.count_addr && d.max == 0) SKIP_HERE();
     if (d.prim == NVN_DRAW_PRIMITIVE_QUADS && d.indirect && d.max >= 0 && d.stride >= 0) {
         const BufferRef args = seg_args ? BufferRef{seg_args.buffer, seg_args.offset, seg_args.size, seg_args.address}   // (SegBind)
                                         : gpu_buffer_bind(d.indirect, indirect_bytes(d), false);
@@ -17374,8 +17384,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
             bind_index(cmd, quad_records.index, 0, quad_records.type);
             occ.issue();
-            vkCmdDrawIndexedIndirect(cmd, quad_records.records.buffer, quad_records.records.offset, std::max(d.max, 1),
-                                     quad_draws::kRecordOut);
+            const uint32_t n = (uint32_t)std::max(d.max, 1), most = quad_draw_most();   // (within the device's limit)
+            for (uint32_t i = 0; i < n; i += most)
+                vkCmdDrawIndexedIndirect(cmd, quad_records.records.buffer,
+                                         quad_records.records.offset + (VkDeviceSize)i * quad_draws::kRecordOut, std::min(most, n - i),
+                                         quad_draws::kRecordOut);
             st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
             census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK: quads are a triangle list)
             if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
