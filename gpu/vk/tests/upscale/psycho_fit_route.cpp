@@ -12,7 +12,7 @@ struct { bool hdr = true, offscreen = false; } dev;
 int row = upscaler_rows::DLSS, effective = upscaler_rows::DLSS;
 bool enabled = true, quality = true;
 const Settings& settings_now() { return config; }
-bool env_on(const char*) { return true; }
+bool env_on(const char*) { return false; }
 bool private_wide_dlss_on() { return enabled; }
 int temporal_row() { return row; }
 int temporal_mode() { return effective; }
@@ -32,10 +32,20 @@ void check(bool result, const char* reason) {
 
 #include "cut/psycho_fit_route_guards.inc"
 
+// The environment switch is read once, so give each policy its own copy of the production guard.
+namespace retained {
+bool env_on(const char*) { return true; }
+#include "cut/psycho_fit_route_guards.inc"
+}
+
 int main() {
-    check(wide_fit_requested(), "available DLSS Quality should enter the private producer");
+    check(wide_fit_requested(), "DLSS Quality with cleared AA weights should enter the private producer");
+    check(retained::wide_fit_requested(), "retained game AA should still allow the private producer");
+    config.game_aa = 1;
+    check(!wide_fit_requested() && !retained::wide_fit_requested(), "the explicit AA Off row must still bypass the fit");
+    config.game_aa = 0;
     enabled = false;
-    check(!wide_fit_requested(), "default-off should leave the producer idle");
+    check(!wide_fit_requested() && !retained::wide_fit_requested(), "default-off should leave the producer idle");
     enabled = true;
     effective = upscaler_rows::DLAA;
     check(!wide_fit_requested(), "saved Quality with an effective DLAA override ran private work");
