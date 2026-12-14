@@ -84,9 +84,12 @@ pack whose entry carries its origin (`"gamebanana"`, its `file_name` and `name` 
 export pins it again and `mod gamebanana updates` sees it. GameBanana must be on (`mod gamebanana on`: a client asks
 first, as for a source). A file GameBanana no longer offers, one whose mod is other files, or GameBanana off leaves
 that mod missing (the plan's row says why in `unavailable`); the rest of the pack installs, as for a release its source
-no longer has. The pins an install could not get are written down in the pack's `modpack.json` (`"unavailable"`), and
-the next update tries them again rather than take their missing entries for the player's removals. An update whose
-release keeps a pin keeps the pack's copy when it is still the pin's (id, version, content hash), with nothing fetched.
+no longer has. The pins an install meant to have and could not get are written down in the pack's `modpack.json`
+(`"unavailable"`), and the next update tries them again rather than take their missing entries for the player's
+removals; a mod the player removed is never written down, so an outage does not bring it back. An update (or a reset)
+whose release keeps the very pin of the release before (its GameBanana mod and file, its content hash) keeps the pack's
+copy when it is still the pin's (id, version, content hash), with nothing fetched, and stages it again where the stage
+has it not; a pin naming another upload is always checked through GameBanana.
 A later release that drops the pin removes the folder, unless the player changed its files. `modpack export` pins a
 GameBanana mod only while its files have the content hash its origin was checked to have, and refuses it otherwise.
 

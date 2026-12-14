@@ -325,3 +325,11 @@ fn a_cancel_while_a_large_entry_is_written_stops_it_in_every_format() {
         contained(&s, name);
     }
 }
+
+#[test]
+fn an_entrys_name_in_an_error_has_its_hidden_characters_escaped() {
+    let s = Scratch::new("unpack-shown");
+    let r = stage(&s, "mod.7z", &sevenz(&[("Sprint/\u{202E}a.bin", b"one"), ("Sprint/\u{202E}A.bin", b"two")], |_| {}));
+    let e = r.expect_err("refused");
+    assert!(e.text.contains("\\u{202e}") && !e.text.contains('\u{202E}'), "{}", e.text);
+}

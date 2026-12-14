@@ -287,9 +287,10 @@ pub struct PathArgs {
     /// Only say what it would add (id, version, whether it replaces a mod of the profile, code, permissions).
     #[serde(default)]
     pub plan: bool,
-    /// Replace a mod of the same id the profile has (refused without it).
+    /// The ids of the profile's mods it may replace: a mod of the same id not named here is refused (named in the
+    /// error), nothing written.
     #[serde(default)]
-    pub replace: bool,
+    pub replace: Vec<String>,
     /// `import`: the name the mod is shown by (its id is made from it), for a path that holds one mod.
     #[serde(default)]
     pub name: Option<String>,
@@ -352,9 +353,10 @@ pub struct GamebananaInstall {
     /// Only say what it holds and what each would do (nothing installed).
     #[serde(default)]
     pub plan: bool,
-    /// Replace mods of the same ids the profile has (refused without it).
+    /// The ids of the profile's mods it may replace: a mod of the same id not named here refuses the whole file
+    /// (each named in the error), nothing written.
     #[serde(default)]
-    pub replace: bool,
+    pub replace: Vec<String>,
 }
 
 /// `gamebanana_updates`' arguments.

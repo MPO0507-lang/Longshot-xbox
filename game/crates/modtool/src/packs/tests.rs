@@ -750,6 +750,21 @@ fn a_gamebanana_pin_survives_updates_unavailable_ones_are_retried_and_a_changed_
         assert_eq!(third["missing"], json!([]), "{third}");
         assert!(Profile::read(&pack).unwrap().entry("mooki/hud").is_some());
         assert_eq!(fs::read(pack.join("mods/mooki~hud/mod.toml")).unwrap(), manifest);
+        // (a reset, GameBanana still off: the kept copy is staged again, its entry never pointing at nothing)
+        run(&b, &["modpack", "reset", "me.hud"]);
+        assert!(Profile::read(&pack).unwrap().entry("mooki/hud").is_some());
+        assert_eq!(fs::read(pack.join("mods/mooki~hud/mod.toml")).unwrap(), manifest);
+        // (a release naming another upload with the same files: checked through GameBanana, never taken from the
+        // copy; GameBanana offers no file 99, so the mod is missing)
+        let list = source.join("profile.json");
+        let mut v: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        let hud = v["mods"].as_array_mut().unwrap().iter_mut().find(|m| m["id"] == "mooki/hud").unwrap();
+        hud["gamebanana"]["file"] = json!(99);
+        fs::write(&list, v.to_string()).unwrap();
+        let v4 = export("1.0.3");
+        run(&b, &["gamebanana", "on"]);
+        let fourth = run(&b, &["modpack", "update", &v4, "--pack", "me.hud"]);
+        assert_eq!(fourth["missing"], json!(["mooki/hud"]), "{fourth}");
         // (the author's copy changed in place: no longer GameBanana's file, so it is not exported as its pin)
         fs::write(source.join("mods/mooki~hud/extra.txt"), "mine").unwrap();
         let out = s.path().join("changed.lsmodpack");
@@ -760,10 +775,50 @@ fn a_gamebanana_pin_survives_updates_unavailable_ones_are_retried_and_a_changed_
             "--id",
             "me/hud",
             "--version",
-            "1.0.3",
+            "1.0.4",
             "--out",
             out.to_str().unwrap(),
         ]);
         assert!(r.is_err() && text.contains("mooki/hud"), "{text}");
+    });
+}
+
+#[test]
+fn a_mod_the_player_removed_stays_removed_after_an_outage() {
+    let (s, b) = setup("pack-gb-removed");
+    let dir = s.path().join("profile");
+    let net = std::rc::Rc::new(crate::net::FakeNet::default());
+    offer_hud(&net, 7, false);
+    crate::net::with_test(net.clone(), || {
+        run(&b, &["gamebanana", "on"]);
+        run(&b, &["modpack", "new", "--name", "Hud Pack"]);
+        let mut author = FakeBuilder::new("pack-gb-removed-author");
+        author.profile_dir = Some(resolve(&dir, "local.hud-pack").unwrap());
+        author.output = OutputMode::Json;
+        run(&author, &["gamebanana", "on"]);
+        run(&author, &["gamebanana", "install", "5", "7"]);
+        let export = |v: &str| {
+            let f = s.path().join(format!("hud-{v}.lsmodpack"));
+            let out = f.to_str().unwrap().to_owned();
+            run(&b, &["modpack", "export", "local.hud-pack", "--id", "me/hud", "--version", v, "--out", &out]);
+            out
+        };
+        let (v1, v2, v3) = (export("1.0.0"), export("1.0.1"), export("1.0.2"));
+        run(&b, &["modpack", "install", &v1]);
+        let pack = resolve(&dir, "me.hud").unwrap();
+        // (the player takes it out of the pack)
+        let mut player = FakeBuilder::new("pack-gb-removed-player");
+        player.profile_dir = Some(pack.clone());
+        player.output = OutputMode::Json;
+        run(&player, &["remove", "mooki/hud"]);
+        assert!(Profile::read(&pack).unwrap().entry("mooki/hud").is_none());
+        // (an update during an outage: not written down as one to try again)
+        run(&b, &["gamebanana", "off"]);
+        run(&b, &["modpack", "update", &v2, "--pack", "me.hud"]);
+        let data: Value = serde_json::from_slice(&fs::read(pack.join("modpack.json")).unwrap()).unwrap();
+        assert!(data.get("unavailable").is_none(), "{data}");
+        run(&b, &["gamebanana", "on"]);
+        run(&b, &["modpack", "update", &v3, "--pack", "me.hud"]);
+        assert!(Profile::read(&pack).unwrap().entry("mooki/hud").is_none(), "still removed");
     });
 }

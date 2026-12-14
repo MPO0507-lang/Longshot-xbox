@@ -1851,18 +1851,22 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
                 .is_ok_and(|p| mod_store::ModFiles::hash(&p) == m.sha256.as_str());
         (m, as_package.then_some(staged))
     };
-    // (one only written down is not in the profile to the player: added with no --replace)
-    let copied = Profile::read(&dir)?.entry(&m.id).is_some_and(profile::Entry::copied);
-    let present = present_hash(env, &dir, &m.id).filter(|_| !copied);
+    // (one only written down is not in the profile to the player: added with no --replace. Read under the profile's
+    // edit lock, as another program writes it)
+    let present = {
+        let _lock = profile::edit_lock(&dir)?;
+        let copied = Profile::read(&dir)?.entry(&m.id).is_some_and(profile::Entry::copied);
+        present_hash(env, &dir, &m.id).filter(|_| !copied)
+    };
     let replaces = present.is_some();
     let same = present.as_ref().is_some_and(|h| h.as_deref() == Some(m.sha256.as_str()));
     if a.plan {
         return Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaces": replaces,
                          "same_content": same, "code": m.code, "permissions": m.permissions}));
     }
-    if replaces && !a.replace {
+    if replaces && !a.replace.contains(&m.id) {
         return Err(OpError::refused(format!(
-            "{} is in the profile already: add it with --replace (its grants go unless its files are the same)",
+            "{0} is in the profile already: add it with --replace {0} (its grants go unless its files are the same)",
             m.id
         )));
     }
@@ -1986,7 +1990,7 @@ fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         }
         let zip_name = |d: &Path| (unpacked.is_some() && d == root).then(|| stem.clone()).flatten();
         let name_of = |d: &Path| a.name.clone().or_else(|| zip_name(d));
-        if a.plan { plan_found(env, &found, name_of) } else { import_found(env, &found, name_of, a.replace) }
+        if a.plan { plan_found(env, &found, name_of) } else { import_found(env, &found, name_of, &a.replace) }
     });
     drop(scratch);
     result
@@ -2017,6 +2021,42 @@ fn import_ids(found: &[PathBuf], name_of: &impl Fn(&Path) -> Option<String>) -> 
         }
     }
     Ok(ids)
+}
+
+/// Refused, naming each, when any of the mods `ids` (each with the folder it would be imported from, `None` for one
+/// added as a Longshot mod) would replace one of the profile's that `allowed` does not name: checked together under
+/// the profile's edit lock, before anything is written (`verb`: the command the error tells the player to run again).
+fn refuse_replacing(
+    env: &Env<'_, '_>,
+    dir: &Path,
+    ids: &[(&str, Option<&Path>)],
+    allowed: &[String],
+    verb: &str,
+) -> Result<(), OpError> {
+    let _lock = profile::edit_lock(dir)?;
+    let mut taken = Vec::new();
+    for (id, src) in ids {
+        let replaces = match src {
+            Some(src) => import_replaces(env, dir, id, src)?.is_some(),
+            None => {
+                let copied = Profile::read(dir)?.entry(id).is_some_and(profile::Entry::copied);
+                !copied && present_hash(env, dir, id).is_some()
+            }
+        };
+        if replaces && !allowed.iter().any(|a| a == id) {
+            taken.push(*id);
+        }
+    }
+    if taken.is_empty() {
+        return Ok(());
+    }
+    let again: Vec<String> = taken.iter().map(|id| format!("--replace {id}")).collect();
+    Err(OpError::refused(format!(
+        "{} in the profile already and not named to be replaced: {verb} with {} (its grants go unless its files are the \
+         same); nothing was written",
+        taken.join(", "),
+        again.join(" ")
+    )))
 }
 
 /// The profile's mod `id` that an import from `src` would replace: its content hash as [`present_hash`] says it, or
@@ -2065,20 +2105,17 @@ fn import_found(
     env: &Env<'_, '_>,
     found: &[PathBuf],
     name_of: impl Fn(&Path) -> Option<String>,
-    replace: bool,
+    replace: &[String],
 ) -> Result<Value, OpError> {
     let dir = env.profile_dir()?;
     let mods = dir.join("mods");
     // (every id before anything is written: two mods of one id would leave the last alone, both reported imported)
     let ids = import_ids(found, &name_of)?;
-    // (each checked before anything is written; a profile that can't be read stops the import here)
-    for (id, src) in ids.iter().zip(found) {
-        if import_replaces(env, &dir, id, src)?.is_some() && !replace {
-            return Err(OpError::refused(format!(
-                "{id} is in the profile already: import it with --replace (its grants go unless its files are the same)"
-            )));
-        }
-    }
+    // (each checked before anything is written, under the profile's edit lock; a profile that can't be read stops the
+    // import here)
+    let pairs: Vec<(&str, Option<&Path>)> =
+        ids.iter().map(String::as_str).zip(found.iter().map(|p| Some(p.as_path()))).collect();
+    refuse_replacing(env, &dir, &pairs, replace, "import")?;
     let mut out = Vec::new();
     let mut code = false;
     for src in found {

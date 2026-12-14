@@ -191,13 +191,19 @@ fn obtain_gamebanana(
     Ok((pinned, man, code))
 }
 
-/// The pack's own copy of the GameBanana pin `pin`, when its entry pins it there and its files are the pin's (id,
-/// version, content hash): its manifest and whether it changes code.
+/// The pack's own copy of the GameBanana pin `pin`, when the release before pinned the very same (its GameBanana mod
+/// and file, its content hash: a pin naming another upload is checked through GameBanana, never taken on its word),
+/// its entry pins it there, and its files are the pin's (id, version, content hash): its manifest and whether it
+/// changes code.
 fn installed_as_pinned(
     pin: &Member,
+    base: Option<&Member>,
     prior: Option<&Entry>,
     files: Option<&profile::Files>,
 ) -> Option<(ModManifest, bool)> {
+    if !base.is_some_and(|b| b.gamebanana.is_some() && b.gamebanana == pin.gamebanana && b.sha256 == pin.sha256) {
+        return None;
+    }
     let files = files.filter(|_| prior.is_some_and(|e| e.pin() == Some(pin.pin())))?;
     if files.files().hash() != pin.sha256 {
         return None;
@@ -300,6 +306,9 @@ pub(super) fn apply(
     let mut replaced = BTreeSet::new();
     // (the GameBanana pins' files fetched into this op's own folders, by id: copied into the pack's mods/ below)
     let mut fetched = BTreeMap::<String, service::gamebanana::Pinned>::new();
+    // (the GameBanana pins whose pack copy is kept, by id: their folder in the pack, staged again where the stage has
+    // it not, as a reset's empty mods/)
+    let mut reused = BTreeMap::<String, PathBuf>::new();
     for pin in &m.mods {
         let mut v = json!(pin);
         let prior = local.entry(&pin.id);
@@ -333,10 +342,14 @@ pub(super) fn apply(
         let found = if let Some(b) = p.bundled.get(&pin.id) {
             Some((b.clone(), p.code.contains(&pin.id)))
         } else if let (Some(_), false, Some(found)) =
-            (&pin.gamebanana, kept, installed_as_pinned(pin, prior, previous_files.as_ref()))
+            (&pin.gamebanana, kept, installed_as_pinned(pin, base, prior, previous_files.as_ref()))
         {
-            // (the pack's copy is the pin's already, same id, version and content hash: kept, nothing fetched, so an
-            // update that keeps the pin keeps the mod whatever GameBanana says now)
+            // (the pack's copy is the pin's already, the same pin as the release before's: kept, nothing fetched, so
+            // an update that keeps the pin keeps the mod whatever GameBanana says now; staged from it below, a reset
+            // included)
+            if let Some(path) = pin.manual() {
+                reused.insert(pin.id.clone(), folder.join(path));
+            }
             Some(found)
         } else if let (Some(g), false) = (&pin.gamebanana, kept) {
             match obtain_gamebanana(cx, pin, g) {
@@ -422,15 +435,17 @@ pub(super) fn apply(
         v["unsafe"] = json!(crate::tier::name(crate::tier::risk_of(&permissions)) == "unsafe");
         review.push(v);
     }
-    rows.retain(|e| !missing.contains(&e.id()));
-    // (written down: the next update tries them again, where a pin with no entry is otherwise the player's removal)
+    // (the pins this install meant to have and could not get, written down: the next update tries them again, where a
+    // pin with no entry is otherwise the player's removal. One the player removed is never among them: it is in no row)
+    let unavailable: Vec<&String> = missing.iter().filter(|id| rows.iter().any(|e| e.id() == **id)).collect();
     if let Some(d) = data.as_object_mut() {
-        if missing.is_empty() {
+        if unavailable.is_empty() {
             d.remove("unavailable");
         } else {
-            d.insert("unavailable".into(), json!(missing));
+            d.insert("unavailable".into(), json!(unavailable));
         }
     }
+    rows.retain(|e| !missing.contains(&e.id()));
     // (a mod the pack pins from GameBanana carries its origin, as one installed from there does: an export of the pack
     // pins it again, and its updates are looked for; the player's richer one kept when it names the same file)
     for pin in &m.mods {
@@ -642,8 +657,8 @@ pub(super) fn apply(
             }
         }
         for pin in &m.mods {
-            let (Some(pinned), Some(path)) = (fetched.get(&pin.id), pin.manual()) else { continue };
-            let from = &pinned.dir;
+            let from = fetched.get(&pin.id).map(|p| p.dir.clone()).or_else(|| reused.get(&pin.id).cloned());
+            let (Some(from), Some(path)) = (from, pin.manual()) else { continue };
             if kept_paths.contains(&path) || !rows.iter().any(|e| e.pin() == Some(pin.pin())) {
                 continue;
             }
@@ -660,7 +675,7 @@ pub(super) fn apply(
             if dest.exists() {
                 fsx::remove_tree(&dest).map_err(failed)?;
             }
-            disk::copy(from, &dest)?;
+            disk::copy(&from, &dest)?;
             if folder_hash(&dest).as_deref() != Some(pin.sha256.as_str()) {
                 return Err(failed(format!("{path}: copied as other files than its pin's")));
             }

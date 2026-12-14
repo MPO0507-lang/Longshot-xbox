@@ -223,3 +223,10 @@ fn an_upload_name_drops_gamebananas_suffix_and_extension() {
         assert_eq!(upload_name(name), kept, "{name}");
     }
 }
+
+#[test]
+fn a_name_is_shown_with_its_hidden_characters_escaped() {
+    assert_eq!(shown("hud\u{202E}piz.exe"), "hud\\u{202e}piz.exe");
+    assert_eq!(shown("a\u{1b}[2Jb\u{061C}c\u{00AD}"), "a\\u{1b}[2Jb\\u{61c}c\\u{ad}");
+    assert_eq!(shown("Hud – 2.zip"), "Hud – 2.zip");
+}

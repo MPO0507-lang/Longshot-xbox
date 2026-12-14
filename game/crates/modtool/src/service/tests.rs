@@ -1026,6 +1026,7 @@ fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
     let one = mod_files("me/own", "0.1.0", "first");
     let f1 = src.write("one.lsmod", lsmod(&borrowed(&one)));
     let add = |f: &std::path::Path, plan: bool, replace: bool| {
+        let replace = if replace { vec!["me/own".to_owned()] } else { vec![] };
         w.op(Caller::Cli, Op::AddFile(PathArgs { path: f.to_string_lossy().into_owned(), plan, replace, name: None }))
     };
     add(&f1, false, false).unwrap();
@@ -1245,13 +1246,14 @@ fn import_plans_and_replaces_only_when_asked() {
     assert_eq!((&again[0]["replaces"], &again[0]["same_content"]), (&json!(true), &json!(true)), "{again}");
     let e = w.op(Caller::Cli, Op::Import(PathArgs { path: path.clone(), ..PathArgs::default() })).unwrap_err();
     assert_eq!(e.code, "refused", "{}", e.text);
-    let r = w.cli(Op::Import(PathArgs { path: path.clone(), replace: true, ..PathArgs::default() }));
+    let r =
+        w.cli(Op::Import(PathArgs { path: path.clone(), replace: vec!["local/grass".into()], ..PathArgs::default() }));
     assert_eq!(r[0]["replaced"], true);
     // (a profile that can't be read stops the import before anything is written, replace or not)
     let before = std::fs::read(dir.join("mods/local~grass/exefs/main.ips")).unwrap();
     std::fs::write(dir.join("profile.json"), "{not json").unwrap();
     src.write("Grass/exefs/main.ips", "OTHER");
-    for replace in [false, true] {
+    for replace in [vec![], vec!["local/grass".to_owned()]] {
         let e = w.op(Caller::Cli, Op::Import(PathArgs { path: path.clone(), replace, ..PathArgs::default() }));
         assert!(e.as_ref().is_err_and(|e| e.code != "refused"), "{e:?}");
         assert_eq!(std::fs::read(dir.join("mods/local~grass/exefs/main.ips")).unwrap(), before);
@@ -1324,7 +1326,7 @@ fn two_sets_of_one_name_are_refused_before_anything_is_written() {
     let e = w.op(Caller::Cli, Op::Import(PathArgs { path: b_path.clone(), ..PathArgs::default() })).unwrap_err();
     assert_eq!(e.code, "refused", "{}", e.text);
     assert_eq!(std::fs::read(dir.join("mods/local~fps/exefs/e0.ips")).unwrap(), b"PATCH-A");
-    let again = w.cli(Op::Import(PathArgs { path: b_path, replace: true, ..PathArgs::default() }));
+    let again = w.cli(Op::Import(PathArgs { path: b_path, replace: vec!["local/fps".into()], ..PathArgs::default() }));
     assert_eq!((again[0]["id"].as_str(), again[0]["replaced"].as_bool()), (Some("local/fps"), Some(true)));
     assert_eq!(std::fs::read(dir.join("mods/local~fps/exefs/e0.ips")).unwrap(), b"PATCH-B");
 }
@@ -1790,7 +1792,7 @@ fn a_copied_mod_is_written_down_off_switched_by_enable_and_on_once_imported_or_a
     record();
     assert_eq!(on(&w, "me/hand"), Some(false));
     let path = src.path().to_string_lossy().into_owned();
-    w.cli(Op::AddFile(PathArgs { path, replace: true, ..PathArgs::default() }));
+    w.cli(Op::AddFile(PathArgs { path, replace: vec!["me/hand".into()], ..PathArgs::default() }));
     assert_eq!(on(&w, "me/hand"), Some(true));
 }
 
@@ -1872,7 +1874,7 @@ fn a_mod_added_again_from_its_own_folder_keeps_its_files() {
     w.cli(Op::AddFile(PathArgs { path: arg(&src.path().join("own")), ..PathArgs::default() }));
     let own = dir.join("mods/me~own");
     assert!(own.join("mod.toml").is_file());
-    let r = w.cli(Op::AddFile(PathArgs { path: arg(&own), replace: true, ..PathArgs::default() }));
+    let r = w.cli(Op::AddFile(PathArgs { path: arg(&own), replace: vec!["me/own".into()], ..PathArgs::default() }));
     assert_eq!(r["sha256"], hash(&mod_files("me/own", "0.1.0", "")));
     assert!(own.join("mod.toml").is_file() && own.join("README.md").is_file(), "its files are still there");
     assert_eq!(w.pin("me/own"), Some(Pin::Manual { path: "mods/me~own".into() }));

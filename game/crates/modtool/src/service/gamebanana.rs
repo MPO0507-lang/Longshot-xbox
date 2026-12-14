@@ -332,94 +332,92 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
     // (a plan's download kept for the install that follows it, which takes it and then removes it)
     let (items, got) = fetch(env, &d, &file, &d.name, scratch.path(), a.id.as_deref(), a.plan)?;
     let dir = env.profile_dir()?;
-    // (every mod checked before any is written: one that would replace a mod of the profile, without replace, refuses
-    // the whole file)
-    if !a.plan && !a.replace {
-        let mut taken = Vec::new();
-        for it in &items {
-            let replaces = match &it.found {
-                Found::Emulator(p, _) => super::import_replaces(env, &dir, &it.id, p)?.is_some(),
-                _ => {
-                    let copied = Profile::read(&dir)?.entry(&it.id).is_some_and(profile::Entry::copied);
-                    !copied && present_hash(env, &dir, &it.id).is_some()
-                }
-            };
-            if replaces {
-                taken.push(it.id.clone());
-            }
-        }
-        if !taken.is_empty() {
-            return Err(OpError::refused(format!(
-                "{} in the profile already: install with --replace (their grants go unless their files are the same); \
-                 nothing was installed",
-                taken.join(", ")
-            )));
-        }
+    // (every mod checked before any is written, under the profile's edit lock: one that would replace a mod of the
+    // profile that `replace` does not name refuses the whole file)
+    if !a.plan {
+        let pairs: Vec<(&str, Option<&Path>)> = items
+            .iter()
+            .map(|it| {
+                let src = match &it.found {
+                    Found::Emulator(p, _) => Some(p.as_path()),
+                    _ => None,
+                };
+                (it.id.as_str(), src)
+            })
+            .collect();
+        super::refuse_replacing(env, &dir, &pairs, &a.replace, "install")?;
     }
     let mut out: Vec<Value> = Vec::new();
-    // (a failure part way says what was installed before it: those stay, with their origins)
-    let partial = |e: OpError, out: &[Value]| {
-        if out.is_empty() {
-            return e;
-        }
-        let done: Vec<&str> = out.iter().filter_map(|r| r["id"].as_str()).collect();
-        OpError::new(&e.code, format!("{} (installed before it failed: {})", e.text, done.join(", ")))
-    };
+    // (a failure part way, after some were installed: those stay, with their origins, and the result says which failed
+    // and why in `failed`, where a failure before any is the op's error)
+    let mut failed = None;
     for it in &items {
-        env.check().map_err(|e| partial(e, &out))?;
-        let path = match &it.found {
-            Found::Package(p) | Found::Folder(p) | Found::Emulator(p, _) => p.to_string_lossy().into_owned(),
-        };
-        let r = match &it.found {
-            Found::Package(_) | Found::Folder(_) => {
-                add_file(&PathArgs { path, plan: a.plan, replace: a.replace, name: None }, env)
-            }
-            Found::Emulator(p, name) => {
-                // (a plan's row has the content hash the import gives: a mod pack pins it without installing it)
-                let one = std::slice::from_ref(p);
-                let done = if a.plan {
-                    plan_found(env, one, |_| name.clone())
-                } else {
-                    import_found(env, one, |_| name.clone(), a.replace)
-                };
-                done.map(|mut d| d.as_array_mut().and_then(|a| a.pop()).unwrap_or(Value::Null))
-            }
-        };
-        let mut r = r.map_err(|e| partial(e, &out))?;
-        r["kind"] = json!(it.found.kind());
-        if let Some(b) = &it.bundle {
-            r["name"] = json!(b.name);
-        }
-        if !a.plan {
-            let origin = Origin {
-                mod_id: d.id,
-                file: file.id,
-                file_name: file.name.clone(),
-                version: file.version.clone(),
-                name: d.name.clone(),
-                named: match &it.found {
-                    Found::Emulator(_, n) => n.clone(),
-                    _ => None,
-                },
-                sha256: r["sha256"].as_str().unwrap_or_default().to_owned(),
+        let one = || -> Result<Value, OpError> {
+            env.check()?;
+            let path = match &it.found {
+                Found::Package(p) | Found::Folder(p) | Found::Emulator(p, _) => p.to_string_lossy().into_owned(),
             };
-            let v = serde_json::to_value(&origin).unwrap_or(Value::Null);
-            profile::edit(&dir, |p| {
-                if let Some(e) = p.entry_mut(&it.id) {
-                    e.set_value(gb::KEY, Some(&v));
+            let mut r = match &it.found {
+                Found::Package(_) | Found::Folder(_) => {
+                    add_file(&PathArgs { path, plan: a.plan, replace: a.replace.clone(), name: None }, env)?
                 }
-                Ok(())
-            })
-            .map_err(|e| partial(e.into(), &out))?;
-            r["gamebanana"] = v;
+                Found::Emulator(p, name) => {
+                    // (a plan's row has the content hash the import gives: a mod pack pins it without installing it)
+                    let one = std::slice::from_ref(p);
+                    let mut done = if a.plan {
+                        plan_found(env, one, |_| name.clone())?
+                    } else {
+                        import_found(env, one, |_| name.clone(), &a.replace)?
+                    };
+                    done.as_array_mut().and_then(|a| a.pop()).unwrap_or(Value::Null)
+                }
+            };
+            r["kind"] = json!(it.found.kind());
+            if let Some(b) = &it.bundle {
+                r["name"] = json!(b.name);
+            }
+            if !a.plan {
+                let origin = Origin {
+                    mod_id: d.id,
+                    file: file.id,
+                    file_name: file.name.clone(),
+                    version: file.version.clone(),
+                    name: d.name.clone(),
+                    named: match &it.found {
+                        Found::Emulator(_, n) => n.clone(),
+                        _ => None,
+                    },
+                    sha256: r["sha256"].as_str().unwrap_or_default().to_owned(),
+                };
+                let v = serde_json::to_value(&origin).unwrap_or(Value::Null);
+                profile::edit(&dir, |p| {
+                    if let Some(e) = p.entry_mut(&it.id) {
+                        e.set_value(gb::KEY, Some(&v));
+                    }
+                    Ok(())
+                })?;
+                r["gamebanana"] = v;
+            }
+            Ok(r)
+        };
+        match one() {
+            Ok(r) => out.push(r),
+            Err(e) if out.is_empty() => return Err(e),
+            Err(e) => {
+                failed = Some(json!({"id": it.id, "code": e.code, "text": e.text}));
+                break;
+            }
         }
-        out.push(r);
     }
     if !a.plan {
         got.done();
     }
     drop(scratch);
-    Ok(json!({"mod": d.id, "name": d.name, "file": file.json(), "plan": a.plan, "mods": out}))
+    let mut v = json!({"mod": d.id, "name": d.name, "file": file.json(), "plan": a.plan, "mods": out});
+    if let Some(f) = failed {
+        v["failed"] = f;
+    }
+    Ok(v)
 }
 
 /// `gamebanana_updates`: each mod of the profile from GameBanana whose file has updates there (`files`, newest first:

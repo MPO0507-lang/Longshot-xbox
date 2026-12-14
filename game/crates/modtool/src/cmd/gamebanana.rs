@@ -105,16 +105,18 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
             out.result(r);
         }
         "install" => {
-            let a = Args::parse(&cmd, rest, &["--plan", "--replace"], &["--mod"])?;
+            let a = Args::parse(&cmd, rest, &["--plan"], &["--mod", "--replace"])?;
             let [m, f] = a.at_most(&cmd, 2)? else {
-                return Err(Error::Usage("mod gamebanana install <mod> <file> [--mod ID] [--plan] [--replace]".into()));
+                return Err(Error::Usage(
+                    "mod gamebanana install <mod> <file> [--mod ID] [--plan] [--replace ID]...".into(),
+                ));
             };
             let op = GamebananaInstall {
                 mod_id: id(m, "mod")?,
                 file: id(f, "file")?,
                 id: a.value("--mod").map(str::to_owned),
                 plan: a.has("--plan"),
-                replace: a.has("--replace"),
+                replace: a.values("--replace").map(str::to_owned).collect(),
             };
             let plan = op.plan;
             let r = perform(Op::GamebananaInstall(op))?;
@@ -127,7 +129,13 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
                     if m["replaces"] == true || m["replaced"] == true { ", replacing the profile's" } else { "" }
                 ));
             }
+            // (installed in part: those added stay; the command fails with what stopped it)
+            let stopped =
+                r["failed"].is_object().then(|| format!("{}: {}", s(&r["failed"], "id"), s(&r["failed"], "text")));
             out.result(r);
+            if let Some(why) = stopped {
+                return Err(Error::Failed(why));
+            }
         }
         "updates" => {
             Args::parse(&cmd, rest, &[], &[])?.at_most(&cmd, 0)?;

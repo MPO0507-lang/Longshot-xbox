@@ -501,20 +501,36 @@ pub fn details(net: &dyn Net, id: u64, watch: &Watch<'_>) -> Result<Details, OpE
     })
 }
 
+/// Whether `c` is a control character or an invisible one that changes how text around it shows (direction marks,
+/// overrides and isolates, zero-width characters, line and paragraph separators, a soft hyphen).
+#[must_use]
+pub fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// A name from a file or a site as it may be shown (a terminal, a progress line, an error): each [`hidden`] character
+/// written as its escape (`\u{202e}`), the rest as it is.
+#[must_use]
+pub fn shown(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if hidden(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A text with its control and invisible formatting characters taken out, a line a paragraph, at most `max`
 /// characters.
 fn clean(text: &str, max: usize) -> String {
-    let text: String = text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .chars()
-        .filter(|c| {
-            *c == '\n'
-                || !(c.is_control()
-                    || matches!(*c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2028}' | '\u{2029}'
-                        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
-        })
-        .collect();
+    let text: String =
+        text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| *c == '\n' || !hidden(*c)).collect();
     let text = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),

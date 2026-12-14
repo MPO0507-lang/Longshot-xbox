@@ -23,6 +23,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::gamebanana::shown;
 use crate::ops::OpError;
 
 /// The most entries an archive of mods may hold: as many as a mod's files.
@@ -164,7 +165,9 @@ fn unpack_zip(out: &mut Output<'_>) -> Result<(), OpError> {
     for i in 0..archive.count() {
         let name = archive.name(i).ok_or_else(|| bad(path, "an entry without a name"))?.to_owned();
         if let Some(mut file) = out.entry(&name, archive.is_folder(i))? {
-            archive.extract(i, &mut |chunk| file.write_all(chunk)).map_err(|e| stopped(out, format!("{name}: {e}")))?;
+            archive
+                .extract(i, &mut |chunk| file.write_all(chunk))
+                .map_err(|e| stopped(out, format!("{}: {e}", shown(&name))))?;
         }
     }
     Ok(())
@@ -218,7 +221,7 @@ impl<'a> Output<'a> {
             return Err(cancelled());
         }
         let rel = rar_reader::sanitize_path(name)
-            .map_err(|_| bad(self.source, format!("{name:?}: a name that leads out of its folder")))?;
+            .map_err(|_| bad(self.source, format!("{}: a name that leads out of its folder", shown(name))))?;
         if rel.is_empty() || junk(&rel) {
             return Ok(None);
         }
@@ -230,12 +233,12 @@ impl<'a> Output<'a> {
             let path = &rel[..end];
             let had = self.spelled.entry(path.to_lowercase()).or_insert_with(|| path.to_owned());
             if had != path {
-                return Err(bad(self.source, format!("{path} and {had}: one name spelled two ways")));
+                return Err(bad(self.source, format!("{} and {}: one name spelled two ways", shown(path), shown(had))));
             }
             at = end + 1;
         }
         if !folder && !self.files.insert(rel.to_lowercase()) {
-            return Err(bad(self.source, format!("{rel}: twice (in any case)")));
+            return Err(bad(self.source, format!("{}: twice (in any case)", shown(&rel))));
         }
         let target = self.into.join(&rel);
         if folder {
@@ -245,7 +248,7 @@ impl<'a> Output<'a> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| bad(self.source, e))?;
         }
-        let file = File::create_new(&target).map_err(|e| bad(self.source, format!("{rel}: {e}")))?;
+        let file = File::create_new(&target).map_err(|e| bad(self.source, format!("{}: {e}", shown(&rel))))?;
         Ok(Some(Watched { file, cancelled: self.cancelled }))
     }
 }
@@ -272,7 +275,7 @@ fn unpack_rar(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
     let mut archive = Archive::with_limits(BufReader::new(input), limits).map_err(failure)?;
     room(path, &out.into, archive.entries().iter().fold(0u64, |sum, e| sum.saturating_add(e.size)))?;
     if let Some(e) = archive.entries().iter().find(|e| e.size > FILE_LIMIT) {
-        return Err(bad(path, format!("{}: larger than a mod's file may be ({FILE_LIMIT} bytes)", e.name)));
+        return Err(bad(path, format!("{}: larger than a mod's file may be ({FILE_LIMIT} bytes)", shown(&e.name))));
     }
     for i in 0..archive.entries().len() {
         let e = &archive.entries()[i];
@@ -280,14 +283,14 @@ fn unpack_rar(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
             return Err(bad(path, "it has a password"));
         }
         if e.is_link() || (e.host_os == HostOs::Unix && !plain_mode(e.attributes)) {
-            return Err(bad(path, format!("{}: a link or a special file", e.name)));
+            return Err(bad(path, format!("{}: a link or a special file", shown(&e.name))));
         }
         let (name, size, folder) = (e.name.clone(), e.size, e.is_dir());
         if let Some(mut file) = out.entry(&name, folder)?
             && archive.extract(i, &mut file).map_err(|e| if (out.cancelled)() { cancelled() } else { failure(e) })?
                 != size
         {
-            return Err(bad(path, format!("{name}: not the size it declares")));
+            return Err(bad(path, format!("{}: not the size it declares", shown(&name))));
         }
     }
     Ok(())
@@ -321,14 +324,14 @@ fn unpack_7z(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
     }
     room(path, &out.into, files.iter().fold(0u64, |sum, e| sum.saturating_add(e.size)))?;
     if let Some(e) = files.iter().find(|e| e.size > FILE_LIMIT) {
-        return Err(bad(path, format!("{}: larger than a mod's file may be ({FILE_LIMIT} bytes)", e.name)));
+        return Err(bad(path, format!("{}: larger than a mod's file may be ({FILE_LIMIT} bytes)", shown(&e.name))));
     }
     // (7z keeps Windows' attributes in the low bits, a reparse point among them, and the Unix mode in the high ones)
     for e in files {
         let a = e.windows_attributes;
         if e.is_anti_item || (e.has_windows_attributes && (a & 0x400 != 0 || (a & 0x8000 != 0 && !plain_mode(a >> 16))))
         {
-            return Err(bad(path, format!("{}: a link or a special file", e.name)));
+            return Err(bad(path, format!("{}: a link or a special file", shown(&e.name))));
         }
     }
     archive
@@ -343,7 +346,7 @@ fn unpack_7z(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
             if let Some(mut file) = file
                 && io::copy(&mut input.take(e.size + 1), &mut file)? != e.size
             {
-                *ours.borrow_mut() = Some(bad(path, format!("{}: not the size it declares", e.name)));
+                *ours.borrow_mut() = Some(bad(path, format!("{}: not the size it declares", shown(&e.name))));
                 return Err(io::Error::other("refused").into());
             }
             Ok(true)
