@@ -160,12 +160,14 @@ impl Ratio {
             let r = Ratio::new(whole, den);
             return r.is_known().then_some(r);
         }
-        // (the number as atof reads it: its digits while they fit 32 bits, the rest a power of ten (a whole part's) or
-        //  left out (a fraction's), then an exponent; 24000000000e-10 is 2.4, 0.0000000024e9 2.4 too)
-        let (mut sig, mut ten) = (0u64, 0i64);
+        // (the number as atof reads it: its digits while they fit 32 bits, from the first that does not the rest a power
+        //  of ten (a whole part's) or left out (a fraction's), then an exponent; 24000000000e-10 is 2.4,
+        //  0.0000000024e9 2.4 too)
+        let (mut sig, mut ten, mut full) = (0u64, 0i64, false);
         let mut take = |c: u8, fraction: bool| {
             let next = sig * 10 + u64::from(c - b'0');
-            if next <= u64::from(u32::MAX) {
+            full |= next > u64::from(u32::MAX);
+            if !full {
                 sig = next;
                 if fraction {
                     ten -= 1;

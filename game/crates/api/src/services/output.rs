@@ -356,8 +356,9 @@ pub struct Output {
     custom: Option<Size>,
     /// Sizes met while running: their shapes are offered too.
     extras: Vec<Size>,
-    /// The Output resolution the run has now ([`Output::chose`]'s last, listed or not): its shape stays in the Aspect
-    /// ratio's list when the list is cut ([`Output::aspect_shapes`]).
+    /// The Output resolution chosen ([`Output::chose`]'s last, listed or not: the saved one, the run's own until it is
+    /// changed, which takes a restart): its shape stays in the Aspect ratio's list when the list is cut
+    /// ([`Output::aspect_shapes`]).
     current: Option<Size>,
     screens: Screens,
     /// The sizes were read once the game had a window: its monitor's, not the one guessed before there was one.
@@ -527,6 +528,7 @@ impl Output {
         if let Some(size) = self.custom {
             next.chose(size);
         }
+        next.current = self.current.or(next.current);
         next.windowed = true;
         next.widened = self.widened.or(next.widened);
         next.moved = self.moved;
@@ -589,7 +591,7 @@ impl Output {
         }
         v.sort_by(|a, b| a.1.total_cmp(&b.1));
         if v.len() > CAPS_LIST - 1 {
-            // (more than the capabilities hold: the shapes of the size the run has now, the start's and the player's own
+            // (more than the capabilities hold: the shapes of the size chosen, the start's and the player's own
             //  stay, so the Aspect ratio still shows the picture they draw; the widest others go)
             let keep: Vec<String> = [self.current, Some(self.start.size), self.custom]
                 .into_iter()
