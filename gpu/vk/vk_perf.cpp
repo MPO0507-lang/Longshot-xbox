@@ -289,7 +289,6 @@ void perf_device_made() {
 }
 
 bool perf_wants_sleep_timing() { return perf_lines::g_lines || perf_lines::g_timeline; }
-bool perf_serial() { return perf_lines::g_timeline != 0; }
 
 void perf_part_begin(int slot, VkCommandBuffer cmd) {
     if (!tl || bench_running || slot < 0 || slot >= kSlots) return;

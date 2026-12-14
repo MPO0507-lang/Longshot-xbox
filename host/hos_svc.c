@@ -530,9 +530,7 @@ void a64_svc(Ctx *c, uint32_t imm) {
         return;
     }
     case 0x2C:   /* MapPhysicalMemory(address, size) */
-#if defined(__APPLE__)
-        if (!hos_guest_range(c->x[0], c->x[1])) { c->x[0] = 0xCA01; return; }
-#endif
+        if (!hos_guest_range(c->x[0], c->x[1])) { c->x[0] = 0xCA01; return; }   /* (guest pages only, every system) */
         if (!hos_output_page_change_begin(c->x[0], c->x[1])) {
             c->x[0] = 0xCA01;
             return;

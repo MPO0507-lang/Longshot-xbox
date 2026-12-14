@@ -7224,13 +7224,8 @@ bool guest_span_covers(uint64_t gpu, uint64_t lo, uint64_t hi, uint64_t cached_g
 }
 struct GuestSpan { uint64_t lo = 1, hi = 0, gen = 0; };
 thread_local GuestSpan guest_span;
-/// A pool's end: always the game pool's (RX_VK_POOL_END_IMPORTED, which made it its import's, is gone).
-bool pool_end_imported() {
-    return false;   // (RX_VK_POOL_END_IMPORTED is gone: a pool's start and end are always the game pool's)
-}
 bool guest_span_cached(uint64_t gpu, uint64_t* lo, uint64_t* hi) {
-    const bool imported_only = pool_end_imported();   // (A/B: the import's end, as before)
-    if (imported_only || gpu >= (1ull << 40)) return false;
+    if (gpu >= (1ull << 40)) return false;
     const uint64_t gen = guest_pools_gen.load(std::memory_order_relaxed);
     if (!guest_span_covers(gpu, guest_span.lo, guest_span.hi, guest_span.gen, gen)) return false;
     *lo = guest_span.lo;
@@ -7245,9 +7240,8 @@ uint64_t gpu_pool_end(uint64_t gpu) {
     // (storage-buffer tables ask this per entry, and the entries of one table sit in one pool: the locked lookup of a
     // pool was ~8% of replay time before buffer binds cached it)
     if (guest_span_cached(gpu, &lo, &hi)) return hi;
-    std::lock_guard lk(pools_mu);
-    const bool imported_only = pool_end_imported();   // (A/B: the import's end, as before)
-    if (!imported_only && game_pool_of(gpu, lo, hi)) {
+    std::lock_guard lk(pools_mu);   // (a pool's start and end are the game pool's)
+    if (game_pool_of(gpu, lo, hi)) {
         guest_span_store(lo, hi);
         return hi;
     }
@@ -7258,8 +7252,7 @@ uint64_t gpu_pool_start(uint64_t gpu) {   // (EvilOOT) where it begins
     uint64_t lo, hi;
     if (guest_span_cached(gpu, &lo, &hi)) return lo;
     std::lock_guard lk(pools_mu);
-    const bool imported_only = pool_end_imported();
-    if (!imported_only && game_pool_of(gpu, lo, hi)) {
+    if (game_pool_of(gpu, lo, hi)) {
         guest_span_store(lo, hi);
         return lo;
     }

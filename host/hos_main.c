@@ -168,7 +168,6 @@ static void *reserve_large(SIZE_T size) {
 
 #if !defined(_WIN32) && !defined(A64_MEM_ZERO)
 extern int hos_guest_memfd;   /* (below) */
-static int startup_stderr = -1;   /* (keep startup warnings visible if stderr becomes longshot_log.txt) */
 #endif
 /* The guest window lives at the constant A64_HOST_BASE (rt/a64.h), so lifted code never loads its base. */
 static int reserve_guest(void) {
@@ -194,11 +193,9 @@ static int reserve_guest(void) {
     const int ok = hos_posix_guest_reserve((void *)A64_HOST_BASE, GUEST_SPACE) == (void *)A64_HOST_BASE;
     if (!ok) {
         const char *why = errno == EEXIST ? "address range already occupied" : strerror(errno);
-        if (startup_stderr >= 0) dprintf(startup_stderr, "mem: cannot reserve macOS guest window: %s\n", why);
         hos_log("mem: cannot reserve macOS guest window at %#llx (%llu GiB): %s",
                 (unsigned long long)A64_HOST_BASE, (unsigned long long)(GUEST_SPACE >> 30), why);
     }
-    if (startup_stderr >= 0) close(startup_stderr), startup_stderr = -1;
     return ok;
 #else
     /* (linux) the whole window readable and writable at once, its pages made as they are first touched (no commit

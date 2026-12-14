@@ -21,8 +21,6 @@ const char* perf_timeline_extension(const std::vector<VkExtensionProperties>& ex
 void perf_device_made();
 /// Whether the host should time its sleeps (the present poll's, for L5 and T1): with the FPS counter's Breakdown, or these
 bool perf_wants_sleep_timing();
-/// T1 on: the replay records on its own thread (a parallel replay's segments are not timed: as RX_VK_PASS_TIMING)
-bool perf_serial();
 
 // ---- T1's hooks (vk_replay.cpp) ----
 void perf_part_begin(int slot, VkCommandBuffer cmd);   // (begin_recording, after its timestamp)

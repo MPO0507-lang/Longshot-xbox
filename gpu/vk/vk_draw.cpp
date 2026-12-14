@@ -7670,6 +7670,49 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (draw_overhead_lean::image_unbindable(actual_img, dev.null_descriptor)) out.unbindable_image = true;
                 out.imgs.push_back(actual_img);
                 out.present(real);
+                if (tm_mode == 2 && !is_table) {
+                    tex_desc_checks++;
+                    const bool touch_expected = peek_res.hit && peek_res.tex && peek_res.tex_epoch != tm_epoch;
+                    bool ok = fast_handle == handle && check_touched == touch_expected && (!peek_res.hit || check_lookup);
+                    if (check_lookup) {
+                        tex_desc_hits++;
+                        const bool fp_word_ok = !tm_fp || (tm_fp->size() > prev_fp_n && check_hit.fp_word == (*tm_fp)[prev_fp_n]);
+                        const bool fp_dummy_ok = !tm_fp || ((prev_fp_dummy || check_hit.fp_dummy) == desc_fp_dummy);
+                        ok = ok && check_hit.img.sampler == actual_img.sampler &&
+                             check_hit.img.imageView == actual_img.imageView &&
+                             check_hit.img.imageLayout == actual_img.imageLayout &&
+                             check_hit.sampled_tex == (raw_view && tex && tex->gpu_written ? tex : nullptr) &&
+                             check_hit.depth_tex == (depth_img ? tex : nullptr) &&
+                             check_hit.nonzero_dummy == (!raw_view && handle != 0) && fp_word_ok && fp_dummy_ok;
+                    } else {
+                        tex_desc_misses++;
+                    }
+                    if (!ok && tex_desc_mismatches++ < 20)
+                        logf("vk: tex_desc_memo mismatch (handle=%#x fast=%#x vt=%d depth=%d hit=%d touch=%d expected=%d)",
+                             handle, fast_handle, (int)vt, (int)d.is_depth, (int)check_lookup,
+                             (int)check_touched, (int)touch_expected);
+                    if (tex_desc_checks % 100000 == 0) {
+                        logf("vk: tex_desc_memo check: %llu checks, %llu hits (%.1f%%), %llu misses, %llu mismatches",
+                             (unsigned long long)tex_desc_checks, (unsigned long long)tex_desc_hits,
+                             100.0 * (double)tex_desc_hits / (double)tex_desc_checks,
+                             (unsigned long long)tex_desc_misses, (unsigned long long)tex_desc_mismatches);
+                    }
+                    const uint64_t r_now = registrations_generation();
+                    const uint64_t d_now = texture_destroy_generation();
+                    const uint64_t s_now = sampler_registrations_generation();
+                    if (d_now != tm_dgen) tm_dgen = d_now;
+                    if (r_now != tm_reg || s_now != tm_sgen) {
+                        tm_reg = r_now, tm_sgen = s_now;
+                        tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version, desc_span_fast_on());
+                    }
+                    if (handle == 0 && sampler != VK_NULL_HANDLE) {
+                        tm_st->zero_sampler[d.is_depth ? 1 : 0] = sampler;
+                    } else if (handle != 0 && sampler != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr) &&
+                               texture_slot_version((int)(handle & 0xFFFFF)) == pre_slot_ver) {
+                        tex_desc_memo::store(*tm_st, handle, vt, d.is_depth, tm_defer, sampler, raw_view, tex, depth_img,
+                                             tm_dgen, pre_slot_ver, tm_epoch);
+                    }
+                }
             }
             w.pImageInfo = &out.imgs[first];
             out.writes.push_back(w);

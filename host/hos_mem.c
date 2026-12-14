@@ -294,12 +294,11 @@ static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int
 }
 
 uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
-#if defined(__APPLE__)
+    /* (longshot: a size past the window or an alignment not a power of two rounded past the window's end) */
     if (!size || size > HOS_SPACE_END - 0xFFF || (align && (align & (align - 1)))) {
         hos_fatal(NULL, "invalid address-region size/alignment");
         return 0;
     }
-#endif
     return region_alloc(size, align, 0, 0);
 }
 
@@ -452,9 +451,7 @@ int hos_mem_mapped(uint64_t addr, uint64_t n) {
 void hos_mark_written(const void *p, size_t n) {
     const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
-#if defined(__APPLE__)
-    if (n > HOS_GUEST_SPACE - a) n = (size_t)(HOS_GUEST_SPACE - a);
-#endif
+    if (n > HOS_GUEST_SPACE - a) n = (size_t)(HOS_GUEST_SPACE - a);   /* (longshot: a range past the window's end clamped) */
     uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
     if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
     /* (group by group, each group of the range from its first page's to its last's: the marks of the pages its window

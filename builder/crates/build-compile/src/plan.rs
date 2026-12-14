@@ -575,16 +575,7 @@ fn plan_host(
         p.notes.push(format!("AV1 movies: dav1d ({})", d.display()));
     }
     p.dav1d = dav1d.clone();
-    let mut srcs = host_sources(host, posix, linux, tc.macos, dav1d.is_some());
-    // (Apple silicon has no x86 FMA for the cloth kernels' proofs: none of game/cloth_*.cpp is compiled, and
-    // the game's cloth hooks answer every cloth site with "run lifted" instead. An x86_64 Mac keeps them.)
-    let no_host_cloth = tc.macos && tc.arch == "arm64";
-    if no_host_cloth {
-        srcs.retain(|p| {
-            !(p.extension().is_some_and(|e| e == "cpp")
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("cloth_")))
-        });
-    }
+    let srcs = host_sources(host, posix, linux, tc.macos, dav1d.is_some());
     // (the game's C, game/: its objects named game_<file>.o, beside the host's host_<file>.o)
     let game_dir = l.r("game");
     let mut hf = [tc.target.clone(), tc.cpu.clone()].concat();
@@ -592,9 +583,6 @@ fn plan_host(
         hf.extend([inc(posix), "-D_GNU_SOURCE".into()]);
     } else if tc.macos {
         hf.extend([inc(posix), "-fPIC".into()]);
-    }
-    if no_host_cloth {
-        hf.push("-DLONGSHOT_NO_HOST_CLOTH=1".into());
     }
     // (the lift's headers: a64.h with the lift's choices in a64_config.h, so the host is built as the IR was written)
     hf.extend([inc(host), inc(&l.rt)]);
