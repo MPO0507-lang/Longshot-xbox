@@ -370,9 +370,10 @@ def package(name, version, licence, repository, places):
     with open(os.path.join(top, "Cargo.toml"), "rb") as f:
         manifest = tomllib.load(f)
     lib = manifest.get("lib", {}).get("path") or "src/lib.rs"
+    # (lib: /-separated, as a manifest writes it; joined in this system's separators)
     return {"name": name, "version": version, "license": licence or None, "repository": repository or None,
             "license_file": manifest.get("package", {}).get("license-file"),
-            "manifest_path": os.path.join(top, "Cargo.toml"), "lib": os.path.join(top, lib)}
+            "manifest_path": os.path.join(top, "Cargo.toml"), "lib": os.path.normpath(os.path.join(top, lib))}
 
 
 def collect(root):
