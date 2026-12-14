@@ -52,6 +52,27 @@ async function markIt(game: FakeGame): Promise<void> {
 /** The entries of Longshot's registry `markers` (the marks on the spot the game draws in the world) */
 const markers = (): unknown[] => registry("markers").list().map((e) => e.entry);
 
+/** The text of the line chosen's mark on the spot button, on the card itself (the header's has "Remove the marks") */
+const cardMark = (game: FakeGame): string => game.ui.text(game.ui.find({ focusKey: "mark" }));
+
+/** An area chosen in the areas list: its name then over the right column, its counts after it */
+async function chooseArea(game: FakeGame, name: string): Promise<void> {
+  for (let k = 0; k < 60 && !game.ui.text().includes(`${name} 0 done`); k++) {
+    game.ui.change(game.ui.find({ focusKey: "zones" }), k);
+    await drawn(game);
+  }
+}
+
+/** Hyrule Field's chests, the 2nd the lake's grotto's (@HyruleField_Adult:Obj_TBox_A_01_NoBake:2), south of the field's
+ *  picture, in the lake's; with the two maps' frames */
+const FIELD = "HyruleField_Adult";
+const FIELD_CHESTS = [[0, 0, 0], [-215, 98, 640], [10, 0, 10]].map((position, i) => ({ id: (0xe0001 + i).toString(16)
+  .padStart(16, "0"), actor: "Obj_TBox_A_01_NoBake", position: position as [number, number, number] }));
+const FIELD_FRAMES = {
+  [FIELD]: { location: "HyruleField", picture: `${FIELD}_00`, left: -534, right: 488, top: -171, bottom: 565 },
+  LakeHylia_Adult: { location: "LakeHylia", picture: "LakeHylia_Adult_00", left: -493, right: 93, top: 279, bottom: 701 },
+};
+
 /** Frames until the text on screen has `part`. Fails after 3000 */
 async function untilText(game: FakeGame, part: string): Promise<void> {
   for (let i = 0; i < 3000; i++) {
@@ -395,7 +416,7 @@ export default {
     assert.deepEqual(markers(), [{ x: 5, y: 0, z: 0, map: VALLEY, label: "Piece of Heart: Cliff Chest", color: "#e9b949" }]);
     assert.deepEqual(game.markers, [{ x: 5, y: 0, z: 0, map: VALLEY, label: "Piece of Heart: Cliff Chest" }],
       "drawn by the game's marker reader");
-    assert.ok(game.ui.text().includes("Remove the mark"), "the card says it is marked");
+    assert.equal(cardMark(game), "Remove the mark", "the card says it is marked");
     const point = game.ui.find({ kind: "Pressable", label: "Cliff Chest" });
     assert.equal(point.children?.length, 2, "its point marked too (its icon, the mark's dot)");
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
@@ -565,7 +586,7 @@ export default {
     assert.deepEqual(game.markers, [{ x: 10, y: 0, z: 10, map: F, label: markLabel(`Chest: ${NAME}`) }],
       "marked from the List, at the place the map shows");
     assert.equal(boxes(), before + 1, "its row has the map's dot of a mark");
-    assert.ok(game.ui.text().includes("Remove the mark"), "its button now takes it away");
+    assert.equal(cardMark(game), "Remove the mark", "its button now takes it away");
     // (the controller: from the row, the D-pad to its button, A)
     const focusOn = (key: string): boolean => game.ui.focused().control === game.ui.query({ focusKey: key })?.id;
     await tab(game, "tabNext");
@@ -652,55 +673,61 @@ export default {
   // (the lake's and the ranch's lines are in Hyrule Field's map, but the game's map screen has a picture of each: the
   //  field's was shown, and the lake's lines past its frame were left out)
   "Lake Hylia's map is the lake's own picture, its lines at their places in Hyrule Field's map": async (game, assert) => {
-    const F = "HyruleField_Adult";
-    // (the grotto's chest the 2nd of its kind in the field's map, by id: @HyruleField_Adult:Obj_TBox_A_01_NoBake:2; south of
-    //  the field's picture, in the lake's)
-    const chests = [[0, 0, 0], [-215, 98, 640], [10, 0, 10]].map((position, i) => ({ id: (0xe0001 + i).toString(16)
-      .padStart(16, "0"), actor: "Obj_TBox_A_01_NoBake", position: position as [number, number, number] }));
-    game.contentData({ mapIcons: MAP_ICONS, placements: { [F]: chests }, mapFrames: {
-      [F]: { location: "HyruleField", picture: `${F}_00`, left: -534, right: 488, top: -171, bottom: 565 },
-      LakeHylia_Adult: { location: "LakeHylia", picture: "LakeHylia_Adult_00", left: -493, right: 93, top: 279, bottom: 701 },
-    } });
+    game.contentData({ mapIcons: MAP_ICONS, placements: { [FIELD]: FIELD_CHESTS }, mapFrames: FIELD_FRAMES });
     game.setSetting("progress_corner", 1);
-    game.enterMap(F, { age: "adult" });
+    game.enterMap(FIELD, { age: "adult" });
     await catalogueRead(game);
     game.setSetting("progress_corner", 0);
     await pressKey(game);
     await untilText(game, "Lake Hylia");
     game.ui.activate("All");
     await drawn(game);
-    // (the lake chosen in the areas list: its name then on the row and over the right column)
-    for (let k = 0; k < 40 && game.ui.findAll({ kind: "Text", text: "Lake Hylia" }).length < 2; k++) {
-      game.ui.change(game.ui.find({ focusKey: "zones" }), k);
-      await game.frames(3);
-    }
+    await chooseArea(game, "Lake Hylia");
     await tab(game, "tabNext");
     await drawn(game);
     // (past the field's picture: a point on the lake's only)
     assert.ok(game.ui.query({ kind: "Pressable", label: "Grotto" }), `the grotto's chest on the map: ${game.ui.text().slice(-200)}`);
   },
 
+  // (every area's: one in Gerudo Valley, taken away from Lake Hylia's map)
   "the header's button takes every mark on the spot away at once": async (game, assert) => {
-    valley(game);
+    game.contentData({ mapIcons: MAP_ICONS, placements: { [VALLEY]: [
+      { id: FALL, actor: "Obj_GerudoValley_Heart_Piece", position: [0, 0, 10] },
+      { id: CHEST, actor: "Obj_TBox_A_02", position: [5, 0, 0] },
+    ], [FIELD]: FIELD_CHESTS }, mapFrames: { [VALLEY]: { location: "GerudoValley", picture: `${VALLEY}_00`, left: -20,
+      right: 20, top: -10, bottom: 30 }, ...FIELD_FRAMES } });
+    game.setSetting("progress_corner", 1);
+    game.setSetting("progress_marks", true);
+    game.enterMap(VALLEY, { age: "adult" });
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
     await catalogueRead(game);
     game.setSetting("progress_corner", 0);
     await game.frames(90);
     await pressKey(game);
     assert.ok(!game.ui.text().includes("Remove the marks"), "no mark: no button");
+    game.ui.activate("All");
+    await drawn(game);
     await tab(game, "tabNext");
     await untilText(game, "Mark on the spot");
-    for (const point of ["Cliff Chest", "Waterfall"]) {
-      game.ui.click(game.ui.find({ kind: "Pressable", label: point }));
-      await drawn(game);
-      await markIt(game);
-    }
-    assert.equal(markers().length, 2, "two lines marked");
-    assert.ok(game.ui.text().includes("Remove the marks (2)"), "the header counts them");
+    game.ui.click(game.ui.find({ kind: "Pressable", label: "Cliff Chest" }));
+    await drawn(game);
+    await markIt(game);
+    assert.ok(game.ui.text().includes("Remove the marks (1)"), "the header counts it");
+    // (the areas list hears a change on the List)
+    await tab(game, "tabPrev");
+    await chooseArea(game, "Lake Hylia");
+    await tab(game, "tabNext");
+    await untilText(game, "Grotto");
+    game.ui.click(game.ui.find({ kind: "Pressable", label: "Grotto" }));
+    await drawn(game);
+    await markIt(game);
+    assert.equal(markers().length, 2, "a line marked in each area");
+    assert.ok(game.ui.text().includes("Remove the marks (2)"), "the header counts both");
     game.ui.activate("Remove the marks (2)");
     await drawn(game);
-    assert.deepEqual(markers(), [], "every mark taken away");
+    assert.deepEqual(markers(), [], "both areas' marks taken away");
     assert.ok(!game.ui.text().includes("Remove the marks"), "the button goes with them");
-    assert.ok(game.ui.text().includes("Mark on the spot"), "the line chosen can be marked again");
+    assert.equal(cardMark(game), "Mark on the spot", "the line chosen can be marked again");
   },
 
   // (a door's anchor is in both ages' maps: the child's, read first, took the adult's mark to the child's map)
