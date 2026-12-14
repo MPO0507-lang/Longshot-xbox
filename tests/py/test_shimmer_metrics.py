@@ -554,6 +554,40 @@ class ShimmerMetricsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-contiguous"):
             self.shimmer.finalize_capture_window(gap_raw, expected_frames=4)
 
+    def test_env_guard_case_insensitive(self):
+        # Lowercase and mixed-case --env keys must not bypass reserved capture keys or HOS_FPS_MAX guards.
+        for extra in (
+            ["--env", "rx_vk_shots=foo"],
+            ["--env", "Rx_Vk_Shot_Go=bar"],
+            ["--env", "hos_env_file=baz"],
+            ["--env", "Hos_Present_Trace=qux"],
+            ["--env", "hos_fps_max=24"],
+            ["--env", "Hos_Fps_Max=1001"],
+            ["--moving", "--fps-cap", "30", "--env", "hos_fps_max=120"],
+        ):
+            r_block = subprocess.run(
+                [sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture", *extra, "--dry-run"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_block.returncode, 0, f"expected case-insensitive rejection for {extra}")
+
+        # Lowercase/mixed-case longshot_set and hos_fps_max normalize onto the canonical uppercase keys.
+        r_ok = subprocess.run(
+            [
+                sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
+                "--env", "longshot_set=mod/a:flag=1", "--env", "Hos_Fps_Max=1000", "--dry-run",
+            ],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        plan = json.loads(r_ok.stdout)
+        env0 = plan["runs"][0]["env"]
+        self.assertEqual(plan["fps_cap"], 1000)
+        self.assertEqual(env0["HOS_FPS_MAX"], "1000")
+        self.assertNotIn("Hos_Fps_Max", env0)
+        self.assertEqual(env0["LONGSHOT_SET"], f"mod/a:flag=1,{self.shimmer.SKIP_TITLE}")
+        self.assertNotIn("longshot_set", env0)
+
 
 if __name__ == "__main__":
     unittest.main()

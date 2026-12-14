@@ -232,13 +232,13 @@ class _ShimmerAccumulator:
         if is_np:
             f = frame
             if self.prev1 is not None:
-                self.mad_sum += float(_np.abs(f - self.prev1).sum())
+                self.mad_sum += float(_np.abs(f - self.prev1).sum(dtype=_np.float64))
             if self.prev2 is not None:
                 d1 = self.prev1 - self.prev2
                 d2 = f - self.prev1
                 flip = (d1 * d2) < 0.0
                 if _np.any(flip):
-                    self.osc_sum += float(_np.minimum(_np.abs(d1[flip]), _np.abs(d2[flip])).sum())
+                    self.osc_sum += float(_np.minimum(_np.abs(d1[flip]), _np.abs(d2[flip])).sum(dtype=_np.float64))
             if self.has_lap:
                 lap = (4.0 * f[1:-1, 1:-1] - f[1:-1, :-2] - f[1:-1, 2:]
                        - f[:-2, 1:-1] - f[2:, 1:-1]).astype(_np.float64)
@@ -688,15 +688,17 @@ def build_capture_plan(args) -> dict:
     stationary = not args.moving
     roi = parse_roi(args.roi)
     extra_env = _parse_env_list(args.env)
-    reserved_clash = sorted(RESERVED_CAPTURE_ENV.intersection(extra_env))
+    reserved_clash = sorted(k for k in extra_env if k.upper() in RESERVED_CAPTURE_ENV)
     if reserved_clash:
         raise ValueError(f"--env cannot override reserved capture key(s): {', '.join(reserved_clash)}")
 
-    if "HOS_FPS_MAX" in extra_env:
+    fps_max_vals = [v for k, v in extra_env.items() if k.upper() == "HOS_FPS_MAX"]
+    if fps_max_vals:
+        raw_fps_max = fps_max_vals[-1]
         try:
-            effective_fps_cap = int(extra_env["HOS_FPS_MAX"])
+            effective_fps_cap = int(raw_fps_max)
         except ValueError as exc:
-            raise ValueError(f"--env HOS_FPS_MAX must be an integer; got {extra_env['HOS_FPS_MAX']!r}") from exc
+            raise ValueError(f"--env HOS_FPS_MAX must be an integer; got {raw_fps_max!r}") from exc
     elif args.fps_cap == 0:
         # --fps-cap 0 is the CLI shorthand for uncapped; host fps_of requires 1000 (0 maps to 60).
         effective_fps_cap = UNCAPPED_FPS_MAX
@@ -726,10 +728,11 @@ def build_capture_plan(args) -> dict:
         "RX_VK_SHOT_EVERY": "999999",
     })
     for k, v in extra_env.items():
-        if k == "LONGSHOT_SET":
-            base_env[k] = _merge_longshot_set(v)
-        elif k == "HOS_FPS_MAX":
-            base_env[k] = str(effective_fps_cap)
+        ku = k.upper()
+        if ku == "LONGSHOT_SET":
+            base_env["LONGSHOT_SET"] = _merge_longshot_set(v)
+        elif ku == "HOS_FPS_MAX":
+            base_env["HOS_FPS_MAX"] = str(effective_fps_cap)
         else:
             base_env[k] = v
 
