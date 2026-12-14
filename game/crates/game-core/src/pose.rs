@@ -744,7 +744,9 @@ pub fn site_pose(table: &PoseTable, skeleton: u64) {
             None => memo.push(m),
         }
     }
-    let turned = parents.as_deref().map(|p| plant(&e.bones, p, local, &mut memo)).unwrap_or_default();
+    // (no planted bone: nothing to solve, and the clean-up above left only the posed bones in the memo)
+    let Some(parents) = parents.as_deref() else { return };
+    let turned = plant(&e.bones, parents, local, &mut memo);
     // (a chain bone its plant did not turn this frame (the solve failed): put back as the game left it, not left as an
     // earlier frame's solve)
     memo.retain(|m| {
