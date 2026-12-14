@@ -87,16 +87,45 @@ pub fn save_root() -> Option<String> {
 }
 
 /// The game's saves by number, one for each `progress.sav` opened for writing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveProgress {
     /// The latest opened.
     pub begun: u32,
+    /// The canonical slot folder of the latest progress writer, or -1 when unknown.
+    pub begun_slot: i32,
     /// A progress file is still open for writing or its close is being processed.
     pub writing: bool,
     /// The latest committed with its caption, 0 none.
     pub done: u32,
+    /// The canonical slot folder of the latest committed progress and caption pair, or -1 when unknown.
+    pub done_slot: i32,
     /// When that was ([`crate::time::now_ns`]'s clock).
     pub done_ns: i64,
+    /// Failed or malformed progress/caption opens observed by the host.
+    pub open_failures: u32,
+    /// Slot for the most recent failed open, or -1 when unknown.
+    pub open_failed_slot: i32,
+    /// Failed save publications observed by the host.
+    pub commit_failures: u32,
+    /// Slot associated with the most recent failed publication, or -1 when unknown.
+    pub commit_failed_slot: i32,
+}
+
+impl Default for SaveProgress {
+    fn default() -> Self {
+        Self {
+            begun: 0,
+            begun_slot: -1,
+            writing: false,
+            done: 0,
+            done_slot: -1,
+            done_ns: 0,
+            open_failures: 0,
+            open_failed_slot: -1,
+            commit_failures: 0,
+            commit_failed_slot: -1,
+        }
+    }
 }
 
 /// The game's saves so far.
@@ -105,8 +134,20 @@ pub fn save_progress() -> SaveProgress {
     #[cfg(not(feature = "fake"))]
     {
         let mut p = SaveProgress::default();
-        // SAFETY: three places writable for the call.
-        p.writing = unsafe { crate::ffi::hos_fs_save_progress(&mut p.begun, &mut p.done, &mut p.done_ns) } != 0;
+        // SAFETY: all places writable for the call.
+        p.writing = unsafe {
+            crate::ffi::hos_fs_save_progress(
+                &mut p.begun,
+                &mut p.begun_slot,
+                &mut p.done,
+                &mut p.done_slot,
+                &mut p.done_ns,
+                &mut p.open_failures,
+                &mut p.open_failed_slot,
+                &mut p.commit_failures,
+                &mut p.commit_failed_slot,
+            )
+        } != 0;
         p
     }
     #[cfg(feature = "fake")]

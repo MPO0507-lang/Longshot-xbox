@@ -200,7 +200,7 @@ unsafe extern "C" {
     /// host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
     /// committed with its caption (0 none), and when that was (hos_now_ns). Returns 1 while a progress.sav writer is open
     /// or the host is processing its close, else 0.
-    pub fn hos_fs_save_progress(begun: *mut u32, done: *mut u32, done_ns: *mut i64) -> c_int;
+    pub fn hos_fs_save_progress(begun: *mut u32, begun_slot: *mut i32, done: *mut u32, done_slot: *mut i32, done_ns: *mut i64, open_failures: *mut u32, open_failed_slot: *mut i32, commit_failures: *mut u32, commit_failed_slot: *mut i32) -> c_int;
     /// host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
     /// 3 the heap, 4 an address region), 0 when it is not wholly mapped.
     pub fn hos_mem_region(addr: u64, size: u64) -> c_int;

@@ -271,7 +271,9 @@ void hos_fs_save_end(void);
 /* host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
    committed with its caption (0 none), and when that was (hos_now_ns). Returns 1 while a progress.sav writer is open
    or the host is processing its close, else 0. */
-int hos_fs_save_progress(uint32_t *begun, uint32_t *done, int64_t *done_ns);
+int hos_fs_save_progress(uint32_t *begun, int32_t *begun_slot, uint32_t *done, int32_t *done_slot, int64_t *done_ns,
+                         uint32_t *open_failures, int32_t *open_failed_slot, uint32_t *commit_failures,
+                         int32_t *commit_failed_slot);
 /* host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
    3 the heap, 4 an address region), 0 when it is not wholly mapped. */
 int hos_mem_region(uint64_t addr, uint64_t size);

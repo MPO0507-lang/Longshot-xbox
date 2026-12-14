@@ -293,7 +293,7 @@ mod tests {
     use super::*;
 
     fn saves(begun: u32, done: u32, done_ns: i64) -> SaveProgress {
-        SaveProgress { begun, writing: false, done, done_ns }
+        SaveProgress { begun, writing: false, done, done_ns, ..SaveProgress::default() }
     }
 
     fn told(s: &mut Save, begun: u32) {

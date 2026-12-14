@@ -245,7 +245,9 @@ static int save_guard(const char *root, const char *rel);
 
 /* "mount:/a/b" -> host path (a mod's file instead of the RomFS one, when a mod has it: mods.c). Returns 0 if the mount
    is unknown, or the path leaves it (guest_path_ok); 2 for a staged save, 1 otherwise. */
-static int host_path(const char *guest_mem, char *out, size_t cap, int *writable) {
+static char save_root[HOS_FS_PATH];
+static int save_slot_file(const char *path, int32_t *slot);
+static int resolve_path(const char *guest_mem, char *out, size_t cap, int *writable, int32_t *slot) {
     /* (longshot) one copy of the path, read once: another guest thread may change guest memory between the check and
        the use */
     char guest[FS_PATH_MAX];
@@ -263,6 +265,8 @@ static int host_path(const char *guest_mem, char *out, size_t cap, int *writable
             if (mounts[i].writable || !hos_mods_romfs(rest, out, cap))
                 if ((size_t)snprintf(out, cap, "%s/%s", mounts[i].root, rest) >= cap) break;   /* (cut short: not this path) */
             if (writable) *writable = mounts[i].writable;
+            if (slot && (mounts[i].save || !strcmp(mounts[i].root, save_root)) && save_slot_file(rest, slot) < 0)
+                *slot = -2;
             ok = mounts[i].save ? 2 : 1;
             break;
         }
@@ -271,6 +275,10 @@ static int host_path(const char *guest_mem, char *out, size_t cap, int *writable
     for (char *p = out; ok && *p; p++) if (*p == '/') *p = '\\';
     return ok;
 }
+static int host_path(const char *guest_mem, char *out, size_t cap, int *writable) {
+    return resolve_path(guest_mem, out, cap, writable, NULL);
+}
+
 
 /* For other OS layer parts that open game files themselves (videos): "mount:/a/b" -> host path, 0 if unknown. */
 int hos_fs_host_path(const char *guest, char *out, size_t cap) { return host_path(guest, out, cap, NULL); }
@@ -295,7 +303,7 @@ static void make_dirs(const char *path) {   /* every parent of path */
 typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry;   /* (a listed folder's mod-only entries) */
 typedef struct {
     uint32_t progress;   /* (longshot) a progress.sav opened for writing: its number, else 0 (the slot's files, below) */
-    int caption, spoiled;   /* (longshot) a caption.sav opened for writing; a write or resize of it failed */
+    int caption, spoiled, destination_slot;
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
@@ -331,11 +339,17 @@ static void free_handle(uint64_t id) {
    their save makes the progress.sav's number `done`. A failed write drops its file's part, whatever is restored */
 static SRWLOCK slot_lock = SRWLOCK_INIT;
 static uint32_t progress_begun, progress_done, progress_writers;
+static int32_t progress_begun_slot = -1, progress_done_slot = -1;
+static uint32_t open_failures, commit_failures;
+static int32_t open_failed_slot = -1, commit_failed_slot = -1;
 static int64_t progress_done_ns;
-static struct { uint32_t number; char slot[HOS_FS_PATH]; } part_progress, part_caption;   /* (written, not yet committed) */
-int hos_fs_save_progress(uint32_t *begun, uint32_t *done, int64_t *done_ns) {
+static struct { uint32_t number; int32_t slot; char dir[HOS_FS_PATH]; } part_progress, part_caption;
+int hos_fs_save_progress(uint32_t *begun, int32_t *begun_slot, uint32_t *done, int32_t *done_slot, int64_t *done_ns,
+                         uint32_t *open_count, int32_t *open_slot, uint32_t *commit_count, int32_t *commit_slot) {
     AcquireSRWLockShared(&slot_lock);
-    *begun = progress_begun, *done = progress_done, *done_ns = progress_done_ns;
+    *begun = progress_begun, *begun_slot = progress_begun_slot, *done = progress_done, *done_slot = progress_done_slot;
+    *done_ns = progress_done_ns, *open_count = open_failures, *open_slot = open_failed_slot;
+    *commit_count = commit_failures, *commit_slot = commit_failed_slot;
     const int writing = progress_writers != 0;
     ReleaseSRWLockShared(&slot_lock);
     return writing;
@@ -344,11 +358,36 @@ static int named(const char *path, const char *name) {
     const size_t n = strlen(path), k = strlen(name);
     return n > k && !strcmp(path + n - k, name) && (path[n - k - 1] == '/' || path[n - k - 1] == '\\');
 }
-static void slot_opened(Handle *fh, const char *path) {
+/* 1 is a canonical slot file, 0 is unrelated, -1 is a malformed slot destination. */
+static int save_slot_file(const char *path, int32_t *slot) {
+    const char *file;
+    if (!strcmp(path, "progress.sav") || !strcmp(path, "caption.sav")) return -1;
+    if (named(path, "progress.sav")) file = "progress.sav";
+    else if (named(path, "caption.sav")) file = "caption.sav";
+    else return 0;
+    const size_t n = strlen(path), k = strlen(file);
+    const char *end = path + n - k - 1;
+    const char *start = end;
+    while (start > path && start[-1] != '/' && start[-1] != '\\') start--;
+    const size_t len = (size_t)(end - start);
+    if (start != path || len != 7 || memcmp(start, "slot_", 5) || start[5] < '0' || start[5] > '9' || start[6] < '0' || start[6] > '9')
+        return -1;
+    *slot = (start[5] - '0') * 10 + start[6] - '0';
+    return 1;
+}
+static void slot_error(uint32_t *count, int32_t *last_slot, int32_t slot) {
+    AcquireSRWLockExclusive(&slot_lock);
+    if (*count != UINT32_MAX) ++*count;
+    *last_slot = slot;
+    ReleaseSRWLockExclusive(&slot_lock);
+}
+static void slot_opened(Handle *fh, const char *path, int32_t slot) {
+    fh->destination_slot = slot;
     fh->caption = named(path, "caption.sav");
     if (!named(path, "progress.sav")) return;
     AcquireSRWLockExclusive(&slot_lock);
     fh->progress = ++progress_begun;
+    progress_begun_slot = slot;
     progress_writers++;
     ReleaseSRWLockExclusive(&slot_lock);
 }
@@ -358,10 +397,10 @@ static void slot_closed(const Handle *fh, const char *file, int good) {
     const char *name = fh->progress ? "progress.sav" : "caption.sav";
     AcquireSRWLockExclusive(&slot_lock);
     if (good && !fh->spoiled && file) {
-        char *slot = fh->progress ? part_progress.slot : part_caption.slot;
+        char *slot = fh->progress ? part_progress.dir : part_caption.dir;
         snprintf(slot, HOS_FS_PATH, "%.*s", (int)(strlen(file) - strlen(name)), file);
-        if (fh->progress) part_progress.number = fh->progress;
-        else part_caption.number = 1;
+        if (fh->progress) part_progress.number = fh->progress, part_progress.slot = fh->destination_slot;
+        else part_caption.number = 1, part_caption.slot = fh->destination_slot;
     } else if (fh->progress) part_progress.number = 0;
     else part_caption.number = 0;
     ReleaseSRWLockExclusive(&slot_lock);
@@ -375,11 +414,21 @@ static int under(const char *path, const char *root) {
 /* (a good Commit of the save whose committed files are under `root`) */
 static void slot_committed(const char *root) {
     AcquireSRWLockExclusive(&slot_lock);
-    if (part_progress.number && part_caption.number && !strcmp(part_progress.slot, part_caption.slot) &&
-        under(part_progress.slot, root)) {
-        progress_done = part_progress.number, progress_done_ns = hos_now_ns();
-        part_progress.number = part_caption.number = 0;
+    /* Both files must belong to this publication. Either one can close first. */
+    if (part_progress.number && part_caption.number && part_progress.slot == part_caption.slot &&
+        !strcmp(part_progress.dir, part_caption.dir) && under(part_progress.dir, root)) {
+        progress_done = part_progress.number, progress_done_slot = part_progress.slot, progress_done_ns = hos_now_ns();
     }
+    if (part_progress.number && under(part_progress.dir, root)) part_progress.number = 0;
+    if (part_caption.number && under(part_caption.dir, root)) part_caption.number = 0;
+    ReleaseSRWLockExclusive(&slot_lock);
+}
+static void slot_commit_failed(const char *root) {
+    int32_t slot = -1;
+    AcquireSRWLockExclusive(&slot_lock);
+    if (part_progress.number && under(part_progress.dir, root)) slot = part_progress.slot;
+    if (commit_failures != UINT32_MAX) ++commit_failures;
+    commit_failed_slot = slot;
     ReleaseSRWLockExclusive(&slot_lock);
 }
 
@@ -995,7 +1044,7 @@ HLE(_ZN2nn2fs8MountRomEPKc) {
 }
 
 /* (longshot) the committed folder for the control bridge's saves (host/control.c) */
-static char save_root[HOS_FS_PATH];
+
 int hos_fs_save_root(char *out, size_t cap) {
     AcquireSRWLockShared(&save_lock);
     AcquireSRWLockShared(&mount_lock);
@@ -1249,6 +1298,7 @@ HLE(_ZN2nn2fs6CommitEPKc) {
     int ok = !s || save_publish(s);
     if (s && ok) game_save_note(5, NULL);   /* (what was staged is the slot's save now) */
     if (ok && *root && !(s && s->notes)) slot_committed(root);   /* (a path whose write failed keeps its note) */
+    if (s && !ok && *root) slot_commit_failed(root);
     if (!s && fs_trace()) hos_log("fs: Commit(%s): in place, 0 staged files, result 0", gstr(ARG(0)));
     if (s) ReleaseSRWLockExclusive(&save_lock);
     if (away) hos_vcore_back();
@@ -1306,7 +1356,8 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
        ~300 ms on Linux), and other threads that open it meanwhile wait in there for the build; with the core held
        through that, threads waiting for the core would run without one */
     const int away = hos_vcore_away();
-    const int resolved = host_path(g, path, sizeof path, &writable);
+    int32_t destination_slot = -1;
+    const int resolved = resolve_path(g, path, sizeof path, &writable, &destination_slot);
     if (!resolved) {
         if (away) hos_vcore_back();
         hos_log("fs: OpenFile(%s): unknown mount", g);
@@ -1314,7 +1365,16 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
         return;
     }
     int want_write = (ARG(2) & 6) != 0;
-    if (want_write && !writable) { if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return; }
+    const int slot_file = want_write && destination_slot >= 0;
+    if (want_write && destination_slot == -2) {
+        slot_error(&open_failures, &open_failed_slot, -1);
+        if (away) hos_vcore_back();
+        RET(R_PATH_NOT_FOUND); return;
+    }
+    if (want_write && !writable) {
+        if (slot_file) slot_error(&open_failures, &open_failed_slot, destination_slot);
+        if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return;
+    }
     /* (mkw-recomp) HOS_NO_MOVIES=1: MKW's WebM movies (cup openings, billboards, emblems) are not found, and the
        game goes on without them (decoded by nn_video.c otherwise) */
     if (!want_write && env_on("HOS_NO_MOVIES")) {
@@ -1354,6 +1414,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
                                         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (!save && away) hos_vcore_back();
     if (h == INVALID_HANDLE_VALUE) {
+        if (slot_file) slot_error(&open_failures, &open_failed_slot, destination_slot);
         if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
         if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s): not found", g);
         RET(R_PATH_NOT_FOUND);
@@ -1363,6 +1424,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     if (!fh) {
         if (rom) hos_romfs_file_close(rom);
         else if (!CloseHandle(h)) hos_log("fs: OpenFile(%s): could not close host handle", g);
+        if (slot_file) slot_error(&open_failures, &open_failed_slot, destination_slot);
         if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
         RET(R_OUT_OF_MEMORY); return;
     }
@@ -1370,7 +1432,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     fh->rom = rom;
     fh->writable = want_write;
     if (want_write) __atomic_add_fetch(&writes_open, 1, __ATOMIC_RELAXED);
-    if (want_write) slot_opened(fh, path);   /* (a writable mount's: staged, or in place) */
+    if (slot_file) slot_opened(fh, path, destination_slot);   /* (a writable save slot's: staged, or in place) */
     fh->save = save;
     if (save) {
         save->handles++;

@@ -38,7 +38,9 @@ int test_save_lock_event(void);
 void test_hold_save_lock(void);
 void test_release_save_lock(void);
 int test_save_lock_free(void);
-int hos_fs_save_progress(uint32_t* begun, uint32_t* done, int64_t* done_ns);
+int hos_fs_save_progress(uint32_t* begun, int32_t* begun_slot, uint32_t* done, int32_t* done_slot, int64_t* done_ns,
+                         uint32_t* open_failures, int32_t* open_failed_slot, uint32_t* commit_failures,
+                         int32_t* commit_failed_slot);
 int hos_fs_save_root(char* out, size_t cap);
 void hos_fs_save_end(void);
 int hos_save_dir_choose(void);
@@ -148,11 +150,20 @@ struct Fs {
     return n;
   }
 };
+struct SaveSample {
+  uint32_t begun, done, open_failures, commit_failures;
+  int32_t begun_slot, done_slot, open_failed_slot, commit_failed_slot;
+  int64_t done_ns;
+};
+static SaveSample save_sample(bool writing = false) {
+  SaveSample p{};
+  CHECK(hos_fs_save_progress(&p.begun, &p.begun_slot, &p.done, &p.done_slot, &p.done_ns,
+                             &p.open_failures, &p.open_failed_slot, &p.commit_failures, &p.commit_failed_slot) == writing);
+  return p;
+}
 static std::pair<uint32_t, uint32_t> saves(bool writing = false) {
-  uint32_t b, d;
-  int64_t at;
-  CHECK(hos_fs_save_progress(&b, &d, &at) == writing);
-  return {b, d};
+  const SaveSample p = save_sample(writing);
+  return {p.begun, p.done};
 }
 static fs::path base() {
   static TempDir t;
@@ -257,7 +268,7 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
   const fs::path j = root / "save-work" / (std::string(UID) + ".journal"), lock = root / "save-work" / (std::string(UID) + ".lock");
   const fs::path failed = j.string() + ".failed";
   fs::create_directories(c / "slot");
-  wr(c / "slot/progress.sav", "old");
+  wr(c / "slot_00/progress.sav", "old");
   const std::string busy = "fs: save: another running copy of the game has this save; refusing mount";
   auto recovery = [&] {
     std::map<fs::path, std::pair<std::string, int64_t>> m;
@@ -268,15 +279,15 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
   enum { MOUNT, RMTREE, OWNER, ZERO, COMMIT, DELETES, RETRY, FAIL, UNFAIL, UNMOUNT, ALIAS, CRASH };
   Worker a(root, {[](Fs& f) { return (long)f.call(H_mount, {64, 128}); },
                   [](Fs& f) { return (long)f.call(H_rmtree, {f.path("slot")}); },
-                  [](Fs& f) { return f.replace("slot/progress.sav", "owner"), 0l; },
+                  [](Fs& f) { return f.replace("slot_00/progress.sav", "owner"), 0l; },
                   [](Fs&) { return test_committed_deletes = 0, 0l; }, [](Fs& f) { return (long)f.commit(); },
                   [](Fs&) { return (long)test_committed_deletes; },
-                  [](Fs& f) { return f.replace("slot/progress.sav", "retry"), 0l; },
+                  [](Fs& f) { return f.replace("slot_00/progress.sav", "retry"), 0l; },
                   [](Fs&) { return test_fail_renames = 1000, 0l; }, [](Fs&) { return test_fail_renames = 0, 0l; },
                   [](Fs& f) { return f.unmount(), 0l; },
                   [](Fs& f) { return f.put(4096, "alias", 6), (long)f.call(H_mount, {4096, 128}); },
                   [](Fs& f) {
-                    f.replace("slot/progress.sav", "pending");
+                    f.replace("slot_00/progress.sav", "pending");
                     f.call(H_unmount, {4096});
                     test_crash_apply = 1;
                     return (long)f.commit();   // (exits 86 at its first rename, the journal flushed)
@@ -298,7 +309,7 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
   CHECK(recovery() == before);   // (the second mount touched nothing of the owner's work)
   a(ZERO);
   CHECK(a(COMMIT) == 0);
-  CHECK(rd(c / "slot/progress.sav") == "owner");
+  CHECK(rd(c / "slot_00/progress.sav") == "owner");
   CHECK(a(DELETES) == 0);   // (no committed file deleted before its replacement)
 
   a(RETRY), a(FAIL);
@@ -314,7 +325,7 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
   a(UNFAIL);
   CHECK(a(COMMIT) == 0);
   CHECK_FALSE(there(j));
-  CHECK(rd(c / "slot/progress.sav") == "retry");
+  CHECK(rd(c / "slot_00/progress.sav") == "retry");
 
   a(UNMOUNT);
   before = recovery();
@@ -326,10 +337,10 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
   a(CRASH);
   CHECK(a.end() == 86);
   CHECK(there(j));
-  CHECK(rd(c / "slot/progress.sav") == "retry");
+  CHECK(rd(c / "slot_00/progress.sav") == "retry");
   CHECK(b(MOUNT) == 0);   // (the owner gone: b owns, and replays J)
-  CHECK(rd(c / "slot/progress.sav") == "pending");
-  CHECK(rd(w / "slot/progress.sav") == "pending");
+  CHECK(rd(c / "slot_00/progress.sav") == "pending");
+  CHECK(rd(w / "slot_00/progress.sav") == "pending");
   CHECK_FALSE(there(j));
   CHECK(rd(failed) == "retired marker");
   lstat(lock.c_str(), &st);
@@ -352,13 +363,13 @@ TEST_CASE("(a) a real partial overwrite fails; C stays old and CloseFile restore
   Fs f = fresh("a");
   std::string old;
   for (int i = 0; i < 256; i++) old += "old saved bytes!";
-  wr(f.c / "progress.sav", old);
+  wr(f.c / "slot_00/progress.sav", old);
   f.mount();
-  const uint64_t h = f.open("progress.sav");
+  const uint64_t h = f.open("slot_00/progress.sav");
   CHECK(limited(8, [&] { return f.write(h, std::string(64, 'N')); }) == ERROR);
   f.close(h);
-  CHECK(rd(f.c / "progress.sav") == old);
-  CHECK(rd(f.w / "progress.sav") == old);
+  CHECK(rd(f.c / "slot_00/progress.sav") == old);
+  CHECK(rd(f.w / "slot_00/progress.sav") == old);
   f.unmount();
 }
 
@@ -445,6 +456,7 @@ TEST_CASE("(save) only canonical slot directories count as progress destinations
   Fs f = fresh("slot-destinations");
   f.mount();
   const uint32_t before = saves().first;
+  uint32_t expected_errors = save_sample().open_failures;
   for (const std::string& slot : {"slot_-1", "slot_100", "slot_1x", "slot_000", "slot_00/nested"}) {
     CAPTURE(slot);
     f.create(slot + "/progress.sav");
@@ -456,6 +468,9 @@ TEST_CASE("(save) only canonical slot directories count as progress destinations
       f.close(h);
     }
     CHECK(saves().first == before);
+    const SaveSample failed = save_sample();
+    CHECK(failed.open_failures == ++expected_errors);
+    CHECK(failed.open_failed_slot == -1);
   }
   for (const std::string& slot : {"slot_00", "slot_99"}) {
     CAPTURE(slot);
@@ -466,7 +481,50 @@ TEST_CASE("(save) only canonical slot directories count as progress destinations
     memcpy(&h, test_guest + 1024, 8);
     f.close(h);
     CHECK(saves().first == before + (slot == "slot_00" ? 1 : 2));
+    CHECK(save_sample().begun_slot == (slot == "slot_00" ? 0 : 99));
   }
+  f.unmount();
+}
+
+TEST_CASE("(save) a progress and caption must belong to the same slot and progress writer") {
+  Fs f = fresh("slot-pair");
+  f.mount();
+  const SaveSample before = save_sample();
+  f.replace("slot_00/progress.sav", "progress");
+  f.replace("slot_01/caption.sav", "caption");
+  CHECK(f.commit() == 0);
+  CHECK(save_sample().done == before.done);
+  f.replace("slot_01/progress.sav", "progress");
+  CHECK(f.commit() == 0);
+  CHECK(save_sample().done == before.done);
+  f.replace("slot_01/caption.sav", "caption");
+  f.replace("slot_01/progress.sav", "progress");
+  CHECK(f.commit() == 0);
+  const SaveSample matched = save_sample();
+  CHECK(matched.done == before.begun + 3);
+  CHECK(matched.done_slot == 1);
+  f.unmount();
+}
+
+TEST_CASE("(save) failed publication reports its slot and a later retry does not erase the error") {
+  Fs f = fresh("slot-publication-error");
+  f.mount();
+  const SaveSample before = save_sample();
+  f.replace("slot_07/progress.sav", "progress");
+  f.replace("slot_07/caption.sav", "caption");
+  test_fail_renames = 100;
+  CHECK(f.commit() != 0);
+  const SaveSample failed = save_sample();
+  CHECK(failed.commit_failures == before.commit_failures + 1);
+  CHECK(failed.commit_failed_slot == 7);
+  CHECK(failed.done == before.done);
+  test_fail_renames = 0;
+  CHECK(f.commit() == 0);
+  const SaveSample retried = save_sample();
+  CHECK(retried.done == before.done + 1);
+  CHECK(retried.done_slot == 7);
+  CHECK(retried.commit_failures == failed.commit_failures);
+  CHECK(retried.commit_failed_slot == failed.commit_failed_slot);
   f.unmount();
 }
 
@@ -605,9 +663,9 @@ TEST_CASE("(h) the work copy failing at mount falls back to writes in place") {
   CHECK(rd(f.c / "option.sav").rfind("direct", 0) == 0);
   CHECK(f.said("using the committed folder") > 0);
   const uint32_t before = saves().first;
-  f.create("progress.sav");
-  f.create("caption.sav");
-  for (const char* n : {"progress.sav", "caption.sav"}) {
+  f.create("slot_00/progress.sav");
+  f.create("slot_00/caption.sav");
+  for (const char* n : {"slot_00/progress.sav", "slot_00/caption.sav"}) {
     h = f.open(n);
     CHECK(f.call(H_resize, {h, 8}) == 0);
     CHECK(f.write(h, "in place") == 0);
@@ -615,10 +673,10 @@ TEST_CASE("(h) the work copy failing at mount falls back to writes in place") {
   }
   CHECK(f.commit() == 0);
   CHECK(saves() == std::make_pair(before + 1, before + 1));
-  h = f.open("progress.sav");
+  h = f.open("slot_00/progress.sav");
   CHECK(f.call(H_resize, {h, ALL}) == ERROR);
   f.close(h);
-  h = f.open("caption.sav");
+  h = f.open("slot_00/caption.sav");
   CHECK(f.write(h, "in place") == 0);
   f.close(h);
   CHECK(f.commit() == 0);
