@@ -2393,7 +2393,7 @@ const PICKUP_BASE: u64 = 0x30_0000_0000;
 /// Where the models' units, their class and its material setter live (make_materials): a region of their own too, so
 /// the actors' addresses, and the order the actors' list first sees them in, are the same with them as without.
 const MATERIALS_BASE: u64 = 0x40_0000_0000;
-/// Where the damage registrar's fake function lives (`make_game`): a region of its own too.
+/// Where the damage registrar's fake function lives (`make_items`): a region of its own too.
 const DAMAGE_BASE: u64 = 0x60_0000_0000;
 
 thread_local! {

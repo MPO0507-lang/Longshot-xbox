@@ -909,9 +909,12 @@ fn a_mod_sets_link_s_heart_containers() {
         "heart-containers",
         r#"import { flags, update } from "longshot/game";
 import player from "longshot/player";
+import actors from "longshot/actors";
 import log from "longshot/log";
 // (a test asks by flags: Test.Go counts the asks, Test.Max and Test.Life are what it asks for, 0 for left out)
 let done = 0;
+let octorok = null;
+actors.spawned.on((a) => { if (a.type === "Enemy_Octorok") octorok = a.actor; });
 update.on(() => {
   const go = flags.get("Test.Go");
   if (go === done) return;
@@ -924,6 +927,8 @@ update.on(() => {
   const changes = {};
   if (flags.get("Test.Max")) changes.maxLife = flags.get("Test.Max");
   if (flags.get("Test.Life")) changes.life = flags.get("Test.Life");
+  // (Test.Hits: that many of the mod's actor writes queued first in the same update, hits on the Octorok)
+  for (let i = 0; i < flags.get("Test.Hits"); i++) octorok.damage(1, octorok);
   try {
     // (Test.Via: the hearts by their flag, which takes his life down with them as player.set does)
     // (with Test.Life too: his life by its flag after, in the same frame, bounded by the hearts queued before it)
@@ -936,7 +941,8 @@ update.on(() => {
         r#"const ask = (game, max, life = 0) =>
   game.setFlag("Test.Max", max).setFlag("Test.Life", life).setFlag("Test.Go", game.flag("Test.Go") + 1);
 const start = (game, hearts) =>
-  game.enterMap("test-field").setPlayer({ life: hearts, maxLife: hearts }).setFlag("Test.Go", 0).setFlag("Test.Via", 0).setFlag("Test.Kill", 0);
+  game.enterMap("test-field").setPlayer({ life: hearts, maxLife: hearts }).setFlag("Test.Go", 0).setFlag("Test.Via", 0).setFlag("Test.Kill", 0)
+    .setFlag("Test.Hits", 0);
 export default {
   "more hearts, filled in the same call": async (game, assert) => {
     start(game, 12);
@@ -1029,6 +1035,38 @@ export default {
     assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [8, 8],
       "the game's hearts kept; his life back down to 12, held to them");
   },
+  "the mod off after the game healed him above the hearts it gave back: his life down first, never above them": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 40);
+    await game.frames(4);
+    game.setPlayer({ life: 40 });
+    await game.frames(2);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 40], "healed by the game");
+    await game.turnOff();
+    const seen = [[game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]];
+    for (let i = 0; i < 6; i++) {
+      await game.frames(1);
+      seen.push([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]);
+    }
+    assert.ok(seen.every(([max, life]) => life <= max), JSON.stringify(seen));
+    assert.deepEqual(seen.at(-1), [12, 12], "the hearts as they were, his life taken down to them");
+  },
+  "refused whole when his life cannot be queued, taken with room for it": async (game, assert) => {
+    // (fewer hearts bring his life down with them: the call needs 2 of the mod's 64 actor writes a frame)
+    start(game, 40);
+    game.setActor("o", { type: "Enemy_Octorok", life: 200, maxLife: 200 });
+    await game.frames(1);
+    game.setFlag("Test.Hits", 63);
+    ask(game, 16);
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 40], "nothing written");
+    assert.deepEqual(game.writes.map((w) => [w.flag, w.result]), [["PlayerStatus.MaxLife", "WriteRefusedError"]]);
+    game.setFlag("Test.Hits", 62);
+    ask(game, 16);
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [16, 16], "taken with 62");
+  },
   "refused, not clamped: part of a heart, below 1, too many, a life over the new hearts": async (game, assert) => {
     start(game, 12);
     await game.frames(1);
@@ -1044,14 +1082,14 @@ export default {
 };"#,
     );
     let manifest = MANIFEST
-        .replace(r#"["state.read","#, r#"["state.read", "state.write","#)
+        .replace(r#"["state.read","#, r#"["state.read", "state.write", "actors.read", "actors.write","#)
         .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
     s.write("mod.toml", crate::testing::toml_of(&manifest));
     let r = run_dir(&s, None);
     for t in r.tests.iter() {
         assert_eq!(t.status, Status::Passed, "{r:#?}");
     }
-    assert_eq!(r.tests.len(), 10, "{r:#?}");
+    assert_eq!(r.tests.len(), 12, "{r:#?}");
 }
 
 /// A counter (an Int flag other than Link's life and magic) written with `flags.set` goes through the game's Int adder
