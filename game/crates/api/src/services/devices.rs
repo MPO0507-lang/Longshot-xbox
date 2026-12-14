@@ -385,7 +385,8 @@ fn follow_screen(monitor: Option<String>) {
     });
 }
 
-/// Whether the Aspect ratio is the main screen's shape, with the Output resolution `size` and `ultrawide=` saved.
+/// Whether the Aspect ratio is the shape of the monitor the run widened to, with the Output resolution `size` and
+/// `ultrawide=` saved.
 #[must_use]
 pub fn follows_screen(size: output::Size, ultrawide: bool) -> bool {
     with_output(|o| o.as_ref().is_some_and(|o| o.follows_screen(size, ultrawide)))

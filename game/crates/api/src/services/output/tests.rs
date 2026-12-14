@@ -194,7 +194,8 @@ fn another_monitors_shapes_are_offered_and_the_sizes_stay() {
 }
 
 /// The Aspect ratio's monitor's shape is the one the host widened the picture to: the window's monitor as read before
-/// there was a window (the saved fullscreen monitor, else the main one), kept while the window moves to another.
+/// there was a window (the saved fullscreen monitor when Fullscreen is on, else the main one), kept while the window
+/// moves to another.
 #[test]
 fn the_aspect_ratios_monitor_is_the_one_the_host_widened_to() {
     let shape = |o: &Output| {

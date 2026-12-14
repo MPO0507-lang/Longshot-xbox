@@ -875,8 +875,8 @@ static int game_main(int argc, char **argv) {
     hos_start_mark("image");
     hos_mem_init(hos_image_end);
     {   /* (longshot) Widescreen and ultrawide (the widescreen system mod): HOS_ASPECT=<ratio> (2.3889 for 3440x1440), else the Insert menu's
-           Aspect ratio (on unless it says 0) takes the shape of the monitor the run starts on (the saved fullscreen monitor, else
-           the main one). The game's picture takes that shape at its own height (the
+           Aspect ratio (on unless it says 0) takes the shape of the monitor the run starts on (the saved fullscreen monitor when
+           Fullscreen is on, else the main one). The game's picture takes that shape at its own height (the
            world wider at the sides on an ultrawide screen, narrower on a 16:10 or 4:3 one), its 16:9 cameras the picture's ratio.
            An output that is not 16:9 takes precedence over both HOS_ASPECT and the Aspect ratio, matching the menu's picture. Wider
            than 16:9 the HUD, menus and movies keep the middle 16:9; narrower they fill the picture's width. Until now the one 16:9

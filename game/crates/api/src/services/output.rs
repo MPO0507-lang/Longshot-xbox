@@ -6,7 +6,7 @@
 //! shape of its own takes that shape, a 16:9 one the screen's where the Aspect ratio follows it) and whether that is
 //! the screen's own size. The shapes are those of the sizes, and of the sizes met while running (another monitor's, a
 //! size previewed); the Aspect ratio offers the one the host widened to among them (the saved fullscreen monitor's,
-//! else the main one's), its value 1 (`ultrawide=1`), after the game's 16:9.
+//! when Fullscreen is on, else the main one's), its value 1 (`ultrawide=1`), after the game's 16:9.
 //!
 //! `HOS_DISPLAY_MODES=<w>x<h>,...` stands for the screen's modes for a run; `HOS_WIDE_MAX_PX` bounds a widened picture.
 //! The size arithmetic mirrors `host/hos_wide_size.h`, which the host starts the picture with.
@@ -263,8 +263,8 @@ pub struct Output {
     /// The sizes were read once the game had a window: its monitor's, not the one guessed before there was one.
     windowed: bool,
     /// The monitor the host widened the picture to at the start: the window's as first read, before there was a window
-    /// (the saved fullscreen monitor, else the main one: `hos_monitor_screen_size`, host/hos_main.c), kept while the
-    /// window moves.
+    /// (the saved fullscreen monitor when Fullscreen is on, else the main one: `hos_monitor_screen_size`,
+    /// host/hos_main.c), kept while the window moves.
     widened: Option<Size>,
 }
 
@@ -435,14 +435,15 @@ impl Output {
         shapes.contains(&name).then_some(name)
     }
 
-    /// Whether a 16:9 size takes the main screen's shape, as the run's Aspect ratio stands: the shape of the size it
-    /// started with (its own, else the monitor's where `ultrawide=1`, else 16:9) is the main screen's.
+    /// Whether a 16:9 size takes the widened-to monitor's shape ([`Output::widened`]), as the run's Aspect ratio
+    /// stands: the shape of the size it started with (its own, else the monitor's where `ultrawide=1`, else 16:9) is
+    /// that monitor's.
     fn follows_main(&self, shapes: &[String]) -> bool {
         self.follows(self.start.size, self.start.ultrawide, shapes)
     }
 
-    /// Whether the Aspect ratio, with the Output resolution `size` and `ultrawide=` saved, is the main screen's shape
-    /// (what the pipeline list's "Ultrawide on" says).
+    /// Whether the Aspect ratio, with the Output resolution `size` and `ultrawide=` saved, is the widened-to monitor's
+    /// shape (what the pipeline list's "Ultrawide on" says).
     #[must_use]
     pub fn follows_screen(&self, size: Size, ultrawide: bool) -> bool {
         self.follows(size, ultrawide, &shapes(&self.all()))
@@ -516,8 +517,8 @@ impl Output {
         c.n_sizes = u16::try_from(n).unwrap_or(0);
 
         // (the Aspect ratio's value past its own Game's 16:9: the shape of the monitor the host widened to,
-        // `ultrawide=1`, the one other picture the host draws (the saved fullscreen monitor, else the main one, not
-        // the window's now); "" where it is not known or not offered, Monitor's shape)
+        // `ultrawide=1`, the one other picture the host draws (the saved fullscreen monitor when Fullscreen is on, else
+        // the main one, not the window's now); "" where it is not known or not offered, Monitor's shape)
         let monitor = self.host_shape(&shapes).unwrap_or_default();
         for field in &mut c.aspects {
             field.fill(0);
