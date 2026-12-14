@@ -1111,7 +1111,8 @@ impl Content {
                     Some(&Node::Int64(h)) => Some(h as u64),
                     _ => None,
                 };
-                let links = placed.get("Links").and_then(Node::as_array).unwrap_or(&Vec::new()).iter().filter_map(to);
+                let none = Vec::new();
+                let links = placed.get("Links").and_then(Node::as_array).unwrap_or(&none).iter().filter_map(to);
                 let on_rail = placed.get("Rails").and_then(Node::as_array).is_some_and(|v| !v.is_empty());
                 linked = Some((links.filter_map(kind_at).collect(), on_rail));
                 Some(placed.get("Gyaml").and_then(Node::text).unwrap_or_default())
@@ -3136,6 +3137,8 @@ mod tests {
             conditional: Vec::new(),
             default: true,
             actions: true,
+            story_list: false,
+            events: false,
             game_actions: vec![vec![GameAction {
                 kind: crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes()),
                 setting: vec![
