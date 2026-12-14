@@ -921,9 +921,9 @@ development folder's `store/`):
   earlier copy put there that the tree no longer has, and runs `cargo build --profile game -p longshot-rs` there under
   the lock, with `--remap-path-prefix=<src>=/longshot`. Each flag reaches rustc whole, so a store in a folder with a
   space in its name builds: with neither `RUSTFLAGS` nor `CARGO_ENCODED_RUSTFLAGS` set, the remap is an element of a
-  `--config target.<triple>.rustflags` array, beside the target's own variable and a `.cargo/config.toml`'s target
-  flags; with one set (cargo then reads it alone), its flags, the target's (the CPU level) and the remap go as
-  `CARGO_ENCODED_RUSTFLAGS`, and the key gets a line of them (the remap left out).
+  `--config` array at a `[target.'cfg(..)']` key only the builder writes (`REMAP_CFG`), which cargo adds to the
+  target's own variable and a `.cargo/config.toml`'s target flags (a string-valued one included); with one set (cargo then reads it alone), its flags, the target's (the CPU level) and the remap go as
+  `CARGO_ENCODED_RUSTFLAGS`, and the key gets a line of them (the remap left out), in place of the two variables as written.
   (Format v1's copy kept the source's time on Windows: a change
   older than the last build there looked unchanged to cargo, which kept the previous sources' crate, and the library was
   stored under sources it lacked. A builder with that copy still uses v1's keys and folders, apart from v2's. They go
