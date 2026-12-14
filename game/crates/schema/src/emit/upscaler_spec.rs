@@ -55,6 +55,8 @@ pub struct Spec {
     pub supported_twelfths: u16,
     /// Bitmask of manual slider twelfths (`bit k = 1 << k`).
     pub manual_twelfths: u16,
+    /// Bitmask of Auto (this PC) in-play tuning ladder twelfths (`bit k = 1 << k`).
+    pub auto_tune_twelfths: u16,
     /// Derived DRS floor (`supported_twelfths[0]`).
     pub drs_min_twelfth: u8,
     /// Maximum twelfth `auto_tune` may step up to.
@@ -127,6 +129,7 @@ struct RawUpscaler {
     cap: String,
     supported_twelfths: Vec<u8>,
     manual_twelfths: Vec<u8>,
+    auto_tune_twelfths: Vec<u8>,
     auto_tune_max_twelfth: u8,
     lod_bias_policy: String,
     mode_naming: String,
@@ -259,6 +262,7 @@ pub fn parse_and_validate(toml_text: &str, caps_header: &str, rel: &str) -> Resu
 
         let supported_mask = parse_twelfth_mask(rel, &u.id, "supported_twelfths", &u.supported_twelfths)?;
         let manual_mask = parse_twelfth_mask(rel, &u.id, "manual_twelfths", &u.manual_twelfths)?;
+        let auto_tune_mask = parse_twelfth_mask(rel, &u.id, "auto_tune_twelfths", &u.auto_tune_twelfths)?;
         let drs_min = u.supported_twelfths[0];
         if !(MIN_TWELFTH..=MAX_DRS_MIN_TWELFTH).contains(&drs_min) {
             return fail(
@@ -272,13 +276,16 @@ pub fn parse_and_validate(toml_text: &str, caps_header: &str, rel: &str) -> Resu
         if (manual_mask & !supported_mask) != 0 {
             return fail(rel, format!("upscaler \"{}\" manual_twelfths must be a subset of supported_twelfths", u.id));
         }
+        if (auto_tune_mask & !manual_mask) != 0 {
+            return fail(rel, format!("upscaler \"{}\" auto_tune_twelfths must be a subset of manual_twelfths", u.id));
+        }
         if !(MIN_TWELFTH..=MAX_TWELFTH).contains(&u.auto_tune_max_twelfth)
-            || (manual_mask & (1u16 << u.auto_tune_max_twelfth)) == 0
+            || (auto_tune_mask & (1u16 << u.auto_tune_max_twelfth)) == 0
         {
             return fail(
                 rel,
                 format!(
-                    "upscaler \"{}\" auto_tune_max_twelfth ({}) must be present in manual_twelfths",
+                    "upscaler \"{}\" auto_tune_max_twelfth ({}) must be present in auto_tune_twelfths",
                     u.id, u.auto_tune_max_twelfth
                 ),
             );
@@ -345,6 +352,7 @@ pub fn parse_and_validate(toml_text: &str, caps_header: &str, rel: &str) -> Resu
             mode_naming,
             supported_twelfths: supported_mask,
             manual_twelfths: manual_mask,
+            auto_tune_twelfths: auto_tune_mask,
             drs_min_twelfth: drs_min,
             auto_tune_max_twelfth: u.auto_tune_max_twelfth,
             legacy_ini_id: u.legacy_ini_id,
@@ -453,6 +461,7 @@ pub fn cpp(table: &UpscalerTable) -> String {
          \x20   ModeNaming mode_naming;\n\
          \x20   uint16_t supported_twelfths;\n\
          \x20   uint16_t manual_twelfths;\n\
+         \x20   uint16_t auto_tune_twelfths;\n\
          \x20   uint8_t drs_min_twelfth;\n\
          \x20   uint8_t auto_tune_max_twelfth;\n\
          \x20   uint8_t legacy_ini_id;\n\
@@ -486,7 +495,7 @@ pub fn cpp(table: &UpscalerTable) -> String {
         let aa_id: i32 = sp.legacy_native_aa_ini_id.map_or(-1, i32::from);
         let _ = writeln!(
             s,
-            "    {{ {}, {}, {}, {}, {}, {}, {}, {}, 0x{:04x}u, 0x{:04x}u, {}u, {}u, {}u, {}, {}, {}, {} }},",
+            "    {{ {}, {}, {}, {}, {}, {}, {}, {}, 0x{:04x}u, 0x{:04x}u, 0x{:04x}u, {}u, {}u, {}u, {}, {}, {}, {} }},",
             quote_c(&sp.id),
             quote_c(&sp.label),
             quote_c(&sp.short_name),
@@ -497,6 +506,7 @@ pub fn cpp(table: &UpscalerTable) -> String {
             naming,
             sp.supported_twelfths,
             sp.manual_twelfths,
+            sp.auto_tune_twelfths,
             sp.drs_min_twelfth,
             sp.auto_tune_max_twelfth,
             sp.legacy_ini_id,
@@ -634,6 +644,7 @@ pub fn rust(table: &UpscalerTable) -> String {
     s.push_str("    /// Stop mode naming policy.\n    pub mode_naming: ModeNaming,\n");
     s.push_str("    /// Bitmask of supported twelfths (`1 << twelfth`).\n    pub supported_twelfths: u16,\n");
     s.push_str("    /// Bitmask of manual Render resolution stops (`1 << twelfth`).\n    pub manual_twelfths: u16,\n");
+    s.push_str("    /// Bitmask of Auto (this PC) in-play tuning ladder stops (`1 << twelfth`).\n    pub auto_tune_twelfths: u16,\n");
     s.push_str("    /// Minimum DRS twelfth (`supported_twelfths[0]`).\n    pub drs_min_twelfth: u8,\n");
     s.push_str("    /// Highest twelfth `auto_tune` may raise to.\n    pub auto_tune_max_twelfth: u8,\n");
     s.push_str("    /// Legacy `.ini` integer ID.\n    pub legacy_ini_id: u8,\n");
@@ -680,6 +691,7 @@ pub fn rust(table: &UpscalerTable) -> String {
         let _ = writeln!(s, "        mode_naming: {naming},");
         let _ = writeln!(s, "        supported_twelfths: 0x{:04x},", sp.supported_twelfths);
         let _ = writeln!(s, "        manual_twelfths: 0x{:04x},", sp.manual_twelfths);
+        let _ = writeln!(s, "        auto_tune_twelfths: 0x{:04x},", sp.auto_tune_twelfths);
         let _ = writeln!(s, "        drs_min_twelfth: {},", sp.drs_min_twelfth);
         let _ = writeln!(s, "        auto_tune_max_twelfth: {},", sp.auto_tune_max_twelfth);
         let _ = writeln!(s, "        legacy_ini_id: {},", sp.legacy_ini_id);
@@ -726,6 +738,20 @@ pub fn rust(table: &UpscalerTable) -> String {
          \x20       i += 1;\n\
          \x20   }\n\
          \x20   &UPSCALER_SPECS[0]\n\
+         }\n\n\
+         /// Whether `legacy_id` is a legacy Native AA ID (`2`, `5`, `8`).\n\
+         #[must_use]\n\
+         pub const fn is_legacy_native_aa(legacy_id: i64) -> bool {\n\
+         \x20   let mut i = 0;\n\
+         \x20   while i < UPSCALER_COUNT {\n\
+         \x20       if let Some(aa) = UPSCALER_SPECS[i].legacy_native_aa_ini_id\n\
+         \x20           && aa as i64 == legacy_id\n\
+         \x20       {\n\
+         \x20           return true;\n\
+         \x20       }\n\
+         \x20       i += 1;\n\
+         \x20   }\n\
+         \x20   false\n\
          }\n\n\
          /// Nearest twelfth in `mask` (larger on a tie); returns `0` for Auto or out-of-range input.\n\
          #[must_use]\n\
@@ -828,6 +854,7 @@ pub fn typescript(table: &UpscalerTable) -> String {
          \x20 readonly cap: string | null;\n\
          \x20 readonly supportedTwelfths: number;\n\
          \x20 readonly manualTwelfths: number;\n\
+         \x20 readonly autoTuneTwelfths: number;\n\
          \x20 readonly drsMinTwelfth: number;\n\
          \x20 readonly autoTuneMaxTwelfth: number;\n\
          \x20 readonly legacyIniId: number;\n\
@@ -851,6 +878,7 @@ pub fn typescript(table: &UpscalerTable) -> String {
         let _ = writeln!(s, "    cap: {cap},");
         let _ = writeln!(s, "    supportedTwelfths: 0x{:04x},", sp.supported_twelfths);
         let _ = writeln!(s, "    manualTwelfths: 0x{:04x},", sp.manual_twelfths);
+        let _ = writeln!(s, "    autoTuneTwelfths: 0x{:04x},", sp.auto_tune_twelfths);
         let _ = writeln!(s, "    drsMinTwelfth: {},", sp.drs_min_twelfth);
         let _ = writeln!(s, "    autoTuneMaxTwelfth: {},", sp.auto_tune_max_twelfth);
         let _ = writeln!(s, "    legacyIniId: {},", sp.legacy_ini_id);
@@ -926,6 +954,7 @@ family = "none"
 cap = ""
 supported_twelfths = [6, 7, 8, 9, 10, 11, 12]
 manual_twelfths = [6, 8, 9, 12]
+auto_tune_twelfths = [6, 8, 9, 12]
 auto_tune_max_twelfth = 12
 lod_bias_policy = "spatial_zero"
 mode_naming = "none"
@@ -943,6 +972,7 @@ family = "dlss"
 cap = "dlss"
 supported_twelfths = [4, 6, 7, 8, 9, 10, 11]
 manual_twelfths = [4, 6, 7, 8, 9, 10, 11]
+auto_tune_twelfths = [4, 6, 7, 8]
 auto_tune_max_twelfth = 8
 lod_bias_policy = "temporal_offset"
 mode_naming = "standard"

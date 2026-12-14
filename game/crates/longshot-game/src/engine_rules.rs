@@ -335,6 +335,21 @@ pub fn step(u: i64, v: i64, dir: i64) -> i64 {
     i64::from(host_sys::upscaler_spec::step_twelfth(host_sys::upscaler_spec::spec_of_legacy(u).manual_twelfths, v, dir))
 }
 
+/// `tune_step`: Auto (this PC)'s in-play tuning step after `v` (`dir` > 0: lighter, `dir` < 0: heavier).
+/// Walks `auto_tune_twelfths` rather than the manual slider so DLSS / FSR 4 / XeSS still step straight into their
+/// named modes (Quality 67% -> Balanced 58% -> Performance 50% -> Ultra Performance 33%).
+#[must_use]
+pub fn tune_step(u: i64, v: i64, dir: i64) -> i64 {
+    if full_scale(u) {
+        return v;
+    }
+    i64::from(host_sys::upscaler_spec::step_twelfth(
+        host_sys::upscaler_spec::spec_of_legacy(u).auto_tune_twelfths,
+        v,
+        dir,
+    ))
+}
+
 /// Auto (this PC)'s tuning in play (the renderer's `auto_settings.h` rules, the game's now): `u` the upscaler that runs,
 /// `res` the Render resolution. One step smaller where frames are missed and the GPU is why; one larger, up to
 /// [`best_step`], with room to spare and no step down before; at most [`AUTO_MAX_STEPS`]; else settled. `None`: no steps
@@ -344,7 +359,7 @@ pub fn auto_tune(load: Load, u: i64, res: i64, t: &mut Tuning) -> Option<Tuned> 
     if full_scale(u) || percent(res) == 0 {
         return None;
     }
-    let (lighter, heavier) = (step(u, res, 1), step(u, res, -1));
+    let (lighter, heavier) = (tune_step(u, res, 1), tune_step(u, res, -1));
     let can_lighter = lighter != 0 && percent(lighter) < percent(res);
     let can_heavier = heavier != 0 && percent(heavier) > percent(res) && percent(heavier) <= percent(best_step(u));
     Some(match load {
@@ -485,6 +500,11 @@ mod tests {
         assert_eq!(auto_tune(Load::Over, up::GAME, 6, &mut t), Some(Tuned::Settled), "no lighter step left: kept");
         assert_eq!(auto_tune(Load::Over, up::DLAA, 12, &mut t), None, "Native: no steps");
         assert_eq!(auto_tune(Load::Over, up::DLSS, 0, &mut t), None, "Auto's dynamic share: no steps");
+        // (DLSS / FSR 4 / XeSS keep their 4-step Auto tuning ladder separate from the manual 92/83/75% stops:
+        // an overload verdict from a saved 92% (11/12) moves straight to Quality 67% (8/12))
+        let mut dlss_t = Tuning::default();
+        assert_eq!(auto_tune(Load::Over, up::DLSS, 11, &mut dlss_t), Some(Tuned::Step(8)));
+        assert_eq!(auto_tune(Load::Over, up::DLSS, 8, &mut dlss_t), Some(Tuned::Step(7)));
         assert_eq!(Tuning::parse("2,1"), Tuning { steps: 2, went_down: true });
         assert_eq!(Tuning::parse(""), Tuning::default());
         assert_eq!(Tuning { steps: 1, went_down: false }.text(), "1,0");

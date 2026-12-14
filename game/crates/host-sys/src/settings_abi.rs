@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x5e61a249c95068e3;
+pub const LAYOUT: u64 = 0xa953f11111dfe5fb;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 

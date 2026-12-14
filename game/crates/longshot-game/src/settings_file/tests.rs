@@ -312,8 +312,20 @@ fn resolution_reads_percent_strings_and_round_trips_legacy_ids() {
         let tbl: Table = toml_out.parse().expect("TOML");
         assert_eq!(tbl["system/graphics"]["resolution"].as_integer(), Some(legacy), "round-trip {legacy}");
     }
-    // Auto (0) is default and omitted when written back.
+    // Auto (0) is default and omitted when written back without a preset overriding it.
     let auto = read("[\"system/graphics\"]\nresolution = \"auto\"\n", &s).expect("TOML");
     assert_eq!(auto.doc.value_text("resolution"), Some("0"));
     assert!(!write(&auto.doc, &s, &BTreeMap::new()).contains("resolution"));
+
+    // With a preset that fills a fixed scale (Balanced -> 100%), an explicit Auto (0) must survive save + reload.
+    let preset_auto =
+        read("[\"system/graphics\"]\nquality_preset = \"balanced-8gb\"\nresolution = \"auto\"\nsharpness = 45\n", &s)
+            .expect("TOML");
+    assert!(preset_auto.dropped.is_empty(), "{:?}", preset_auto.dropped);
+    assert_eq!(preset_auto.doc.value_text("resolution"), Some("0"));
+    let saved = write(&preset_auto.doc, &s, &BTreeMap::new());
+    let tbl: Table = saved.parse().expect("TOML");
+    assert_eq!(tbl["system/graphics"]["resolution"].as_integer(), Some(0), "explicit auto kept under preset: {saved}");
+    let reloaded = read(&saved, &s).expect("TOML");
+    assert_eq!(reloaded.doc.value_text("resolution"), Some("0"), "reloaded resolution stays Dynamic (0)");
 }

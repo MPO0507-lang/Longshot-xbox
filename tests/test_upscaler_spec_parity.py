@@ -12,14 +12,14 @@ Checks that:
     python -I -B tests/test_upscaler_spec_parity.py
 """
 import re
-import sys
 import tomllib
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def fail(why: str) -> None:
+def fail(why: str) -> NoReturn:
     raise SystemExit("FAIL: " + why)
 
 
@@ -37,13 +37,41 @@ def main() -> None:
     if got_ids != expected_ids:
         fail(f"game/upscalers.toml engine order mismatch: {got_ids} != {expected_ids}")
 
-    legacy_ids: set[int] = set()
-    for u in upscalers:
-        legacy_ids.add(u["legacy_ini_id"])
-        if "legacy_native_aa_ini_id" in u:
-            legacy_ids.add(u["legacy_native_aa_ini_id"])
-    if legacy_ids != set(range(11)):
-        fail(f"game/upscalers.toml legacy IDs must cover 0..=10 contiguously, got {sorted(legacy_ids)}")
+    # Pin exact legacy INI ID and Native AA ID meanings against graphics/mod.toml and upscaler_rows.h
+    expected_legacy = {
+        "game": (0, None),
+        "dlss": (1, 2),
+        "fsr3": (3, None),
+        "fsr4": (4, 5),
+        "off": (6, None),
+        "xess": (7, 8),
+        "sgsr2": (9, None),
+        "mako": (10, None),
+    }
+    got_legacy = {u["id"]: (u["legacy_ini_id"], u.get("legacy_native_aa_ini_id")) for u in upscalers}
+    if got_legacy != expected_legacy:
+        fail(f"game/upscalers.toml legacy ID mapping drifted: {got_legacy} != {expected_legacy}")
+
+    rows_h = (ROOT / "gpu" / "vk" / "upscaler_rows.h").read_text(encoding="utf-8")
+    expected_cpp_enums = {
+        "GAME": 0, "DLSS": 1, "DLAA": 2, "FSR3": 3, "FSR4": 4,
+        "FSR4_AA": 5, "OFF": 6, "XESS": 7, "XESS_AA": 8, "SGSR2": 9, "MAKO": 10,
+    }
+    for sym, val in expected_cpp_enums.items():
+        if not re.search(rf"\b{sym}\s*=\s*{val}\b", rows_h):
+            fail(f"gpu/vk/upscaler_rows.h enum mismatch for {sym} = {val}")
+
+    graphics_toml = tomllib.loads((ROOT / "game" / "mods" / "graphics" / "mod.toml").read_text(encoding="utf-8"))
+    dlss_decl = next((s for s in graphics_toml.get("settings", []) if s.get("id") == "dlss"), None)
+    if not dlss_decl or len(dlss_decl.get("options", [])) != 11:
+        fail("game/mods/graphics/mod.toml dlss setting must declare 11 legacy options (0..=10)")
+    dlss_opts = [o if isinstance(o, str) else o.get("label", "") for o in dlss_decl["options"]]
+    for idx, needle in (
+        (0, "Game"), (1, "DLSS"), (2, "DLAA"), (3, "FSR 3.1"), (4, "FSR 4"),
+        (5, "FSR 4"), (6, "Off"), (7, "XeSS"), (8, "XeSS"), (9, "GSR 2"), (10, "MAKO"),
+    ):
+        if needle not in dlss_opts[idx]:
+            fail(f"game/mods/graphics/mod.toml dlss option[{idx}] = {dlss_opts[idx]!r} missing {needle!r}")
 
     generated = [
         ROOT / "gpu" / "vk" / "upscaler_spec.h",

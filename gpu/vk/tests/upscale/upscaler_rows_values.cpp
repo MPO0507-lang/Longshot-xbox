@@ -37,6 +37,8 @@ int main() {
                              ur::step(DLSS, 8, 1) == 7 && ur::step(DLSS, 7, 1) == 6 && ur::step(DLSS, 6, 1) == 4 &&
                              ur::step(DLSS, 4, 1) == 0);
     CHECK("dlss: Left", ur::step(DLSS, 0, -1) == 4 && ur::step(DLSS, 11, -1) == 0 && ur::step(DLSS, 4, -1) == 6);
+    CHECK("dlss tune_step keeps 4-mode Auto ladder", ur::tune_step(DLSS, 11, 1) == 8 && ur::tune_step(DLSS, 8, 1) == 7 &&
+                                                     ur::tune_step(DLSS, 7, 1) == 6 && ur::tune_step(DLSS, 6, 1) == 4);
     // a value that is not a step (saved with another upscaler): its neighbours by size
     CHECK("dlss from 100%", ur::step(DLSS, 12, 1) == 11 && ur::step(DLSS, 12, -1) == 0);
     CHECK("dlss from 42%", ur::step(DLSS, 5, 1) == 4 && ur::step(DLSS, 5, -1) == 6);

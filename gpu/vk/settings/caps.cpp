@@ -120,6 +120,7 @@ int fill_renderer_status(LsRendererStatus* out) {
     out->upscaler = family == HOS_UPSCALER_DLSS ? LS_RUNNING_DLSS
                     : family == HOS_UPSCALER_FSR ? LS_RUNNING_FSR
                     : family == HOS_UPSCALER_XESS ? LS_RUNNING_XESS : LS_RUNNING_NONE;
+    out->running_upscaler = (uint8_t)(std::clamp(upscaler(), 0, (int)ur::kUpscalers - 1) + 1);
     out->memory_tier = (uint8_t)std::clamp(memory_tier_now(), 0, 5);
     out->render_thread = (uint8_t)((render_thread_wanted() ? 1 : 0) | (recorder_thread_wanted() ? 2 : 0));
     // (hdr_native, the rest: vk_replay.cpp renderer_status)

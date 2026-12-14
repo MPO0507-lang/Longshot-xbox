@@ -406,7 +406,8 @@ pub(crate) fn write_preserving(
                 // preset from the value underneath a run-only override on the next launch.
                 let keep_auto = key == api::settings::sim_turf::PRESET
                     && api::settings::sim_turf::ROWS.iter().any(|row| doc.value_text(row).is_some());
-                if !keep_auto && is_default(key, d, text) {
+                // (keep an explicit default when the active preset would otherwise fill in a non-default value on reload)
+                if !keep_auto && !fill.contains_key(key) && is_default(key, d, text) {
                     continue;
                 }
                 (mod_id.clone(), encode(d, text))

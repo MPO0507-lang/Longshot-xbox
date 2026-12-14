@@ -619,6 +619,14 @@ fn render_resolution_says_each_shares_size() {
     assert_eq!(a.note(&d, "resolution", 12), Some(with("%dx%d", vec![json!(3840), json!(2160)])), "100%");
     assert_eq!(a.note(&d, "resolution", 0), None, "Auto: its size moves as it runs");
     assert_eq!(a.note(&d, "resolution", 13), None, "past the row");
+    // (saved DLSS on a GPU without DLSS: renderer reports running_upscaler = GAME (1), which snaps 33% (4/12) to 50% (6/12))
+    a.settings.insert("dlss", 1);
+    a.s.running_upscaler = 1; // GAME + 1
+    assert_eq!(
+        a.note(&d, "resolution", 4),
+        Some(with("%dx%d", vec![json!(1920), json!(1080)])),
+        "DLSS fallback to Game's own snaps 33% to 50% (1920x1080)"
+    );
 }
 
 /// Dynamic res. min.'s notes: each floor's 3D size, the Render resolution value of its share (33% to 75%).

@@ -74,6 +74,13 @@ inline int step(int upscaler, int twelfth, int dir) {
     return upscaler_spec::step_twelfth(upscaler_spec::spec_of_legacy(upscaler).manual_twelfths, twelfth, dir);
 }
 
+/// Auto (this PC)'s in-play tuning step from twelfth (dir +1 lighter, -1 heavier): walks auto_tune_twelfths rather than
+/// the manual slider stops so DLSS/FSR 4/XeSS still step directly into Quality/Balanced/Performance/Ultra Performance.
+inline int tune_step(int upscaler, int twelfth, int dir) {
+    if (full_scale(upscaler)) return twelfth;
+    return upscaler_spec::step_twelfth(upscaler_spec::spec_of_legacy(upscaler).auto_tune_twelfths, twelfth, dir);
+}
+
 // ---- Native under its engine. The menu's Upscaler row chooses the engine (the game's own, NVIDIA DLSS,
 // AMD FSR 3.1, AMD FSR 4, or Off: none); DLAA is DLSS's Native and FSR 4's native AA FSR 4's, the Render resolution row's first step after
 // Auto where the engine has one: Auto, Native, then the engine's modes. The saved values keep their meaning (opts.dlss 2 is

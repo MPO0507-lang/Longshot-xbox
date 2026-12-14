@@ -118,13 +118,17 @@ pub fn fields(root: &std::path::Path) -> Result<Vec<Field>, SchemaError> {
     Ok(out)
 }
 
-/// The layout's hash: every part's name and type, in order (16 hex digits of SHA-256, as a number).
+/// The layout's hash: every part's name, type, and wire-encoding codec when it changes meaning, in order (16 hex digits of SHA-256, as a number).
 #[must_use]
 pub fn layout_hash(fields: &[Field]) -> u64 {
     let mut text = String::new();
     for f in fields {
         for (name, ty, n) in f.parts() {
-            let _ = writeln!(text, "{name} {ty} {n}");
+            if matches!(f.codec.as_str(), "resolution" | "upscaler") {
+                let _ = writeln!(text, "{name} {ty} {n} {}", f.codec);
+            } else {
+                let _ = writeln!(text, "{name} {ty} {n}");
+            }
         }
     }
     u64::from_str_radix(&crate::sha256::hex(text.as_bytes())[..16], 16).unwrap_or(0)
@@ -327,6 +331,11 @@ mod tests {
         let a = layout_hash(&[size.clone(), gpu.clone()]);
         assert_ne!(a, layout_hash(&[gpu.clone(), size.clone()]), "the order is the layout");
         assert_ne!(a, layout_hash(std::slice::from_ref(&size)));
+        assert_ne!(
+            layout_hash(&[field("resolution", "int")]),
+            layout_hash(&[field("resolution", "resolution")]),
+            "resolution wire-encoding change must invalidate LS_SETTINGS_LAYOUT"
+        );
         let h = header(&[size, gpu, field("vsync", "int")]);
         assert!(h.contains("int32_t output_res_w;"));
         assert!(h.contains("char gpu_device_id[LS_SETTINGS_ID_BYTES];"));
