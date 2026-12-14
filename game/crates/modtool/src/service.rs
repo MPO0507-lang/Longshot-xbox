@@ -1267,7 +1267,7 @@ fn manifest_version(listed: &str) -> Option<api::manifest::Version> {
 /// dependency the profile has at a version it does not take is one (an update moves it, keeping what the player
 /// granted it).
 fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
-    use api::manifest::{Dep, Version};
+    use api::manifest::Dep;
     // (a mod of mods/ only written down, off, meets no need)
     let entries: Vec<_> = entries_or_none(env).into_iter().filter(|e| !e.copied()).collect();
     let has = |id: &str, d: &Dep| {
