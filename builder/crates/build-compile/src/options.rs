@@ -114,7 +114,7 @@ pub struct Settings {
     pub windows: bool,
     /// The game is built for macOS (on macOS).
     pub macos: bool,
-    /// The macOS game's architecture: `arm64` or `x86_64` (`RX_ARCH`), else the host's.
+    /// The macOS game's architecture: the builder's own, `arm64` or `x86_64`.
     pub arch: String,
     /// `LONGSHOT_MINGW`: llvm-mingw's folder, whose clang, headers and libraries build the Windows game.
     pub mingw: Option<PathBuf>,
@@ -216,12 +216,10 @@ impl Settings {
     /// The switches as `get` gives each variable (a test's table).
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Settings {
         let windows = cfg!(windows) || get("RX_TARGET").is_some_and(|t| t.eq_ignore_ascii_case("windows"));
-        let macos = !windows
-            && (cfg!(target_os = "macos") || get("RX_TARGET").is_some_and(|t| t.eq_ignore_ascii_case("macos")));
+        // (macOS is built on macOS alone, for the builder's own architecture: plan.rs's cx16 and the LLVM build key on it)
+        let macos = !windows && cfg!(target_os = "macos");
         let arch = if macos {
-            get("RX_ARCH").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| {
-                if cfg!(target_arch = "aarch64") { "arm64".into() } else { "x86_64".into() }
-            })
+            if cfg!(target_arch = "aarch64") { "arm64".into() } else { "x86_64".into() }
         } else {
             "x86_64".into()
         };
