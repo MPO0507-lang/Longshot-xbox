@@ -1159,7 +1159,7 @@
  "Restore Original for all distances and simulated grass on this page.": "게임 원래 설정 복원 — 가시거리 및 식생 + 풀 시뮬레이션",
  "Restore Auto for all distances and simulated grass on this page.": "권장 설정 복원 — 가시거리 및 식생 + 풀 시뮬레이션",
  "The Handheld profile uses the game's 16:9.": "휴대 모드 프로필은 게임의 16:9를 사용합니다.",
- "The game's own 2048x1152 uses the game's 16:9.": "게임 기본 2048x1152는 게임의 16:9를 사용합니다.",
+ "%ux%u at your monitor's shape is larger than the game draws: pick a smaller Output resolution for it.": "모니터 모양의 %ux%u는 게임이 그릴 수 있는 크기보다 큽니다. 더 작은 출력 해상도를 고르세요.",
  "Set by the Output resolution (%ux%u).": "출력 해상도(%ux%u)로 정해집니다.",
  "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture.": "모니터가 16:9이므로 게임의 16:9와 모니터 비율은 같은 화면입니다.",
  "The picture's shape: your monitor's own (the default: wider on an ultrawide, narrower on 4:3 or 16:10) or the game's 16:9. An Output resolution of another shape draws that shape, and the Handheld profile the game's 16:9. Applies after a restart.": "화면의 모양입니다. 모니터 비율(기본값: 울트라와이드에서는 더 넓게, 4:3이나 16:10에서는 더 좁게) 또는 게임의 16:9입니다. 다른 비율의 출력 해상도는 그 비율로, 휴대 모드 프로필은 게임의 16:9로 그립니다. 재시작 후 적용됩니다.",

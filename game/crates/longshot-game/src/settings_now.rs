@@ -270,8 +270,47 @@ impl DocOptions {
         let mut doc = Self::open_file(path, decls, aspect, overrides, pack.is_some());
         doc.pack = pack.map(api::settings::pack::PackSettings::open);
         doc.read_launcher();
+        doc.pair_aspect_output(aspect);
         doc.load_binds();
         doc
+    }
+
+    /// The Aspect ratio and the Output resolution as one picture, as the menu keeps them (`api::services::output::
+    /// pair_move`): a file where they part (an older Longshot's, a launcher's, one edited by hand) moved before the host
+    /// or the renderer reads them, at the shape of the monitor the run starts on (`aspect`, the host's; `None` with
+    /// `HOS_ASPECT`). Not under the Handheld profile, nor for a line the run sets.
+    fn pair_aspect_output(&self, aspect: Option<f32>) {
+        use api::services::output::{PairMove, pair_move};
+        let Some(r) = aspect.map(f64::from) else { return };
+        let handheld = self.line("handheld_profile").is_some_and(|t| options_store::atoi(&t) != 0);
+        if handheld || self.set_by_run("output_res") || self.set_by_run("ultrawide") {
+            return;
+        }
+        let Some(line) = self.line("output_res") else { return };
+        let size = line
+            .trim()
+            .split_once(['x', 'X'])
+            .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)));
+        let Some((w, h)) = size else { return };
+        let ultrawide = self.line("ultrawide").is_none_or(|t| options_store::atoi(&t) != 0);
+        let moved = match pair_move((w, h), r, ultrawide) {
+            Some(PairMove::Output((to_w, to_h))) => self
+                .put("output_res", &format!("{to_w}x{to_h}"))
+                .then(|| format!("the Output resolution {w}x{h} -> {to_w}x{to_h}, the Aspect ratio's monitor's shape")),
+            Some(PairMove::Aspect(on)) => self.put("ultrawide", if on { "1" } else { "0" }).then(|| {
+                format!(
+                    "the Aspect ratio -> {}, the picture the Output resolution {w}x{h} draws",
+                    if on { "the monitor's shape" } else { "the game's 16:9" }
+                )
+            }),
+            None => None,
+        };
+        if let Some(moved) = moved {
+            self.dirty.store(true, Ordering::Release);
+            host_sys::log::info(&format!(
+                "game: the Aspect ratio and the Output resolution drew two pictures (a monitor of {r:.4}): {moved}"
+            ));
+        }
     }
 
     /// A launcher's settings ([`settings_file::LAUNCHER_FILE`], beside the file) set over the file's: each line of a
@@ -2174,6 +2213,34 @@ fog_sky_scattering_percent = 150
         assert_eq!(d.file_line("vsync").as_deref(), Some("0"), "changed in the launcher: set");
         assert_ne!(d.file_line("fullscreen").as_deref(), Some("1"), "still the game's");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Aspect ratio and the Output resolution of a file (here a launcher's) made one picture at the monitor's shape
+    /// when the file opens: a 16:9 size with the monitor's shape moves to that shape at its height, one larger than the
+    /// game draws and the game's own 2048x1152 keep the game's 16:9, a size of the monitor's shape takes it; a 16:9
+    /// monitor and `HOS_ASPECT` (no shape) leave the file as it is.
+    #[test]
+    fn a_files_aspect_ratio_and_output_resolution_open_as_one_picture() {
+        let open = |name: &str, lines: &str, aspect: Option<f32>| {
+            let dir = scratch(name);
+            std::fs::write(dir.join(settings_file::LAUNCHER_FILE), lines).expect("written");
+            let d = DocOptions::open(Some(dir.join("settings.toml")), options_store::area_decls(), aspect, &[]);
+            let got = (d.file_line("output_res"), d.file_line("ultrawide"));
+            drop(d);
+            let _ = std::fs::remove_dir_all(&dir);
+            got
+        };
+        let s = |t: &str| Some(t.to_owned());
+        let wide = Some(3440.0 / 1440.0);
+        assert_eq!(open("pair-wide", "output_res=1920x1080\nultrawide=1\n", wide), (s("2584x1080"), s("1")));
+        assert_eq!(open("pair-16x9", "output_res=1920x1080\nultrawide=0\n", wide), (s("1920x1080"), s("0")));
+        assert_eq!(open("pair-large", "output_res=5120x2880\nultrawide=1\n", wide), (s("5120x2880"), s("0")));
+        assert_eq!(open("pair-own", "output_res=2048x1152\nultrawide=1\n", wide), (s("2048x1152"), s("0")));
+        assert_eq!(open("pair-shape", "output_res=2560x1080\nultrawide=0\n", wide), (s("2560x1080"), s("1")));
+        assert_eq!(open("pair-third", "output_res=1024x768\nultrawide=1\n", wide), (s("1024x768"), s("1")));
+        let monitor_16x9 = Some(16.0 / 9.0);
+        assert_eq!(open("pair-tv", "output_res=1920x1080\nultrawide=1\n", monitor_16x9), (s("1920x1080"), s("1")));
+        assert_eq!(open("pair-env", "output_res=1920x1080\nultrawide=1\n", None), (s("1920x1080"), s("1")));
     }
 
     /// A launcher that holds the choice a slider was (`stick_dead_zone=2`) and a record of it made before: the same value

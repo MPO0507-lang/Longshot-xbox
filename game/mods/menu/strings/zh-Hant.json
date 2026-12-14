@@ -1156,7 +1156,7 @@
  "Restore Original for all distances and simulated grass on this page.": "恢復遊戲原始設定 — 視距與植被 + 模擬草地",
  "Restore Auto for all distances and simulated grass on this page.": "恢復建議設定 — 視距與植被 + 模擬草地",
  "The Handheld profile uses the game's 16:9.": "掌機模式設定檔使用遊戲原本的16:9。",
- "The game's own 2048x1152 uses the game's 16:9.": "遊戲原生的2048x1152使用遊戲原本的16:9。",
+ "%ux%u at your monitor's shape is larger than the game draws: pick a smaller Output resolution for it.": "%ux%u 依螢幕的形狀超出了遊戲能繪製的大小：請選擇更小的輸出解析度。",
  "Set by the Output resolution (%ux%u).": "由輸出解析度（%ux%u）決定。",
  "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture.": "你的顯示器是16:9：遊戲原本的16:9與顯示器的比例是同一畫面。",
  "The picture's shape: your monitor's own (the default: wider on an ultrawide, narrower on 4:3 or 16:10) or the game's 16:9. An Output resolution of another shape draws that shape, and the Handheld profile the game's 16:9. Applies after a restart.": "畫面的形狀：顯示器的比例（預設值：超寬螢幕上更寬，4:3或16:10上更窄）或遊戲原本的16:9。其他比例的輸出解析度按其比例繪製，掌機模式設定檔按遊戲原本的16:9繪製。重新啟動後生效。",

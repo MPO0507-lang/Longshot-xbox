@@ -42,8 +42,8 @@ struct At {
     missing: bool,
     hint: J,
     dynres: Option<bool>,
-    /// The options file's lines a rule reads as text (`setting_text`).
-    lines: HashMap<&'static str, &'static str>,
+    /// The ratio of the monitor the run widened to (`Ctx::widened_ratio`).
+    widened_ratio: f64,
 }
 
 impl At {
@@ -56,7 +56,7 @@ impl At {
             missing: false,
             hint: J::Null,
             dynres: None,
-            lines: HashMap::new(),
+            widened_ratio: 0.0,
         }
     }
 
@@ -72,7 +72,8 @@ impl At {
             missing: self.missing,
             hint: self.hint.clone(),
             setting: &get,
-            setting_text: &|k| self.lines.get(k).map(|l| (*l).to_owned()),
+            setting_text: &|_| None,
+            widened_ratio: self.widened_ratio,
         };
         f(&ctx)
     }
@@ -581,10 +582,12 @@ fn unavailable_turf_shows_the_original_fallback_and_locks_the_choice() {
     assert!(a.ctx(2, |c| Rule::first(&row.locked_when, c)).is_some());
 }
 
-/// The Aspect ratio shows the picture the game draws, and is locked where its choice changes nothing: the Handheld
-/// profile draws the game's 16:9, an Output resolution of a shape of its own (more than 1% off 16:9) draws that shape,
-/// and on a 16:9 monitor the game's 16:9 and the monitor's shape are one picture. A 16:9 Output resolution on a monitor
-/// of another shape leaves the choice to the player. The lock follows the saved Output resolution and Profile.
+/// The Aspect ratio shows the picture the game draws, and is locked where its choice changes nothing or cannot be made:
+/// the Handheld profile draws the game's 16:9, an Output resolution of a third shape (neither 16:9 nor the monitor's)
+/// draws that shape, on a 16:9 monitor the game's 16:9 and the monitor's shape are one picture, and a 16:9 size larger
+/// than the game draws at the monitor's shape has none. A 16:9 Output resolution (the game's own too) or one of the
+/// monitor's shape leaves the choice to the player: the two rows move each other. The lock follows the saved Output
+/// resolution and Profile.
 #[test]
 fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     use crate::services::output::{Output, Screens, Start};
@@ -610,25 +613,25 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     a.settings.insert("output_res", value_of(&wide, (2560, 1440)));
     a.settings.insert("handheld_profile", 0);
     a.caps = Some(wide);
+    a.widened_ratio = 3440.0 / 1440.0;
     assert_eq!((locked(&a), shown(&a)), (None, None), "21:9 monitor, 16:9 output: the player's choice");
-    // (the game's own 2048x1152 keeps the game's 16:9, host/hos_main.c: the choice changes nothing for it, as the host
-    // reads the saved line)
-    a.settings.insert("output_res", 0);
-    for line in ["2048x1152", "0", "0x0", "100x100", "7"] {
-        a.lines.insert("output_res", line);
-        assert_eq!(locked(&a), Some(t("The game's own 2048x1152 uses the game's 16:9.")), "output_res={line}");
-        assert_eq!(shown(&a), Some(t("Game's 16:9")), "output_res={line}");
+    // (the game's own 2048x1152, and a size of the monitor's shape: the rows move each other)
+    for size in [None, Some((2560, 1080)), Some((3440, 1440))] {
+        a.settings.insert("output_res", size.map_or(0, |z| value_of(a.caps.as_ref().expect("caps"), z)));
+        assert_eq!((locked(&a), shown(&a)), (None, None), "{size:?}: the player's choice");
     }
-    // (no line yet: none chosen, the host's own default size, which takes the monitor's shape; an older build's 1, its
-    // 2560x1440)
-    for line in [None, Some("1")] {
-        match line {
-            Some(l) => a.lines.insert("output_res", l),
-            None => a.lines.remove("output_res"),
-        };
-        assert_eq!((locked(&a), shown(&a)), (None, None), "output_res={line:?}");
-    }
-    a.lines.remove("output_res");
+    // (a 16:9 size larger than the game draws at the monitor's shape: 5120x2880 would be 6880x2880)
+    a.settings.insert("output_res", value_of(a.caps.as_ref().expect("caps"), (5120, 2880)));
+    assert_eq!(
+        locked(&a),
+        Some(with(
+            "%ux%u at your monitor's shape is larger than the game draws: pick a smaller Output resolution for it.",
+            vec![json!(5120), json!(2880)]
+        ))
+    );
+    assert_eq!(shown(&a), Some(t("Game's 16:9")));
+    a.settings.insert("output_res", value_of(a.caps.as_ref().expect("caps"), (3840, 2160)));
+    assert_eq!(locked(&a), None, "3840x2160 at 21:9 is 5160x2160, a size the game draws");
 
     a.settings.insert("handheld_profile", 1);
     assert_eq!(locked(&a), Some(t("The Handheld profile uses the game's 16:9.")));
@@ -643,6 +646,7 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     let sixteen_nine = caps((1920, 1080));
     a.settings.insert("output_res", value_of(&sixteen_nine, (1920, 1080)));
     a.caps = Some(sixteen_nine);
+    a.widened_ratio = 16.0 / 9.0;
     assert_eq!(
         locked(&a),
         Some(t("Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture."))

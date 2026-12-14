@@ -1315,9 +1315,21 @@ impl Services {
 
     /// What a question's answer or the preview's end does.
     fn menu_effect(&self, e: Effect) {
-        let set = |t: &Target| match t {
-            Target::Row(v) => self.set_service("output_res", i64::from(*v)),
-            Target::Field(text) => self.put_service("custom_output_size", text),
+        let set = |t: &Target| {
+            let set = match t {
+                Target::Row(v) => self.set_service("output_res", i64::from(*v)),
+                Target::Field(text) => self.put_service("custom_output_size", text),
+            };
+            match t {
+                Target::Row(v) if set => self.pair_follows("output_res", i64::from(*v)),
+                Target::Field(text) if set => {
+                    if let Some(size) = super::menu_flow::size_of(text) {
+                        self.aspect_follows_output(size);
+                    }
+                }
+                _ => {}
+            }
+            set
         };
         match e {
             Effect::Revert => {
@@ -1423,16 +1435,11 @@ impl Services {
                 .map(|r| int_of_value(&r.value) + r.native.first)
                 .or_else(|| self.settings.borrow().hidden_fact(&self.storage.borrow(), k).map(|v| int_of_value(&v)))
         };
-        // (a text row's text, else the setting's line in the options file: the Output resolution's saved size, as the
-        // host reads it)
         let setting_text = |k: &str| {
-            rows.iter()
-                .find(|r| r.key == k)
-                .and_then(|r| match &r.value {
-                    SettingValue::Text(t) => Some(t.clone()),
-                    _ => None,
-                })
-                .or_else(|| crate::settings::service::options_line(k))
+            rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
+                SettingValue::Text(t) => Some(t.clone()),
+                _ => None,
+            })
         };
         let at = self.hosts().at_start;
         let mut ctx = crate::settings::facts::Ctx {
@@ -1446,6 +1453,7 @@ impl Services {
             hint,
             setting: &setting,
             setting_text: &setting_text,
+            widened_ratio: super::devices::widened_ratio(),
         };
         f(&mut ctx)
     }
@@ -1550,6 +1558,78 @@ impl Services {
         let Some(value) = service_value(&row, v) else { return false };
         self.settings.borrow().menu().set(&row.mod_id, &row.key, value);
         true
+    }
+
+    /// The Aspect ratio and the Output resolution kept one picture, the one just set (`key` to `v`, as the options file
+    /// holds it) moving the other: the Aspect ratio moves the Output resolution to the same height at its shape, and an
+    /// Output resolution sets the Aspect ratio to the shape it draws (`devices::aspect_output`, `output_aspect`).
+    fn pair_follows(&self, key: &str, v: i64) {
+        match key {
+            "ultrawide" => {
+                let first = self.service_row(key).map_or(0, |r| r.native.first);
+                self.output_follows_aspect(v > first);
+            }
+            "output_res" => {
+                let Some(row) = self.service_row(key) else { return };
+                let size = if v <= row.native.first { Some(super::output::GAME) } else { size_of_value(&row, v) };
+                if let Some(size) = size {
+                    self.aspect_follows_output(size);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The Output resolution saved now: the game's own, a size of the list, or Custom's typed size.
+    fn output_now(&self) -> Option<(u32, u32)> {
+        let row = self.service_row("output_res")?;
+        let v = int_of_value(&row.value) + row.native.first;
+        if v <= row.native.first {
+            return Some(super::output::GAME);
+        }
+        size_of_value(&row, v).or_else(|| match self.service_row("custom_output_size")?.value {
+            SettingValue::Text(t) => super::menu_flow::size_of(&t),
+            _ => None,
+        })
+    }
+
+    /// The Aspect ratio set to the monitor's shape (`monitor`) or the game's 16:9: the Output resolution moved to the
+    /// same height at that shape (2584x1080 from 1920x1080 on a 3440x1440 monitor, and back), typed as Custom's where
+    /// the list has none; the game's own 2048x1152 back from its size at the monitor's shape. Nothing where there is no
+    /// such size.
+    fn output_follows_aspect(&self, monitor: bool) {
+        let Some(now) = self.output_now() else { return };
+        let Some(to) = super::devices::aspect_output(now, monitor) else { return };
+        let set = if to == super::output::GAME {
+            self.service_row("output_res").is_some_and(|r| self.set_service("output_res", r.native.first))
+        } else {
+            self.put_service("custom_output_size", &format!("{}x{}", to.0, to.1))
+        };
+        if set {
+            host_sys::log::info(&format!(
+                "menu: the Aspect ratio's {}: the Output resolution {}x{} -> {}x{}",
+                if monitor { "monitor's shape" } else { "game's 16:9" },
+                now.0,
+                now.1,
+                to.0,
+                to.1
+            ));
+        }
+    }
+
+    /// An Output resolution of `size` chosen: the Aspect ratio set to the shape it draws (the monitor's, or the game's
+    /// 16:9). Not under the Handheld profile or `HOS_ASPECT`, which choose the picture themselves.
+    fn aspect_follows_output(&self, size: (u32, u32)) {
+        let handheld = self.service_row("handheld_profile").is_some_and(|r| int_of_value(&r.value) != 0);
+        if handheld || host_sys::paths::switch("HOS_ASPECT").is_some() {
+            return;
+        }
+        let (Some(monitor), Some(row)) = (super::devices::output_aspect(size), self.service_row("ultrawide")) else {
+            return;
+        };
+        if int_of_value(&row.value) != i64::from(monitor) {
+            let _ = self.set_service("ultrawide", row.native.first + i64::from(monitor));
+        }
     }
 
     fn set_device_service(&self, row: &MenuRow, v: i64, sampled: Option<Arc<LsCapabilities>>) -> bool {
@@ -1993,6 +2073,7 @@ impl SettingsHostApi for Services {
                 self.set_service(key, i64::from(v))
             }
         }) {
+            self.pair_follows(key, i64::from(v));
             promise.resolve(Value::Bool(true));
         } else if self.service_row(key).is_some() {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
@@ -2068,9 +2149,14 @@ impl SettingsHostApi for Services {
         {
             // (a size the field does not take: why, as its line said it)
             promise.reject(ApiError::settings_host("off_step", why));
-        } else if (key == "custom_output_size" && self.preview_asked(Target::Field(text.to_owned()), text))
-            || self.put_service(key, text)
-        {
+        } else if key == "custom_output_size" && self.preview_asked(Target::Field(text.to_owned()), text) {
+            promise.resolve(Value::Bool(true));
+        } else if self.put_service(key, text) {
+            if key == "custom_output_size"
+                && let Some(size) = super::menu_flow::size_of(text)
+            {
+                self.aspect_follows_output(size);
+            }
             promise.resolve(Value::Bool(true));
         } else {
             promise.reject(ApiError::settings_host("unknown_row", format!("The menu took no text of \"{key}\".")));

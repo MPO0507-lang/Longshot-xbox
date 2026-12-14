@@ -1148,7 +1148,7 @@
  "Restore Original for all distances and simulated grass on this page.": "Ripristina impostazioni originali — Distanza visiva e vegetazione + Erba simulata",
  "Restore Auto for all distances and simulated grass on this page.": "Ripristina consigliati — Distanza visiva e vegetazione + Erba simulata",
  "The Handheld profile uses the game's 16:9.": "Il profilo Portatile usa il 16:9 del gioco.",
- "The game's own 2048x1152 uses the game's 16:9.": "La dimensione propria del gioco, 2048x1152, usa il 16:9 del gioco.",
+ "%ux%u at your monitor's shape is larger than the game draws: pick a smaller Output resolution for it.": "%ux%u nella forma del tuo monitor è più grande di quanto il gioco disegni: scegli una risoluzione di uscita più piccola.",
  "Set by the Output resolution (%ux%u).": "Impostata dalla Risoluzione di uscita (%ux%u).",
  "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture.": "Il tuo monitor è 16:9: il 16:9 del gioco e la forma del tuo monitor sono la stessa immagine.",
  "The picture's shape: your monitor's own (the default: wider on an ultrawide, narrower on 4:3 or 16:10) or the game's 16:9. An Output resolution of another shape draws that shape, and the Handheld profile the game's 16:9. Applies after a restart.": "La forma dell'immagine: quella del tuo monitor (predefinita: più larga su un ultrawide, più stretta su 4:3 o 16:10) o il 16:9 del gioco. Una Risoluzione di uscita di un'altra forma disegna quella forma, e il profilo Portatile il 16:9 del gioco. Si applica dopo un riavvio.",

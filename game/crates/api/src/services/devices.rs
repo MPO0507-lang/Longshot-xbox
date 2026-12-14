@@ -392,6 +392,24 @@ pub fn follows_screen(size: output::Size, ultrawide: bool) -> bool {
     with_output(|o| o.as_ref().is_some_and(|o| o.follows_screen(size, ultrawide)))
 }
 
+/// The ratio of the monitor the run widened to (`output::Output::widened_ratio`), 0 not known yet.
+#[must_use]
+pub fn widened_ratio() -> f64 {
+    with_output(|o| o.as_ref().map_or(0.0, output::Output::widened_ratio))
+}
+
+/// The Output resolution the Aspect ratio set to `monitor` moves `size` to (`output::Output::aspect_output`).
+#[must_use]
+pub fn aspect_output(size: output::Size, monitor: bool) -> Option<output::Size> {
+    with_output(|o| o.as_ref()?.aspect_output(size, monitor))
+}
+
+/// The Aspect ratio an Output resolution of `size` draws (`output::Output::output_aspect`).
+#[must_use]
+pub fn output_aspect(size: output::Size) -> Option<bool> {
+    with_output(|o| o.as_ref()?.output_aspect(size))
+}
+
 /// The output sizes and shapes: made with the first snapshot (the size the run started with among them).
 static OUTPUT: Mutex<Option<output::Output>> = Mutex::new(None);
 
