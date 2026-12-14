@@ -159,7 +159,9 @@ ActiveUpscaler temporal_active() {
 int temporal_mode() { return static_cast<int>(temporal_active().engine); }
 bool temporal_force_native_aa() { return temporal_active().force_native_aa; }
 bool effective_fixed_native_aa() {
-    return temporal_force_native_aa() || opts.resolution == scale_twelfth::kMaxTwelfth;
+    const ActiveUpscaler active = temporal_active();
+    return upscaler_spec::spec_of(active.engine).native_aa_label != nullptr &&
+           (active.force_native_aa || opts.resolution == scale_twelfth::kMaxTwelfth);
 }
 bool temporal_wanted() { return temporal_mode() != ur::GAME; }
 bool temporal_spatial() { return (temporal_row() == ur::OFF || temporal_row() == ur::MAKO) && temporal_mode() == ur::GAME; }

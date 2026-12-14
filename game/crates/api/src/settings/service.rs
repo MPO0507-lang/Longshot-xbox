@@ -987,6 +987,13 @@ impl Settings {
                         }
                     }
                 }
+            } else if s.native.codec == Codec::Upscaler {
+                if let Ok((u, _)) = host_sys::upscaler_legacy_codec::parse_upscaler_override(&sw) {
+                    let v = J::from(u as u8);
+                    if setting::value_ok(s, &v).is_ok() {
+                        return v;
+                    }
+                }
             } else if let Some(v) = line_value(s, &sw) {
                 return v;
             }
@@ -2528,5 +2535,41 @@ mod tests {
         );
         s.declare_native("system/graphics", Version::new(1, 0, 0), &m.settings);
         assert_eq!(s.native_get(&main, &st, "system/graphics", "resolution").unwrap(), SettingValue::Int(2));
+    }
+
+    #[test]
+    fn run_value_decodes_upscaler_overrides_via_codec() {
+        let _guard = RESOLUTION_OPTIONS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let st = storage();
+        let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods/graphics/mod.toml"))
+            .expect("the graphics mod");
+        let m = crate::manifest::native::parse(&toml).expect("its manifest").manifest;
+
+        for (raw, want_idx) in [("off-no-upscaling", 7), ("nvidia-dlaa", 1), ("6", 7), ("4", 3), ("2", 1)] {
+            // Seed options with Sgsr2 (5) so overrides prove they decode instead of falling back to the file.
+            let opts = Arc::new(MemOptions::with(&[("dlss", "5")]));
+            let raw_owned = raw.to_owned();
+            let mut s = Settings::new(
+                Arc::clone(&opts) as Arc<dyn OptionsFile>,
+                Box::new(move |id, key| (id == "system/graphics" && key == "dlss").then(|| raw_owned.clone())),
+            );
+            s.declare_native("system/graphics", Version::new(1, 0, 0), &m.settings);
+            assert_eq!(
+                s.native_get(&main, &st, "system/graphics", "dlss").unwrap(),
+                SettingValue::Int(want_idx),
+                "upscaler override {raw:?} -> runtime index {want_idx}"
+            );
+        }
+
+        // Invalid override falls back to the stored file value (Sgsr2 -> 5).
+        let opts = Arc::new(MemOptions::with(&[("dlss", "5")]));
+        let mut s = Settings::new(
+            Arc::clone(&opts) as Arc<dyn OptionsFile>,
+            Box::new(|id, key| (id == "system/graphics" && key == "dlss").then(|| "not-an-upscaler".to_owned())),
+        );
+        s.declare_native("system/graphics", Version::new(1, 0, 0), &m.settings);
+        assert_eq!(s.native_get(&main, &st, "system/graphics", "dlss").unwrap(), SettingValue::Int(5));
     }
 }
