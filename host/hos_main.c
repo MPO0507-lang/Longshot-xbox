@@ -919,7 +919,7 @@ static int game_main(int argc, char **argv) {
            for real: api services/output.rs) */
         int hos_output_chosen(void);
         if (!hos_output_chosen() && want > 0.0f) {
-            hos_log("boot: widescreen: the game's own 2048x1152 keeps its 16:9 (the %s's %.4f is for a chosen size)",
+            hos_log("boot: widescreen: the game's own size keeps its 16:9 (the %s's %.4f is for a chosen size)",
                     e ? "HOS_ASPECT" : "Aspect ratio", want);
             want = 0.0f;
         }

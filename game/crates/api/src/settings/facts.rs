@@ -58,6 +58,7 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     ("aspect.compare", &["value"]),
     // (the saved Output resolution's shape when it is one of its own, more than 1 % off 16:9 ("4:3"), which the
     // picture takes whatever the Aspect ratio says (host/hos_wide_size.h); "" a 16:9 one)
+    ("outputRes.game", &["output_res"]),
     ("outputRes.shape", &["output_res", "custom_output_size"]),
     // (that Output resolution's width and height, 0 not known)
     ("outputRes.w", &["output_res", "custom_output_size"]),
@@ -194,7 +195,7 @@ pub struct Ctx<'a> {
     pub hint: J,
     /// Another setting's value by its key (as the options file holds it).
     pub setting: &'a dyn Fn(&str) -> Option<i64>,
-    /// Another setting's text by its key (a text row's).
+    /// Another setting's text by its key (a text row's), else its options file's line as the run has it.
     pub setting_text: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -281,6 +282,24 @@ impl Ctx<'_> {
         Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
     }
 
+    /// Whether the saved Output resolution is the game's own 2048x1152 as the host reads its line (host/nn_applet.c
+    /// hos_output_parse): that size, a size the game cannot use, or a number that is none of an older build's 1 to 5.
+    /// No line yet is none chosen: the host's own default size, not the game's own.
+    fn saved_game_own(&self) -> bool {
+        let Some(line) = (self.setting_text)("output_res") else { return false };
+        let line = line.trim();
+        let size = line
+            .split_once(['x', 'X'])
+            .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)));
+        match size {
+            Some((w, h)) => {
+                let size = (w & !7, h & !7);
+                !crate::services::output::valid(size) || size == crate::services::output::GAME
+            }
+            None => !(1..=5).contains(&line.parse::<i64>().unwrap_or(0)),
+        }
+    }
+
     fn computed(&self, name: &str) -> Option<Val> {
         let get = |k: &str| (self.setting)(k);
         Some(match name {
@@ -297,6 +316,7 @@ impl Ctx<'_> {
             }
             "aspect.compare" => Val::Int(if self.value == 1 { aspect_compare(&self.monitor_shape()) } else { 0 }),
             "monitor.shape" => Val::Str(self.monitor_shape()),
+            "outputRes.game" => Val::Int(i64::from(self.saved_game_own())),
             "outputRes.shape" => Val::Str(
                 self.saved_output()
                     .filter(|&z| crate::services::output::own_shape(z))

@@ -1423,11 +1423,16 @@ impl Services {
                 .map(|r| int_of_value(&r.value) + r.native.first)
                 .or_else(|| self.settings.borrow().hidden_fact(&self.storage.borrow(), k).map(|v| int_of_value(&v)))
         };
+        // (a text row's text, else the setting's line in the options file: the Output resolution's saved size, as the
+        // host reads it)
         let setting_text = |k: &str| {
-            rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
-                SettingValue::Text(t) => Some(t.clone()),
-                _ => None,
-            })
+            rows.iter()
+                .find(|r| r.key == k)
+                .and_then(|r| match &r.value {
+                    SettingValue::Text(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .or_else(|| crate::settings::service::options_line(k))
         };
         let at = self.hosts().at_start;
         let mut ctx = crate::settings::facts::Ctx {

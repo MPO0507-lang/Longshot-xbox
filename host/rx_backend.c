@@ -465,10 +465,9 @@ static int host_screen_size(int *width, int *height) {
     return hos_sdl_desktop_size(width, height);
 #endif
 }
-/* (MkwVkHost.output_picture) the picture the run started with: the Handheld profile's 1536 x 864; else the widescreen
-   picture hos_main.c made where an output is chosen or for a headset (hos_wide_reported), or the Output resolution's size
-   (the game's own, none chosen, 2048 x 1152) widened here where it made none: not run yet (--prepare-shaders), or the
-   picture is 16:9 and this leaves it so. */
+/* (MkwVkHost.output_picture) the picture the run started with: the Handheld profile's 1536 x 864; the game's own
+   2048 x 1152, which keeps its 16:9 (hos_main.c); else the widescreen picture hos_main.c made, or the Output resolution's
+   size widened here where it made none: not run yet (--prepare-shaders), or the picture is 16:9 and this leaves it so. */
 static void host_output_picture(uint32_t *width, uint32_t *height) {
     extern volatile uint64_t hos_wide_out;
     int hos_output_chosen(void);   /* nn_applet.c */
@@ -477,12 +476,15 @@ static void host_output_picture(uint32_t *width, uint32_t *height) {
         *width = 1536, *height = 864;
         return;
     }
-    const int chosen = hos_output_chosen(), headset = HOS_SETTING_START(headset, 0) != 0;
-    if (hos_wide_reported(chosen, headset, (unsigned)wide, (unsigned)(wide >> 32))) {
+    if (!hos_output_chosen()) {
+        *width = 2048, *height = 1152;
+        return;
+    }
+    if (wide) {
         *width = (uint32_t)wide, *height = (uint32_t)(wide >> 32);
         return;
     }
-    const uint32_t ow = chosen ? hos_output_size(0) : 2048, oh = chosen ? hos_output_size(1) : 1152;
+    const uint32_t ow = hos_output_size(0), oh = hos_output_size(1);
     int sw = 0, sh = 0;
     if (!host_screen_size(&sw, &sh)) sw = sh = 0;
     unsigned w = 0, h = 0;

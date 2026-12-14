@@ -42,6 +42,8 @@ struct At {
     missing: bool,
     hint: J,
     dynres: Option<bool>,
+    /// The options file's lines a rule reads as text (`setting_text`).
+    lines: HashMap<&'static str, &'static str>,
 }
 
 impl At {
@@ -54,6 +56,7 @@ impl At {
             missing: false,
             hint: J::Null,
             dynres: None,
+            lines: HashMap::new(),
         }
     }
 
@@ -69,7 +72,7 @@ impl At {
             missing: self.missing,
             hint: self.hint.clone(),
             setting: &get,
-            setting_text: &|_| None,
+            setting_text: &|k| self.lines.get(k).map(|l| (*l).to_owned()),
         };
         f(&ctx)
     }
@@ -608,10 +611,24 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     a.settings.insert("handheld_profile", 0);
     a.caps = Some(wide);
     assert_eq!((locked(&a), shown(&a)), (None, None), "21:9 monitor, 16:9 output: the player's choice");
-    // (the game's own 2048x1152 keeps the game's 16:9, host/hos_main.c: the choice changes nothing for it)
+    // (the game's own 2048x1152 keeps the game's 16:9, host/hos_main.c: the choice changes nothing for it, as the host
+    // reads the saved line)
     a.settings.insert("output_res", 0);
-    assert_eq!(locked(&a), Some(t("The game's own 2048x1152 uses the game's 16:9.")));
-    assert_eq!(shown(&a), Some(t("Game's 16:9")));
+    for line in ["2048x1152", "0", "0x0", "100x100", "7"] {
+        a.lines.insert("output_res", line);
+        assert_eq!(locked(&a), Some(t("The game's own 2048x1152 uses the game's 16:9.")), "output_res={line}");
+        assert_eq!(shown(&a), Some(t("Game's 16:9")), "output_res={line}");
+    }
+    // (no line yet: none chosen, the host's own default size, which takes the monitor's shape; an older build's 1, its
+    // 2560x1440)
+    for line in [None, Some("1")] {
+        match line {
+            Some(l) => a.lines.insert("output_res", l),
+            None => a.lines.remove("output_res"),
+        };
+        assert_eq!((locked(&a), shown(&a)), (None, None), "output_res={line:?}");
+    }
+    a.lines.remove("output_res");
 
     a.settings.insert("handheld_profile", 1);
     assert_eq!(locked(&a), Some(t("The Handheld profile uses the game's 16:9.")));
