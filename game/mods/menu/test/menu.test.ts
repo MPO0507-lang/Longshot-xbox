@@ -140,8 +140,9 @@ function wantKeys(page: string): string[] {
       continue;
     }
     if (typeof e === "string" && (isRecording(e) || isPicked(e) || e === "dlss5" || e === "dlss_fg_through"
-      || e === "custom_output_size")) {
-      // (DLSS 5 and DLSS FG through are hidden where they cannot run, as in the fake; Custom output size is drawn by
+      || e === "custom_output_size" || e === "keyboard_layout")) {
+      // (DLSS 5 and DLSS FG through are hidden where they cannot run, and the Keyboard layout off Windows, as in the
+      //  fake; Custom output size is drawn by
       //  the Output resolution's row while it is Custom: their own tests)
       continue;
     } else if (typeof e !== "string" && "own" in e && e.own === "no_recordings") {
@@ -169,7 +170,7 @@ function wantSections(page: string): string[] {
     const bindRow = page === "controls_page" && typeof e === "string"
       && (e === "bindings_reset" || declOf(e)?.kind === "binding");   // (on the Keyboard and Controller pages)
     // (as wantKeys: DLSS 5's rows, and a link shown with a row on, are not drawn in the fake: Neural Rendering is not)
-    const hidden = typeof e === "string" ? e === "dlss5" || e === "dlss_fg_through" || e === "drs_min_scale"
+    const hidden = typeof e === "string" ? e === "dlss5" || e === "dlss_fg_through" || e === "drs_min_scale" || e === "keyboard_layout"
       : "link" in e && !!e.shownWith && !e.whateverValue;
     if (pending && !bindRow && !hidden && (typeof e !== "string" || declOf(e))) {
       out.push(pending);
