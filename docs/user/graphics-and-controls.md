@@ -354,8 +354,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
   where the build has them. An integrated GPU on a PC that reports 4 CPU threads or fewer (not a Steam Deck) gets **Upscaler**
-  Off at 33%, since the game's own upscaler has no 33% step and would run 50%. A PC already on Auto keeps its old choice; to
-  get this one, set another preset and back to **Auto (this PC)**. Each tier carries its own **Render resolution** with it, on the game's own upscaler: Minimum
+  Off at 33%, since the game's own upscaler has no 33% step and would run 50%. A PC already on Auto keeps its old choice until Auto chooses again, which it does by itself when the card or the
+  screen changes; to get this one now, set another preset and back to **Auto (this PC)**. Each tier carries its own **Render resolution** with it, on the game's own upscaler: Minimum
   50%, Low 75%, and Balanced, High and Ultra 100%. An RTX or RDNA 4 card that gets its hardware upscaler gets that
   upscaler's own share instead (Low: Performance at 50%, Balanced: 58%, High and up: 67%). The game's own upscaler has a 50% floor (Off at 33% on a 4-thread integrated GPU is the one exception), and the
   reason is the cost of pixels: on an integrated GPU or a card without mesh shaders, what a frame pays for is usually the
@@ -373,7 +373,7 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   drawn can still follow the Upscaler row's own stops, as it does on any PC. A Deck player who wants the frames more than
   the sharpness sets the row by hand and the game leaves it there. A Deck that was already on Auto when this changed keeps
   the row it was given until Auto chooses again: it does that by itself when the card it reports or the screen it starts on
-  changes, and you can make it choose by setting another preset and back to **Auto (this PC)**. The same goes for a PC with an integrated GPU and 4 threads or fewer that was already on Auto: it keeps the 50% row it was given until Auto chooses again (Off at 33% after that). Elsewhere, once enough windows of play have been measured, Auto
+  changes, and you can make it choose by setting another preset and back to **Auto (this PC)**. Elsewhere, once enough windows of play have been measured, Auto
   lowers the Render resolution a step while frames are missed with the GPU busy, or raises it while the cap holds with the
   GPU under half busy: at most two steps. It chooses again when the card or the screen changes; `longshot_log.txt`'s
   `Auto (this PC)` lines say what it chose and why.
