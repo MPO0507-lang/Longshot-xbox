@@ -1991,12 +1991,12 @@ export default {
       assert.equal(game.menu.asked.at(-1), "press save_power", `${action}: native power-save request`);
       game.menu.status({ save: { run, state: "saving" } });
       await game.frames(2);
-      assert.equal(input(game, "@no").props.label, "Cancel", `${action}: pending request can be cancelled`);
+      assert.equal(game.ui.text(input(game, "@no")), "Cancel", `${action}: pending request can be cancelled`);
       await press(game, "@no");
       assert.equal(game.menu.asked.at(-1), "press cancel_save_power", `${action}: disarm native power request`);
       game.menu.status({ save: { run, state: "failed", why: "busy" } });
       await game.frames(3);
-      assert.ok(shows(game, "Saving is delayed. The game may save once Link reaches a safe position."), `a delay cancels ${action}`);
+      assert.ok(!shows(game, "Saving is delayed. The game may save once Link reaches a safe position."), `a cancelled ${action} stays dismissed`);
       game.menu.status({ save: { run, state: "saved" } });
       await game.frames(3);
       assert.ok(!game.menu.asked.includes(`press ${action}`), `a late save must not trigger ${action}`);
@@ -2067,6 +2067,7 @@ export default {
       { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
     ]);
     const reasons: [string, string][] = [
+      ["busy", "Saving is delayed. The game may save once Link reaches a safe position."],
       ["pending", "A previous save is still pending. It may finish later."],
       ["no_slot", "No autosave slot is available."],
       ["open_failed", "The game couldn't open the save file. Check access to the save folder. The game may still save later."],

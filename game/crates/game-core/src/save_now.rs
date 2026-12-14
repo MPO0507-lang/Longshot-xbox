@@ -1,7 +1,6 @@
-//! The power menu's Save: the save manager asked for an autosave (`saves.request`, with [`REASON`]), then watched
-//! until the host has committed a save the game began after the request ([`host_sys::files::save_progress`]). Asked
-//! from any thread; made on the main thread at the frame's end ([`step`]). Only such a save counts: what follows it
-//! (Quit, Restart) must never lose progress.
+//! The power menu requests an autosave on the main thread at the end of a frame.
+//! During a game pause, combined power actions use the pause menu's writer directly.
+//! The request succeeds only when its own files commit and mod storage finishes.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -164,7 +163,7 @@ impl Save {
             }
             At::Waiting { .. } if verified.is_err() => {
                 let why = verified.unwrap_err();
-                if matches!(why, Why::OpenFailed | Why::NoSlot) {
+                if why == Why::NoSlot {
                     self.pending_before = None;
                 }
                 At::Failed(why)
@@ -174,7 +173,8 @@ impl Save {
                     && before.checked_add(1) == Some(saves.done)
                     && saves.begun == saves.done
                     && !saves.writing
-                    && saves.done_ns <= until =>
+                    && saves.done_ns <= until
+                    && (!self.power || now <= until) =>
             {
                 At::Saved
             }
@@ -364,14 +364,19 @@ pub fn step(caller: &mut call::OwnThread, storage: impl FnOnce() -> StorageRecei
     let before = s.at;
     let now = host_sys::time::now_ns();
     let progress = host_sys::files::save_progress();
+    let prior_requests = transaction::requests();
     let receipt = storage();
     let game = Game::now();
+    let paused = s.power
+        && game.played
+        && game.refusal() == Some(Why::Paused)
+        && crate::pause::types() == Some(crate::pause::PauseType::Game.bit());
     let verified = s.ticket.as_mut().map_or(Ok(true), |t| t.check(caller, progress, receipt));
     s.advance(
         now,
         progress,
-        || game.refusal(),
-        || Ticket::submit(caller, false, progress, receipt).map(Some),
+        || if paused { None } else { game.refusal() },
+        || Ticket::submit(caller, paused, progress, receipt, prior_requests).map(Some),
         verified,
     );
     if !matches!(s.at, At::Waiting { .. }) {
@@ -656,6 +661,32 @@ mod tests {
         s.ask();
         publish(&s);
         assert_eq!(status(), (2, "saving", ""), "a new request has no reason yet");
+    }
+
+    #[test]
+    fn a_power_action_cannot_wait_past_its_deadline_for_storage() {
+        let mut s = Save::default();
+        s.ask();
+        s.power = true;
+        told(&mut s, 0);
+        s.advance(1, saves(1, 1, 1), || unreachable!(), || unreachable!(), Ok(false));
+        assert!(s.busy());
+        look(&mut s, WAIT_NS + 1, saves(1, 1, 1));
+        assert_eq!(s.at, At::Failed(Why::Other));
+    }
+
+    #[test]
+    fn a_failed_open_cannot_let_a_retry_inherit_a_pending_write() {
+        let mut s = Save::default();
+        s.ask();
+        told(&mut s, 0);
+        s.advance(1, saves(0, 0, 0), || unreachable!(), || unreachable!(), Err(Why::OpenFailed));
+        assert_eq!(s.at, At::Failed(Why::OpenFailed));
+        s.ask();
+        s.step(2, saves(0, 0, 0), || None, || unreachable!());
+        assert_eq!(s.at, At::Failed(Why::Pending));
+        look(&mut s, 3, saves(1, 1, 3));
+        assert_eq!(s.at, At::Failed(Why::Pending));
     }
 
     #[test]

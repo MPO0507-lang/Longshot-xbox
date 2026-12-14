@@ -428,6 +428,14 @@ locations! {
     saves_managerOf = "saves.managerOf",
     /// An autosave asked of the save manager.
     saves_request = "saves.request",
+    /// The manager call that follows submission in both save paths.
+    saves_pausedFollowup = "saves.pausedFollowup",
+    /// Submit the logical slot to the shared writer.
+    saves_pausedWriter = "saves.pausedWriter",
+    /// Prepare the caption with the preview and autosave flag.
+    saves_pausedCaption = "saves.pausedCaption",
+    /// The native readiness check before the manual save writes.
+    saves_pausedReady = "saves.pausedReady",
     // ---- the map screens (crate::map) ----
     /// Plays one of Navi's voice lines (her voice object, a cell holding the line's name, the mode; x8 a 16-byte
     /// handle back).

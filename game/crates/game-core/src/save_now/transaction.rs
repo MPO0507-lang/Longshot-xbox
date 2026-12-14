@@ -29,6 +29,8 @@ pub struct StorageReceipt {
     pub idle: bool,
     /// Number of failed per-save writes.
     pub failures: u32,
+    /// An earlier native request still owns the pending snapshot.
+    pub pending: bool,
 }
 
 pub type Check<T> = Result<T, &'static str>;
@@ -37,6 +39,10 @@ pub type Check<T> = Result<T, &'static str>;
 pub struct Slots {
     /// Validate the active quest and pick an autosave slot.
     pub choose: fn(&mut OwnThread) -> Check<Target>,
+    /// Write an autosave with the current pause preview.
+    pub submit: fn(&mut OwnThread, Target) -> Check<()>,
+    /// Start or poll the caption refresh.
+    pub refresh: fn(&mut OwnThread, Target, &mut bool) -> Check<bool>,
 }
 
 static SLOTS: OnceLock<Slots> = OnceLock::new();
@@ -63,6 +69,12 @@ struct Watch {
     stage: Stage,
 }
 
+static REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn requests() -> u64 {
+    REQUESTS.load(Ordering::Acquire)
+}
+
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
 
 thread_local! {
@@ -75,7 +87,9 @@ fn watch() -> MutexGuard<'static, Option<Watch>> {
 
 /// Observe every native save request that passes the game's transition filter.
 pub(crate) fn requested() {
-    if let Some(w) = watch().as_mut() {
+    let mut guard = watch();
+    REQUESTS.fetch_add(1, Ordering::Release);
+    if let Some(w) = guard.as_mut() {
         w.stage = if SUBMITTING.get() && w.stage == Stage::Request { Stage::Choosing } else { Stage::Ambiguous };
     }
 }
@@ -134,6 +148,7 @@ pub(super) struct Ticket {
     storage: StorageReceipt,
     target: Target,
     paused: bool,
+    refreshing: bool,
 }
 
 fn unavailable(reason: &str) -> Why {
@@ -152,18 +167,34 @@ impl Ticket {
         paused: bool,
         before: SaveProgress,
         storage: StorageReceipt,
+        prior_requests: u64,
     ) -> Result<Self, Why> {
+        if storage.pending && before.begun == before.done {
+            return Err(Why::Pending);
+        }
         let slots = SLOTS.get().ok_or(Why::Other)?;
         let target = (slots.choose)(caller).map_err(unavailable)?;
         if host_sys::files::save_progress() != before {
             return Err(Why::Other);
         }
-        *watch() = Some(Watch { target, paused, stage: if paused { Stage::Writer } else { Stage::Request } });
+        {
+            let mut guard = watch();
+            if requests() != prior_requests {
+                return Err(Why::Pending);
+            }
+            *guard = Some(Watch { target, paused, stage: if paused { Stage::Writer } else { Stage::Request } });
+        }
         SUBMITTING.set(true);
-        let result = request(caller).then_some(()).ok_or(Why::Other);
+        let result = if paused {
+            (slots.submit)(caller, target).map_err(unavailable)
+        } else if request(caller) {
+            Ok(())
+        } else {
+            Err(Why::Other)
+        };
         SUBMITTING.set(false);
         result?;
-        Ok(Self { before, storage, target, paused })
+        Ok(Self { before, storage, target, paused, refreshing: false })
     }
 
     fn committed(&self, stage: Stage, p: SaveProgress, storage: StorageReceipt) -> Result<bool, Why> {
@@ -208,7 +239,7 @@ impl Ticket {
 
     pub(super) fn check(
         &mut self,
-        _caller: &mut OwnThread,
+        caller: &mut OwnThread,
         p: SaveProgress,
         storage: StorageReceipt,
     ) -> Result<bool, Why> {
@@ -217,6 +248,12 @@ impl Ticket {
             return Err(Why::Other);
         }
         if !self.committed(stage, p, storage)? {
+            return Ok(false);
+        }
+        if self.paused
+            && !(SLOTS.get().ok_or(Why::Other)?.refresh)(caller, self.target, &mut self.refreshing)
+                .map_err(unavailable)?
+        {
             return Ok(false);
         }
         if !watch().as_ref().is_some_and(|w| w.stage == Stage::Mapped) || host_sys::files::save_progress() != p {
@@ -237,7 +274,20 @@ mod tests {
     const TARGET: Target = Target { logical: 7, file: 15, master: true, record: 1 };
 
     fn ticket() -> Ticket {
-        Ticket { before: SaveProgress::default(), storage: StorageReceipt::default(), target: TARGET, paused: true }
+        Ticket {
+            before: SaveProgress::default(),
+            storage: StorageReceipt::default(),
+            target: TARGET,
+            paused: true,
+            refreshing: false,
+        }
+    }
+
+    #[test]
+    fn a_native_request_already_waiting_cannot_be_claimed_by_the_menu() {
+        let storage = StorageReceipt { pending: true, ..StorageReceipt::default() };
+        let result = Ticket::submit(&mut OwnThread, false, SaveProgress::default(), storage, requests());
+        assert_eq!(result.unwrap_err(), Why::Pending);
     }
 
     #[test]
@@ -257,7 +307,7 @@ mod tests {
     #[test]
     fn a_commit_requires_the_expected_slot_and_completed_mod_writes() {
         let p = SaveProgress { begun: 1, done: 1, begun_slot: 15, done_slot: 15, ..SaveProgress::default() };
-        let storage = StorageReceipt { serial: 1, slot: 15, idle: true, failures: 0 };
+        let storage = StorageReceipt { serial: 1, slot: 15, idle: true, failures: 0, pending: false };
         let verify = |p, storage| ticket().committed(Stage::Mapped, p, storage);
         assert_eq!(verify(p, storage), Ok(true));
         assert_eq!(verify(p, StorageReceipt::default()), Ok(false));

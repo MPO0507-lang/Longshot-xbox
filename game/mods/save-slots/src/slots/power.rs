@@ -1,7 +1,9 @@
 //! Validate autosave destinations for the power menu before asking the game to write.
 use super::*;
 use game_core::call::{Caller, OwnThread};
+use game_core::pause::{self, PauseType};
 use game_core::save_now::Target;
+use std::cell::Cell;
 use std::io::Read;
 
 type Check<T> = Result<T, &'static str>;
@@ -93,4 +95,156 @@ pub(super) fn validate(mgr: u64, slot: i32) -> Check<Target> {
         return Err("occupied or unavailable folder");
     }
     Ok(Target { logical, file, master, record })
+}
+fn preview() -> Check<(u64, Vec<u8>)> {
+    let owner = mem::read_ptr(Location::items_pouchState.addr(), 0)
+        .and_then(|a| mem::read_ptr(a, 0))
+        .ok_or("preview owner unavailable")?;
+    let descriptor = || mem::copy::<u64>(owner, l::PREVIEW_DATA).zip(mem::copy::<u32>(owner, l::PREVIEW_SIZE));
+    let (data, len) = descriptor().ok_or("preview unavailable")?;
+    if data == 0 || !(4..=CAPACITY).contains(&u64::from(len)) {
+        return Err("invalid preview size");
+    }
+    let mut photo = vec![0; len as usize];
+    if !mem::copy_bytes(data, 0, &mut photo)
+        || descriptor() != Some((data, len))
+        || !photo.starts_with(&[255, 216])
+        || !photo.ends_with(&[255, 217])
+    {
+        return Err("invalid or changing JPEG");
+    }
+    Ok((owner, photo))
+}
+
+fn manager(caller: &mut OwnThread) -> Check<u64> {
+    let holder = mem::read_ptr(Location::saves_managerHolder.addr(), 0)
+        .and_then(|p| mem::read_ptr(p, 0))
+        .ok_or("no manager holder")?;
+    let manager = call::at(caller, Location::saves_managerOf, &[holder, 12]).map_err(|_| "manager unavailable")?;
+    if manager == 0
+        || call::at(caller, Location::saves_pausedReady, &[manager]).map_err(|_| "readiness unavailable")? & 1 == 0
+    {
+        return Err("native writer busy");
+    }
+    Ok(manager)
+}
+
+const CAPACITY: u64 = 0xcc000;
+const HEADER: u64 = 32;
+thread_local! {
+    static BASELINE: Cell<Option<(u64,u32)>> = const { Cell::new(None) };
+    static BUFFER: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn held() -> bool {
+    pause::types() == Some(PauseType::Game.bit())
+}
+
+/// Remember the previous preview's owner and length. An unchanged length cannot establish freshness.
+/// Keep the last gameplay sample through all three stages of the pause menu.
+pub fn observe_preview() {
+    if pause::types() != Some(0) {
+        return;
+    }
+    let base = mem::read_ptr(Location::items_pouchState.addr(), 0)
+        .and_then(|p| mem::read_ptr(p, 0))
+        .and_then(|owner| Some((owner, mem::copy::<u32>(owner, l::PREVIEW_SIZE)?)));
+    BASELINE.set(base);
+}
+
+/// Prepare an autosave caption and call the shared writer on the game's main thread.
+pub fn submit(caller: &mut OwnThread, target: Target) -> Check<()> {
+    let safe = || {
+        held()
+            && game_core::state::event() == Some(false)
+            && game_core::flags::GameData::current().and_then(game_core::state::loading) == Some(false)
+            && !host_sys::files::save_progress().writing
+    };
+    if !safe() {
+        return Err("pause or save state changed");
+    }
+    let mgr = manager(caller)?;
+    let (owner, photo) = preview()?;
+    if !BASELINE.get().is_some_and(|(o, n)| o == owner && n as usize != photo.len()) {
+        return Err("preview not fresh");
+    }
+    for at in [
+        Location::saves_pausedCaption,
+        Location::saves_pausedWriter,
+        Location::saves_pausedFollowup,
+        Location::saves_recordRefresh,
+        Location::saves_setLatest,
+        Location::saves_sortCaptions,
+    ] {
+        call::func(at).map_err(|_| "missing save binding")?;
+    }
+
+    // The worker may still read this buffer after submission. Reuse it only once the manager is ready.
+    let request = match BUFFER.get() {
+        Some(p) => p,
+        None => {
+            let p = host_sys::mem::sys_alloc(HEADER + CAPACITY, 16).ok_or("no guest memory")?;
+            BUFFER.set(Some(p));
+            p
+        }
+    };
+    if !mem::write_bytes(request, 0, &[0; HEADER as usize])
+        || !mem::write::<u32>(request, l::REQ_SLOT, target.logical)
+        || !mem::write::<u8>(request, l::REQ_STATE, l::REQ_CHOSEN)
+        || !mem::write_bytes(request, HEADER, &photo)
+    {
+        return Err("cannot stage preview");
+    }
+    let (current_owner, current_photo) = preview()?;
+    if !safe()
+        || manager(caller)? != mgr
+        || current_owner != owner
+        || current_photo != photo
+        || choose_target(caller)? != target
+    {
+        return Err("save state or preview changed");
+    }
+    call::at(caller, Location::saves_pausedCaption, &[request, request + HEADER, photo.len() as u64, 1])
+        .map_err(|_| "caption call refused")?;
+    if !safe() || manager(caller)? != mgr || choose_target(caller)? != target {
+        return Err("writer or slot changed");
+    }
+    call::at(caller, Location::saves_pausedWriter, &[mgr, u64::from(target.logical)]).map_err(|_| "writer refused")?;
+    call::at(caller, Location::saves_pausedFollowup, &[mgr]).map_err(|_| "followup refused")?;
+    Ok(())
+}
+
+/// Wait for the caption loader to finish before selecting and sorting the new card.
+pub fn refresh(caller: &mut OwnThread, t: Target, started: &mut bool) -> Check<bool> {
+    let mgr = caption_manager();
+    if !held() || mgr == 0 || mem::read::<u8>(mgr, l::MGR_MQ_MODE) != Some(u8::from(t.master)) {
+        return Err("save state changed before refresh");
+    }
+    if !ready(mgr) {
+        return Ok(false);
+    }
+    let (num, ptrs) = active_array(mgr).ok_or("missing caption array")?;
+    let r = t.record;
+    let present = mem::read::<u8>(r, l::REC_USABLE).ok_or("unavailable caption")? & 1 != 0;
+    if refresh_record(ptrs, u64::from(num), t.logical) != Some(r)
+        || !has_caption_heap(r)
+        || (present
+            && (mem::read::<u32>(r, l::REC_SLOT) != Some(t.logical) || mem::read::<u8>(r, l::REC_AUTOSAVE) != Some(1)))
+    {
+        return Err("unexpected caption record");
+    }
+
+    if !*started {
+        if manager(caller).is_err() {
+            return Ok(false);
+        }
+        *started = true;
+        call::at(caller, Location::saves_recordRefresh, &[r, u64::from(t.logical)])
+            .map_err(|_| "record refresh refused")?;
+    } else if present {
+        call::at(caller, Location::saves_setLatest, &[mgr, u64::from(t.logical)]).map_err(|_| "latest slot refused")?;
+        call::at(caller, Location::saves_sortCaptions, &[mgr]).map_err(|_| "caption sort refused")?;
+        return Ok(true);
+    }
+    Ok(false)
 }

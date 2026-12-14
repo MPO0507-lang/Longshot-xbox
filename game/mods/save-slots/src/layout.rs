@@ -278,6 +278,11 @@ pub const PAD_B: u32 = 1;
 /// X.
 pub const PAD_X: u32 = 2;
 
+/// Pointer to the JPEG captured for the pause menu.
+pub const PREVIEW_DATA: u64 = 1136;
+/// Length of the current preview in bytes.
+pub const PREVIEW_SIZE: u64 = 1144;
+
 #[cfg(test)]
 mod tests {
     use super::*;

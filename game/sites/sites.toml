@@ -4598,3 +4598,19 @@ builds.e0f3ccfa = { fn = "f_80b4a5f0" }
 [[location]]
 name = "map.floorTab" # A floor tab of the pause map chosen or not (tab, chosen, animated)
 builds.e0f3ccfa = { fn = "f_80b49190" }
+
+[[location]]
+name = "saves.pausedReady"
+builds.e0f3ccfa = { fn = "f_80facc10" }
+
+[[location]]
+name = "saves.pausedCaption"
+builds.e0f3ccfa = { fn = "f_809d32b0" }
+
+[[location]]
+name = "saves.pausedWriter"
+builds.e0f3ccfa = { fn = "f_811f4910" }
+
+[[location]]
+name = "saves.pausedFollowup"
+builds.e0f3ccfa = { fn = "f_80f09230" }

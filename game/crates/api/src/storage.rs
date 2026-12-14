@@ -1345,7 +1345,15 @@ impl Storage {
         let idle = self.writer.wait(0);
         let inner = self.lock();
         let failures = self.writer.save_failures.load(Ordering::Acquire);
-        game_core::save_now::StorageReceipt { serial: inner.receipt_serial, slot: inner.receipt_slot, idle, failures }
+        let notes = self.notes.shared.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = inner.saving || notes.0.iter().any(|q| matches!(q.note, Note::Request));
+        game_core::save_now::StorageReceipt {
+            serial: inner.receipt_serial,
+            slot: inner.receipt_slot,
+            idle,
+            failures,
+            pending,
+        }
     }
 
     /// The observation that began the working save's playthrough.
@@ -1781,6 +1789,40 @@ mod tests {
         let before_title = game_core::items::observation();
         s.frame(&main, 4 * SECOND, Some(true), &mut j);
         assert_eq!(s.item_save(before_title), ItemSave::Previous, "a queued read cannot undo a title cutoff");
+    }
+
+    #[test]
+    fn a_pause_past_the_player_timeout_preserves_the_next_saves_data() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, Some(false), &mut j);
+        s.set(&main, "a/b", Scope::Save, "marker", "7").unwrap();
+        let now = game_core::state::IN_MAP_NS + SECOND;
+        for t in [now, now + SECOND] {
+            s.frame(&main, t, Some(false), &mut j);
+            assert_eq!(s.slot(&main), Some(2));
+            assert_eq!(s.get(&main, "a/b", Scope::Save, "marker").unwrap().as_deref(), Some("7"));
+        }
+        notes.note(Note::Request);
+        assert!(s.save_receipt().pending);
+        s.frame(&main, now + SECOND, Some(false), &mut j);
+        assert!(s.save_receipt().pending);
+        notes.note(Note::Written(3));
+        s.frame(&main, now + SECOND, Some(false), &mut j);
+        assert!(!s.save_receipt().pending);
+        assert!(s.wait_written(SECOND));
+        s.frame(&main, now + 2 * SECOND, Some(true), &mut j);
+        assert_eq!(s.slot(&main), None);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "marker").unwrap(), None);
+        notes.note(Note::Read(3));
+        s.frame(&main, now + 3 * SECOND, Some(false), &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "marker").unwrap().as_deref(), Some("7"));
     }
 
     #[test]

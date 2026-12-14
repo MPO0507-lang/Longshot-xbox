@@ -254,6 +254,8 @@ impl Devices {
             }
             // (asked after the options file is written and the pipeline cache saved: settings-host's restart_now)
             "save" => game_core::save_now::ask(),
+            "save_power" => game_core::save_now::ask_power(),
+            "cancel_save_power" => game_core::save_now::cancel_power(),
             "restart" => host::window_restart(),
             "quit" => host::window_quit(),
             _ => return false,
