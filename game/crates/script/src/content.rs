@@ -193,7 +193,8 @@ mod tests {
     }
 
     /// A sync read's answer past what a value made from text holds (256 KiB) reaches the module whole, as the async
-    /// forms' answers do: a whole map's placements are some 900 KiB (Kokiri Forest's).
+    /// forms' answers do: a whole map's placements are some 900 KiB (Kokiri Forest's). Its objects keep their keys in
+    /// the order the game wrote them, as the async forms' do (a map page read both ways is the same text).
     #[test]
     fn a_sync_read_answers_past_a_values_size() {
         let dir = module_dir(
@@ -203,6 +204,8 @@ mod tests {
                 "import { item, read } from 'longshot/content';\n\
                  const all = read.placementsSync('KokiriForest_Child');\n\
                  if (all.length !== 5000 || all[4999].position[2] !== 3.5) throw new Error('read ' + all.length);\n\
+                 const keys = Object.keys(all[0]).join();\n\
+                 if (keys !== 'id,actor,position,params') throw new Error('keys ' + keys);\n\
                  item({ id: 'boots', from: 'Item_Boots_Iron' });\n",
             )],
         );
