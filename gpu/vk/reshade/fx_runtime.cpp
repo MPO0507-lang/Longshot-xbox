@@ -1,4 +1,7 @@
 #include "fx_runtime.h"
+#if defined(__APPLE__)
+#include "fx_from_chars_darwin.h"   // (libc++'s floating std::from_chars is macOS 26's: the one bridge)
+#endif
 #include "thread_stack.h"
 
 #include "fx_packs.h"
@@ -251,18 +254,7 @@ bool number(std::string_view value, uint8_t* to) {
     while (value.starts_with(' ') || value.starts_with('\t')) value.remove_prefix(1);
     while (value.ends_with(' ') || value.ends_with('\t')) value.remove_suffix(1);
     if (value.empty()) return false;
-#if defined(__APPLE__)
-    // macOS's own libc++ has the floating-point std::from_chars only from macOS 26, and the game runs on older
-    // macOS: a float is read with strtof_l in the C locale instead, which takes the same decimal forms.
-    if constexpr (std::is_floating_point_v<T>) {
-        static const locale_t c_locale = newlocale(LC_ALL_MASK, "C", nullptr);
-        const std::string text(value);
-        char* end = nullptr;
-        x = strtof_l(text.c_str(), &end, c_locale);
-        if (end != text.c_str() + text.size()) return false;
-    } else
-#endif
-    {
+    {   // (macOS: a float through fx_from_chars_darwin.h's bridge, as the FX compiler's lexer reads it)
         const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), x);
         if (error != std::errc{} || end != value.data() + value.size()) return false;
     }
