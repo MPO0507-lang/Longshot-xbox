@@ -13,10 +13,10 @@
 #endif
 
 /* The end made non-inheritable: 1, 0 when it is no open descriptor or handle (Linux: no SOCK_SEQPACKET socket) */
-/* (macOS has no SOCK_SEQPACKET for AF_UNIX: the builder's pair is a datagram one there, build_core::channel
-   message_socketpair) */
+/* (macOS has no SOCK_SEQPACKET for AF_UNIX: the builder's game channel is a stream pair there, read with the stream
+   framing, build_core::channel channel_socketpair) */
 #if defined(__APPLE__)
-#define BC_SOCK_TYPE SOCK_DGRAM
+#define BC_SOCK_TYPE SOCK_STREAM
 #else
 #define BC_SOCK_TYPE SOCK_SEQPACKET
 #endif
