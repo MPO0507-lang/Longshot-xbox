@@ -55,6 +55,7 @@ TEST_CASE("the summary's first frame adds nothing; the second adds one frame's i
     CHECK(totals.uploads == 0);
     CHECK(totals.textures_gone == 0);
     CHECK(totals.late_wait_ms == 0);
+    CHECK(totals.tex_frame_ms == 0);
     CHECK(totals.frame_sum == 16);   // (its own timing counts)
     start += frame;
     for (int p = 0; p < PROF_COUNT; p++) prof_ns[p] += frame;
@@ -64,4 +65,5 @@ TEST_CASE("the summary's first frame adds nothing; the second adds one frame's i
     CHECK(totals.uploads == frame);
     CHECK(totals.wait[pr::kWaitTranslate] == 1.0);
     CHECK(totals.late_wait_ms == 1.0);
+    CHECK(totals.tex_frame_ms == 1.0);
 }
