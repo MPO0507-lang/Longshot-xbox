@@ -35,14 +35,15 @@ One flag a line, tab-separated, sorted by name; lines starting with `#` are note
 
 A name the player's game does not have (another build, or a line that is wrong) is refused with `UnknownNameError`.
 `flags.has(name)` checks the kinds `get` reads (bool, int, uint, enum). It returns false for floats, strings and
-BoolExps. `flags.exists(name)` tells for
-any kind, and `flags.kind(name)` says which the game keeps, so which call reads it: `boolean`, `integer`, `natural`
-(uint), `enumeration`, `floatingPoint`, `text` (string) or `boolExp`; null for a name the game does not have, or
-before its flags are made (before the title screen; a boolexp is known once the game's list is read).
+BoolExps. `flags.exists(name)` checks for any supported kind. `flags.kind(name)` returns `boolean`, `integer`,
+`natural` (uint), `enumeration`, `floatingPoint`, `text` (string) or `boolExp`. For a missing flag or an unsupported
+kind such as an array, `exists` returns false and `kind` returns null. The same applies before the game makes its
+flags, except that a BoolExp is known once the game's list is read.
 
-Dream World rematch records (`DreamWorld_TimeTrial.<foe>.BestTimeFrame`) and boss rush best times use 120 units
-per second. Check the corresponding `HaveRecordedTime` switch before displaying a record. See
-[reading a flag](scripting.md#reading-a-flag) for an example.
+`getFloat` returns the game's raw value. In [one reported boss rush](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/4017),
+`DreamWorld_BossRushBestTime` held 216000 for 30 minutes, consistent with 120 units per second. The conversion
+for rematches (`DreamWorld_TimeTrial.<foe>.BestTimeFrame`) is unverified. Check the corresponding
+`HaveRecordedTime` switch before displaying a rematch record. See [reading a flag](scripting.md#reading-a-flag).
 
 `flagsChanged`'s `prefix` ([the game's moments](game-events.md#flagschanged)) watches the names of this list beginning
 with it (`"IsGet."`), the bool, int, uint and enum ones the game has.

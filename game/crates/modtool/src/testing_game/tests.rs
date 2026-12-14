@@ -1435,6 +1435,11 @@ export default {
     game.setFlag(best, 0, { kind: "float" });
     await game.frames(1);
     assert.equal(flags.getFloat(best), 0);
+    // A finite JS number outside the f32 range becomes infinity in the game's float slot.
+    game.setFlag(best, 1e39, { kind: "float" });
+    await game.frames(1);
+    assert.ok(flags.exists(best));
+    assert.equal(flags.getFloat(best), null);
   },
 };"#,
     );

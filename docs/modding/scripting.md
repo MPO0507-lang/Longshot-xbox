@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `8649d009ac2e6fcc`).
+This guide describes API **0.1** (schema sha256 `f3440f1393374765`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -500,6 +500,7 @@ have; `has` asks first. A switch reads 0 or 1.
 **Float flags** keep fractional values. With `state.read`, `flags.getFloat(name)` returns the number in the game's
 units, or `null` before the flags are ready or when the value is unreadable or non-finite. Use `flags.kind` to
 check the name and kind first. Once the flags are ready, a missing name or another kind throws `UnknownNameError`.
+Malformed content flag names such as `:9Seen` throw `UnknownNameError` even during startup.
 The existing `flags.get`, `flags.has`, `flags.getMany` and flag change events still cover whole numbers only.
 
 ```js
@@ -510,7 +511,7 @@ const trial = "DreamWorld_TimeTrial.Enemy_DungeonBoss_Gohma";
 const best = trial + ".BestTimeFrame";
 if (flags.kind(best) === "floatingPoint" && flags.get(trial + ".HaveRecordedTime") === 1) {
   const frames = flags.getFloat(best);
-  if (frames !== null) log.info("Gohma best time in seconds", frames / 120);
+  if (frames !== null) log.info("Gohma best time (raw BestTimeFrame)", frames);
 }
 ```
 
