@@ -530,6 +530,56 @@ TEST_CASE("(save) a progress retry cannot use an earlier writer's caption") {
   f.unmount();
 }
 
+TEST_CASE("(save) opening both files for writing without writing does not publish a save") {
+  Fs f = fresh("untouched-slot-files");
+  fs::create_directories(f.c / "slot_02");
+  wr(f.c / "slot_02/progress.sav", "old progress");
+  wr(f.c / "slot_02/caption.sav", "old caption");
+  f.mount();
+  const SaveSample before = save_sample();
+  f.close(f.open("slot_02/progress.sav"));
+  f.close(f.open("slot_02/caption.sav"));
+  CHECK(f.commit() == 0);
+  CHECK(save_sample().done == before.done);
+
+  const uint64_t progress = f.open("slot_02/progress.sav");
+  CHECK(f.write(progress, "") == 0);
+  f.close(progress);
+  f.replace("slot_02/caption.sav", "new caption");
+  CHECK(f.commit() == 0);
+  CHECK(save_sample().done == before.done);
+  CHECK(rd(f.c / "slot_02/progress.sav") == "old progress");
+  CHECK(rd(f.c / "slot_02/caption.sav") == "new caption");
+  f.unmount();
+}
+
+TEST_CASE("(save) rebuilding the work copy discards the unpublished slot pair") {
+  Fs f = fresh("discarded-slot-files");
+  f.mount();
+  f.replace("slot_02/progress.sav", "old progress");
+  f.replace("slot_02/caption.sav", "old caption");
+  REQUIRE(f.commit() == 0);
+  const SaveSample before = save_sample();
+  REQUIRE(before.done == before.begun);
+  f.replace("slot_02/progress.sav", "discarded progress");
+  f.replace("slot_02/caption.sav", "discarded caption");
+  f.unmount();
+
+  f.mount();
+  CHECK(f.commit() == 0);
+  const SaveSample discarded = save_sample();
+  CHECK(discarded.done == before.done);
+  CHECK(discarded.done_ns == before.done_ns);
+  CHECK(rd(f.c / "slot_02/progress.sav") == "old progress");
+  CHECK(rd(f.c / "slot_02/caption.sav") == "old caption");
+
+  f.replace("slot_02/caption.sav", "new caption");
+  f.replace("slot_02/progress.sav", "new progress");
+  CHECK(f.commit() == 0);
+  CHECK(save_sample().done == before.begun + 2);
+  f.unmount();
+}
+
 TEST_CASE("(save) failed publication reports its slot and a later retry does not erase the error") {
   Fs f = fresh("slot-publication-error");
   f.mount();
