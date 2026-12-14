@@ -18,10 +18,21 @@ namespace Shader::Backend::SPIRV {
 // (longshot) Not a NaN into a float storage image either (RX_VK_NAN_GUARD=0: off). The game's volumetric fog keeps its light in a pair
 // of 3D images, each frame's injection reading the last one's: a NaN written once, on the frame a reduction first ran, stayed there
 // for good and the fog's apply pass turned the whole scene black, in some runs and not others.
+// The test is IsNan's (emit_spirv_floating_point.cpp), for four components: with nan_bits a test of the bits, else OpIsNan.
 static Id GuardStoredColor(EmitContext& ctx, Id color) {
     if (!frag_nan_guard) return color;
     const Id bvec{ctx.TypeVector(ctx.U1, 4)};
-    return ctx.OpSelect(ctx.F32[4], ctx.OpIsNan(bvec, color), ctx.ConstantNull(ctx.F32[4]), color);
+    Id nan;
+    if (nan_bits) {
+        const Id mask{ctx.ConstantComposite(ctx.U32[4], ctx.Const(0x7fffffffu), ctx.Const(0x7fffffffu),
+                                            ctx.Const(0x7fffffffu), ctx.Const(0x7fffffffu))};
+        const Id inf{ctx.ConstantComposite(ctx.U32[4], ctx.Const(0x7f800000u), ctx.Const(0x7f800000u),
+                                           ctx.Const(0x7f800000u), ctx.Const(0x7f800000u))};
+        nan = ctx.OpUGreaterThan(bvec, ctx.OpBitwiseAnd(ctx.U32[4], ctx.OpBitcast(ctx.U32[4], color), mask), inf);
+    } else {
+        nan = ctx.OpIsNan(bvec, color);
+    }
+    return ctx.OpSelect(ctx.F32[4], nan, ctx.ConstantNull(ctx.F32[4]), color);
 }
 
 namespace {
@@ -1151,6 +1162,9 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
     if (info.type == TextureType::Buffer && IsTexelCarrierCodec(ctx.image_buffers.at(info.descriptor_index).codec)) {
         // (longshot: a carrier codec, RuntimeInfo::texel_codecs: encoded and written by its write function, which drops a texel
         // past the last, and with a clear presence bit every one)
+        if (!ctx.image_buffers.at(info.descriptor_index).is_integer) {   // (a float texel's bits, guarded as the others)
+            color = ctx.OpBitcast(ctx.U32[4], GuardStoredColor(ctx, ctx.OpBitcast(ctx.F32[4], color)));
+        }
         OrderImageWrite(ctx);
         if (Sirit::ValidId(present)) {
             ctx.OpFunctionCall(ctx.void_id, ctx.texel_write.at(info.descriptor_index), coords, color, present);
@@ -1167,7 +1181,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
         // (longshot: bound as pieces, RuntimeInfo::segmented: the write in the piece holding the texel)
         const bool is_integer{ctx.image_buffers.at(info.descriptor_index).is_integer};
         if (!is_integer) {
-            color = ctx.OpBitcast(ctx.F32[4], color);
+            color = GuardStoredColor(ctx, ctx.OpBitcast(ctx.F32[4], color));
         }
         OrderImageWrite(ctx);
         ctx.SegmentedImageBufferCall(info.descriptor_index, "write", ctx.void_id, coords,

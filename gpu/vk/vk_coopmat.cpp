@@ -839,12 +839,14 @@ bool software_dot2_extension_wanted(VkDriverId driver, const VkPhysicalDevicePro
 void coopmat_init() {
     // (amd-fix) NaN guard on float colour outputs (mma_layout.h frag_nan_guard), on every card since v2.0.6 as NX2navi's patch 0027
     // has it: the neon plants were reported on NVIDIA cards too, and one NaN texel spreads through bloom and blur. RX_VK_NAN_GUARD=0:
-    // off, with vk_shader.cpp's GuardFragmentOutputs (one switch for both guards; it replaces RX_VK_NO_NAN_GUARD)
+    // off, with vk_shader.cpp's GuardFragmentOutputs (one switch for both guards; it replaces RX_VK_NO_NAN_GUARD). The same switch
+    // guards float storage-image writes and float atomic adds (emit_spirv_image.cpp GuardStoredColor): one NaN in the volumetric
+    // fog's light images stayed for good and blackened the scene
     {
         const char* e = std::getenv("RX_VK_NAN_GUARD");
         Shader::Backend::SPIRV::frag_nan_guard = !e || std::atoi(e) != 0;
     }
-    if (Shader::Backend::SPIRV::frag_nan_guard) logf("vk: colour outputs NaN-guarded");
+    if (Shader::Backend::SPIRV::frag_nan_guard) logf("vk: NaN-guarded: colour outputs, float storage-image writes, float atomic adds (RX_VK_NAN_GUARD=0: none)");
     // (device_policy.h position_invariant: every vendor but NVIDIA, unless position_invariant is on)
     Shader::Backend::SPIRV::position_invariant = dev.policy.position_invariant;
     if (Shader::Backend::SPIRV::position_invariant) logf("vk: positions invariant (not an NVIDIA card)");
