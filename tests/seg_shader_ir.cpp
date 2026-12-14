@@ -158,18 +158,9 @@ Profile renderer_profile() {
     return p;
 }
 
-Profile without_compute_subgroups(const Profile& profile) {
-    Profile p{profile};
-    p.supported_subgroup_stages &= ~(1u << static_cast<u32>(Stage::Compute));
-    return p;
-}
 
 std::vector<u32> emit(Fixture& f, const Profile& profile, const RuntimeInfo& runtime_info) {
     Backend::Bindings bindings{};
-    // (a module with descriptors in pieces is emitted without compute subgroups: with them the f32 add's loop is
-    // SubgroupCasLoop's wrapper, which CasLoopHere does not know, and a float atomic add on a storage buffer in pieces throws in
-    // the back end. Left out here until the back end handles it)
-    if (!runtime_info.segmented.empty()) return Backend::SPIRV::EmitSPIRV(without_compute_subgroups(profile), runtime_info, f.program, bindings);
     return Backend::SPIRV::EmitSPIRV(profile, runtime_info, f.program, bindings);
 }
 
@@ -639,7 +630,7 @@ void run_case(const std::string& name, const std::function<void(Fixture&)>& buil
     {
         Fixture f;
         build(f);
-        plain = emit(f, segmented ? without_compute_subgroups(profile) : profile, {});   // (as the pieces' module: emit)
+        plain = emit(f, profile, {});
         save("plain-" + name, plain);
     }
 #ifndef SEG_SHADER_BASE

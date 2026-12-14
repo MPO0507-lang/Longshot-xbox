@@ -527,6 +527,11 @@ Id SubgroupCasLoop(EmitContext& ctx, Id cas_func, Id array_pointer) {
     ctx.AddLabel(merge);
     ctx.OpReturnValue(ctx.OpLoad(ctx.F32[1], result));
     ctx.OpFunctionEnd();
+    // (longshot, MslArrayPtr) CasLoopHere writes the loop out in a piece of a segmented buffer, which no function can be
+    // passed: it asks for the wrapper's operation, the inner loop's. Without it a float atomic add on such a piece threw
+    if (const auto inner{ctx.cas_operations.find(cas_func.value)}; inner != ctx.cas_operations.end()) {
+        ctx.cas_operations.emplace(func.value, inner->second);
+    }
     return func;
 }
 
