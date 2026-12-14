@@ -273,6 +273,14 @@ name = "a host's ask come back after a later one taken as the player's"
 replace = [["for (int i = 0; i < s->npend; i++)", "for (int i = s->npend - 1; i < s->npend; i++)"]]
 
 [[ui_pop_size.mutant]]
+name = "an ask never answered swallows the player's same size later"
+replace = [["    pop_size_expire(s, now);\n    for (int i = 0;", "    for (int i = 0;"]]
+
+[[ui_pop_size.mutant]]
+name = "an ask answered after the player's resize taken as the host's own"
+replace = [["s->user[1] = (float)h / k, s->npend = 0;", "s->user[1] = (float)h / k;"]]
+
+[[ui_pop_size.mutant]]
 name = "the player's same size again not a new resize"
 replace = [["    if (!++s->gen) s->gen = 1;\n", ""]]
 

@@ -161,8 +161,8 @@ TEST_CASE("the pop-out windows") {
     src_has_all(from_to(ev, "case HOS_SDL_EV_RESIZED:", "break;"), {"hos_sdl_window_size(p->w, &uw, &uh);", "pop_size_now(&p->sz, uw, uh,"});
     src_has_all(src_block(sdl, "static int pop_hit(void *w, int x, int y, void *data) {"),
                 {"hit = pop_edge(x, y, p->sz.units_w, p->sz.units_h);", "if (hit == HOS_SDL_HIT_NORMAL && x >= p->drag[0] * k"});
-    src_has_all(turn, {"resize = pop_size_ask(&p->sz, uw, uh, p->size_gen);", "if (least) hos_sdl_set_window_min_size(w, mw, mh);",
-                       "pop_size_made(&p->sz, uw > 0 ? uw : 1, uh > 0 ? uh : 1);", "hos_sdl_window_hit_test(nw, pop_hit, NULL);"});
+    src_has_all(turn, {"resize = pop_size_ask(&p->sz, uw, uh, p->size_gen, (uint32_t)GetTickCount());", "if (least) hos_sdl_set_window_min_size(w, mw, mh);",
+                       "pop_size_made(&p->sz, uw > 0 ? uw : 1, uh > 0 ? uh : 1, (uint32_t)GetTickCount());", "hos_sdl_window_hit_test(nw, pop_hit, NULL);"});
     src_lacks(turn, {"p->units_w = uw"});
     CHECK(src_has(src_block(sdl, "int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {"),
                   "g->size[0] = p->sz.user[0], g->size[1] = p->sz.user[1], g->size_gen = p->sz.gen;"));
