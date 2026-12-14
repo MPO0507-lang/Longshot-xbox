@@ -74,7 +74,7 @@ file = "gpu/vk/vk_draw.cpp"
 has = ["bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d)",
        "vkCmdDispatchIndirect(cmd, mesh_conv_buf, mesh_conv_off);",
        "batch.first_task += (uint32_t)batch.groups[0];", "push_constants(cmd, p, nullptr, d.first_task);",
-       "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);",
+       "const bool recorded = !(p.fallback && d.mesh) || batched || fallback_record(cmd, p, d);",
        "vkCmdDrawIndirect(cmd, fallback_draw_records, fallback_draw_offset + (VkDeviceSize)i * sizeof(VkDrawIndirectCommand),",
        "fallback_payload_address", "MESH_FALLBACK_PAYLOAD_PUSH_OFFSET",
        "TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)",
