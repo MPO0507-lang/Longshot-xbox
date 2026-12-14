@@ -2009,8 +2009,8 @@ static void copy_unlock_let_go(void) {   /* (copy_lock held: let go, then the le
    submission walked another recording's bytes ("corrupt recording at submit"), the call copied them. One slot a thread,
    each on its own cache line: a reader writes its own line alone, the free reads them. A thread that finds every slot
    taken counts itself in copy_readers_over instead (from then on), and no game copy is let go while it reads; so does a
-   submission that rewrote a recording in place without its token (HOS_NVN_DEFER_COPY=0), until its mark when held, else
-   its push (after the push an unheld one is as unprotected as before: the switch's own gap). A thread's slot
+   submission that rewrote a recording in place without its token (HOS_NVN_DEFER_COPY=0), until its mark (mark_held: its
+   push, or its flush's when held). A thread's slot
    is given back as the thread ends, however it ends (ExitThread too): Windows, the image's TLS callback, which the loader
    runs on the ending thread; elsewhere a pthread key's destructor (the POSIX layer's ExitThread is pthread_exit), as
    nn_os_sync.c's obj_sets */
@@ -2046,21 +2046,27 @@ static int copy_reader_own(int i) {
            !pthread_setspecific(copy_reader_key, (void *)(intptr_t)(i + 1));
 }
 #endif
-static void copy_read_begin(uint64_t h) {   /* (before check_handle: the magic it reads, read after the slot is written) */
+/* One read in flight a thread: a slot names one handle, so a read begun inside another's begin/end would take the outer
+   one's protection away (the submit loop ends its read before the push; inline_recording is never reached from a
+   submit). A caller that nests reads needs a slot a level first. Before check_handle: the magic it reads, read after the
+   slot is written */
+static void copy_read_begin(uint64_t h) {
     int i = copy_reader_slot;
     if (i == -1) {
         i = -2;
         for (int k = 0; k < COPY_READERS && i < 0; k++) {
             LONG free_ = 0;
-            if (!copy_readers[k].used &&
+            if (!__atomic_load_n(&copy_readers[k].used, __ATOMIC_RELAXED) &&
                 __atomic_compare_exchange_n(&copy_readers[k].used, &free_, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
                 i = k;
         }
         if (i >= 0 && !copy_reader_own(i)) copy_reader_gone(i), i = -2;   /* (not given back at its end: not taken) */
         if (i >= 0) {
-            LONG top = __atomic_load_n(&copy_readers_top, __ATOMIC_RELAXED);
+            /* (sequentially consistent both ways: a bound read here as another thread's, already past i, is before this
+               thread's slot is written, for every walk) */
+            LONG top = __atomic_load_n(&copy_readers_top, __ATOMIC_SEQ_CST);
             while (top < i + 1 &&
-                   !__atomic_compare_exchange_n(&copy_readers_top, &top, i + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {}
+                   !__atomic_compare_exchange_n(&copy_readers_top, &top, i + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
         }
         copy_reader_slot = i;
     }
@@ -3242,9 +3248,9 @@ static int resolve_deferred(uint8_t *p, int write) {
 /* The handle the submission tok replays: h with its deferred binds read now, held by tok (on its mark) until submitted marks
    it, or (*made 1) a copy of its recording when an earlier submission of h may still wait for the replay and the arrays changed
    since, or another submission holds h (*made 2, HOS_NVN_DEFER_COPY=0: h rewritten in place without the token; mark_held
-   marks it only when held). A copy is a handle of the host's alone (not in the live set); copies_after lets it go once the
-   replay passes this submit. (resolve_lock held; the line for the log into why. done: how far the replay is, ~0 not read yet:
-   0 is returned, nothing changed, when it is needed) */
+   marks it with its flush when held, else with its push, never over a token). A copy is a handle of the host's alone (not
+   in the live set); copies_after lets it go once the replay passes this submit. (resolve_lock held; the line for the log
+   into why. done: how far the replay is, ~0 not read yet: 0 is returned, nothing changed, when it is needed) */
 static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t done, char *why, size_t cap) {
     uint8_t *p = (uint8_t *)(uintptr_t)h;
     copy_prefix *pre = (copy_prefix *)p - 1;
@@ -3278,7 +3284,7 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t don
                  "this submission replays a copy" : "rewritten in place, HOS_NVN_DEFER_COPY=0: the earlier one replays these binds",
                  (long long)k);
     }
-    if (!defer_copy_on) {   /* (no token: mark_held marks its flush when held) */
+    if (!defer_copy_on) {   /* (no token: mark_held marks its flush when held, else its push) */
         resolve_deferred(p, 1);
         *made = 2;
         return h;
@@ -3324,7 +3330,7 @@ static void copies_after(const uint64_t *h, const int *made, int n, uint64_t aft
    passed that one a submit resolves it in place again (marked by every submission, it would be copied at every submit while
    one waits). A HOS_NVN_DEFER_COPY=0 one, rewritten in place without the token: held, its flush is marked too (a release may
    read the pushes before that flush and the held count after it), never over a submission's token (that one marks it itself,
-   later: the held marks are written under held_lock, in flush order); not held, it is pushed already */
+   later: the held marks are written under held_lock, in flush order); not held, its push (never back) */
 static void mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {
     for (int i = 0; i < n; i++) {
         int first = 1;   /* (a recording twice here is marked at its first only: once marked, a release may let it go) */
@@ -3333,7 +3339,15 @@ static void mark_held(const uint64_t *own, const int *made, int n, uint64_t tok,
         if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */
         volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;
         if (made[i]) {
-            if (!(to & HELD_MARK)) continue;
+            if (!(to & HELD_MARK)) {   /* (pushed: its mark names this push, so a release read before it waits for its replay;
+                                           never back, never over a token. Left: another submission's token on it, whose own
+                                           mark, an earlier push, may land after this one. HOS_NVN_DEFER_COPY=0 is the old
+                                           path, kept to compare against (its checks must fail); waiting here for that mark
+                                           could hang a thread that holds it) */
+                for (uint64_t o = __atomic_load_n(q, __ATOMIC_ACQUIRE); !(o & SUBMIT_MARK) && mark_position(o) < to;)
+                    if (__atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) break;
+                continue;
+            }
             for (uint64_t o = __atomic_load_n(q, __ATOMIC_ACQUIRE); !(o & SUBMIT_MARK) && o != to;)
                 if (__atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) break;
             continue;
@@ -3369,7 +3383,7 @@ NV(nvnQueueSubmitCommands) {
             hos_log("nvn: QueueSubmitCommands #%ld: queue %p (its #%llu), %d handles (lr %#llx)", (long)i, (void *)q,
                     (unsigned long long)q->submits, n, (unsigned long long)c->x[30]);
     }
-    int in_place = 0;   /* (a recording rewritten in place without its token, HOS_NVN_DEFER_COPY=0: counted until its mark, or its push when not held) */
+    int in_place = 0;   /* (a recording rewritten in place without its token, HOS_NVN_DEFER_COPY=0: counted until its mark) */
     for (int i = 0; i < n; i++) {
         copy_read_begin(h[i]);   /* (until its resolve is done: then its token on the mark keeps it, or it was copied) */
         check_handle(h[i]);

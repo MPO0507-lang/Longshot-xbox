@@ -48,6 +48,9 @@ void fx_yield(void) { std::this_thread::yield(); }
 void fx_present(void);
 void fx_bufs(uint64_t k);
 void fx_call(uint64_t h, void (*during)(void));
+int fx_slots_taken(void);
+void fx_slots_fill(int on);
+long fx_readers_over(void);
 uint64_t fx_inline_hw(void);
 const uint8_t *fx_draws(int copy, uint64_t *direct, uint64_t *inlined, uint64_t first, uint64_t second);
 const uint8_t *fx_pause_stack(uint64_t page);
@@ -320,6 +323,30 @@ int submit_own_case(const char *k) {
         if (!fails) std::printf("PASS: %s: a recording released before its in-place resubmit's push waits for its replay\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "reader-slots")) {   // (a thread's slot comes back as it ends; a reader with none keeps every copy)
+        static uint64_t r;
+        static int taken_in, taken_next;
+        static long over;
+        fx_arrays(1);
+        r = fx_recording();
+        std::thread([] { fx_call(r, [] { taken_in = fx_slots_taken(); }); }).join();
+        CHECK(taken_in == 1, "FAIL: a call took %d reader slots, 1 wanted", taken_in);
+        CHECK(fx_slots_taken() == 0, "FAIL: own: a thread's reader slot stays taken after the thread ended (%d taken): every "
+              "thread that calls a recording and ends leaves one, until none is left", fx_slots_taken());
+        std::thread([] { fx_call(r, [] { taken_next = fx_slots_taken(); }); }).join();
+        CHECK(taken_next == 1, "FAIL: own: the next thread's call found %d slots taken, 1 wanted (its own)", taken_next);
+        fx_slots_fill(1);   // (every slot taken: the next thread reads with none)
+        std::thread([] { fx_call(r, [] { over = fx_readers_over(); fx_release(r); fx_free_dead(); }); }).join();
+        fx_slots_fill(0);
+        CHECK(over == 1, "FAIL: a reader that found no slot counted %ld readers without one, 1 wanted", over);
+        CHECK(fx_frees == 0, "FAIL: own: the called recording was let go while a reader with no slot copied it");
+        CHECK(fx_readers_over() == 0, "FAIL: %ld readers without a slot left after the call", fx_readers_over());
+        if (fails) return 1;
+        fx_free_dead();
+        CHECK(fx_frees == 1, "FAIL: %d blocks let go after the call, 1 wanted", fx_frees);
+        if (!fails) std::printf("PASS: %s: a thread's slot comes back as it ends; a reader with no slot keeps the copy\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "release-pushed")) {   // (released right after the push, the replay past it, before the submit marks)
         static uint64_t r;
         fx_arrays(1);
@@ -352,13 +379,14 @@ int submit_own_case(const char *k) {
         int n = 0;
         CHECK(fx_job(1, &n)[0] == r, "FAIL: the second submission replays a copy, though HOS_NVN_DEFER_COPY=0");
         CHECK(fx_late_marks() == 0, "FAIL: own: the second submission read the recording's mark after its push though it did not "
-              "hold it (%ld times): a release once the replay passed both could have let it go", fx_late_marks());
+              "hold it and was not counted as a reader (%ld times): a release once the replay passed both could have let it go",
+              fx_late_marks());
         replay_job(0);
         replay_job(1);
         fx_free_dead();   // (the replay passed both: a copy would go now, the game's recording must not)
         CHECK(fx_frees == 0, "FAIL: own: the game's recording, rewritten in place without its token, was let go as a copy once the "
               "replay passed it (%d let go)", fx_frees);
-        if (!fails) std::printf("PASS: %s: a recording rewritten in place without its token is not read after the push, nor let go\n", k);
+        if (!fails) std::printf("PASS: %s: a recording rewritten in place without its token is read after the push only while counted, nor let go\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "held-inplace") || !std::strcmp(k, "held-inplace-token")) {   // (HOS_NVN_HOLD=1, HOS_NVN_DEFER_COPY=0)

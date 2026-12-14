@@ -68,12 +68,15 @@ static void fx_take(SRWLOCK *l) {
     }
 }
 #define AcquireSRWLockExclusive fx_take
-/* (a case's: a recording's mark. A compare-and-swap on it while it holds no token (SUBMIT_MARK, bit 62) is counted: a submission
-   reading its recording again after its own mark settled it) */
+/* (a case's: a recording's mark. A compare-and-swap on it while it holds no token (SUBMIT_MARK, bit 62) and while no reader
+   without a slot is counted (copy_readers_over: no copy is let go then) is counted: a submission reading its recording again
+   after its own mark settled it, when a release and a walk could have let it go) */
 const volatile uint64_t *fx_cas_watch;
 volatile LONG fx_cas_late;
+static long fx_readers_counted(void);
 static void fx_cas_at(const volatile void *p) {
-    if (p == (const volatile void *)fx_cas_watch && !(__atomic_load_n(fx_cas_watch, __ATOMIC_SEQ_CST) & (1ull << 62)))
+    if (p == (const volatile void *)fx_cas_watch && !(__atomic_load_n(fx_cas_watch, __ATOMIC_SEQ_CST) & (1ull << 62)) &&
+        !fx_readers_counted())
         __atomic_add_fetch(&fx_cas_late, 1, __ATOMIC_SEQ_CST);
 }
 #define __atomic_compare_exchange_n(p, e, d, w, s, f) (fx_cas_at(p), __atomic_compare_exchange_n(p, e, d, w, s, f))
@@ -300,6 +303,16 @@ void fx_release(uint64_t h) {   /* (EndRecording's entry of the recording at its
     ReleaseSRWLockExclusive(&copy_lock);
     release_copies(CTL_G, CTL_G + 64);
 }
+int fx_slots_taken(void) {   /* (the reader slots taken now) */
+    int n = 0;
+    for (int k = 0; k < COPY_READERS; k++) n += __atomic_load_n(&copy_readers[k].used, __ATOMIC_SEQ_CST) != 0;
+    return n;
+}
+void fx_slots_fill(int on) {   /* (every slot taken, or none: a case's, with no reader running) */
+    for (int k = 0; k < COPY_READERS; k++) __atomic_store_n(&copy_readers[k].used, on, __ATOMIC_SEQ_CST);
+}
+long fx_readers_over(void) { return __atomic_load_n(&copy_readers_over, __ATOMIC_SEQ_CST); }
+static long fx_readers_counted(void) { return fx_readers_over(); }
 size_t fx_live_copies(void) { return ncopies; }   /* (the live set's count, as release_copies keeps it) */
 void fx_pause_next_read(void) { fx_pause_here = 1; }
 int fx_paused_now(void) { return __atomic_load_n(&fx_paused, __ATOMIC_SEQ_CST); }
