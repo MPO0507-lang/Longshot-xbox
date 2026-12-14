@@ -78,6 +78,20 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
             let [m] = a.at_most(&cmd, 1)? else { return Err(Error::Usage("mod gamebanana details <mod>".into())) };
             let r = perform(Op::GamebananaDetails(GamebananaMod { mod_id: id(m, "mod")? }))?;
             out.line(format!("{} {} by {} ({})", s(&r, "name"), s(&r, "version"), s(&r, "author"), s(&r, "page")));
+            // (the mod's own words and its licence: what a player reads before installing it)
+            for (title, key) in [("", "description"), ("Licence:", "licence")] {
+                let text = s(&r, key);
+                if !text.is_empty() {
+                    out.line("");
+                    if !title.is_empty() {
+                        out.line(title);
+                    }
+                    for line in text.lines() {
+                        out.line(format!("  {line}"));
+                    }
+                }
+            }
+            out.line("");
             for f in r["files"].as_array().into_iter().flatten() {
                 let can = if f["installable"] == true { "" } else { " (not a mod Longshot reads)" };
                 out.line(format!(

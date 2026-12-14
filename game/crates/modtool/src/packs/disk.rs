@@ -384,6 +384,15 @@ pub(super) fn export(cx: &BuilderCx<'_>, dir: &Path, a: &Args, out: &mut Out) ->
         match (e.pin(), origin) {
             // (a mod from GameBanana is pinned there, by its file and content hash, not bundled)
             (Some(Pin::Manual { .. }), Some(o)) => {
+                // (only while its files are the ones checked to come from that file: changed since, a player who
+                // installs the pack could not get them from GameBanana)
+                if o.sha256 != row.sha256 {
+                    return Err(failed(format!(
+                        "{}: its files are not GameBanana's file {} of mod {} as installed (changed since, or never \
+                         checked): install that file again, or add the mod from its folder to bundle it",
+                        row.id, o.file, o.mod_id
+                    )));
+                }
                 row.gamebanana = Some(format::GamebananaPin { mod_id: o.mod_id, file: o.file, name: o.named });
             }
             (Some(Pin::Manual { path }), None) => {

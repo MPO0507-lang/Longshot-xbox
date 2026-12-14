@@ -106,6 +106,14 @@ fn the_browse_list_leaves_mature_and_other_games_mods_out_and_a_search_flags_the
     let r = search(&net, "nothing", Sort::Default, 1, &Watch::none()).expect("a page");
     assert_eq!(r["mods"], json!([]));
     assert_eq!(r["has_next"], false);
+    // (cancelled while the files are asked for: the search is cancelled, not a page of unknown choices)
+    let asked = std::cell::Cell::new(0);
+    let cancelled = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 1
+    };
+    let watch = Watch { cancelled: &cancelled, progress: &|_, _| {} };
+    assert_eq!(search(&net, "", Sort::Default, 1, &watch).map_err(|e| e.code), Err("cancelled".into()));
 }
 
 #[test]
@@ -137,7 +145,11 @@ fn a_mods_files_choice_counts_its_current_files_of_a_name_a_mod_has() {
 #[test]
 fn a_mods_page_is_read_as_plain_text_with_its_current_files_and_pictures() {
     let net = FakeNet::default();
-    let mut page = profile_page(5, "Hud\u{202E}", &[(7, "hud.zip", false), (8, "old.zip", true)]);
+    let mut page = profile_page(
+        5,
+        "Hud\u{202E}",
+        &[(7, "hud.zip", false), (8, "old.zip", true), (9, "\u{202E}piz.\u{1b}[2Jx\nexe.zip", false)],
+    );
     page["_aPreviewMedia"] = json!({"_aImages": [
         {"_sBaseUrl": "https://images.gamebanana.com/img/ss/mods", "_sFile530": "big.jpg", "_sFile220": "s.jpg"},
         {"_sBaseUrl": "https://evil.example/img/ss/mods", "_sFile": "a.jpg"},
@@ -151,9 +163,11 @@ fn a_mods_page_is_read_as_plain_text_with_its_current_files_and_pictures() {
     assert_eq!(d.pictures, ["https://images.gamebanana.com/img/ss/mods/big.jpg"]);
     assert_eq!(d.file(7).expect("current").name, "hud.zip");
     assert_eq!(d.file(8).map_err(|e| e.code), Err("not_found".into()), "archived");
-    assert_eq!(d.file(9).map_err(|e| e.code), Err("not_found".into()), "gone");
+    assert_eq!(d.file(10).map_err(|e| e.code), Err("not_found".into()), "gone");
+    // (a file's name shown with no control or direction character)
+    assert_eq!(d.file(9).expect("current").name, "piz.[2Jx exe.zip");
     let v = d.json();
-    assert_eq!(v["files"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["files"].as_array().unwrap().len(), 2, "{v}");
     assert_eq!(v["files"][0]["url"], "https://gamebanana.com/dl/7");
     // (another game's mod, or one GameBanana does not have)
     let mut other = profile_page(6, "Other", &[]);
@@ -172,6 +186,10 @@ fn html_is_plain_text_in_paragraphs() {
         "Changes\n\nNew models & textures.\n\nChoose a version."
     );
     assert_eq!(plain_text("a &#233;&#x41; &unknown; b <style>x</style>c"), "a éA &unknown; b c");
+    // (an entity's name is looked for in its first bytes only)
+    assert_eq!(plain_text("&amp;&verylongentityname; &amp"), "&&verylongentityname; &amp");
+    let many = "& ".repeat(100_000);
+    assert!(plain_text(&many).starts_with("& & &"));
     assert_eq!(plain_text("unclosed <b"), "unclosed");
 }
 

@@ -146,7 +146,8 @@ pub(super) fn validate(cx: &BuilderCx<'_>, m: &Manifest, mods: &[ModManifest], a
 
 /// `modpack check`'s look at the pack's mods: each pin's manifest found (bundled, under `--mod-dir`, or the builder's
 /// own) and matched, then the set checked as a profile resolves it. Its answer: the GameBanana pins left unchecked
-/// (`--mod-dir` with no `mod.toml` for one: the index can't hold GameBanana's files), the rest checked without them.
+/// (`--mod-dir` with no `mod.toml` for one: the index can't hold GameBanana's files). Each still stands in the set by
+/// its declared id, version and switch, with no needs of its own, so a mod that depends on it resolves.
 pub(super) fn check(cx: &BuilderCx<'_>, p: &Package, a: &Args) -> Result<Vec<String>> {
     let mut mods = Vec::new();
     let mut unchecked = Vec::new();
@@ -157,6 +158,11 @@ pub(super) fn check(cx: &BuilderCx<'_>, p: &Package, a: &Args) -> Result<Vec<Str
             let path = Path::new(root).join(&pin.id).join(&pin.version).join("mod.toml");
             if pin.gamebanana.is_some() && !path.is_file() {
                 unchecked.push(pin.id.clone());
+                // (ids and versions are checked by the pack's format: nothing in them needs quoting)
+                let stand_in = format!("id = \"{0}\"\nname = \"{0}\"\nversion = \"{1}\"\n", pin.id, pin.version);
+                mods.push(
+                    api::manifest::parse_toml(stand_in.as_bytes(), api::manifest::Reader::Player).map_err(failed)?,
+                );
                 continue;
             }
             api::manifest::parse_toml(&read(&path)?, api::manifest::Reader::Player).map_err(failed)?
@@ -171,10 +177,8 @@ pub(super) fn check(cx: &BuilderCx<'_>, p: &Package, a: &Args) -> Result<Vec<Str
         p.validate_member(&m)?;
         mods.push(m);
     }
-    if mods.len() + unchecked.len() == p.manifest.mods.len() {
-        let mut rest = p.manifest.clone();
-        rest.mods.retain(|m| !unchecked.contains(&m.id));
-        validate(cx, &rest, &mods, a)?;
+    if mods.len() == p.manifest.mods.len() {
+        validate(cx, &p.manifest, &mods, a)?;
     }
     Ok(unchecked)
 }

@@ -18,15 +18,19 @@
 //!
 //! A failure removes what was unpacked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ops::OpError;
 
 /// The most entries an archive of mods may hold: as many as a mod's files.
 pub const ENTRIES: usize = if cfg!(test) { 300 } else { crate::files::FILES_MAX };
+
+/// The most bytes one file of an archive may unpack to: a mod's file's (`mod_store::FILE_MAX`), checked by what the
+/// archive declares before anything is written.
+pub const FILE_LIMIT: u64 = if cfg!(test) { 1 << 20 } else { mod_store::FILE_MAX };
 
 /// What an archive is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,17 +96,14 @@ pub fn zip_limits() -> content::archive::Limits {
 pub fn unpack(path: &Path, scratch: &Path, cancelled: &dyn Fn() -> bool) -> Result<PathBuf, OpError> {
     let format = Format::of(path).ok_or_else(|| bad(path, "not a ZIP, RAR or 7z archive"))?;
     fs::create_dir_all(scratch).map_err(|e| bad(path, e))?;
-    if format == Format::Zip {
-        return unpack_zip(path, scratch);
-    }
     let into = build_core::fsx::temporary(&scratch.join("unpacked"));
     fs::create_dir(&into).map_err(|e| bad(path, e))?;
-    let mut out = Output { source: path, into: into.clone(), seen: BTreeSet::new(), cancelled };
-    let input = File::open(path).map_err(|e| bad(path, e))?;
+    let mut out =
+        Output { source: path, into: into.clone(), files: BTreeSet::new(), spelled: BTreeMap::new(), cancelled };
     let done = match format {
-        Format::Rar => unpack_rar(input, &mut out),
-        Format::SevenZ => unpack_7z(input, &mut out),
-        Format::Zip => unreachable!("unpacked above"),
+        Format::Zip => unpack_zip(&mut out),
+        Format::Rar => File::open(path).map_err(|e| bad(path, e)).and_then(|input| unpack_rar(input, &mut out)),
+        Format::SevenZ => File::open(path).map_err(|e| bad(path, e)).and_then(|input| unpack_7z(input, &mut out)),
     };
     match done {
         Ok(()) => Ok(into),
@@ -144,12 +145,29 @@ fn free_bytes(into: &Path) -> Option<u64> {
     FREE.with(std::cell::Cell::get).or_else(|| game_files::disk::free_bytes(into))
 }
 
-/// A ZIP read whole and checked by the game's archive reader ([`zip_limits`]), then unpacked by it.
-fn unpack_zip(path: &Path, scratch: &Path) -> Result<PathBuf, OpError> {
+/// The error of a read or a write that stopped: `cancelled` when the caller cancelled, else the archive's `failed`.
+fn stopped(out: &Output<'_>, why: impl std::fmt::Display) -> OpError {
+    if (out.cancelled)() { cancelled() } else { bad(out.source, why) }
+}
+
+fn cancelled() -> OpError {
+    OpError::new("cancelled", "cancelled")
+}
+
+/// A ZIP read whole and checked by the game's archive reader ([`zip_limits`]: its names, sizes and ratio), then each
+/// entry written as a RAR's or a 7z's is.
+fn unpack_zip(out: &mut Output<'_>) -> Result<(), OpError> {
+    let path = out.source;
     let archive = content::archive::Archive::open(path, Some(&zip_limits())).map_err(|e| bad(path, e))?;
     let size = (0..archive.count()).fold(0u64, |sum, i| sum.saturating_add(archive.size(i)));
-    room(path, scratch, size)?;
-    archive.unpack(scratch).map_err(|e| bad(path, e))
+    room(path, &out.into, size)?;
+    for i in 0..archive.count() {
+        let name = archive.name(i).ok_or_else(|| bad(path, "an entry without a name"))?.to_owned();
+        if let Some(mut file) = out.entry(&name, archive.is_folder(i))? {
+            archive.extract(i, &mut |chunk| file.write_all(chunk)).map_err(|e| stopped(out, format!("{name}: {e}")))?;
+        }
+    }
+    Ok(())
 }
 
 /// Files that file managers and archivers add, which are no mod's.
@@ -162,26 +180,61 @@ fn plain_mode(mode: u32) -> bool {
     matches!(mode & 0o170000, 0 | 0o100000 | 0o040000)
 }
 
-/// Where a RAR's or a 7z's entries are written: only checked names, each once, in the folder `into`.
+/// Where an archive's entries are written: only checked names, each once, in the folder `into`.
 struct Output<'a> {
     source: &'a Path,
     into: PathBuf,
-    seen: BTreeSet<String>,
+    /// The files written, in lower case.
+    files: BTreeSet<String>,
+    /// Each path written or on the way to one (its folders), in lower case, and how it was spelled.
+    spelled: BTreeMap<String, String>,
     cancelled: &'a dyn Fn() -> bool,
 }
 
-impl Output<'_> {
-    /// The file to write the entry `name` to (`None`: a folder, made, or a file left out).
-    fn entry(&mut self, name: &str, folder: bool) -> Result<Option<File>, OpError> {
+/// An entry's file, its writes given up when the caller cancels: a large entry stops part way.
+struct Watched<'a> {
+    file: File,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Write for Watched<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if (self.cancelled)() {
-            return Err(OpError::new("cancelled", "cancelled"));
+            return Err(io::Error::other("cancelled"));
+        }
+        // (at most 64 KiB a write: an entry handed over whole is still looked at part way)
+        self.file.write(&buf[..buf.len().min(1 << 16)])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl<'a> Output<'a> {
+    /// The file to write the entry `name` to (`None`: a folder, made, or a file left out).
+    fn entry(&mut self, name: &str, folder: bool) -> Result<Option<Watched<'a>>, OpError> {
+        if (self.cancelled)() {
+            return Err(cancelled());
         }
         let rel = rar_reader::sanitize_path(name)
             .map_err(|_| bad(self.source, format!("{name:?}: a name that leads out of its folder")))?;
         if rel.is_empty() || junk(&rel) {
             return Ok(None);
         }
-        if !self.seen.insert(rel.to_lowercase()) {
+        // (one spelling for each folder and file in any case: `HUD/mod.toml` and `hud/a.png` are one folder on Windows
+        // and two on Linux)
+        let mut at = 0;
+        while at < rel.len() {
+            let end = rel[at..].find('/').map_or(rel.len(), |k| at + k);
+            let path = &rel[..end];
+            let had = self.spelled.entry(path.to_lowercase()).or_insert_with(|| path.to_owned());
+            if had != path {
+                return Err(bad(self.source, format!("{path} and {had}: one name spelled two ways")));
+            }
+            at = end + 1;
+        }
+        if !folder && !self.files.insert(rel.to_lowercase()) {
             return Err(bad(self.source, format!("{rel}: twice (in any case)")));
         }
         let target = self.into.join(&rel);
@@ -192,7 +245,8 @@ impl Output<'_> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| bad(self.source, e))?;
         }
-        File::create_new(&target).map(Some).map_err(|e| bad(self.source, format!("{rel}: {e}")))
+        let file = File::create_new(&target).map_err(|e| bad(self.source, format!("{rel}: {e}")))?;
+        Ok(Some(Watched { file, cancelled: self.cancelled }))
     }
 }
 
@@ -217,6 +271,9 @@ fn unpack_rar(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
     };
     let mut archive = Archive::with_limits(BufReader::new(input), limits).map_err(failure)?;
     room(path, &out.into, archive.entries().iter().fold(0u64, |sum, e| sum.saturating_add(e.size)))?;
+    if let Some(e) = archive.entries().iter().find(|e| e.size > FILE_LIMIT) {
+        return Err(bad(path, format!("{}: larger than a mod's file may be ({FILE_LIMIT} bytes)", e.name)));
+    }
     for i in 0..archive.entries().len() {
         let e = &archive.entries()[i];
         if e.encrypted {
@@ -227,7 +284,8 @@ fn unpack_rar(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
         }
         let (name, size, folder) = (e.name.clone(), e.size, e.is_dir());
         if let Some(mut file) = out.entry(&name, folder)?
-            && archive.extract(i, &mut file).map_err(failure)? != size
+            && archive.extract(i, &mut file).map_err(|e| if (out.cancelled)() { cancelled() } else { failure(e) })?
+                != size
         {
             return Err(bad(path, format!("{name}: not the size it declares")));
         }
@@ -240,9 +298,13 @@ fn unpack_7z(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
     let path = out.source;
     // (an error of ours, carried through the reader's callback)
     let ours = std::cell::RefCell::new(None::<OpError>);
+    let stop = out.cancelled;
     let failure = |e: Error| -> OpError {
         if let Some(mine) = ours.borrow_mut().take() {
             return mine;
+        }
+        if stop() {
+            return cancelled();
         }
         match e {
             Error::PasswordRequired | Error::MaybeBadPassword(_) => bad(path, "it has a password"),
@@ -258,6 +320,9 @@ fn unpack_7z(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
         return Err(bad(path, format!("more than {ENTRIES} entries")));
     }
     room(path, &out.into, files.iter().fold(0u64, |sum, e| sum.saturating_add(e.size)))?;
+    if let Some(e) = files.iter().find(|e| e.size > FILE_LIMIT) {
+        return Err(bad(path, format!("{}: larger than a mod's file may be ({FILE_LIMIT} bytes)", e.name)));
+    }
     // (7z keeps Windows' attributes in the low bits, a reparse point among them, and the Unix mode in the high ones)
     for e in files {
         let a = e.windows_attributes;

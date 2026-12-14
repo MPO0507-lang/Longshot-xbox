@@ -18,7 +18,7 @@ success, 1 for a failed operation and 2 for usage errors. Play, build and info k
 | `modpack list` | `result.packs` in folder order. Add `--refresh` for fresh signed listings. Failed refreshes add notes and keep installed packs visible. Includes folder, origin, list, size in bytes, saves, changes, last play and build when known. |
 | `modpack search [words]`, `modpack show ID` | Search by text and repeated `--tag TAG`. Restrict with `--source URL`. Show takes a published id and returns one listing. |
 | `modpack new --name NAME` | Optional `--icon PNG`, `--from-profile`. Returns the installed row, including the folder to use next. |
-| `modpack check FILE` | Read the package, verify bundled content, return manifest fields, presets, uncompressed size and content hash. `--check-index` requires only default-source pins. For the index, `--mod-dir ROOT` supplies `ROOT/owner/name/version/mod.toml` for every pin; a GameBanana pin with none there is left out of the checks and named in `unchecked` (the rest are checked without it, so a mod that depends on it fails). |
+| `modpack check FILE` | Read the package, verify bundled content, return manifest fields, presets, uncompressed size and content hash. `--check-index` requires only default-source pins. For the index, `--mod-dir ROOT` supplies `ROOT/owner/name/version/mod.toml` for every pin; a GameBanana pin with none there has no manifest checked and is named in `unchecked`; it still stands in the resolve by its declared id, version and switch, so a mod that depends on it passes. |
 | `modpack plan FILE_OR_ID` | Inspect without installing. The result includes the release, permissions, code and unsafe status, added, removed, moved and conflicting ids, missing mods and matching folders. Use `--pack FOLDER` for a specific update. The boolean `update` distinguishes a proposed merge from a new installation. |
 | `modpack install FILE_OR_ID` | Use `--copy` for another installation. Pass the preview's `--sha256 HASH` to reject a changed download. IDs may have an exact `@version` suffix. |
 | `modpack update FILE_OR_ID --pack FOLDER` | Same id, newer version. Takes `--sha256 HASH` and repeated `--keep ID`. |
@@ -78,12 +78,17 @@ holds more). A mod in the emulators' layout at the file's root also needs `name`
 with (`gamebanana = { mod = 1234, file = 5678, name = "Better Sprint" }`): its content hash depends on it. `modpack
 export` writes the pin for a mod installed from GameBanana (its origin in `profile.json`, [the mod
 ops](mod-ops.md#gamebanana)). An install or update downloads the file, finds the mod `id` in it as `mod gamebanana
-install` does, and keeps it only when its content hash is `sha256`: it is written into the pack's own
-`mods/<owner>~<name>/`, a manual mod of the pack whose entry carries its origin (`"gamebanana"`, its `file_name`
-and `name` empty), so an export pins it again and `mod gamebanana updates` sees it. GameBanana must be on (`mod gamebanana on`: a client asks first,
-as for a source). A file GameBanana no longer offers, one whose mod is other files, or GameBanana off leaves that mod
-missing (the plan's row says why in `unavailable`); the rest of the pack installs, as for a release its source no
-longer has. A later release that drops the pin removes the folder, unless the player changed its files.
+install` does (a kept download of that file read, not fetched again), and keeps it only when its content hash is
+`sha256`, in a folder of that op's own: it is written into the pack's own `mods/<owner>~<name>/`, a manual mod of the
+pack whose entry carries its origin (`"gamebanana"`, its `file_name` and `name` empty, its `sha256` the pin's), so an
+export pins it again and `mod gamebanana updates` sees it. GameBanana must be on (`mod gamebanana on`: a client asks
+first, as for a source). A file GameBanana no longer offers, one whose mod is other files, or GameBanana off leaves
+that mod missing (the plan's row says why in `unavailable`); the rest of the pack installs, as for a release its source
+no longer has. The pins an install could not get are written down in the pack's `modpack.json` (`"unavailable"`), and
+the next update tries them again rather than take their missing entries for the player's removals. An update whose
+release keeps a pin keeps the pack's copy when it is still the pin's (id, version, content hash), with nothing fetched.
+A later release that drops the pin removes the folder, unless the player changed its files. `modpack export` pins a
+GameBanana mod only while its files have the content hash its origin was checked to have, and refuses it otherwise.
 
 Optional entries are `README.md`, `settings.toml`, `icon.png` and PNG or JPEG files in `media/`.
 The release's long description comes from `README.md` (UTF-8 Markdown, up to 64 KiB). The builder returns

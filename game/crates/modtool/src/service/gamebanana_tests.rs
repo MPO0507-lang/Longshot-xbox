@@ -240,26 +240,31 @@ fn a_pins_files_are_kept_only_with_their_content_hash() {
     let files = [("mod.toml".to_owned(), manifest("mooki/hud", "1.0.0"))];
     let hash = crate::hash::of_files(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
     w.offer(5, "Hud", &[(7, "hud.zip", zip(&[("Hud/mod.toml", &files[0].1)]))]);
-    let got = w.b.with(|cx| {
-        let net: Rc<dyn crate::net::Net> = w.net.clone();
-        let env = Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false };
-        let ok = super::pinned_files(&env, "mooki/hud", &hash, (5, 7, None));
-        let wrong = super::pinned_files(&env, "mooki/hud", &"0".repeat(64), (5, 7, None));
-        let other = super::pinned_files(&env, "mooki/other", &hash, (5, 7, None));
-        (ok, wrong, other)
-    });
-    let dir = got.0.unwrap_or_else(|e| panic!("{}: {}", e.code, e.text));
-    assert!(dir.join("mod.toml").is_file());
-    assert_eq!(got.1.map_err(|e| e.code), Err("hash_mismatch".into()));
-    assert_eq!(got.2.map_err(|e| e.code), Err("not_found".into()));
-    // (kept: asked again, nothing downloaded)
+    w.offer(6, "Other", &[(8, "other.zip", zip(&[("mod.toml", &manifest("o/x", "1.0.0"))]))]);
+    let pinned = |id: &str, sha: &str, at: (u64, u64)| {
+        w.b.with(|cx| {
+            let net: Rc<dyn crate::net::Net> = w.net.clone();
+            let env = Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false };
+            super::pinned_files(&env, id, sha, (at.0, at.1, None))
+        })
+    };
+    let ok = pinned("mooki/hud", &hash, (5, 7)).unwrap_or_else(|e| panic!("{}: {}", e.code, e.text));
+    assert!(ok.dir.join("mod.toml").is_file());
+    let code = |r: Result<super::Pinned, OpError>| r.map(|_| ()).map_err(|e| e.code);
+    assert_eq!(code(pinned("mooki/hud", &"0".repeat(64), (5, 7))), Err("hash_mismatch".into()));
+    assert_eq!(code(pinned("mooki/other", &hash, (5, 7))), Err("not_found".into()));
+    // (the file is bound to its mod: another mod's page that lists no such file is not it)
+    assert_eq!(code(pinned("mooki/hud", &hash, (6, 7))), Err("not_found".into()));
+    // (asked again: the kept download read, nothing downloaded, and each op's folder its own: one gone leaves the other)
     let before = w.net.downloads.lock().unwrap().len();
-    w.b.with(|cx| {
-        let net: Rc<dyn crate::net::Net> = w.net.clone();
-        let env = Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false };
-        super::pinned_files(&env, "mooki/hud", &hash, (5, 7, None)).expect("kept");
-    });
+    let again = pinned("mooki/hud", &hash, (5, 7)).expect("kept");
     assert_eq!(w.net.downloads.lock().unwrap().len(), before);
+    assert_ne!(again.dir, ok.dir);
+    drop(ok);
+    assert!(again.dir.join("mod.toml").is_file());
+    // (GameBanana off: refused, the kept download never read)
+    w.cli(Op::Gamebanana(GamebananaSwitch { on: Some(false) }));
+    assert_eq!(code(pinned("mooki/hud", &hash, (5, 7))), Err("refused".into()));
 }
 
 #[test]
@@ -304,4 +309,57 @@ fn adopt_records_an_origin_only_for_a_file_that_holds_the_mod_as_it_is() {
     // (the profile's copy changed: its files are not the file's)
     std::fs::write(dir.join("mods/mooki~hud/extra.txt"), "x").unwrap();
     assert_eq!(adopt("mooki/hud", 5, 7).map_err(|e| e.code), Err("hash_mismatch".into()));
+}
+
+#[test]
+fn a_file_whose_mods_would_replace_one_is_refused_whole_before_any_is_written() {
+    let w = World::new("gb-preflight");
+    let a = zip(&[("mod.toml", &manifest("mooki/a", "1.0.0"))]);
+    let b = zip(&[("mod.toml", &manifest("mooki/b", "1.0.0"))]);
+    let rar = rar4(&[RarEntry::file("pack/a.lsmod", &a), RarEntry::file("pack/b.lsmod", &b)]);
+    w.offer(6, "Two", &[(8, "two.rar", rar)]);
+    w.install(6, 8, Some("mooki/b"), false, false).expect("b alone");
+    let e = w.install(6, 8, None, false, false).expect_err("b is there");
+    assert_eq!(e.code, "refused", "{}", e.text);
+    assert!(e.text.contains("mooki/b") && e.text.contains("nothing was installed"), "{}", e.text);
+    assert!(w.profile().entry("mooki/a").is_none(), "a was not installed before the refusal");
+    // (the origin records the content hash it was checked to have)
+    let o = crate::gamebanana::Origin::of_entry(w.profile().entry("mooki/b").unwrap()).unwrap();
+    assert_eq!(o.sha256.len(), 64);
+}
+
+#[test]
+fn adopt_refuses_a_mod_changed_while_its_file_was_read() {
+    let w = World::new("gb-adopt-race");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = crate::testing::Scratch::new("gb-adopt-race-src");
+    let hud = zip(&[("Hud/mod.toml", &manifest("mooki/hud", "1.0.0"))]);
+    std::fs::write(src.path().join("hud.zip"), &hud).unwrap();
+    w.cli(Op::AddFile(PathArgs {
+        path: src.path().join("hud.zip").to_string_lossy().into_owned(),
+        ..PathArgs::default()
+    }));
+    w.offer(5, "Hud", &[(7, "hud.zip", hud)]);
+    // (the profile's copy changed by another program while the file downloads)
+    let changed = std::cell::Cell::new(false);
+    let events = |e: crate::ops::Event| {
+        if let crate::ops::Event::Progress { text, .. } = e
+            && text.starts_with("downloading")
+            && !changed.replace(true)
+        {
+            std::fs::write(dir.join("mods/mooki~hud/extra.txt"), "x").unwrap();
+        }
+    };
+    let net: Rc<dyn crate::net::Net> = w.net.clone();
+    let r = w.b.with(|cx| {
+        let env = Env { cx, net, id: 7, events: &events, cancelled: &|| false };
+        perform(
+            Caller::Cli,
+            Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: "mooki/hud".into(), mod_id: 5, file: 7 }),
+            &env,
+        )
+    });
+    assert!(changed.get(), "the download reported its progress");
+    assert_eq!(r.map(|_| ()).map_err(|e| e.code), Err("refused".into()));
+    assert!(crate::gamebanana::Origin::of_entry(w.profile().entry("mooki/hud").unwrap()).is_none());
 }

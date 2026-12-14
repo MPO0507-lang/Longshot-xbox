@@ -203,6 +203,10 @@ pub struct Origin {
     /// made from it): a pack pins it, so its content hash comes out the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named: Option<String>,
+    /// The mod's content hash as it was checked to come from the file (an install's, an adopt's, a pack's pin): an
+    /// export pins the file only while the mod's files still have it (empty: never checked, not pinned).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
 }
 
 impl Origin {
@@ -441,7 +445,10 @@ pub fn search(net: &dyn Net, text: &str, sort: Sort, page: u32, watch: &Watch<'_
     let mut choices = if ids.is_empty() {
         BTreeMap::new()
     } else {
-        get::<Vec<Value>>(net, &files_url(&ids), watch).ok().flatten().map(file_choices).unwrap_or_default()
+        match get::<Vec<Value>>(net, &files_url(&ids), watch) {
+            Err(e) if e.code == "cancelled" => return Err(e),
+            got => got.ok().flatten().map(file_choices).unwrap_or_default(),
+        }
     };
     let rows: Vec<Value> = mods
         .into_iter()
@@ -483,7 +490,8 @@ pub fn details(net: &dyn Net, id: u64, watch: &Watch<'_>) -> Result<Details, OpE
             .into_iter()
             .map(|f| File {
                 id: f.id,
-                name: f.name,
+                // (shown in a terminal, the progress and errors: no control or invisible formatting character)
+                name: clean(&f.name, 255).replace('\n', " "),
                 size: f.size,
                 description: clean(f.description.as_deref().unwrap_or_default(), 2000),
                 version: clean(f.version.as_deref().unwrap_or_default(), 64),
@@ -574,7 +582,8 @@ fn entities(s: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after = &rest[amp + 1..];
-        let end = after.find(';').filter(|&e| e <= 10);
+        // (an entity's name is short: only its first bytes looked at, never the rest of the text for each `&`)
+        let end = after.as_bytes().iter().take(11).position(|&b| b == b';');
         let Some(end) = end else {
             out.push('&');
             rest = after;

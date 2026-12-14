@@ -199,13 +199,43 @@ fn a_rar_larger_than_the_disk_or_its_declared_sizes_is_refused() {
     FREE.with(|f| f.set(None));
     assert!(matches!(&r, Err(e) if e.code == "no_space"), "{r:?}");
     contained(&s, "mod.rar");
-    // (room enough: refused when an entry is not its declared size)
-    let s = Scratch::new("unpack-rar-size");
+    // (room enough: refused, before anything is written, for an entry past a mod's file's size)
+    let s = Scratch::new("unpack-rar-cap");
     FREE.with(|f| f.set(Some(u64::MAX)));
     let r = stage(&s, "mod.rar", &rar4(&entries));
     FREE.with(|f| f.set(None));
+    assert!(matches!(&r, Err(e) if e.code == "failed" && e.text.contains("larger than a mod's file")), "{r:?}");
+    contained(&s, "mod.rar");
+    // (and when an entry is not its declared size)
+    let small: Vec<RarEntry> =
+        names.iter().map(|n| RarEntry { declared: Some(1000), ..RarEntry::file(n, b"data") }).collect();
+    let s = Scratch::new("unpack-rar-size");
+    let r = stage(&s, "mod.rar", &rar4(&small));
     assert!(failed(&r), "{r:?}");
     contained(&s, "mod.rar");
+}
+
+#[test]
+fn a_7z_file_past_a_mods_file_size_is_refused_before_it_is_written() {
+    let big = vec![0u8; usize::try_from(super::FILE_LIMIT).unwrap() + 1];
+    let s = Scratch::new("unpack-7z-cap");
+    let r = stage(&s, "mod.7z", &sevenz(&[("Sprint/romfs/big.bin", &big)], |_| {}));
+    assert!(matches!(&r, Err(e) if e.code == "failed" && e.text.contains("larger than a mod's file")), "{r:?}");
+    contained(&s, "mod.7z");
+}
+
+#[test]
+fn a_folder_spelled_two_ways_is_refused_in_every_format() {
+    // (`HUD/mod.toml` and `hud/a.png`: one folder on Windows, two on Linux)
+    let entries: [(&str, &[u8]); 2] = [("HUD/mod.toml", b"id"), ("hud/assets/icon.png", b"png")];
+    let zip = crate::zip::make(entries.iter().copied()).expect("a zip");
+    let rar = rar4(&[RarEntry::file(entries[0].0, entries[0].1), RarEntry::file(entries[1].0, entries[1].1)]);
+    for (name, bytes) in [("mod.7z", sevenz(&entries, |_| {})), ("mod.rar", rar), ("mod.zip", zip)] {
+        let s = Scratch::new("unpack-spelled");
+        let r = stage(&s, name, &bytes);
+        assert!(failed(&r), "{name}: {r:?}");
+        contained(&s, name);
+    }
 }
 
 #[test]
@@ -270,4 +300,28 @@ fn a_cancel_stops_an_unpack_and_leaves_nothing() {
     let r = unpack(&path, &s.path().join("unpacked"), &|| true);
     assert!(matches!(&r, Err(e) if e.code == "cancelled"), "{r:?}");
     contained(&s, "mod.7z");
+}
+
+#[test]
+fn a_cancel_while_a_large_entry_is_written_stops_it_in_every_format() {
+    // (cancelled once the entry is being written: after the checks before it, part way through its bytes)
+    let data = vec![7u8; 512 << 10];
+    let zip = crate::zip::make([("Sprint/romfs/a.bin", data.as_slice())].into_iter()).expect("a zip");
+    let rar = rar4(&[RarEntry::file("Sprint/romfs/a.bin", &data)]);
+    for (name, bytes) in
+        [("mod.zip", zip), ("mod.rar", rar), ("mod.7z", sevenz(&[("Sprint/romfs/a.bin", &data)], |_| {}))]
+    {
+        let s = Scratch::new("unpack-cancel-late");
+        let path = s.write(name, bytes);
+        let asked = std::cell::Cell::new(0u32);
+        // (the entry's own check is the first ask: the writes' come after it)
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        };
+        let r = unpack(&path, &s.path().join("unpacked"), &cancelled);
+        assert!(matches!(&r, Err(e) if e.code == "cancelled"), "{name}: {r:?}");
+        assert!(asked.get() > 2, "{name}: stopped part way");
+        contained(&s, name);
+    }
 }

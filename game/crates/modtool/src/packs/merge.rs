@@ -3,11 +3,22 @@ use super::*;
 use api::manifest::{Dep, DepKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn merged(old: &[Member], new: &[Member], local: &Profile, keep: &[&str], conflicts: &mut Vec<String>) -> Vec<Entry> {
+/// `retry`: the release before's pins the last install could not get (`unavailable` in the pack's metadata): with no
+/// entry of the player's they are not a removal, and are tried again.
+fn merged(
+    old: &[Member],
+    new: &[Member],
+    local: &Profile,
+    keep: &[&str],
+    retry: &[String],
+    conflicts: &mut Vec<String>,
+) -> Vec<Entry> {
     let mut result = Vec::new();
     for row in new {
         let mut entry = Entry::new(&row.id, &row.pin(), row.on);
-        if let Some(base) = old.iter().find(|m| m.id == row.id) {
+        if let Some(base) =
+            old.iter().find(|m| m.id == row.id).filter(|_| !(retry.contains(&row.id) && local.entry(&row.id).is_none()))
+        {
             let Some(mine) = local.entry(&row.id) else { continue };
             if mine.pin() != Some(base.pin()) && mine.pin() != Some(row.pin()) {
                 // A bundled mod may change in place at the same archive path.
@@ -157,7 +168,7 @@ fn has_code(files: &profile::Files, man: &ModManifest) -> bool {
     man.sites > 0 || files.files().files().iter().any(|file| api::loader::is_code_file(&file.path, exefs))
 }
 
-/// A mod pinned from GameBanana: its files in the builder's cache, fetched and checked by the pin's content hash
+/// A mod pinned from GameBanana: its files in a folder of this op's own, fetched and checked by the pin's content hash
 /// (`service::gamebanana::pinned_files`): the folder, its manifest and whether it changes code. Why not, when it can't
 /// be had (GameBanana off, the file gone, other files): the mod is then missing from the pack, as one its source no
 /// longer has.
@@ -165,18 +176,37 @@ fn obtain_gamebanana(
     cx: &BuilderCx<'_>,
     m: &Member,
     g: &format::GamebananaPin,
-) -> std::result::Result<(PathBuf, ModManifest, bool), String> {
+) -> std::result::Result<(service::gamebanana::Pinned, ModManifest, bool), String> {
     let env = service::Env { cx, net: net::system(cx), id: 0, events: &|_| {}, cancelled: &|| false };
-    let dir = service::gamebanana::pinned_files(&env, &m.id, &m.sha256, (g.mod_id, g.file, g.name.as_deref()))
+    let pinned = service::gamebanana::pinned_files(&env, &m.id, &m.sha256, (g.mod_id, g.file, g.name.as_deref()))
         .map_err(|e| e.text)?;
-    let files = mod_store::FolderFiles::open_with(&dir, crate::files::ships).map_err(|e| e.to_string())?;
+    let dir = &pinned.dir;
+    let files = mod_store::FolderFiles::open_with(dir, crate::files::ships).map_err(|e| e.to_string())?;
     let files = profile::Files::Folder(files);
     let man = profile::manifest_of(&files).map_err(|e| e.to_string())?;
     if man.id != m.id || man.version.to_string() != m.version {
         return Err(format!("{}: GameBanana's file holds {} {}", m.id, man.id, man.version));
     }
     let code = has_code(&files, &man);
-    Ok((dir, man, code))
+    Ok((pinned, man, code))
+}
+
+/// The pack's own copy of the GameBanana pin `pin`, when its entry pins it there and its files are the pin's (id,
+/// version, content hash): its manifest and whether it changes code.
+fn installed_as_pinned(
+    pin: &Member,
+    prior: Option<&Entry>,
+    files: Option<&profile::Files>,
+) -> Option<(ModManifest, bool)> {
+    let files = files.filter(|_| prior.is_some_and(|e| e.pin() == Some(pin.pin())))?;
+    if files.files().hash() != pin.sha256 {
+        return None;
+    }
+    let man = profile::manifest_of(files).ok()?;
+    (man.id == pin.id && man.version.to_string() == pin.version).then(|| {
+        let code = has_code(files, &man);
+        (man, code)
+    })
 }
 
 fn obtain_member(cx: &BuilderCx<'_>, m: &Member, plan: bool) -> Result<Option<(ModManifest, bool)>> {
@@ -250,7 +280,13 @@ pub(super) fn apply(
     let mut conflicts = Vec::new();
     let keep = a.values("--keep").collect::<Vec<_>>();
     let mut rows = match &old {
-        Some(old) if !reset => merged(&old.mods, &m.mods, &local, &keep, &mut conflicts),
+        Some(old) if !reset => {
+            let retry: Vec<String> = data["unavailable"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            merged(&old.mods, &m.mods, &local, &keep, &retry, &mut conflicts)
+        }
         _ => m.mods.iter().map(|r| Entry::new(&r.id, &r.pin(), r.on)).collect(),
     };
     let mut manifests = BTreeMap::new();
@@ -262,8 +298,8 @@ pub(super) fn apply(
     let mut rebuild = false;
     let mut kept_paths = BTreeSet::new();
     let mut replaced = BTreeSet::new();
-    // (the GameBanana pins' files fetched into the cache, by id: copied into the pack's mods/ below)
-    let mut fetched = BTreeMap::<String, PathBuf>::new();
+    // (the GameBanana pins' files fetched into this op's own folders, by id: copied into the pack's mods/ below)
+    let mut fetched = BTreeMap::<String, service::gamebanana::Pinned>::new();
     for pin in &m.mods {
         let mut v = json!(pin);
         let prior = local.entry(&pin.id);
@@ -296,6 +332,12 @@ pub(super) fn apply(
             || pin.manual().is_some_and(|path| kept_paths.contains(&path));
         let found = if let Some(b) = p.bundled.get(&pin.id) {
             Some((b.clone(), p.code.contains(&pin.id)))
+        } else if let (Some(_), false, Some(found)) =
+            (&pin.gamebanana, kept, installed_as_pinned(pin, prior, previous_files.as_ref()))
+        {
+            // (the pack's copy is the pin's already, same id, version and content hash: kept, nothing fetched, so an
+            // update that keeps the pin keeps the mod whatever GameBanana says now)
+            Some(found)
         } else if let (Some(g), false) = (&pin.gamebanana, kept) {
             match obtain_gamebanana(cx, pin, g) {
                 Ok((dir, man, code)) => {
@@ -381,23 +423,33 @@ pub(super) fn apply(
         review.push(v);
     }
     rows.retain(|e| !missing.contains(&e.id()));
+    // (written down: the next update tries them again, where a pin with no entry is otherwise the player's removal)
+    if let Some(d) = data.as_object_mut() {
+        if missing.is_empty() {
+            d.remove("unavailable");
+        } else {
+            d.insert("unavailable".into(), json!(missing));
+        }
+    }
     // (a mod the pack pins from GameBanana carries its origin, as one installed from there does: an export of the pack
     // pins it again, and its updates are looked for; the player's richer one kept when it names the same file)
     for pin in &m.mods {
         let Some(g) = &pin.gamebanana else { continue };
         let Some(row) = rows.iter_mut().find(|e| e.id() == pin.id && e.pin() == Some(pin.pin())) else { continue };
-        let same = crate::gamebanana::Origin::of_entry(row).is_some_and(|o| o.mod_id == g.mod_id && o.file == g.file);
-        if !same {
-            let o = crate::gamebanana::Origin {
+        // (its content hash the pin's: the pack's copy was checked against it)
+        let o = match crate::gamebanana::Origin::of_entry(row).filter(|o| o.mod_id == g.mod_id && o.file == g.file) {
+            Some(mine) => crate::gamebanana::Origin { sha256: pin.sha256.clone(), ..mine },
+            None => crate::gamebanana::Origin {
                 mod_id: g.mod_id,
                 file: g.file,
                 file_name: String::new(),
                 version: String::new(),
                 name: String::new(),
                 named: g.name.clone(),
-            };
-            row.set_value(crate::gamebanana::KEY, serde_json::to_value(&o).ok().as_ref());
-        }
+                sha256: pin.sha256.clone(),
+            },
+        };
+        row.set_value(crate::gamebanana::KEY, serde_json::to_value(&o).ok().as_ref());
     }
     let mut versions: BTreeMap<_, _> =
         m.mods.iter().filter_map(|p| Some((p.id.clone(), versions::number(&p.version)?))).collect();
@@ -590,7 +642,8 @@ pub(super) fn apply(
             }
         }
         for pin in &m.mods {
-            let (Some(from), Some(path)) = (fetched.get(&pin.id), pin.manual()) else { continue };
+            let (Some(pinned), Some(path)) = (fetched.get(&pin.id), pin.manual()) else { continue };
+            let from = &pinned.dir;
             if kept_paths.contains(&path) || !rows.iter().any(|e| e.pin() == Some(pin.pin())) {
                 continue;
             }
@@ -627,10 +680,8 @@ pub(super) fn apply(
         list.write()?;
         write_json(stage, &data)
     })?;
-    // (the fetched copies are in the pack: the cache's go)
-    for dir in fetched.values() {
-        let _ = fsx::remove_tree(dir);
-    }
+    // (the fetched copies are in the pack: this op's folders go)
+    drop(fetched);
     let mut result = installed(folder)?;
     if let Some(path) = backup {
         result["backup"] = json!(folder.join(path));
@@ -664,7 +715,7 @@ mod tests {
         }
         for keep in [false, true] {
             let mut conflicts = Vec::new();
-            let rows = merged(&old, &new, &local, if keep { &["me/b"] } else { &[] }, &mut conflicts);
+            let rows = merged(&old, &new, &local, if keep { &["me/b"] } else { &[] }, &[], &mut conflicts);
             assert_eq!(rows.iter().map(Entry::id).collect::<Vec<_>>(), ["me/b", "me/a", "me/extra"]);
             assert_eq!(rows[0].pin(), Some(member("b", if keep { 3 } else { 2 }).pin()));
             assert!(!rows[1].on());
@@ -702,12 +753,12 @@ mod tests {
         profile.add(&pin.id, &pin.pin(), true).unwrap();
         profile.entry_mut(&pin.id).unwrap().set_granted(&["state.read".to_owned()]);
         let mut conflicts = Vec::new();
-        let chosen = merged(&[], std::slice::from_ref(&pin), &profile, &[], &mut conflicts);
+        let chosen = merged(&[], std::slice::from_ref(&pin), &profile, &[], &[], &mut conflicts);
         assert_eq!(conflicts, ["me/hud"]);
         assert!(!chosen[0].on());
         assert_eq!(chosen[0].granted(), ["state.read"]);
         pin.sha256 = "b".repeat(64);
-        let changed = merged(&[], &[pin], &profile, &[], &mut vec![]);
+        let changed = merged(&[], &[pin], &profile, &[], &[], &mut vec![]);
         assert!(changed[0].granted().is_empty());
     }
 }

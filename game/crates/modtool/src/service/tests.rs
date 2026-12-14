@@ -1245,8 +1245,17 @@ fn import_plans_and_replaces_only_when_asked() {
     assert_eq!((&again[0]["replaces"], &again[0]["same_content"]), (&json!(true), &json!(true)), "{again}");
     let e = w.op(Caller::Cli, Op::Import(PathArgs { path: path.clone(), ..PathArgs::default() })).unwrap_err();
     assert_eq!(e.code, "refused", "{}", e.text);
-    let r = w.cli(Op::Import(PathArgs { path, replace: true, ..PathArgs::default() }));
+    let r = w.cli(Op::Import(PathArgs { path: path.clone(), replace: true, ..PathArgs::default() }));
     assert_eq!(r[0]["replaced"], true);
+    // (a profile that can't be read stops the import before anything is written, replace or not)
+    let before = std::fs::read(dir.join("mods/local~grass/exefs/main.ips")).unwrap();
+    std::fs::write(dir.join("profile.json"), "{not json").unwrap();
+    src.write("Grass/exefs/main.ips", "OTHER");
+    for replace in [false, true] {
+        let e = w.op(Caller::Cli, Op::Import(PathArgs { path: path.clone(), replace, ..PathArgs::default() }));
+        assert!(e.as_ref().is_err_and(|e| e.code != "refused"), "{e:?}");
+        assert_eq!(std::fs::read(dir.join("mods/local~grass/exefs/main.ips")).unwrap(), before);
+    }
 }
 
 /// A pack with a mod at its root (`romfs/`) and an Atmosphere patch set in it: both are imported, the set as a mod of

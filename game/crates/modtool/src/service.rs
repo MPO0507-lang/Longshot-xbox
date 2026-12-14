@@ -1966,9 +1966,11 @@ fn import_zip_limits() -> content::archive::Limits {
 
 fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let given = Path::new(&a.path);
-    // (a .zip, a RAR or a 7z unpacked into a scratch folder of the cache with the archive rules, crate::unpack)
+    // (a .zip, a RAR or a 7z unpacked into a scratch folder of the cache with the archive rules, crate::unpack: this
+    // import's own folder, removed when it is done)
+    let scratch = ScratchDir::new(env.place().scratch())?;
     let unpacked =
-        if given.is_file() { Some(crate::unpack::unpack(given, &env.place().scratch(), env.cancelled)?) } else { None };
+        if given.is_file() { Some(crate::unpack::unpack(given, scratch.path(), env.cancelled)?) } else { None };
     let root = unpacked.as_deref().unwrap_or(given);
     // (a zip's own folder has no name of the player's: the zip's)
     let stem = given.file_stem().map(|s| s.to_string_lossy().into_owned());
@@ -1986,9 +1988,7 @@ fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         let name_of = |d: &Path| a.name.clone().or_else(|| zip_name(d));
         if a.plan { plan_found(env, &found, name_of) } else { import_found(env, &found, name_of, a.replace) }
     });
-    if let Some(u) = &unpacked {
-        let _ = std::fs::remove_dir_all(u.parent().unwrap_or(u));
-    }
+    drop(scratch);
     result
 }
 
@@ -2022,15 +2022,16 @@ fn import_ids(found: &[PathBuf], name_of: &impl Fn(&Path) -> Option<String>) -> 
 /// The profile's mod `id` that an import from `src` would replace: its content hash as [`present_hash`] says it, or
 /// `None` when there is none to replace. One only written down as copied in is none, as for `add_file`; nor is the
 /// folder `src` itself (a folder of the profile's own `mods/` converted in its place).
-fn import_replaces(env: &Env<'_, '_>, dir: &Path, id: &str, src: &Path) -> Option<Option<String>> {
-    let p = Profile::read(dir).ok()?;
-    let e = p.entry(id)?;
+/// A profile that can't be read is an error, never taken as one without the mod: nothing is written over it then.
+fn import_replaces(env: &Env<'_, '_>, dir: &Path, id: &str, src: &Path) -> Result<Option<Option<String>>, OpError> {
+    let p = Profile::read(dir)?;
+    let Some(e) = p.entry(id) else { return Ok(None) };
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
     let itself = matches!(e.pin(), Some(Pin::Manual { ref path }) if canon(&dir.join(path)).is_some_and(|p| Some(p) == canon(src)));
     if e.copied() || itself {
-        return None;
+        return Ok(None);
     }
-    present_hash(env, dir, id)
+    Ok(present_hash(env, dir, id))
 }
 
 /// What importing the emulator mods `found` would do, nothing written: for each, `{id, kind: "import", sha256,
@@ -2048,7 +2049,7 @@ fn plan_found(
         let mut made = crate::import::convert(src, name_of(src).as_deref())?;
         made.left_out.retain(|l| !found.iter().any(|f| f != src && f.starts_with(src) && src.join(l).starts_with(f)));
         let sha256 = made.hash()?;
-        let present = import_replaces(env, &dir, &made.id, src);
+        let present = import_replaces(env, &dir, &made.id, src)?;
         let same = present.as_ref().is_some_and(|h| h.as_deref() == Some(sha256.as_str()));
         let permissions: &[&str] = if made.exefs { &["exefs"] } else { &[] };
         out.push(json!({"id": made.id, "kind": "import", "sha256": sha256, "replaces": present.is_some(),
@@ -2070,13 +2071,13 @@ fn import_found(
     let mods = dir.join("mods");
     // (every id before anything is written: two mods of one id would leave the last alone, both reported imported)
     let ids = import_ids(found, &name_of)?;
-    if !replace
-        && let Some(id) =
-            ids.iter().zip(found).find(|(id, src)| import_replaces(env, &dir, id, src).is_some()).map(|p| p.0)
-    {
-        return Err(OpError::refused(format!(
-            "{id} is in the profile already: import it with --replace (its grants go unless its files are the same)"
-        )));
+    // (each checked before anything is written; a profile that can't be read stops the import here)
+    for (id, src) in ids.iter().zip(found) {
+        if import_replaces(env, &dir, id, src)?.is_some() && !replace {
+            return Err(OpError::refused(format!(
+                "{id} is in the profile already: import it with --replace (its grants go unless its files are the same)"
+            )));
+        }
     }
     let mut out = Vec::new();
     let mut code = false;
