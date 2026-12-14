@@ -188,12 +188,19 @@ pub fn own_shape((w, h): Size) -> bool {
     r.wider_than_game() || r.narrower_than_game()
 }
 
-/// Whether a custom output size is one the host and the menu accept: at least 640 x 360, at most 7680 x 2160's pixels
-/// (a 32:9 monitor's native size; 5120 x 2880 and every smaller size still fit), from 5:4 to 48:9.
+/// The most pixels the game draws: 7680 x 2160's, the largest output size the game accepts (a 32:9 monitor's native
+/// size; 5120 x 2880 and every smaller size fit).
+pub const MOST_PX: u64 = 7680 * 2160;
+
+/// The narrowest picture the game draws: 640 wide (640 x 360, the smallest Output resolution).
+pub const LEAST_W: u32 = 640;
+
+/// Whether a custom output size is one the host and the menu accept: at least 640 x 360, at most [`MOST_PX`], from 5:4
+/// to 48:9.
 #[must_use]
 pub fn output_size_valid((w, h): Size) -> bool {
     let (w, h) = (u64::from(w), u64::from(h));
-    w >= 640 && h >= 360 && w * h <= 7680 * 2160 && w * 4 >= h * 5 && w * 9 <= h * 48
+    w >= u64::from(LEAST_W) && h >= 360 && w * h <= MOST_PX && w * 4 >= h * 5 && w * 9 <= h * 48
 }
 
 /// The Output resolution when none is chosen: the game's docked picture, 2560 x 1440, or the main screen's own size
@@ -218,11 +225,32 @@ fn leading_f64(s: &str) -> f64 {
     (1..=t.len()).rev().filter(|&n| t.is_char_boundary(n)).find_map(|n| t[..n].parse::<f64>().ok()).unwrap_or(0.0)
 }
 
-/// The budget `HOS_WIDE_MAX_PX`'s value `v` sets (whole pixels): `None` when it sets none (under 640 x 360's pixels).
+/// The fewest pixels a widening budget gives: 1920 x 360's, the game's 360 rows at the widest shape, 48:9 (a smaller
+/// budget made pictures under 360 rows, 1024 x 288 at 32:9 from 300000, which the game does not draw).
+pub const LEAST_PX: u64 = 1920 * 360;
+
+/// The budget `HOS_WIDE_MAX_PX`'s value `v` sets (whole pixels): `None` when it sets none (under 640 x 360's pixels),
+/// else from [`LEAST_PX`] to [`MOST_PX`], so every widened picture is one the game draws (a larger budget asked for
+/// 6880 x 2880 at 21:9 from 5120 x 2880, past the game's sizes and its render targets' pool; [`max_capped`] says so
+/// for the log).
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a pixel count, floored and capped first")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a pixel count, floored within LEAST_PX..MOST_PX, both exact in an f64"
+)]
 pub fn max_of(v: f64) -> Option<u64> {
-    (v >= 640.0 * 360.0).then(|| v.min(f64::from(u32::MAX)).floor() as u64)
+    (v >= 640.0 * 360.0).then(|| v.clamp(LEAST_PX as f64, MOST_PX as f64).floor() as u64)
+}
+
+/// Whether `HOS_WIDE_MAX_PX`'s text (`switch`) sets a budget [`max_of`] moves into [`LEAST_PX`] to [`MOST_PX`]: the
+/// start logs it, so a budget set past them is not taken silently.
+#[must_use]
+#[allow(clippy::cast_precision_loss, reason = "LEAST_PX and MOST_PX are exact in an f64")]
+pub fn max_capped(switch: Option<&str>) -> bool {
+    let v = switch.map_or(0.0, leading_f64);
+    v > MOST_PX as f64 || (v >= 640.0 * 360.0 && v < LEAST_PX as f64)
 }
 
 /// The budget `HOS_WIDE_MAX_PX`'s text (`switch`) sets, read as C's `atof` (host/hos_wide_size.h `hos_wide_max_env`):
@@ -255,21 +283,45 @@ pub fn width(h: u32, r: Ratio) -> u32 {
 }
 
 /// The picture for an output height at shape `r` (5:4 to 48:9: [`Ratio::clamp`]'s), at most `max_px` pixels with the
-/// shape kept: `(width, height)`, each side a whole multiple of 8 (at 48:9 the height of 24, which keeps both).
+/// shape kept: `(width, height)`, each side a whole multiple of 8 (at 48:9 the height of 24, which keeps both). A
+/// narrower shape whose width at that height is under [`LEAST_W`] is that width, taller (640 x 360 at 5:4: 640 x 512,
+/// not 448 x 360, which the game does not draw).
 #[must_use]
 pub fn wide_size(out_h: u32, r: Ratio, max_px: u64) -> Size {
     if !r.is_known() {
         return (0, out_h);
     }
-    let w = width(out_h, r);
+    let (n, d) = (u64::from(r.num), u64::from(r.den));
+    let w = within_shapes(width(out_h, r), out_h);
+    if out_h != 0 && w < LEAST_W {
+        // (the least height, a multiple of 8, whose width at that shape is LEAST_W or more: h >= LEAST_W x den / num)
+        let h = u32::try_from((u64::from(LEAST_W) * d).div_ceil(8 * n) * 8).unwrap_or(out_h);
+        return (within_shapes(width(h, r), h), h);
+    }
     if u64::from(w) * u64::from(out_h) <= max_px {
         return (w, out_h);
     }
-    // (the largest height, a multiple of the step, whose picture is within the budget at that shape: h^2 x r <= max)
-    let (n, d) = (u64::from(r.num), u64::from(r.den));
+    // (the largest height, a multiple of the step, whose picture is within the budget at that shape: h^2 x r <= max;
+    // a step shorter where keeping the width within the shapes took it past the budget)
     let step = if r == Ratio::SURROUND { 24 } else { 8 };
-    let h = (max_px * d / n).isqrt() / step * step;
-    (eights(h * n, d, false), u32::try_from(h).unwrap_or(0))
+    let mut h = (max_px * d / n).isqrt() / step * step;
+    loop {
+        let w = within_shapes(eights(h * n, d, false), u32::try_from(h).unwrap_or(0));
+        if u64::from(w) * h <= max_px || h <= step {
+            return (w, u32::try_from(h).unwrap_or(0));
+        }
+        h -= step;
+    }
+}
+
+/// A picture's width `w` at height `h` kept within the shapes the game draws, 5:4 to 48:9 ([`output_size_valid`]),
+/// each bound a whole multiple of 8: rounding to 8 at a bound's shape went past it (5:4 at 1800 high, 2250, is 2248,
+/// narrower than 5:4; 48:9 at 1000 high, 5333, is 5336).
+fn within_shapes(w: u32, h: u32) -> u32 {
+    let h = u64::from(h);
+    let least = u32::try_from((h * 5).div_ceil(4 * 8) * 8).unwrap_or(!7);
+    let most = u32::try_from(h * 48 / (9 * 8) * 8).unwrap_or(!7);
+    w.clamp(least.min(most), most)
 }
 
 /// The picture for an output of `out` drawn at shape `r` ([`Ratio::clamp`]'s), at most `max_px` pixels

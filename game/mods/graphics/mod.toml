@@ -396,23 +396,21 @@ hintWhen = [
   { when = "value == 1 && aspect.compare == 3", text = "Narrower than 16:9: the camera sees more above and below. The HUD fills the width." },
 ]
 # (the monitor's shape names Monitor's shape where it is known, "21:9 (monitor's)": settings_host.rs choices_of_in. It
-# and the Output resolution move each other, one picture: settings_host.rs pair_follows, api services/output.rs. Locked
+# and the Output resolution move each other, one picture: game/crates/api/src/settings/service.rs pair_follows, api services/output.rs. Locked
 # where the choice changes nothing or cannot be made, first match: the environment's, the Handheld profile's, an Output
-# resolution of a third shape (neither 16:9 nor the monitor's), a 16:9 monitor, a 16:9 size larger than the game draws
-# at the monitor's shape; textWhen shows the picture drawn, the menu's rows.tsx valueText)
+# resolution of a third shape (neither 16:9 nor the monitor's), a 16:9 monitor; textWhen shows the picture drawn, the
+# menu's rows.tsx valueText)
 lockedWhen = [
   { when = "env.HOS_ASPECT", text = "%s is set: it chooses for this run.", vars = ["'HOS_ASPECT'"] },
   { when = "handheld_profile != 0", text = "The Handheld profile uses the game's 16:9." },
   { when = "outputRes.otherShape", text = "Set by the Output resolution (%ux%u).", vars = ["outputRes.w", "outputRes.h"] },
   { when = "monitor.shape == '16:9'", text = "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture." },
-  { when = "outputRes.tooLarge", text = "%ux%u has no size of your monitor's shape that the game can draw: choose another Output resolution for it.", vars = ["outputRes.w", "outputRes.h"] },
 ]
 textWhen = [
   { when = "env.HOS_ASPECT" },
   { when = "handheld_profile != 0", text = "Game's 16:9" },
   { when = "outputRes.otherShape", text = "%s", vars = ["outputRes.otherShape"] },
   { when = "monitor.shape == '16:9'", text = "%s (monitor's)", vars = ["monitor.shape"] },
-  { when = "outputRes.tooLarge", text = "Game's 16:9" },
 ]
 type = "choice"
 options = [

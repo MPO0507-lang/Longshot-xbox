@@ -51,7 +51,7 @@ impl Picture {
     /// output of a shape of its own (21:9, 16:10, 4:3, a 32:9 surround) asks for that shape, over `want`, and keeps its
     /// own size when the game accepts it (7680 x 2160: `wide_size::wide_picture`) unless `max_set`, an explicit
     /// `HOS_WIDE_MAX_PX`. A screen narrower than 16:9 too, 16:10 to 5:4: the picture keeps the game's height and is
-    /// narrower, the cameras take its ratio, and the HUD fills its width instead of a middle 16:9 wider than the
+    /// narrower (taller at the smallest outputs, 640 wide at least: 640 x 512 from 640 x 360 at 5:4), the cameras take its ratio, and the HUD fills its width instead of a middle 16:9 wider than the
     /// screen. The sizes are `wide_size`'s, exact: the menu's Output resolution says the same.
     #[must_use]
     #[allow(clippy::cast_possible_truncation, reason = "a picture's ratio and shares for the cameras: floats")]

@@ -584,8 +584,7 @@ fn unavailable_turf_shows_the_original_fallback_and_locks_the_choice() {
 
 /// The Aspect ratio shows the picture the game draws, and is locked where its choice changes nothing or cannot be made:
 /// the Handheld profile draws the game's 16:9, an Output resolution of a third shape (neither 16:9 nor the monitor's)
-/// draws that shape, on a 16:9 monitor the game's 16:9 and the monitor's shape are one picture, and a 16:9 size larger
-/// than the game draws at the monitor's shape has none. A 16:9 Output resolution (the game's own too) or one of the
+/// draws that shape, and on a 16:9 monitor the game's 16:9 and the monitor's shape are one picture. A 16:9 Output resolution (the game's own too) or one of the
 /// monitor's shape leaves the choice to the player: the two rows move each other. The lock follows the saved Output
 /// resolution and Profile.
 #[test]
@@ -620,18 +619,11 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
         a.settings.insert("output_res", size.map_or(0, |z| value_of(a.caps.as_ref().expect("caps"), z)));
         assert_eq!((locked(&a), shown(&a)), (None, None), "{size:?}: the player's choice");
     }
-    // (a 16:9 size larger than the game draws at the monitor's shape: 5120x2880 would be 6880x2880)
+    // (a 16:9 size past the widening budget at the monitor's shape: the picture the host draws for it, 5120x2144)
     a.settings.insert("output_res", value_of(a.caps.as_ref().expect("caps"), (5120, 2880)));
-    assert_eq!(
-        locked(&a),
-        Some(with(
-            "%ux%u has no size of your monitor's shape that the game can draw: choose another Output resolution for it.",
-            vec![json!(5120), json!(2880)]
-        ))
-    );
-    assert_eq!(shown(&a), Some(t("Game's 16:9")));
+    assert_eq!(locked(&a), None, "5120x2880 at 21:9 is drawn 5120x2144");
     a.settings.insert("output_res", value_of(a.caps.as_ref().expect("caps"), (3840, 2160)));
-    assert_eq!(locked(&a), None, "3840x2160 at 21:9 is 5160x2160, a size the game draws");
+    assert_eq!(locked(&a), None, "3840x2160 at 21:9 is drawn 5120x2144");
 
     a.settings.insert("handheld_profile", 1);
     assert_eq!(locked(&a), Some(t("The Handheld profile uses the game's 16:9.")));

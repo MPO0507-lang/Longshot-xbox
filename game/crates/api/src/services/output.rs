@@ -175,22 +175,34 @@ pub fn own_shape(size: Size) -> bool {
     wide_size::own_shape(size)
 }
 
-/// Whether `size` is the shape of a monitor `r`: the same name ([`shape`]), or within 2 %.
+/// Whether `size` is the shape of a monitor `r` as the picture takes it (`Ratio::clamp`, 5:4 to 48:9: a 64:9 triple
+/// screen's pictures are 48:9): the same name ([`shape`]), or within 2 %.
 fn same_shape(size: Size, r: Ratio) -> bool {
+    let r = r.clamp();
     r.is_known() && (shape(size) == shape((r.num(), r.den())) || r.near(size, 2))
 }
 
-/// The Output resolution of a 16:9 size (the game's own too) at the shape of a monitor `r`: the same height, the width
-/// at that shape in whole multiples of 8, the nearest (half up), as the host widens a picture (`wide_size::width`,
-/// exact: 1080 at 3440x1440's is 2584 for both). `None` on a 16:9 monitor (or one not known, or portrait) or for a
-/// size of another shape. One past what the game draws (not [`valid`]) is one it cannot be: the Aspect ratio keeps
-/// the game's 16:9 for that size.
-#[must_use]
-pub fn monitor_size(size: Size, r: Ratio) -> Option<Size> {
+/// A 16:9 size (the game's own too) at the shape of a monitor `r`, at the same height, past any budget: `None` on a
+/// 16:9 monitor (or one not known, or portrait) or for a size of another shape.
+fn twin(size: Size, r: Ratio) -> Option<Size> {
     if !r.shaped() || size.1 == 0 || own_shape(size) {
         return None;
     }
     Some((wide_size::width(size.1, r.clamp()), size.1))
+}
+
+/// The Output resolution of a 16:9 size (the game's own too) at the shape of a monitor `r`: the picture the host widens
+/// it to (`wide_size::picture`, exact: 1080 at 3440x1440's is 2584 for both), so each size is the picture drawn. The
+/// same height, the width at that shape in whole multiples of 8, the nearest (half up), up to the widening budget
+/// (`max_px`, 5120x2160's pixels; `max_set` an explicit `HOS_WIDE_MAX_PX`); past it the shape at fewer pixels, as the
+/// host draws it (3840x2160 on a 32:9 monitor: 6256x1760, not 7680x2160, which the player may still choose; 5120x2880
+/// at 21:9: 5120x2144, not 6880x2880). `None` on a 16:9 monitor (or one not known, or portrait), for a size of another
+/// shape, and for a picture the game does not draw (none, under a budget the switch sets: `wide_size::max_of`, and
+/// the wide-size crate's test `every_16x9_size_has_a_picture_the_game_draws`).
+#[must_use]
+pub fn monitor_size(size: Size, r: Ratio, max_px: u64, max_set: bool) -> Option<Size> {
+    twin(size, r)?;
+    wide_size::picture(r, size, max_px, max_set).filter(|&p| valid(p))
 }
 
 /// The 16:9 Output resolution of a size of the shape of a monitor `r`, at its height: the way back from
@@ -247,13 +259,14 @@ pub enum PairMove {
 }
 
 /// The move that makes a file's Aspect ratio (`ultrawide`) and Output resolution (`saved`, its `WxH`; one the game
-/// cannot draw is its own 2048x1152) one picture at a monitor `r`, as the menu keeps them: a 16:9 size with
-/// the monitor's shape moves to that shape at its height ([`monitor_size`], the picture the host drew for it), or to
-/// the game's 16:9 where that is past what the game draws, and for the game's own 2048x1152, which the host never
-/// widens (host/hos_main.c); a size of the monitor's shape takes the monitor's shape. `None`: one picture already, a
-/// 16:9 monitor, or a size of a third shape (the Aspect ratio locked to it).
+/// cannot draw is its own 2048x1152) one picture at a monitor `r`, as the menu keeps them: a 16:9 size with the
+/// monitor's shape moves to the picture the host drew for it ([`monitor_size`]: that shape at its height, up to the
+/// widening budget `max_px`, `max_set` an explicit `HOS_WIDE_MAX_PX`), or to the game's 16:9 where there is none
+/// (only a budget past the switch's range, in a test), and for the game's own 2048x1152, which the host never widens (host/hos_main.c); a size
+/// of the monitor's shape takes the monitor's shape. `None`: one picture already, a 16:9 monitor, or a size of a third
+/// shape (the Aspect ratio locked to it).
 #[must_use]
-pub fn pair_move(saved: Size, r: Ratio, ultrawide: bool) -> Option<PairMove> {
+pub fn pair_move(saved: Size, r: Ratio, ultrawide: bool, max_px: u64, max_set: bool) -> Option<PairMove> {
     let size = if valid(rounded(saved)) { rounded(saved) } else { GAME };
     if !r.shaped() {
         return None;
@@ -264,8 +277,8 @@ pub fn pair_move(saved: Size, r: Ratio, ultrawide: bool) -> Option<PairMove> {
     if !ultrawide {
         return None;
     }
-    Some(match monitor_size(size, r) {
-        Some(to) if size != GAME && valid(to) => PairMove::Output(to),
+    Some(match monitor_size(size, r, max_px, max_set) {
+        Some(to) if size != GAME => PairMove::Output(to),
         _ => PairMove::Aspect(false),
     })
 }
@@ -325,6 +338,10 @@ pub struct Output {
     /// (the saved fullscreen monitor when Fullscreen is on, else the main one: `hos_monitor_screen_size`,
     /// host/hos_main.c), kept while the window moves.
     widened: Option<Size>,
+    /// The player's last move by the Aspect ratio, `(from, to)` ([`Output::keep_move`]): the way back from `to` is
+    /// `from`, where sizes share one picture (3200x1800 and 3840x2160 both 6256x1760 on a 32:9 monitor; 7680x2160 and
+    /// 6256x1760 both 3840x2160 back).
+    moved: Option<(Size, Size)>,
 }
 
 /// A screen's own size among the modes, and its shape at the most pixels a picture takes when the size itself is past
@@ -411,6 +428,12 @@ impl Output {
         self.start.max_pixels.unwrap_or(wide_size::WIDE_MAX_PX)
     }
 
+    /// The widening budget as the start read it: its pixels, and whether `HOS_WIDE_MAX_PX` set it ([`monitor_size`]).
+    #[must_use]
+    pub fn budget(&self) -> (u64, bool) {
+        (self.max_pixels(), self.start.max_pixels.is_some())
+    }
+
     fn all(&self) -> Vec<Size> {
         self.sizes.iter().copied().chain(self.custom).chain(self.extras.iter().copied()).collect()
     }
@@ -460,6 +483,7 @@ impl Output {
         }
         next.windowed = true;
         next.widened = self.widened.or(next.widened);
+        next.moved = self.moved;
         *self = next;
     }
 
@@ -502,29 +526,42 @@ impl Output {
 
     /// The Output resolution the Aspect ratio set to `monitor` (its monitor's shape, else the game's 16:9) moves `size`
     /// to, at the widened-to monitor's shape ([`monitor_size`], [`game_size`]): `None` where there is none (a 16:9
-    /// monitor, a size of a third shape or already that picture, one the game cannot draw). The way back takes a
-    /// listed 16:9 size of that height within 8 pixels (1360x768 from 1832x768, not 1368x768), so a size comes back as
-    /// it went.
+    /// monitor, a size of a third shape or already that picture, one the game cannot draw). Either way a size comes
+    /// back as it went: the player's last move ([`Output::keep_move`]) while the size is still where it went (3200x1800
+    /// back from 6256x1760 on a 32:9 monitor, which 3840x2160 draws too; 7680x2160 back from 3840x2160). Else, back to
+    /// the game's 16:9, the listed 16:9 size that draws `size` nearest it in pixels (1360x768 from 1832x768 where
+    /// 1368x768 is not listed; 3840x2160 from 5120x2144, a file's moved at the start), else the 16:9 size at its height
+    /// (6256x1760 to 3128x1760, which draws it again).
     #[must_use]
     pub fn aspect_output(&self, size: Size, monitor: bool) -> Option<Size> {
         let r = self.widened_ratio();
+        let (max, set) = self.budget();
+        if let Some((from, _)) = self.moved.filter(|&(from, to)| {
+            to == size && from != size && valid(from) && self.output_aspect(from) == Some(monitor)
+        }) {
+            return Some(from);
+        }
         if monitor {
-            return monitor_size(size, r).filter(|&s| valid(s));
+            return monitor_size(size, r, max, set);
         }
         let back = game_size(size, r)?;
         let listed = self
             .all()
             .into_iter()
-            .filter(|&(w, h)| h == back.1 && !own_shape((w, h)) && w.abs_diff(back.0) <= 8 && valid((w, h)))
-            .min_by_key(|&(w, _)| w.abs_diff(back.0));
+            .filter(|&s| !own_shape(s) && valid(s) && monitor_size(s, r, max, set) == Some(size))
+            .min_by_key(|&s| pixels(s).abs_diff(pixels(size)));
         Some(listed.unwrap_or(back)).filter(|&s| valid(s))
     }
 
-    /// Whether the host widens a 16:9 Output resolution to `twin` ([`monitor_size`]'s) as it is: one within its widening
-    /// budget (`HOS_WIDE_MAX_PX`, 5120x2160's pixels), which it otherwise draws shorter.
-    #[must_use]
-    pub fn widens_to(&self, twin: Size) -> bool {
-        pixels(twin) <= self.max_pixels()
+    /// The player's Output resolution moved by the Aspect ratio from `from` to `to`, applied: the way back returns it
+    /// ([`Output::aspect_output`]).
+    pub fn keep_move(&mut self, from: Size, to: Size) {
+        self.moved = Some((from, to));
+    }
+
+    /// The player chose the Output resolution: a move kept is no longer theirs.
+    pub fn forget_move(&mut self) {
+        self.moved = None;
     }
 
     /// The Aspect ratio an Output resolution of `size` draws: `Some(true)` the widened-to monitor's shape, `Some(false)`

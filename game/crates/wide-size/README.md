@@ -17,10 +17,11 @@ It owns no state and has no dependencies.
 - `src/lib.rs`: `Ratio` (lowest terms; `shaped`, the picture takes it: more than 1 % off 16:9 and wider than tall;
   `clamp`, 5:4 to 48:9; `near`, within a share; `parse`, `HOS_ASPECT`'s `21:9`, `3440/1440` or `2.3889`), `width` (a
   height's width at a shape), `wide_size` (at most a pixel budget, the shape kept: an integer square root, 24 rows a
-  step at 48:9), `wide_picture` (an output already of the shape keeps its own pixels past the budget: 7680 x 2160),
+  step at 48:9; 640 wide at least, taller where narrower; the width kept within 5:4 to 48:9 when rounded to 8), `wide_picture` (an output already of the shape keeps its own pixels past the budget: 7680 x 2160),
   `picture` (a screen's and an output's shape to the picture, or `None` for the game's 16:9), `scene`, `shown`, the
   checks `own_shape`, `output_size_valid`, `output_default`, and the budget's reading (`max_switch`, `max_pixels`,
-  read as C's `atof`).
+  read as C's `atof` for decimals; held from `LEAST_PX` to `MOST_PX`, the pictures the game draws, `max_capped` for
+  the start's log).
 - `src/ffi.rs`: the C side, `hos_output_size_valid`, `hos_output_default`, `hos_wide_ratio_parse` and
   `hos_wide_shown` (`host/hos_wide_size.h`): the only `unsafe`. A null out-pointer is left alone; nothing panics.
 

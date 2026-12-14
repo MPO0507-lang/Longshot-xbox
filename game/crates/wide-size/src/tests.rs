@@ -127,6 +127,46 @@ fn outputs_the_game_takes_and_the_default() {
     assert_eq!(max_pixels(Some("12")), WIDE_MAX_PX, "too small");
     assert_eq!(max_pixels(None), WIDE_MAX_PX);
     assert_eq!(max_switch(Some("8294400.5")), Some(8_294_400));
+    // (past the most pixels the game draws: capped, and said so)
+    assert_eq!(max_pixels(Some("20000000")), MOST_PX);
+    assert_eq!(max_of(1e300), Some(MOST_PX));
+    assert!(max_capped(Some("20000000")) && max_capped(Some("1e300")));
+    assert!(!max_capped(Some("16588800")) && !max_capped(Some("8294400")) && !max_capped(None));
+    assert_eq!(max_pixels(Some("300000")), LEAST_PX, "under 360 rows at 48:9: raised");
+    // (a narrower shape at the smallest outputs: 640 wide, taller, not under the game's 640)
+    assert_eq!(wide_size(360, Ratio::new(5, 4), WIDE_MAX_PX), (640, 512));
+    assert_eq!(wide_size(360, Ratio::new(4, 3), WIDE_MAX_PX), (640, 480));
+    assert_eq!(wide_size(360, Ratio::new(8, 5), WIDE_MAX_PX), (640, 400));
+    assert_eq!(
+        wide_size(720, Ratio::new(5, 4), WIDE_MAX_PX),
+        (904, 720),
+        "wide enough: its height (900 is 904, not 896, narrower than 5:4)"
+    );
+    assert_eq!(wide_size(0, Ratio::new(5, 4), WIDE_MAX_PX), (0, 0), "no output height");
+    assert!(max_capped(Some("300000")) && !max_capped(Some("691200")) && !max_capped(Some("12")));
+    // (5:4 at 1800 high rounds to 2248, narrower than 5:4: kept at 2256; 48:9 at 1000 high: 5328, not 5336)
+    assert_eq!(wide_size(1800, Ratio::new(5, 4), WIDE_MAX_PX), (2256, 1800));
+    assert_eq!(wide_size(1000, Ratio::SURROUND, u64::MAX), (5328, 1000));
+}
+
+/// Every 16:9 output the game takes, at every shape from 5:4 to 48:9 and under any budget the switch sets, widens or
+/// narrows to a picture the game draws: the menu shows it as the Output resolution, and the start draws the same.
+#[test]
+fn every_16x9_size_has_a_picture_the_game_draws() {
+    let shapes = [(5, 4), (4, 3), (8, 5), (16, 10), (64, 27), (43, 18), (12, 5), (32, 9), (48, 9), (2, 1), (51, 40)];
+    let budgets = [None, Some("20000000"), Some("16588800"), Some("8294400"), Some("700000"), Some("300000")];
+    for h in (360..=2880).step_by(8) {
+        let out = (width(h, Ratio::GAME), h);
+        if !output_size_valid(out) {
+            continue;
+        }
+        for (n, d) in shapes {
+            for budget in budgets {
+                let p = picture(Ratio::new(n, d), out, max_pixels(budget), budget.is_some()).expect("a picture");
+                assert!(output_size_valid(p), "{out:?} at {n}:{d} under {budget:?}: {p:?}");
+            }
+        }
+    }
 }
 
 /// Sizes past any screen's are answered, not overflowed: a panic in the C ABI would end the game.

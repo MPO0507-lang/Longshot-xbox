@@ -1521,15 +1521,21 @@ impl Settings {
     fn pair_follows(&mut self, storage: &mut Storage, id: &str, key: &str) {
         use crate::services::{devices, output};
         let line = |k: &str| self.options.line(k);
+        if key != "ultrawide" {
+            // (the player's own Output resolution: the way back no longer returns a size they moved from)
+            devices::forget_move();
+        }
         let handheld = line("handheld_profile").and_then(|t| leading_int(&t)).unwrap_or(0) != 0;
         if handheld || host_sys::paths::switch("HOS_ASPECT").is_some() {
             return;
         }
         let Some(size) = line("output_res").map(|t| output::line_size(&t)) else { return };
+        let mut moved = None;
         let (other, value, said) = if key == "ultrawide" {
             let monitor = line("ultrawide").and_then(|t| leading_int(&t)).unwrap_or(1) != 0;
             let Some(to) = devices::aspect_output(size, monitor) else { return };
             let said = format!("the Output resolution {}x{} -> {}x{}", size.0, size.1, to.0, to.1);
+            moved = Some((size, to));
             if to == output::GAME {
                 ("output_res", J::from(0), said)
             } else {
@@ -1560,6 +1566,10 @@ impl Settings {
             Ok(true) => {
                 self.queue(id, other, Source::Player);
                 host_sys::log::info(&format!("menu: the {key} change moves the pair to one picture: {said}"));
+                // (kept only once applied: a held row or a refused change moved nothing to come back from)
+                if let Some((from, to)) = moved {
+                    devices::keep_move(from, to);
+                }
             }
             Ok(false) => {}
             Err(e) => host_sys::log::warn(&format!("menu: {other} could not follow {key}: {}", e.message)),

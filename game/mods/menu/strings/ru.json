@@ -1160,7 +1160,6 @@
  "Restore Original for all distances and simulated grass on this page.": "Вернуть исходные настройки — Дальность обзора и растительность + Симуляция травы",
  "Restore Auto for all distances and simulated grass on this page.": "Вернуть рекомендуемые настройки — Дальность обзора и растительность + Симуляция травы",
  "The Handheld profile uses the game's 16:9.": "Профиль «Портативный» использует 16:9 игры.",
- "%ux%u has no size of your monitor's shape that the game can draw: choose another Output resolution for it.": "У %ux%u нет размера в форме вашего монитора, который игра может нарисовать: выберите другое выходное разрешение.",
  "Set by the Output resolution (%ux%u).": "Задаётся разрешением вывода (%ux%u).",
  "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture.": "Ваш монитор 16:9: 16:9 игры и формат монитора дают одно и то же изображение.",
  "The picture's shape: your monitor's own (the default: wider on an ultrawide, narrower on 4:3 or 16:10) or the game's 16:9. An Output resolution of another shape draws that shape, and the Handheld profile the game's 16:9. Applies after a restart.": "Форма изображения: как у вашего монитора (по умолчанию: шире на ультрашироком, уже на 4:3 или 16:10) или 16:9 игры. Разрешение вывода другой формы рисует эту форму, а профиль «Портативный» — 16:9 игры. Применяется после перезапуска.",

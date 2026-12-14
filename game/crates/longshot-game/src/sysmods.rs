@@ -158,8 +158,18 @@ pub unsafe extern "C" fn game_wide_picture(
     out: *mut GameWidePicture,
 ) -> c_int {
     let want = wide_size::Ratio::new(want_w, want_h);
-    let max_switch = wide_size::max_switch(host_sys::paths::switch("HOS_WIDE_MAX_PX").as_deref());
+    let switch = host_sys::paths::switch("HOS_WIDE_MAX_PX");
+    let max_switch = wide_size::max_switch(switch.as_deref());
     let max_px = max_switch.unwrap_or(wide_size::WIDE_MAX_PX);
+    if wide_size::max_capped(switch.as_deref()) {
+        host_sys::log::warn(&format!(
+            "boot: widescreen: HOS_WIDE_MAX_PX={} is outside the pixels the game draws, {} (1920x360's) to {} \
+             (7680x2160's): the budget is {max_px}",
+            switch.as_deref().unwrap_or_default().trim(),
+            wide_size::LEAST_PX,
+            wide_size::MOST_PX
+        ));
+    }
     let picture = Picture::for_screen(want, (output_w, output_h), max_px, max_switch.is_some());
     sysmod_widescreen::set_picture(picture);
     let Some(p) = picture else {
@@ -387,9 +397,26 @@ mod tests {
         // SAFETY: test: a local.
         assert_eq!(unsafe { game_wide_picture(3440, 1440, 1920, 1080, &raw mut p) }, 1);
         sysmod_widescreen::set_picture(None);
-        let menu = api::services::output::monitor_size((1920, 1080), wide_size::Ratio::of((3440, 1440)));
+        let menu = api::services::output::monitor_size(
+            (1920, 1080),
+            wide_size::Ratio::of((3440, 1440)),
+            wide_size::WIDE_MAX_PX,
+            false,
+        );
         assert_eq!(menu, Some((2584, 1080)), "the menu's");
         assert_eq!((p.out_w, p.out_h), (2584, 1080), "the start's picture, the menu's");
+        // (past the widening budget: the start's shorter picture is the menu's, so the start's fix-up is handed over)
+        for (screen, out, picture) in
+            [((5120, 1440), (3840, 2160), (6256, 1760)), ((3440, 1440), (3840, 2160), (5120, 2144))]
+        {
+            // SAFETY: test: a local.
+            assert_eq!(unsafe { game_wide_picture(screen.0, screen.1, out.0, out.1, &raw mut p) }, 1);
+            sysmod_widescreen::set_picture(None);
+            let menu =
+                api::services::output::monitor_size(out, wide_size::Ratio::of(screen), wide_size::WIDE_MAX_PX, false);
+            assert_eq!(menu, Some(picture), "{screen:?}: the menu's");
+            assert_eq!((p.out_w, p.out_h), picture, "{screen:?}: the start's picture, the menu's");
+        }
     }
 
     /// An output effect's `when: world` / `noWorld` follows the scene mod while the widescreen mod is off.

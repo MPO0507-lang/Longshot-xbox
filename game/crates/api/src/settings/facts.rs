@@ -60,7 +60,6 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // picture takes whatever the Aspect ratio says (`wide_size::own_shape`); "" a 16:9 one)
     ("outputRes.otherShape", &["output_res", "custom_output_size"]),
     ("outputRes.shape", &["output_res", "custom_output_size"]),
-    ("outputRes.tooLarge", &["output_res", "custom_output_size"]),
     // (that Output resolution's width and height, 0 not known)
     ("outputRes.w", &["output_res", "custom_output_size"]),
     ("outputRes.h", &["output_res", "custom_output_size"]),
@@ -313,11 +312,6 @@ impl Ctx<'_> {
                     .map(crate::services::output::shape)
                     .unwrap_or_default(),
             ),
-            // (a 16:9 size whose size at the monitor's shape is past what the game draws: the game's 16:9 only)
-            "outputRes.tooLarge" => Val::Int(i64::from(self.saved_output().is_some_and(|z| {
-                crate::services::output::monitor_size(z, self.widened_ratio)
-                    .is_some_and(|m| !crate::services::output::valid(m))
-            }))),
             "outputRes.shape" => Val::Str(
                 self.saved_output()
                     .filter(|&z| crate::services::output::own_shape(z))

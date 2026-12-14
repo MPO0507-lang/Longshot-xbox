@@ -277,10 +277,10 @@ impl DocOptions {
     /// The Aspect ratio and the Output resolution as one picture, as the menu keeps them (`api::services::output::
     /// pair_move`): a file where they part (an older Longshot's, a launcher's, one edited by hand) moved at the shape
     /// of the monitor the host widened to (`r`, the menu's: the saved fullscreen monitor when Fullscreen is on, else the
-    /// main one). Where the host drew that picture already (a 16:9 size widened to it within its budget, the game's own
-    /// never widened, a size of the monitor's shape drawn as it is) it is the run's start, no restart asked
-    /// ([`PAIR_HANDED`]); else (a twin past the host's widening budget, a 16:9 size it widened that has no twin the game
-    /// draws) the change applies after a restart, as the player's would. Not under the Handheld profile or
+    /// main one). Where the host drew that picture already (a 16:9 size's picture at the monitor's shape, the budget's
+    /// past it; the game's own never widened; a size of the monitor's shape drawn as it is) it is the run's start, no
+    /// restart asked ([`PAIR_HANDED`]); else (the game's 16:9 for a 16:9 size the host widened, which no budget the switch
+    /// sets makes) the change applies after a restart, as the player's would. Not under the Handheld profile or
     /// `HOS_ASPECT`, nor for a line the run sets. True when a line changed.
     fn pair_aspect_output(&self, r: api::services::output::Ratio) -> bool {
         use api::services::output::{PairMove, pair_move};
@@ -295,9 +295,13 @@ impl DocOptions {
         let Some(line) = self.line("output_res") else { return false };
         let (w, h) = api::services::output::line_size(&line);
         let ultrawide = self.line("ultrawide").is_none_or(|t| options_store::atoi(&t) != 0);
-        let Some(mv) = pair_move((w, h), r, ultrawide) else { return false };
+        // (the widening budget as the start read it: game_wide_picture's)
+        let max = wide_size::max_switch(host_sys::paths::switch("HOS_WIDE_MAX_PX").as_deref());
+        let Some(mv) = pair_move((w, h), r, ultrawide, max.unwrap_or(wide_size::WIDE_MAX_PX), max.is_some()) else {
+            return false;
+        };
         let handed = || {
-            if let Some(h) = pair_handed(&mv, (w, h), api::services::devices::widens_to) {
+            if let Some(h) = pair_handed(&mv, (w, h)) {
                 let _ = PAIR_HANDED.set(h);
             }
         };
@@ -1524,20 +1528,15 @@ pub(crate) fn started_output_size() -> (i32, i32) {
 }
 
 /// What a file's pair moved from `from` at the start ([`DocOptions::pair_aspect_output`]) leaves as the start's own:
-/// only a picture the host drew already. A 16:9 size's twin it widened to as it is (`widens_to`: within its widening
-/// budget), a size of the monitor's shape (drawn at its shape whatever the Aspect ratio says), the game's own (never
-/// widened) at the game's 16:9; not a twin past the budget, nor the game's 16:9 for a size the host widened.
-fn pair_handed(
-    mv: &api::services::output::PairMove,
-    from: (u32, u32),
-    widens_to: impl Fn((u32, u32)) -> bool,
-) -> Option<PairHanded> {
+/// only a picture the host drew already. A 16:9 size's picture at the monitor's shape (`output::monitor_size`, the
+/// host's own widening, the budget's picture past it), a size of the monitor's shape (drawn at its shape whatever the
+/// Aspect ratio says), the game's own (never widened) at the game's 16:9; not the game's 16:9 for a size the host
+/// widened (none since the budget is held to what the game draws: `wide_size::max_of`).
+fn pair_handed(mv: &api::services::output::PairMove, from: (u32, u32)) -> Option<PairHanded> {
     use api::services::output::{GAME, PairMove};
     let side = |v: u32| i32::try_from(v).unwrap_or(0);
     match *mv {
-        PairMove::Output(to) => {
-            widens_to(to).then(|| PairHanded { output: Some((side(to.0), side(to.1))), ultrawide: None })
-        }
+        PairMove::Output(to) => Some(PairHanded { output: Some((side(to.0), side(to.1))), ultrawide: None }),
         PairMove::Aspect(on) => {
             (on || from == GAME).then(|| PairHanded { output: None, ultrawide: Some(i32::from(on)) })
         }
@@ -2290,18 +2289,17 @@ fog_sky_scattering_percent = 150
     #[test]
     fn a_files_pair_moved_at_the_start_is_the_starts_only_where_the_host_drew_it() {
         use api::services::output::{GAME, PairMove};
-        let budget = |s: (u32, u32)| s.0 * s.1 <= 5120 * 2160;
         let output = |s: (i32, i32)| Some(PairHanded { output: Some(s), ultrawide: None });
         let aspect = |on: i32| Some(PairHanded { output: None, ultrawide: Some(on) });
-        assert_eq!(pair_handed(&PairMove::Output((2584, 1080)), (1920, 1080), budget), output((2584, 1080)), "widened");
+        assert_eq!(pair_handed(&PairMove::Output((2584, 1080)), (1920, 1080)), output((2584, 1080)), "widened");
         assert_eq!(
-            pair_handed(&PairMove::Output((5160, 2160)), (3840, 2160), budget),
-            None,
-            "past the budget: shorter"
+            pair_handed(&PairMove::Output((5120, 2144)), (3840, 2160)),
+            output((5120, 2144)),
+            "past the budget: the shorter picture the host drew"
         );
-        assert_eq!(pair_handed(&PairMove::Aspect(true), (2560, 1080), budget), aspect(1), "its own shape, drawn so");
-        assert_eq!(pair_handed(&PairMove::Aspect(false), GAME, budget), aspect(0), "the game's own, never widened");
-        assert_eq!(pair_handed(&PairMove::Aspect(false), (5120, 2880), budget), None, "a 16:9 size the host widened");
+        assert_eq!(pair_handed(&PairMove::Aspect(true), (2560, 1080)), aspect(1), "its own shape, drawn so");
+        assert_eq!(pair_handed(&PairMove::Aspect(false), GAME), aspect(0), "the game's own, never widened");
+        assert_eq!(pair_handed(&PairMove::Aspect(false), (5120, 2880)), None, "a 16:9 size the host widened");
     }
 
     #[test]
@@ -2322,7 +2320,8 @@ fog_sky_scattering_percent = 150
         let wide = Ratio::of((3440, 1440));
         assert_eq!(open("pair-wide", "output_res=1920x1080\nultrawide=1\n", wide), (s("2584x1080"), s("1")));
         assert_eq!(open("pair-16x9", "output_res=1920x1080\nultrawide=0\n", wide), (s("1920x1080"), s("0")));
-        assert_eq!(open("pair-large", "output_res=5120x2880\nultrawide=1\n", wide), (s("5120x2880"), s("0")));
+        // (past the widening budget: the picture the host draws, 5120x2144)
+        assert_eq!(open("pair-large", "output_res=5120x2880\nultrawide=1\n", wide), (s("5120x2144"), s("1")));
         assert_eq!(open("pair-own", "output_res=2048x1152\nultrawide=1\n", wide), (s("2048x1152"), s("0")));
         assert_eq!(open("pair-shape", "output_res=2560x1080\nultrawide=0\n", wide), (s("2560x1080"), s("1")));
         assert_eq!(open("pair-third", "output_res=1024x768\nultrawide=1\n", wide), (s("1024x768"), s("1")));

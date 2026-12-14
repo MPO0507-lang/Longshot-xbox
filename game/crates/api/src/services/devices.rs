@@ -339,7 +339,8 @@ fn output_start(at_start: &LsSettings) -> output::Start {
         ultrawide: at_start.ultrawide > 0,
         size: (side(at_start.output_res_w), side(at_start.output_res_h)),
         forced_modes: std::env::var("HOS_DISPLAY_MODES").ok(),
-        // (read as the start reads it, `wide_size::max_switch`: only a budget of at least 640x360's pixels counts)
+        // (read as the start reads it, `wide_size::max_switch`: only a budget of at least 640x360's pixels counts, held
+        // within the pictures the game draws)
         max_pixels: wide_size::max_switch(host_sys::paths::switch("HOS_WIDE_MAX_PX").as_deref()),
         aspect_set: host_sys::paths::switch("HOS_ASPECT").is_some(),
     }
@@ -402,10 +403,23 @@ pub fn aspect_output(size: output::Size, monitor: bool) -> Option<output::Size> 
     with_output(|o| o.as_ref()?.aspect_output(size, monitor))
 }
 
-/// Whether the host widens a 16:9 size to `twin` as it is (`output::Output::widens_to`); false before the Output.
-#[must_use]
-pub fn widens_to(twin: output::Size) -> bool {
-    with_output(|o| o.as_ref().is_some_and(|o| o.widens_to(twin)))
+/// The Aspect ratio moved the Output resolution from `from` to `to`, applied: the way back returns it
+/// (`output::Output::keep_move`).
+pub fn keep_move(from: output::Size, to: output::Size) {
+    with_output(|o| {
+        if let Some(o) = o.as_mut() {
+            o.keep_move(from, to);
+        }
+    });
+}
+
+/// The player chose the Output resolution (`output::Output::forget_move`).
+pub fn forget_move() {
+    with_output(|o| {
+        if let Some(o) = o.as_mut() {
+            o.forget_move();
+        }
+    });
 }
 
 /// Whether the Output is made (the first snapshot handed to the renderer): the monitor it widens to known.
