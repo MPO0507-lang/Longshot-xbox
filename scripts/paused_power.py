@@ -185,7 +185,7 @@ def launch(game, trial, profile, run, job, label, *, headless=False, env_overrid
     }
     if headless:
         args.append("--headless")
-        env.update(HOS_HEADLESS="1", LONGSHOT_GAMESCOPE="0")
+        env.update(HOS_HEADLESS="1", LONGSHOT_GAMESCOPE="0", RX_VK_SHOT_MENU="1")
     env.update(env_overrides or {})
     for name, value in env.items():
         args.extend(("--env", f"{name}={value}"))
@@ -210,18 +210,19 @@ def key(session, name):
     return session.request("status", timeout=10)["overlays"].get("focus")
 
 
+def focus_after(session, button, expected=None):
+    """Wait for the menu to report focus before sending the next input."""
+    focus = key(session, button)
+    deadline = time.monotonic() + 15
+    while not focus or (expected and focus != expected):
+        require(time.monotonic() < deadline, f"Unexpected focus after {button}. Expected {expected}, got {focus}.")
+        session.request("wait", event="present", frames=3, timeout=10)
+        focus = session.request("status", timeout=10)["overlays"].get("focus")
+
+
 def open_save_menu(session):
-    deadline = time.monotonic() + 5
-    focus = key(session, "insert")
-    while not focus:
-        require(time.monotonic() < deadline, "The Insert menu did not receive focus.")
-        session.request("wait", event="present", frames=3, timeout=10)
-        focus = session.request("status", timeout=10)["overlays"].get("focus")
-    focus = key(session, "tab_prev")
-    while focus != "Exit":
-        require(time.monotonic() < deadline, "The Exit menu did not receive focus.")
-        session.request("wait", event="present", frames=3, timeout=10)
-        focus = session.request("status", timeout=10)["overlays"].get("focus")
+    focus_after(session, "insert")
+    focus_after(session, "tab_prev", "Exit")
     key(session, "confirm")
 
 
@@ -244,8 +245,8 @@ def select_save(session, action, pause_address, hold):
     if action != "save":
         for _ in range(1 if action == "restart" else 2):
             key(session, "down")
-        require(key(session, "confirm") == "@no", "The power confirmation did not open.")
-        require(key(session, "down") == "@save", "The combined save action did not receive focus.")
+        focus_after(session, "confirm", "@no")
+        focus_after(session, "down", "@save")
     require(pause_types(session, pause_address) == [game_key("GamePause")], "Game pause ended before Save.")
     session.request("menu_key", key="confirm", timeout=10)
 
@@ -320,7 +321,16 @@ def loaded(session, expected_map, timeout, restart=False):
     raise RuntimeError("The profile did not reach its saved map.")
 
 
-def run_case(game, action, timeout, pause_address, hold):
+def loaded_slot(log, slot):
+    """The title menu logs a quest-relative record. Skip title logs the save folder."""
+    number = int(slot[5:])
+    logical = number % 6 if number < 12 else number // 2
+    return f"skip title: {slot} is picked: the game loads it" in log and any(
+        line.endswith(f"title menu: loading save slot {logical}") for line in log.splitlines()
+    )
+
+
+def run_case(game, action, timeout, pause_address, hold, *, expanded=False):
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + f"-{time.monotonic_ns()}"
     trial = TASK / "runs" / f"{stamp}-{action}"
     trial.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -341,6 +351,10 @@ def run_case(game, action, timeout, pause_address, hold):
         set(before) == {"slot_00", "slot_01"} and before["slot_00"]["auto"] and not before["slot_01"]["auto"],
         "The disposable autosave/manual control pair is invalid.",
     )
+    if expanded:
+        for index in range(2, 6):
+            shutil.copytree(mount / "slot_01", mount / f"slot_{index:02}")
+        before = inventory(mount)
     run = trial / "run"
     session = launch(game, trial, profile, run, f"paused-power-{stamp}-{action}", f"Paused power {action}")
     try:
@@ -373,10 +387,11 @@ def run_case(game, action, timeout, pause_address, hold):
     after = inventory(mount)
     changed = [slot for slot in set(before) | set(after) if before.get(slot) != after.get(slot)]
     require(
-        len(changed) == 1 and after.get("slot_01") == before["slot_01"],
+        len(changed) == 1 and all(after.get(k) == v for k, v in before.items() if not v["auto"]),
         "Expected one change and an intact manual save.",
     )
     slot = changed[0]
+    require(not expanded or slot == "slot_12", "Expected the first expanded Normal Quest slot.")
     require(slot in after and after[slot]["auto"], "The writer did not create an autosave.")
     require(after[slot]["map"] == before["slot_00"]["map"], "The saved caption has the wrong map.")
     for name in ("caption.sav", "progress.sav"):
@@ -385,9 +400,7 @@ def run_case(game, action, timeout, pause_address, hold):
         )
     if action == "restart":
         restarted = log_of(run).partition("restart: the builder starts the game again")[2]
-        require(
-            f"skip title: {slot} is picked: the game loads it" in restarted, "Restart did not load the newest autosave."
-        )
+        require(loaded_slot(restarted, slot), "Restart did not load the newest autosave.")
     caption = saves.caption_layout((mount / slot / "caption.sav").read_bytes())
     require(any(ac or len(set(dc)) > 1 for dc, ac in saves.jpeg_blocks(caption["jpeg"]).values()), "Blank preview.")
     data = json.loads(profile_json.read_text(encoding="utf-8"))
@@ -399,14 +412,8 @@ def run_case(game, action, timeout, pause_address, hold):
     )
     try:
         loaded(reload_session, expected_map, timeout)
-        require(
-            any(
-                line.endswith(f"title menu: loading save slot {int(slot[5:])}")
-                for line in log_of(reload_run).splitlines()
-            ),
-            "Reload selected another slot.",
-        )
-        require(inventory(mount)["slot_01"] == before["slot_01"], "Manual save changed on reload.")
+        require(loaded_slot(log_of(reload_run), slot), "Reload selected another slot.")
+        require(inventory(mount) == after, "Reload changed the saved files.")
     finally:
         stop_if_running(reload_session, reload_run)
     (trial / "result.json").write_text(
@@ -440,6 +447,7 @@ def main():
         default=12,
         help="seconds to exercise a continuous game pause, e.g. 95 for the player timeout",
     )
+    parser.add_argument("--expanded", action="store_true", help="fill the other stock slots with manual controls")
     parser.add_argument("--action", choices=("save", "quit", "restart", "both"), default="both")
     parser.add_argument("--timeout", type=float, default=40)
     args = parser.parse_args()
@@ -453,7 +461,7 @@ def main():
     (TASK / "runs").mkdir(mode=0o700, parents=True, exist_ok=True)
     actions = ("quit", "restart") if args.action == "both" else (args.action,)
     for action in actions:
-        run_case(game, action, args.timeout, pause_address, args.hold)
+        run_case(game, action, args.timeout, pause_address, args.hold, expanded=args.expanded)
 
 
 if __name__ == "__main__":

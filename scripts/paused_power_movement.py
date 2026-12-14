@@ -38,8 +38,7 @@ def verify_reload(trial, mount, slot, expected, launch, observe, standing, direc
     write_profile(profile, slot)
     session = launch(trial, profile, "reload")
     try:
-        loaded = f"title menu: loading save slot {int(slot[5:])}"
-        require(any(line.endswith(loaded) for line in power.log_of(session.folder).splitlines()), "The committed slot did not load.")
+        require(power.loaded_slot(power.log_of(session.folder), slot), "The committed slot did not load.")
         recovery = report["reload"] = {"slot": slot, "walk": []}
 
         def recovered(state):
