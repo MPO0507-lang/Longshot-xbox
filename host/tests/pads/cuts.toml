@@ -85,14 +85,38 @@ name = "the long way round"
 replace = [["if (dw < 0) dx = -dx, dy = -dy, dz = -dz, dw = -dw;", ""]]
 
 [[headset_pad.mutant]]
+name = "the left trigger's pull for the Hookshot"
+replace = [["if (!p->hand[1].active) return -1;\n    const float t = p->hand[1].trigger;", "if (!p->hand[0].active) return -1;\n    const float t = p->hand[0].trigger;"]]
+
+[[headset_pad.mutant]]
+name = "a pull with no right controller"
+replace = [["    if (!p->hand[1].active) return -1;\n    const float t = p->hand[1].trigger;", "    const float t = p->hand[1].trigger;"]]
+
+[[headset_pad.mutant]]
+name = "a hand going away not seen as a source gone"
+replace = [["|| (was->hands & ~hands) != 0;", "|| 0;"]]
+
+[[headset_pad.mutant]]
+name = "a change of the input's source not seen"
+replace = [["const int lost = was->source != source ||", "const int lost ="]]
+
+[[headset_pad.mutant]]
+name = "ZR let go with every source there taken for no let-go"
+replace = [["    return fell && lost;", "    return fell;"]]
+
+[[headset_pad.mutant]]
+name = "a hand coming taken for one going"
+replace = [["(was->hands & ~hands) != 0", "was->hands != hands"]]
+
+[[headset_pad.mutant]]
 name = "Vibration strength not applied"
 replace = [["a *= (float)strength / 100.0f;", ""]]
 
 # (host/headset_pad.c: the controllers' glue, over a stubbed renderer and settings)
 [headset_pad_glue]
 source = "host/headset_pad.c"
-parts = [{block = "static int headset_on(void) {"}, {block = "int hos_headset_pads(uint64_t *raw"},
-         {block = "int hos_headset_r2_pull(void) {"}, {block = "int hos_headset_hookshot_pull(int pad"},
+parts = [{block = "static int headset_on(void) {"}, {between = ["static int r2_seen = -1;", "/* (nn_hid.c pads_read, its reader's thread)"]},
+         {block = "int hos_headset_pads(uint64_t *raw"}, {block = "int hos_headset_hookshot(int pad"},
          {block = "int hos_headset_live(void) {"}, {block = "int hos_headset_motion(int64_t now"},
          {between = ["static volatile uint32_t side_amp[2];", "void hos_headset_rumble_side("]},
          {block = "void hos_headset_rumble_side(int side"}, {block = "void hos_headset_rumble_poll(int64_t now"}]
@@ -130,29 +154,33 @@ name = "a vibration never asked again"
 replace = [["(a[0] + a[1] <= 0 || now - sent_ns < 50000000)", "1"]]
 
 [[headset_pad_glue.mutant]]
-name = "the left trigger's pull for the Hookshot"
-replace = [["!p.hand[1].active) return -1;\n    const float t = p.hand[1].trigger;", "!p.hand[0].active) return -1;\n    const float t = p.hand[0].trigger;"]]
+name = "ZR falling with a controller gone read as a let-go"
+replace = [["*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0);", "*fell = 0;"]]
 
 [[headset_pad_glue.mutant]]
-name = "a pull with no right controller"
-replace = [["if (!headset_on() || !hos_headset_read(&p) || !p.hand[1].active) return -1;", "if (!headset_on() || !hos_headset_read(&p)) return -1;"]]
+name = "the controllers' hands counted where the pads aren't read"
+replace = [["counted ? hands_seen : 0);", "hands_seen);"]]
 
 [[headset_pad_glue.mutant]]
-name = "a VR controller gone read as a let-go"
-replace = [["*gone = vr < 0 && was > 0 && was > pad && pad < HS_PAD_R2_HOLDS;", "*gone = 0;"]]
+name = "a pad's pull given where the pads aren't read"
+replace = [["    if (!counted) return pad < 0 ? -1 : 0;\n", ""]]
 
 [[headset_pad_glue.mutant]]
-name = "an idle VR controller's going clears a pad's held Hookshot"
-replace = [["*gone = vr < 0 && was > 0 && was > pad && pad < HS_PAD_R2_HOLDS;", "*gone = vr < 0 && was >= 0;"]]
+name = "the pull not taken with the controllers' buttons"
+replace = [["r2_seen = hs_r2_pull(&p), hands_seen =", "hands_seen ="]]
 
 [[headset_pad_glue.mutant]]
-name = "a pad holding its trigger cleared by the VR controller going"
-replace = [["was > pad && pad < HS_PAD_R2_HOLDS;", "was > pad;"]]
+name = "the hands not taken with the controllers' buttons"
+replace = [[", hands_seen = (p.hand[0].active ? 1u : 0) | (p.hand[1].active ? 2u : 0);", ";"]]
 
 [[headset_pad_glue.mutant]]
-name = "a deeper pad's squeeze cleared by the VR controller going"
-replace = [["was > 0 && was > pad && pad < HS_PAD_R2_HOLDS;", "was > 0 && pad < HS_PAD_R2_HOLDS;"]]
+name = "a gone controller's pull and hands kept"
+replace = [["pulled = 0, r2_seen = -1, hands_seen = 0;", "pulled = 0;"]]
 
 [[headset_pad_glue.mutant]]
-name = "a VR controller's pull read where its ZR doesn't count"
-replace = [["const int vr = counts ? hos_headset_r2_pull() : -1;", "const int vr = hos_headset_r2_pull();"]]
+name = "d310c9073's scaled cutoff (a pad at 8000 or 8001 alike)"
+replace = [["*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0);", "*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0) && pad < 244;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the pads behind other windows given no pull"
+replace = [["const int counted = source == HS_SOURCE_FRONT || source == HS_SOURCE_BEHIND;", "const int counted = source == HS_SOURCE_FRONT;"]]

@@ -44,6 +44,34 @@ static inline uint64_t hs_pad_buttons(const MkwVkHeadsetPad *p, uint32_t *pulled
     return b;
 }
 
+/* The right controller's trigger pull as a pad's R2 pull (pad_sdl.c hos_pad_r2_pull: 0 to 1000), for the Hookshot's Squeeze
+   to fire and Let go to cancel: the trigger that is the pad's right trigger (ZR by default). -1 with no right controller */
+static inline int hs_r2_pull(const MkwVkHeadsetPad *p) {
+    if (!p->hand[1].active) return -1;
+    const float t = p->hand[1].trigger;
+    return !(t > 0) ? 0 : t >= 1 ? 1000 : (int)lrintf(t * 1000.0f);
+}
+
+/* Where the game's input comes from at a read (nn_hid.c npad_states, the Hookshot's assist) */
+enum { HS_SOURCE_NONE, HS_SOURCE_FRONT, HS_SOURCE_BEHIND, HS_SOURCE_EXCLUSIVE };
+/* What could hold the game's ZR at a read: zr, the game's ZR in the word; source, where the input came from (in front: the
+   pads and the keys; behind other windows: the pads alone, as they count there; an exclusive source's word alone; none);
+   hands, the VR controllers' hands there (bit 0 left, 1 right) */
+typedef struct {
+    int zr, source;
+    unsigned hands;
+} HsZrSeen;
+/* Whether ZR's fall at this read is no let-go: it was held at the read before and isn't now, while what could hold it
+   changed since (the input's source, as the keys stop counting when the window goes behind and the pads when they don't
+   count there, or an exclusive source begins or ends; or a VR hand gone). The assist then forgets what was under way rather
+   than cancel. A fall with the same source and every hand still there is the player's own release. *was: the read before */
+static inline int hs_zr_fell_with_source(HsZrSeen *was, int zr, int source, unsigned hands) {
+    const int fell = was->zr && !zr;
+    const int lost = was->source != source || (was->hands & ~hands) != 0;
+    was->zr = zr, was->source = source, was->hands = hands;
+    return fell && lost;
+}
+
 /* A stick's axis (-1 to 1) as a pad's (SDL's range, y up as the game has it); not a number: 0 */
 static inline int16_t hs_axis(float v) {
     if (!(v == v)) return 0;

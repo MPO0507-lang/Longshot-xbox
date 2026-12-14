@@ -30,6 +30,7 @@
 #include "vibration.h"
 #include "rumble_renhdrum.h"
 #include "stick_filter.h"   /* (hos_filter_stick: the sticks' dead zone) */
+#include "pad_trigger.h"    /* (HOS_PAD_TRIGGER_PRESSED: a trigger as a press) */
 #include "../third_party/renhdrum/include/renhdrum.h"   /* (RENHDRUM_ITEM_*) */
 #include "pad_speaker.h"
 #include "hos_motion.h"
@@ -571,7 +572,7 @@ static void motion_poll(int64_t now, int count) {
 static void pad_used(int i, uint64_t buttons, const int32_t v[4], const int pull[2], int64_t now) {
     uint64_t sig = buttons;
     for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 16384 ? 1 : v[k] < -16384 ? 2 : 0) << (32 + 2 * k);
-    for (int t = 0; t < 2; t++) sig |= (uint64_t)(pull[t] > 8000) << (40 + t);
+    for (int t = 0; t < 2; t++) sig |= (uint64_t)HOS_PAD_TRIGGER_PRESSED(pull[t]) << (40 + t);
     if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
 }
 
@@ -872,7 +873,7 @@ static void pad_log_open_failure(int32_t id, int open_what, int64_t now, int rem
 enum { TRIG_SAID_HELD = 1, TRIG_SAID_COUNTS = 4, TRIG_SAID_LONG = 16 };   /* (<< t: the left's bit, then the right's) */
 static int trigger_pull(int i, int t, int a, int64_t now) {
     const char *side = t ? "right" : "left";
-    const int held = a > 8000;
+    const int held = HOS_PAD_TRIGGER_PRESSED(a);
     if (!pads[i].trig_changes[t] || (held != (pads[i].trig_held_ns[t] != 0) && pads[i].trig_changes[t] < 9)) {
         pads[i].trig_changes[t]++;
         hos_log_at(HOS_LOG_DEBUG, "hid: \"%s\": its %s trigger reads %d of 32767 (%s), %.3f s after it was opened",
@@ -1108,7 +1109,7 @@ static void pads_poll(void) {
             int pull[2];   /* (each trigger's axis, 0 until it counts: HD Haptics' triggers below too) */
             for (int t = 0; t < 2; t++) {
                 pull[t] = trigger_pull(i, t, hos_sdl_pad_axis(gc, AX_LT + t), now);
-                if (pull[t] > 8000) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
+                if (HOS_PAD_TRIGGER_PRESSED(pull[t])) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
             }
             const int inv_x = HOS_SETTING(invert_camera_x, 0);
             const int inv_y = HOS_SETTING(invert_camera_y, 0);

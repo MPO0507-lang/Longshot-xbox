@@ -357,6 +357,19 @@ between = ["            uint64_t sig = 0;\n            for (int k = BTN_A; k <= 
 source = "host/pad_sdl.c"
 block = "enum { AX_LX"
 
+# (a pad's trigger as a press, one rule for pad_sdl.c and what reads a trigger as one: trigger_rest checks its edge)
+[pad_trigger]
+source = "host/pad_trigger.h"
+whole = true
+
+[[pad_trigger.mutant]]
+name = "a trigger at 8000 read as pressed"
+replace = [["((axis) > 8000)", "((axis) >= 8000)"]]
+
+[[pad_trigger.mutant]]
+name = "a trigger at 8001 read as let go"
+replace = [["((axis) > 8000)", "((axis) > 8001)"]]
+
 [trigger_pull]
 source = "host/pad_sdl.c"
 between = ["#define TRIGGER_REST_NS", "/* one poll: controllers plugged in or gone"]
@@ -386,7 +399,7 @@ block = "static void pad_used("
 
 [[pad_used.mutant]]
 name = "a trigger alone does not mark its controller used"
-replace = [["(pull[t] > 8000) << (40 + t)", "(pull[t] > 32767) << (40 + t)"]]
+replace = [["HOS_PAD_TRIGGER_PRESSED(pull[t]) << (40 + t)", "(pull[t] > 32767) << (40 + t)"]]
 
 [[pad_used.mutant]]
 name = "a worn stick's drift marks its controller used"

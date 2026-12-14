@@ -7,6 +7,7 @@
 #include <string.h>
 #include "c_check.h"
 #include "cut/headset_pad.inc"
+#include "cut/pad_trigger.inc"   /* (a pad's trigger as a press: the Hookshot's edge cases) */
 #include "stick_filter.h"
 
 static struct { int headset, headset_aim_hand, stick_dead_zone_percent, stick_range, invert_camera_x, invert_camera_y; } set = {
@@ -26,6 +27,12 @@ int hos_headset_read(MkwVkHeadsetPad *out) {
 void hos_headset_vibrate(float left, float right) { vibrates++, vib[0] = left, vib[1] = right; }
 
 #include "cut/headset_pad_glue.inc"
+/* (pads_read's call: the controllers read as a pad) */
+static int read_pads(void) {
+    uint64_t raw = 0;
+    int32_t s[4] = {0};
+    return hos_headset_pads(&raw, s);
+}
 
 static void about_y(float degrees, float q[4]) {
     const float h = degrees / 57.29578f / 2;
@@ -53,7 +60,10 @@ int main(void) {
         CHECK(hos_headset_pads(&raw, s) == 0 && raw == 0);
         CHECK(!hos_headset_live());
         CHECK(hos_headset_motion(1, a, g, &dt, &used, &hand) == -1);
-        CHECK(hos_headset_r2_pull() == -1);
+        {
+            int fell = -1;
+            CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 0 && fell == 0);
+        }
         hos_headset_rumble_side(1, 0.5f);
         hos_headset_rumble_poll(1, 0, -1, 100, 0);
         CHECK(reads == 0 && vibrates == 0);
@@ -82,51 +92,79 @@ int main(void) {
         pad.hand[0].active = pad.hand[1].active = 1, pad.hand[1].buttons = 0;
         pad.hand[0].stick[0] = pad.hand[1].stick[0] = 0;
     }
-    /* ---- the right trigger's pull for the Hookshot's squeeze, as a pad's R2 (0 to 1000); none without a right hand ---- */
+    /* ---- the Hookshot's assist: the pull, the right trigger's from the controllers' read as a pad (the same reading as
+       their buttons) and a pad's, the deeper, where the pads reach the game; ZR falling with a source gone is no let-go ---- */
     {
+        int fell = -1;
         pad.hand[0].trigger = 0.9f, pad.hand[1].trigger = 0.6f;
-        CHECK(hos_headset_r2_pull() == 600);
-        pad.hand[1].trigger = 1.2f;
-        CHECK(hos_headset_r2_pull() == 1000);
-        pad.hand[1].trigger = -0.1f;
-        CHECK(hos_headset_r2_pull() == 0);
+        CHECK(read_pads() == 1);
+        CHECK(hos_headset_hookshot(800, HS_SOURCE_FRONT, 0, &fell) == 800 && fell == 0);   /* (the deeper: the pad's) */
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 600 && fell == 0);
+        pad.hand[1].trigger = 0.9f;   /* (not read as a pad again: the pull is still that reading's) */
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 600 && fell == 0);
+        CHECK(read_pads() == 1 && hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 900 && fell == 0);
+        /* the pads not read for the game (behind with them not counting, an exclusive source's word): none of their pull */
+        CHECK(hos_headset_hookshot(500, HS_SOURCE_NONE, 0, &fell) == 0 && fell == 0);
+        CHECK(hos_headset_hookshot(500, HS_SOURCE_EXCLUSIVE, 0, &fell) == 0 && fell == 0);
+        CHECK(hos_headset_hookshot(500, HS_SOURCE_BEHIND, 0, &fell) == 900 && fell == 0);   /* (behind, as they count) */
+        CHECK(hos_headset_hookshot(-1, HS_SOURCE_NONE, 0, &fell) == -1 && fell == 0);   /* (a stale pad: still none) */
+        pad.hand[1].trigger = 0.6f;
+        read_pads();
+        /* disconnected while the ZR they held is held, a pad's R2 at rest: ZR falls with them, no let-go, once */
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 1, &fell) == 600 && fell == 0);
+        pad.hand[0].active = pad.hand[1].active = 0;
+        CHECK(read_pads() == 0 && hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 0 && fell == 1);
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 0 && fell == 0);
+        /* the right hand alone gone (the left still there): its pull none, and ZR falling with it no let-go */
+        pad.hand[0].active = pad.hand[1].active = 1;
+        read_pads();
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 1, &fell) == 600 && fell == 0);
         pad.hand[1].active = 0;
-        CHECK(hos_headset_r2_pull() == -1);
+        CHECK(read_pads() == 1 && hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 0 && fell == 1);
         pad.hand[1].active = 1;
-        have_pad = 0;
-        CHECK(hos_headset_r2_pull() == -1);
-        have_pad = 1, pad.hand[1].trigger = 0.6f;
-        /* the Hookshot's pull, the deeper of a pad's and the VR controller's; the VR controller gone is no let-go */
-        int gone = -1;
-        CHECK(hos_headset_hookshot_pull(800, 1, &gone) == 800 && gone == 0);
-        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 600 && gone == 0);
-        pad.hand[1].active = 0;   /* (disconnected, a pad's R2 at rest) */
-        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 0 && gone == 1);
-        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 0 && gone == 0);   /* (once: then a pad's alone) */
-        pad.hand[1].active = 1;
-        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 600 && gone == 0);
-        CHECK(hos_headset_hookshot_pull(0, 0, &gone) == 0 && gone == 1);   /* (its input no longer counting) */
-        CHECK(hos_headset_hookshot_pull(-1, 0, &gone) == -1 && gone == 0);   /* (a stale pad, no VR: none) */
-        /* the VR controller going while it was not the one pulling leaves the pad's Hookshot as it is: not blocked, so the
-           assist keeps a Hookshot the pad's R2 fired and holds, and no fresh ZR press comes through (review F13) */
-        pad.hand[1].active = 1, pad.hand[1].trigger = 0;   /* (idle, beside a pad squeezing R2 all the way) */
-        CHECK(hos_headset_hookshot_pull(1000, 1, &gone) == 1000 && gone == 0);
-        pad.hand[1].active = 0;
-        CHECK(hos_headset_hookshot_pull(1000, 1, &gone) == 1000 && gone == 0);
-        pad.hand[1].active = 1, pad.hand[1].trigger = 0.7f;   /* (pulled, beside a pad that holds its trigger) */
-        CHECK(hos_headset_hookshot_pull(600, 1, &gone) == 700 && gone == 0);
-        pad.hand[1].active = 0;
-        CHECK(hos_headset_hookshot_pull(600, 1, &gone) == 600 && gone == 0);
-        pad.hand[1].active = 1, pad.hand[1].trigger = 0.1f;   /* (a light pull, beside a pad squeezing deeper) */
-        CHECK(hos_headset_hookshot_pull(200, 1, &gone) == 200 && gone == 0);
-        pad.hand[1].active = 0;
-        CHECK(hos_headset_hookshot_pull(200, 1, &gone) == 200 && gone == 0);
-        pad.hand[1].active = 1, pad.hand[1].trigger = 0.6f;   /* (pulling, beside a pad's light pull that holds no ZR) */
-        CHECK(hos_headset_hookshot_pull(100, 1, &gone) == 600 && gone == 0);
-        pad.hand[1].active = 0;
-        CHECK(hos_headset_hookshot_pull(100, 1, &gone) == 100 && gone == 1);
-        pad.hand[1].active = 1;
+        read_pads();
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 600 && fell == 0);
+        /* the player letting go of ZR, every source still there: a let-go */
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 1, &fell) == 600 && fell == 0);
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 600 && fell == 0);
+        /* (review F13) idle controllers going beside a pad that fired the Hookshot with R2 and holds it: ZR still held, the
+           pad's Hookshot left as it is (no fresh ZR press) */
+        pad.hand[1].trigger = 0;
+        read_pads();
+        CHECK(hos_headset_hookshot(1000, HS_SOURCE_FRONT, 1, &fell) == 1000 && fell == 0);
+        pad.hand[0].active = pad.hand[1].active = 0;
+        CHECK(read_pads() == 0 && hos_headset_hookshot(1000, HS_SOURCE_FRONT, 1, &fell) == 1000 && fell == 0);
+        /* (review F13 again) a pad's trigger at its press point's edge (pad_trigger.h) beside the controller holding ZR:
+           at 8000 the pad holds no ZR, so the word's ZR falls with the controller (no let-go); at 8001 the pad holds it and
+           nothing falls. Both are 244 of the pull: the pull decides nothing here */
+        for (int axis = 8000; axis <= 8001; axis++) {
+            const int pull = axis * 1000 / 32767, pad_zr = HOS_PAD_TRIGGER_PRESSED(axis);
+            CHECK(pull == 244 && pad_zr == (axis == 8001));
+            pad.hand[0].active = pad.hand[1].active = 1, pad.hand[1].trigger = 0.7f;
+            read_pads();
+            CHECK(hos_headset_hookshot(pull, HS_SOURCE_FRONT, 1, &fell) == 700 && fell == 0);
+            pad.hand[0].active = pad.hand[1].active = 0;
+            read_pads();
+            CHECK(hos_headset_hookshot(pull, HS_SOURCE_FRONT, pad_zr, &fell) == pull && fell == (axis == 8000));
+        }
+        /* the pads no longer read for the game while ZR is held (idle controllers going take the pads' background with
+           them): ZR's fall is no let-go */
+        pad.hand[0].active = pad.hand[1].active = 1, pad.hand[1].trigger = 0;
+        read_pads();
+        CHECK(hos_headset_hookshot(1000, HS_SOURCE_FRONT, 1, &fell) == 1000 && fell == 0);
+        pad.hand[0].active = pad.hand[1].active = 0;
+        CHECK(hos_headset_hookshot(1000, HS_SOURCE_NONE, 0, &fell) == 0 && fell == 1);
+        /* behind with the pads not read, a ZR the word has from elsewhere (a script) let go as a controller goes: the
+           controllers aren't the game's then, so their going is nothing, and it is a let-go */
+        pad.hand[0].active = pad.hand[1].active = 1;
+        read_pads();
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_NONE, 1, &fell) == 0 && fell == 0);
+        pad.hand[0].active = pad.hand[1].active = 0;
+        read_pads();
+        CHECK(hos_headset_hookshot(0, HS_SOURCE_NONE, 0, &fell) == 0 && fell == 0);
+        pad.hand[0].active = pad.hand[1].active = 1;
         pad.hand[0].trigger = pad.hand[1].trigger = 0;
+        read_pads();
     }
     /* ---- the motion: once a pose, over the poses' times ---- */
     {

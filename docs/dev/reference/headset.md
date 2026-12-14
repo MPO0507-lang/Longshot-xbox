@@ -65,9 +65,14 @@ The sticks take the Controls page's Stick dead zone, Stick range and Invert came
 or D-pad on one of their buttons, and the menu opens from the keyboard. While they are there the pads count with the
 game's window behind another one (unless `HOS_INPUT_BACKGROUND` says otherwise): the player is in the headset. The
 ocarina's note rows then play from the pads there too, the keyboard's not (`oc_pad_word`). The right trigger's pull is a
-pad's R2 for the Hookshot's Squeeze to fire and Let go to cancel (`hos_headset_hookshot_pull`), the deeper of it and the
-pads', where its ZR reaches the game; the controller going while it was the one pulling (disconnected, or its input no
-longer counting) is no let-go, and an idle one going leaves a pad's Hookshot as it is.
+pad's R2 for the Hookshot's Squeeze to fire and Let go to cancel (`hos_headset_hookshot`), the deeper of it and the
+pads', taken from the same reading as its buttons, where the player's pads reach the game (`read_input` read them: not
+with an exclusive source's word, nor behind other windows with them not counting). ZR falling as what could hold it
+changed is no let-go (`headset_pad.h hs_zr_fell_with_source`): the input's source (the window going behind, where
+the keys stop counting and the pads count only as they do there; an exclusive source beginning or ending), or a VR hand
+gone. With ZR still held (a pad's trigger past its press point, `host/pad_trigger.h`, a key, a Toggle), or let go with
+the same source and every hand there, the Hookshot is the player's as before; a release in the very read a hand goes is
+taken for that hand's. A replay's frames go by the assist, which starts again after; a recording's don't.
 
 **Aim hand** (Controls > Motion, key `headset_aim_hand`: Off, Left, Right) makes that controller's aim a pad's motion sensors
 (`host/pad_sdl.c motion_poll`, `host/headset_pad.h`): the turn between two of its poses as the gyroscope, the room's up in its

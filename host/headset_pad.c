@@ -18,6 +18,9 @@ void hos_stick_range(int percent, int32_t v[4]);      /* host/nn_hid.c */
 
 static int headset_on(void) { return HOS_SETTING_START(headset, 0) != 0; }
 
+static int r2_seen = -1;   /* (the right trigger's pull at the controllers' last read as a pad, -1 none: the Hookshot's) */
+static unsigned hands_seen;   /* (their hands there at that read, bit 0 left, 1 right: what could hold ZR) */
+
 /* (nn_hid.c pads_read, its reader's thread) the controllers' buttons into raw (1 << HOS_PAD_*) and their sticks into stick
    where pushed further, as the pads' are: the Controls page's Stick dead zone and Stick range, and Invert camera on the right
    stick. 1 while there are controllers (they count as one controller) */
@@ -31,10 +34,11 @@ int hos_headset_pads(uint64_t *raw, int32_t stick[4]) {
         said = live;
     }
     if (!live) {
-        pulled = 0;
+        pulled = 0, r2_seen = -1, hands_seen = 0;
         return 0;
     }
     *raw |= hs_pad_buttons(&p, &pulled);
+    r2_seen = hs_r2_pull(&p), hands_seen = (p.hand[0].active ? 1u : 0) | (p.hand[1].active ? 2u : 0);
     const int z = HOS_SETTING(stick_dead_zone_percent, 20);
     int32_t v[4] = {0};
     for (int h = 0; h < 2; h++)
@@ -46,31 +50,18 @@ int hos_headset_pads(uint64_t *raw, int32_t stick[4]) {
     return 1;
 }
 
-/* (nn_hid.c, the Hookshot's squeeze to fire and let go to cancel) the right controller's trigger pull, 0 to 1000, as
-   pad_sdl.c's hos_pad_r2_pull has a pad's R2: the trigger that is the pad's right trigger (ZR by default); -1 while
-   there is no right controller (no headset, or that hand gone) */
-int hos_headset_r2_pull(void) {
-    MkwVkHeadsetPad p;
-    if (!headset_on() || !hos_headset_read(&p) || !p.hand[1].active) return -1;
-    const float t = p.hand[1].trigger;
-    return !(t > 0) ? 0 : t >= 1 ? 1000 : (int)lrintf(t * 1000.0f);
-}
-
-/* (nn_hid.c npad_states) the Hookshot's pull: the deeper of a pad's R2 (pad: -1 none, or its poll stale) and the right VR
-   controller's while its ZR reaches the game (counts: in front, or with the pads counting behind other windows). *gone 1
-   when the VR controller went away since the read before (disconnected, the headset off, or its input no longer counting)
-   while it was the one pulling: deeper than the pad, which doesn't hold its trigger on its own. The pull and ZR falling
-   then are no let-go, so the assist forgets what was under way, as with a stale pad. An idle VR controller going, or one
-   a pad still holds the trigger beside, leaves the pad's Hookshot as it is. Its reader's thread only */
-int hos_headset_hookshot_pull(int pad, int counts, int *gone) {
-    /* (pad_sdl.c presses a pad's trigger past 8000 of 32767: about 244 of its R2 pull's 1000. A pull under it holds
-       no ZR) */
-    enum { HS_PAD_R2_HOLDS = 244 };
-    static int was = -1;   /* (the VR pull at the read before, -1 none) */
-    const int vr = counts ? hos_headset_r2_pull() : -1;
-    *gone = vr < 0 && was > 0 && was > pad && pad < HS_PAD_R2_HOLDS;
-    was = vr;
-    return vr > pad ? vr : pad;
+/* (nn_hid.c npad_states) the Hookshot's assist at this read: its pull, the deeper of a pad's R2 (pad: -1 none, or its poll
+   stale) and the right VR controller's, taken with the controllers' buttons (hos_headset_pads: pads_read's reading, its
+   2 ms cache keeping both), where the player's pads reach the game (source: HS_SOURCE_FRONT or _BEHIND, read_input having
+   read them); otherwise none of theirs (0, or -1 for a stale pad). *fell 1 when the game's ZR (zr_held: the word's, every
+   source's) fell as what could hold it changed (hs_zr_fell_with_source): the assist forgets what was under way, no
+   let-go. Its reader's thread only (npad_states, under its lock) */
+int hos_headset_hookshot(int pad, int source, int zr_held, int *fell) {
+    static HsZrSeen was;
+    const int counted = source == HS_SOURCE_FRONT || source == HS_SOURCE_BEHIND;
+    *fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0);
+    if (!counted) return pad < 0 ? -1 : 0;
+    return r2_seen > pad ? r2_seen : pad;
 }
 
 /* (nn_hid.c) whether the controllers are there now: while the headset shows the game the player is in it, so the pads

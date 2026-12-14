@@ -22,5 +22,5 @@ ls_test(pads_ocarina SOURCES ocarina.c NO_DOCTEST CUTS pads_ocarina INCLUDES "${
 # (the headset's controllers as a pad, host/headset_pad.h)
 ls_test(pads_headset SOURCES headset_pad.c NO_DOCTEST CUTS headset_pad INCLUDES "${REPO}/host" LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m>
         FLAGS -std=c11 -Wall -Wextra -Wno-unused-function)
-ls_test(pads_headset_glue SOURCES headset_pad_glue.c NO_DOCTEST CUTS headset_pad headset_pad_glue INCLUDES "${REPO}/host"
+ls_test(pads_headset_glue SOURCES headset_pad_glue.c NO_DOCTEST CUTS headset_pad pad_trigger headset_pad_glue INCLUDES "${REPO}/host"
         LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m> FLAGS -std=gnu11 -Wall -Wextra -Wno-unused-function)

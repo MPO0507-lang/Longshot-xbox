@@ -152,5 +152,44 @@ int main(void) {
     CHECK(hs_rumble_amp(0, 1, -1, 100, 0) == 0.75f);   /* (Test vibration) */
     CHECK(hs_rumble_amp(0.1f, 0, 0.6f, 100, 0) == 0.6f);   /* (a mod's, over the game's) */
     CHECK(hs_rumble_amp(0.1f, 1, 0.6f, 100, 1) == 0);
+    /* ---- the right trigger's pull as a pad's R2 (0 to 1000), for the Hookshot; none without a right controller ---- */
+    {
+        MkwVkHeadsetPad p = both();
+        p.hand[0].trigger = 0.9f, p.hand[1].trigger = 0.6f;
+        CHECK(hs_r2_pull(&p) == 600);
+        p.hand[1].trigger = 1.2f;
+        CHECK(hs_r2_pull(&p) == 1000);
+        p.hand[1].trigger = -0.1f;
+        CHECK(hs_r2_pull(&p) == 0);
+        p.hand[1].trigger = NAN;
+        CHECK(hs_r2_pull(&p) == 0);
+        p.hand[1].trigger = 0.6f, p.hand[1].active = 0;
+        CHECK(hs_r2_pull(&p) == -1);
+    }
+    /* ---- ZR falling as what could hold it changed is no let-go; with the same source and hands, a let-go ---- */
+    {
+        enum { F = HS_SOURCE_FRONT, B = HS_SOURCE_BEHIND, X = HS_SOURCE_EXCLUSIVE, N = HS_SOURCE_NONE };
+        HsZrSeen w = {0, 0, 0};
+        CHECK(hs_zr_fell_with_source(&w, 1, F, 3) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 3) == 0);   /* (let go with everything there: the player's release) */
+        CHECK(hs_zr_fell_with_source(&w, 1, F, 3) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 1) == 1);   /* (the right hand gone with it) */
+        CHECK(hs_zr_fell_with_source(&w, 1, F, 3) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 2) == 1);   /* (the left hand gone: ZR on a grip, say) */
+        CHECK(hs_zr_fell_with_source(&w, 1, F, 0) == 0);   /* (a hand gone, ZR still held: a pad's, a key's) */
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 0) == 0);   /* (then let go, the sources as they were: a let-go) */
+        CHECK(hs_zr_fell_with_source(&w, 1, F, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, B, 0) == 1);   /* (the window behind: the keys no longer count, a key's ZR) */
+        CHECK(hs_zr_fell_with_source(&w, 1, B, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, N, 0) == 1);   /* (the pads no longer counting behind) */
+        CHECK(hs_zr_fell_with_source(&w, 1, X, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 0) == 1);   /* (an exclusive source's ZR, the source over) */
+        CHECK(hs_zr_fell_with_source(&w, 1, F, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, X, 0) == 1);   /* (an exclusive source beginning) */
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 3) == 0);   /* (nothing held: a source going or coming is nothing) */
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 1, F, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, F, 3) == 0);   /* (a hand coming as ZR falls: not one going) */
+    }
     return LS_DONE();
 }

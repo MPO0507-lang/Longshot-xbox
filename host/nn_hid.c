@@ -681,7 +681,9 @@ _Static_assert(sizeof((GameBinds *)0)->pad / sizeof(((GameBinds *)0)->pad[0]) ==
 static volatile LONG toggle_reset, hud_bind_generation;
 static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
-static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front;
+/* (pads_counted, longshot: the player's pads read for the game at this read_input, in front or behind as they count there;
+   the Hookshot's) */
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, pads_counted;
 static _Thread_local GameBinds binds;   /* (each reading thread's copy) */
 static _Thread_local uint32_t binds_taken;
 static _Thread_local int input_snapshot_active;
@@ -1506,6 +1508,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
     sprint_now = 0;
     sprint_excluded = 0;
     input_in_front = 0;
+    pads_counted = 0;
     pad_aim[0] = pad_aim[1] = 0;
     scripted_input(buttons, taps, stick);
     input_snapshot_active = 0;
@@ -1571,6 +1574,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
             uint64_t pb = 0;
             int32_t ps[4] = {0};
             pads_read(&pb, ps, NULL);
+            pads_counted = 1;
             *buttons |= pb;
             pads_stick_in(stick, ps);   /* (as in front: a scripted or bridge tilt already in stick stays as it is) */
             sprint_now = pad_sprint_down();
@@ -1593,6 +1597,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
     }
     int deck_builtin_input = 0;   /* (longshot) the Deck's built-in controls give gameplay input: its mouse must not */
     uint64_t down = 0;   /* (the pads' buttons and the bound keys down at this read) */
+    pads_counted = 1;   /* (longshot) the pads read for the game, just below (the Hookshot's source) */
     {   /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()), and after it
            closed each input it had waits until it is let go (the press that closed it never reaches the game); the
            others and the sticks count again at once, so one input that stays down (a worn trigger, a second pad)
@@ -1784,6 +1789,15 @@ static void npad_states(Ctx *c) {
             int32_t menu_stick[4] = {0, 0, 0, 0};
             pads_read(&menu_buttons, menu_stick, NULL);
         }
+        /* (longshot) the Hookshot's assist sees none of a replay's frames: what it had under way is forgotten at each
+           frame given, and the first live read after them starts it again rather than read a held ZR's end as a let-go.
+           Not at a frame's later reads (MOVIE_REPEAT_PAD), which a recording's are too: the assist goes on there */
+        if (played == MOVIE_PLAY_PAD) {
+            int hos_headset_hookshot(int pad, int source, int zr_held, int *fell);   /* (headset_pad.c) */
+            int fell;
+            (void)hos_headset_hookshot(-1, 0, 0, &fell);
+            (void)game_hookshot_input(0, -1, 0, 0, 1);
+        }
     }
     if (connected && !played) {
         read_input(&buttons, &taps, stick, &chord);
@@ -1855,13 +1869,17 @@ static void npad_states(Ctx *c) {
         /* (longshot) the Hookshot's squeeze to fire and let go to cancel (game-core's triggers; both off by default) */
         _Static_assert(B_ZR == 9 && B_B == 1, "longshot-game's triggers.rs ZR and B");
         int hos_pad_r2_pull(void);   /* (pad_sdl.c; -1 while its last poll is old: ZR gone then is no let-go to cancel on) */
-        int hos_headset_hookshot_pull(int pad, int counts, int *gone);   /* (headset_pad.c) */
-        /* (longshot) the right VR controller's trigger as a pad's R2, the deeper of the two, where its ZR reaches the game:
-           in front, or behind other windows as the pads are; the controller gone is no let-go */
-        int vr_gone;
-        const int r2 = hos_headset_hookshot_pull(hos_pad_r2_pull(), input_in_front || pads_behind, &vr_gone);
+        int hos_headset_hookshot(int pad, int source, int zr_held, int *fell);   /* (headset_pad.c) */
+        /* (longshot) the pull: the deeper of a pad's R2 and the right VR controller's, where the player's pads reach the
+           game (read_input read them: none of theirs with an exclusive source's word, or behind with them not counting);
+           ZR falling as what could hold it changed (the input's source, a VR hand gone) is no let-go. The source as this
+           read took it: read_input's own record, not the background rows asked again */
+        enum { HK_NONE, HK_FRONT, HK_BEHIND, HK_EXCLUSIVE };   /* (headset_pad.h HS_SOURCE_*, in its order) */
+        const int hook_source = sprint_excluded ? HK_EXCLUSIVE : input_in_front ? HK_FRONT : pads_counted ? HK_BEHIND : HK_NONE;
+        int fell;
+        const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), hook_source, (int)(buttons >> B_ZR & 1), &fell);
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
-                                      HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0 || vr_gone);
+                                      HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0 || fell);
     }
     uint64_t hos_title_input(uint64_t buttons);   /* totk_title.c: the title menu's credits entries */
     if (connected && !played) buttons = hos_title_input(buttons);

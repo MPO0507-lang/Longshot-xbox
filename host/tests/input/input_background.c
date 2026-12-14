@@ -72,7 +72,7 @@ static void AcquireSRWLockExclusive(SRWLOCK *p) { (void)p; locks_held++; }
 static void ReleaseSRWLockExclusive(SRWLOCK *p) { (void)p; locks_held--; }
 static int pad_bind[HOS_KEY_N][2] = { [HOS_KEY_TOGGLE_HUD] = {-1, -1}, [HOS_KEY_SPRINT] = {-1, -1} };
 static LONG hud_bind_generation;
-static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active;
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active, pads_counted;
 static int sampled_key(int i, int k) { CHECK(input_snapshot_active); return key_bind[i][k]; }   /* (a read keeps the copy it began with) */
 static int sampled_pad(int i, int k) { CHECK(input_snapshot_active); return pad_bind[i][k]; }
 static uint64_t pad_after_menu, pad_raw_game;   /* (pad_raw_now stays 0 here: no pad input waits after the menu) */
@@ -254,7 +254,7 @@ void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggl
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 int hos_pad_touch_presses(void) { return 0; }
 int hos_pad_r2_pull(void) { return 0; }
-int hos_headset_hookshot_pull(int pad, int counts, int *gone) { (void)counts, *gone = 0; return pad; }   /* (no VR) */
+int hos_headset_hookshot(int pad, int source, int zr_held, int *fell) { (void)source, (void)zr_held, *fell = 0; return pad; }
 static int32_t pad_aim[2];
 static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);
 static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }
