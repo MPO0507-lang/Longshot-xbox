@@ -396,8 +396,9 @@ exit({ id: "IntoCave", map: "SomeVillage", age: "child", center: [40, 12, -8], s
 ```
 
 An **entrance** is a place Link may arrive at, in any map: your script takes him there (`world.travelTo(":CaveMouth")`),
-and an **exit** does, a box he walks into (`face`: the way it is turned). He arrives facing `face`; `boot` is the event that
-plays (the game's plain arrival when left out).
+and an **exit** does, a box he walks into (`face`: the way it is turned; he is in it when the point 0.1 m above his feet
+is, so a box resting on the floor holds him standing on it). He arrives facing `face`; `boot` is the event that plays (the
+game's plain arrival when left out).
 
 The game's own entrances are actors that register as they start, and it holds about five that are near each other: with
 more, an arrival at a later one never starts (a black screen that stays). So yours are there only as they are needed: each

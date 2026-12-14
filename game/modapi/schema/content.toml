@@ -751,7 +751,8 @@ since = "0.1"
 permission = "content.add"
 contexts = ["content"]
 doc = """A box in a map that takes Link to an entrance as he walks into it: asked once each time he steps in, and again \
-2 s later while he stays in it when the travel was not taken (another in progress, a map loading) \
+2 s later while he stays in it when the travel was not taken (another in progress, a map loading). He is in it when \
+the point 0.1 m above his feet is, so a box resting on the floor holds him standing there \
 (docs/modding/content.md#entrances-and-exits)."""
 params = [{ name = "def", type = "value", doc = "The exit: `{ id, map, age?, center, size, face?, to }`" }]
 ts = "exit(def: ContentExit): string"
