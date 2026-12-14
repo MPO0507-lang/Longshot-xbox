@@ -298,6 +298,28 @@ int submit_own_case(const char *k) {
         if (!fails) std::printf("PASS: %s: a recording released during a call of it is let go after the copy\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "release-inplace")) {   // (HOS_NVN_DEFER_COPY=0: released before an in-place resubmit's push)
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        fx_submit(r);   // (pushed, its mark that push; the replay not past it)
+        fx_arrays(2);
+        fx_away = [] { fx_release(r); fx_free_dead(); };   // (another thread's AddControlMemory, before the second push)
+        fx_submit(r);   // (rewritten in place: no token)
+        CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+        CHECK(fx_frees == 0, "FAIL: own: the released recording was let go before its in-place resubmission was pushed");
+        if (fails) return 1;
+        replay_job(0);   // (the replay passes the first submission alone)
+        fx_free_dead();
+        CHECK(fx_frees == 0, "FAIL: own: the released recording was let go once the replay passed its first submission, "
+              "while its second (rewritten in place, HOS_NVN_DEFER_COPY=0) waits for the replay");
+        if (fails) return 1;
+        replay_job(1);
+        fx_free_dead();
+        CHECK(fx_frees == 1, "FAIL: %d blocks let go after the replay passed both submissions, 1 wanted", fx_frees);
+        if (!fails) std::printf("PASS: %s: a recording released before its in-place resubmit's push waits for its replay\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "release-pushed")) {   // (released right after the push, the replay past it, before the submit marks)
         static uint64_t r;
         fx_arrays(1);

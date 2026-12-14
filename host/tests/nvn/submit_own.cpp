@@ -45,6 +45,7 @@ TEST_CASE("each submission replays its own binds") {
         {"release-pushed", {}, true, nullptr, nullptr},
         {"release-resolving", {}, true, nullptr, nullptr},
         {"release-called", {}, true, nullptr, nullptr},
+        {"release-inplace", {{"HOS_NVN_DEFER_COPY", "0"}}, true, "submitted again", nullptr},
         {"twice", {}, true, nullptr, nullptr},
         {"unheld", {{"HOS_NVN_DEFER_COPY", "0"}}, true, "submitted again", nullptr},
         {"unheld-twice", {{"HOS_NVN_DEFER_COPY", "0"}}, true, "submitted again", nullptr},
