@@ -16,8 +16,8 @@ import log from "longshot/log";
 import { registry } from "longshot/mods";
 import { save } from "longshot/storage";
 import { PlacementReads, STORY, Texts, areaMaps, areaOf, catalogueOf, mapAreaOf, markLabel, nearestArea, placeId }
-  from "./view";
-import type { Catalogue, State } from "./view";
+  from "./view.ts";
+import type { Catalogue, State } from "./view.ts";
 
 let catalogue: Catalogue | null = null;
 let broken = "";

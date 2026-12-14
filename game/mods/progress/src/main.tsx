@@ -24,12 +24,12 @@ import { state as playerState } from "longshot/player";
 import { state as cameraState } from "longshot/camera";
 import { global as store } from "longshot/storage";
 import { areaMap, areaPlaces, brokenWhy, catalogueNow, closeWindow, follow, hereNow, isMarked, load, onChange, openWindow,
-  placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
-import type { AreaMap, Place } from "./shared";
+  placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared.ts";
+import type { AreaMap, Place } from "./shared.ts";
 import { KIND_ICONS, SHOWS, STORY, areaMaps, cell, current, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn,
-  kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones } from "./view";
-import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
-import { hideCorner, named } from "./companions";
+  kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones } from "./view.ts";
+import type { Catalogue, MapPoint, Show, State, Zone } from "./view.ts";
+import { hideCorner, named } from "./companions.tsx";
 
 const ZONE_ROW = 44;
 const ROW = 40;

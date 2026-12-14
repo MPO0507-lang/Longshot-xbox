@@ -10,8 +10,8 @@ import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
 import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, areaMaps, areaOf, catalogueOf, cell, doorKey, firstView,
   fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, markLabel,
-  marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view";
-import type { Line, Show, State } from "../src/view";
+  marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view.ts";
+import type { Line, Show, State } from "../src/view.ts";
 
 const TITLE = "Done and left";
 
