@@ -1058,10 +1058,8 @@ fn component_from(
     b.scope = scope;
     actor.clone_into(&mut b.name);
     changed?;
-    let name = plan
-        .root
-        .clone()
-        .ok_or_else(|| PackError::NoType { actor: l.arg.clone(), member: plan.member.clone() })?;
+    let name =
+        plan.root.clone().ok_or_else(|| PackError::NoType { actor: l.arg.clone(), member: plan.member.clone() })?;
     b.put_doc(&name, &comp)?;
     let value = format!("?{name}");
     if value.len() >= 420 {
@@ -1248,7 +1246,9 @@ fn take_add(
     }
     // (and the same walk: a donor replaced with the same names can name other files, or give one another size, which
     // the counts before were not of; both checked before any of its bytes are copied)
-    if walk_add(base, &index, l, &staged[..plan.staged])? != *plan {
+    // (the member name a `component-from` chose at the plan is not the walk's)
+    let again = AddPlan { root: plan.root.clone(), ..walk_add(base, &index, l, &staged[..plan.staged])? };
+    if again != *plan {
         return Err(PackError::DonorChanged { donor: l.arg.clone(), reference: l.reference.clone() });
     }
     let files: Vec<(String, Vec<u8>)> =
@@ -1309,10 +1309,10 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                         // hash added; free by the pack's names, as a copy's is, so no member is replaced)
                         let own = component_from_name(&s.name, &p.used);
                         let hashed = format!("{own}_{:08x}", crate::crc::crc32(p.member.as_bytes()));
-                        let free = |c: &String| {
-                            !reserved.contains(c) && names.new_ok(c, reserved.iter().map(String::as_str))
-                        };
-                        p.root = [renamed(&p.member, &own), renamed(&p.member, &hashed)].into_iter().flatten().find(free);
+                        let free =
+                            |c: &String| !reserved.contains(c) && names.new_ok(c, reserved.iter().map(String::as_str));
+                        p.root =
+                            [renamed(&p.member, &own), renamed(&p.member, &hashed)].into_iter().flatten().find(free);
                         match &p.root {
                             Some(n) => {
                                 reserved.push(n.clone());
@@ -1332,7 +1332,8 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         }
         adds.push(add);
     }
-    let mut b = Build { base: &base_ix, names, name: s.name.clone(), puts: Vec::new(), copies: Vec::new(), scope: 0, reserved };
+    let mut b =
+        Build { base: &base_ix, names, name: s.name.clone(), puts: Vec::new(), copies: Vec::new(), scope: 0, reserved };
     // the Components dictionary, taken out of the document while the lines change it and put back after
     let mut had_components = false;
     let mut comps = Dict::new();
@@ -1924,7 +1925,8 @@ component Life life.json
         let made = make(&base_pack(), spec, &mut reader(files)).unwrap();
         let comps = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
         let comp = |r: &str| {
-            let path = comps.get("Components").and_then(|c| c.get(r)).and_then(Node::text).unwrap().trim_start_matches('?');
+            let path =
+                comps.get("Components").and_then(|c| c.get(r)).and_then(Node::text).unwrap().trim_start_matches('?');
             read_member(&made, path)
         };
         let max_life = |component: &Node| {
@@ -1946,7 +1948,10 @@ component Life life.json
         let base = base_pack_with(&[(taken, &file(dict(&[("Mine", Node::Int(1))])))]);
         let mut files = HashMap::new();
         files.insert("pack:Obj_B".to_owned(), hold_donor());
-        files.insert("hold.json".to_owned(), br#"{"target": "x", "ops": [{"op": "set", "path": "Bone", "value": "L"}]}"#.to_vec());
+        files.insert(
+            "hold.json".to_owned(),
+            br#"{"target": "x", "ops": [{"op": "set", "path": "Bone", "value": "L"}]}"#.to_vec(),
+        );
         let spec = b"longshot content pack 1
 name Obj_N
 from Obj_A
@@ -1955,7 +1960,12 @@ component-from Hold Obj_B hold.json
         let made = make(&base, spec, &mut reader(files)).unwrap();
         assert_eq!(read_member(&made, taken).get("Mine"), Some(&Node::Int(1)), "the pack's own member is as it was");
         let comps = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
-        let at = comps.get("Components").and_then(|c| c.get("HoldRef")).and_then(Node::text).unwrap().trim_start_matches('?');
+        let at = comps
+            .get("Components")
+            .and_then(|c| c.get("HoldRef"))
+            .and_then(Node::text)
+            .unwrap()
+            .trim_start_matches('?');
         assert_ne!(at, taken, "the changed component has a member of its own");
         assert_eq!(read_member(&made, at).get("Bone"), Some(&Node::string("L")));
     }

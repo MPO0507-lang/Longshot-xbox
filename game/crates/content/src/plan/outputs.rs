@@ -6,8 +6,8 @@ use std::f64::consts::PI;
 use super::curve;
 use super::declare::{
     Action, RANGE_KEYS, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file, model_texture_file,
-    names_a_word, own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file, range_of, ref_stem,
-    routine_actions, schedule_file, skin_file, skin_format, texture_name_of,
+    names_a_word, own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file, range_of,
+    ref_stem, routine_actions, schedule_file, skin_file, skin_format, texture_name_of,
 };
 use super::raw::Src;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
@@ -1846,17 +1846,17 @@ impl Content {
     fn ranges_ok(&self, g: &Game<'_>) -> Result<(), OutputError> {
         let (Some(files), Some(path)) = (g.files.filter(|f| f.reads_files()), g.actor_info) else { return Ok(()) };
         let mut table = None;
-        for e in self.decls.iter().filter(|e| (e.kind.is_actor() || e.kind == Kind::ChangeActor) && e.json.get("range").is_some())
+        for e in self
+            .decls
+            .iter()
+            .filter(|e| (e.kind.is_actor() || e.kind == Kind::ChangeActor) && e.json.get("range").is_some())
         {
             let base = if e.kind == Kind::ChangeActor { Some(e.name.as_str()) } else { str_field(&e.json, "from") };
             let Some(base) = base.filter(|b| !names_a_word(b)) else { continue };
             let doc = table.get_or_insert_with(|| files.file(path).and_then(|b| Document::read(&b).ok()));
-            let Some(row) = doc
-                .as_ref()
-                .and_then(|d| d.root.as_ref())
-                .and_then(Node::as_array)
-                .and_then(|rows| rows.iter().find(|r| r.get("__RowId").and_then(Node::as_bytes) == Some(base.as_bytes())))
-            else {
+            let Some(row) = doc.as_ref().and_then(|d| d.root.as_ref()).and_then(Node::as_array).and_then(|rows| {
+                rows.iter().find(|r| r.get("__RowId").and_then(Node::as_bytes) == Some(base.as_bytes()))
+            }) else {
                 continue;
             };
             let mut now: Vec<Option<f64>> = RANGE_KEYS.iter().map(|k| row.get(k).and_then(Node::as_f64)).collect();
@@ -2846,7 +2846,8 @@ mod tests {
                 dict(vec![("EquipmentStateWhenWait", Node::UInt(hold)), ("EquipmentStateWhenWalk", Node::UInt(hold))]),
             ),
         ]);
-        let mut schedule = byml(dict(vec![("DefaultSchedule", dict(vec![("ActionSchedule", Node::Array(vec![slot]))]))]));
+        let mut schedule =
+            byml(dict(vec![("DefaultSchedule", dict(vec![("ActionSchedule", Node::Array(vec![slot]))]))]));
         // (`applied` fails on any op the patch reader refuses, a key added twice among them)
         applied(&mut schedule, output(&out, "patches/schedule-0.json"));
         let root = schedule.root.unwrap();
@@ -2911,14 +2912,13 @@ mod tests {
         assert!(e.to_string().ends_with("this build reads no game files"), "{e}");
         // (a map the game cannot read, or does not have: nothing is made, where a schedule alone would leave the
         // character with a walk and no rail)
-        let unread =
-            Village {
-                map: Vec::new(),
-                schedule: GameSchedule::named("Npc_Villager"),
-                runs: true,
-                lacks: Vec::new(),
-                table: Vec::new(),
-            };
+        let unread = Village {
+            map: Vec::new(),
+            schedule: GameSchedule::named("Npc_Villager"),
+            runs: true,
+            lacks: Vec::new(),
+            table: Vec::new(),
+        };
         let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
             .outputs(&Game { files: Some(&unread), ..Game::default() })
             .unwrap_err();

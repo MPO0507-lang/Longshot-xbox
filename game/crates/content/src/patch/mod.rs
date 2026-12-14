@@ -504,6 +504,7 @@ pub fn conflicts_in(uses: &[PatchUse<'_>], doc: Option<&crate::byml::Document>) 
 }
 
 /// [`conflicts`], comparing at most `max` ops (a test's own bound).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn conflicts_up_to(uses: &[PatchUse<'_>], max: u64) -> Vec<Conflict> {
     conflicts_in_up_to(uses, None, max)
