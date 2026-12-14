@@ -44,7 +44,7 @@ static inline uint64_t hs_pad_buttons(const MkwVkHeadsetPad *p, uint32_t *pulled
     return b;
 }
 
-/* The right controller's trigger pull as a pad's R2 pull (pad_sdl.c hos_pad_r2_pull: 0 to 1000), for the Hookshot's Squeeze
+/* The right controller's trigger pull as a pad's R2 pull (pad_sdl.c hos_sdl_pads: 0 to 1000), for the Hookshot's Squeeze
    to fire and Let go to cancel: the trigger that is the pad's right trigger (ZR by default). -1 with no right controller */
 static inline int hs_r2_pull(const MkwVkHeadsetPad *p) {
     if (!p->hand[1].active) return -1;

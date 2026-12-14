@@ -160,7 +160,9 @@ short GetAsyncKeyState(int key) {
     key_queries++;
     return (controls_case ? held_keys[key & 255] : key == 'P' || key == 'D') ? (short)-32768 : 0;
 }
-int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
+int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses) {
+    if (r2_pull) *r2_pull = 0;
+    if (touch_presses) *touch_presses = 0;
     bootstrap_polls++; *buttons = 1ULL << B_Y; stick[0] = -31000;
     if (deck_builtin_input) *deck_builtin_input = 0;
     return 1;
@@ -254,9 +256,7 @@ int game_note_wait_poll(void) { return hos_oc_wait; }
 int game_note_kind(void) { return hos_oc_last_kind; }
 void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggle with the shortcut unbound"); hud_toggles++; }
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
-int hos_pad_touch_presses(void) { return 0; }
-int hos_pad_r2_pull(void) { return 0; }
-static int pads_open_seen;   /* (nn_hid.c pads_read's: the pads open at its reading; none here) */
+static int pads_open_seen, pads_r2_seen, pads_touch_seen;   /* (nn_hid.c pads_read's reading: none here) */
 static int hook_source = -1;   /* (the source npad_states gave the Hookshot's assist at the last read) */
 int hos_headset_hookshot(int pad, int pads, int source, int zr_held, int *fell) {
     hook_source = source, (void)pads, (void)zr_held, *fell = 0;
@@ -881,6 +881,24 @@ static void held_input_case(void) {
     physical_buttons = 0; packet(0, 0, 0, 0); CHECK(player_stamps == 4);
 }
 
+/* A DualSense's touchpad as Map and Pause, from the pads' reading (nn_hid.c pads_touch_buttons, review F15): Minus or Plus
+   held where the pads were read for the game, in front or behind as they count there, never over the Insert menu nor into
+   an exclusive source's word. Through the real read_input. */
+static void touch_buttons_case(void) {
+    const uint64_t minus = 1ULL << B_MINUS, plus = 1ULL << B_PLUS;
+    front = controls_case = 1;
+    pads_touch_seen = 2; packet(plus, 0, 0, 0);            /* in front: Pause */
+    pads_touch_seen = 1; packet(minus, 0, 0, 0);           /* Map */
+    pads_touch_seen = 0; packet(0, 0, 0, 0);
+    menu_open = 1, pads_touch_seen = 2; packet(0, 0, 0, 0);   /* the Insert menu open: none */
+    menu_open = 0, pads_touch_seen = 0; packet(0, 0, 0, 0);
+    front = 0, menu_background = 1, pads_touch_seen = 2; packet(plus, 0, 0, 0);   /* behind, the pads counting there */
+    menu_background = 0; packet(0, 0, 0, 0);                                      /* behind, the pads not counting */
+    menu_background = 1, bridge_active = 1; packet(0, 0, 0, 0);                   /* an exclusive bridge: its word alone */
+    bridge_active = 0, pads_touch_seen = 0; packet(0, 0, 0, 0);
+    front = 1, menu_background = 0;
+}
+
 /* With Mouse camera on Native, the camera's angles are the mouse's own, put back at every update, unless the player's
    right stick turns the camera (host/mouse_native.c hos_mouse_native_stick). Behind another window with Controller in
    background on, the pad's right stick reached the game but the native camera was never told, so it put its angles
@@ -1074,7 +1092,7 @@ static const struct { const char *name; void (*run)(void); } own_cases[] = {
     {"deck-mouse", deck_mouse_case}, {"item-choice-motion", item_choice_motion_case}, {"deck-motion", deck_motion_case},
     {"stick-directions", stick_directions_case}, {"background-stick", background_stick_case},
     {"background-stick-exclusive", background_stick_exclusive_case}, {"held-input", held_input_case},
-    {"hold-taps", hold_taps_case}, {"hold-toggle", hold_toggle_case},
+    {"hold-taps", hold_taps_case}, {"hold-toggle", hold_toggle_case}, {"touch-buttons", touch_buttons_case},
 };
 int input_case(const char *name) {
     CHECK(!pads_in_background(NULL, 0));   /* out of the box: the window in front only */

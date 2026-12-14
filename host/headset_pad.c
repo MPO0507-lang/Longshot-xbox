@@ -51,7 +51,7 @@ int hos_headset_pads(uint64_t *raw, int32_t stick[4]) {
 }
 
 /* (nn_hid.c npad_states) the Hookshot's assist at this read: its pull, the deeper of the pads' R2 (pad: pad_sdl.c
-   hos_pad_r2_pull, as their buttons are given) and the right VR controller's, taken with the controllers' buttons
+   hos_sdl_pads, with their buttons in one reading) and the right VR controller's, taken with the controllers' buttons
    (hos_headset_pads: pads_read's reading, its 2 ms cache keeping both), where the player's devices reach the game (source:
    HS_SOURCE_FRONT or _BEHIND, read_input having read them); otherwise none (0). pads: the other pads open at that reading.
    *fell 1 when the game's ZR (zr_held: the word's, every source's) fell as what could hold it changed
@@ -81,11 +81,26 @@ int hos_headset_live(void) {
     return seen && now - seen < 1000000000LL;
 }
 
+/* (pad_sdl.c hos_sdl_motion_history, any thread) whether a reading of hand's aim from the pose at pose_ns (the headset's
+   clock) is still the game's, by the headset's own word: that hand still the Aim hand, there, its aim tracked (no frame
+   for 200 ms, the hand gone or its orientation only estimated: no), and the pose no older than 100 ms by the headset's
+   newest (a poll stalled since: its readings out of date, however well the hand is tracked); whatever another source's
+   poll is doing. After the headset itself was late 100 to 200 ms, a read before the poll's next reading gets none, once */
+int hos_headset_aim_live(int hand, int64_t pose_ns) {
+    const int aim = headset_on() ? HOS_SETTING(headset_aim_hand, 2) - 1 : -1;
+    MkwVkHeadsetPad p;
+    if (aim < 0 || aim > 1 || hand != aim || !hos_headset_read(&p) || !p.hand[aim].aimed) return 0;
+    const int64_t age = p.time_ns - pose_ns;
+    return age >= 0 && age <= 100000000;
+}
+
 /* (pad_sdl.c motion_poll, its thread only) The Aim hand's controller as a pad's motion sensors: -1 none now (the row Off, no
    headset, that hand not tracked); else its reading into accel and gyro (the pad frame: m/s^2, rad/s), *used_ns the last
    time the controllers' own input changed (0 never), *hand the hand and *dt the time since the pose before (s, the poses' own
-   clock: 0 on the first or the same pose), the time the reading's turn covers: 1 a new pose, 0 the same as the last reading */
-int hos_headset_motion(int64_t now, float accel[3], float gyro[3], float *dt_out, int64_t *used_ns, int *hand_out) {
+   clock: 0 on the first or the same pose), the time the reading's turn covers, and *pose_ns the time of the pose it is from
+   (the headset's clock: hos_headset_aim_live's): 1 a new pose, 0 the same as the last reading */
+int hos_headset_motion(int64_t now, float accel[3], float gyro[3], float *dt_out, int64_t *used_ns, int *hand_out,
+                       int64_t *pose_ns) {
     static uint32_t last_seq, last_recentres;
     static float last_q[4];
     static int64_t last_ns, used;   /* (last_ns: the last pose's time, the runtime's clock) */
@@ -101,7 +116,7 @@ int hos_headset_motion(int64_t now, float accel[3], float gyro[3], float *dt_out
     }
     const uint64_t sig = hs_used_signature(&p);
     if (sig != sig_was) sig_was = sig, used = now;
-    *used_ns = used, *hand_out = hand;
+    *used_ns = used, *hand_out = hand, *pose_ns = p.time_ns;
     /* (another hand, a recentre (every pose turned at once), a gap past 0.1 s (the poll stopped and came back) or the
        runtime's clock stepping back: started again, so none is read as a flick and none is waited for) */
     if (hand != last_hand || p.recentres != last_recentres ||

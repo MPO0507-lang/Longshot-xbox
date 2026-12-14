@@ -71,7 +71,7 @@ int setting_value(const char *field, int otherwise) {
 /* (the ocarina's note wait, game.h: none here) */
 int game_note_wait(void) { return 0; }
 int game_note_wait_poll(void) { return 0; }
-int hos_pad_touch_presses(void) { return 0; }   /* (pad_sdl.c's touchpad as Map and Pause) */
+static int pads_touch_seen;   /* (nn_hid.c pads_read's touchpad press: none here) */
 int game_note_kind(void) { return 0; }
 static int32_t pad_aim[2];   /* (Invert aiming's record of the pads' right stick, #1084: host/tests/input/aim_invert.c) */
 static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);

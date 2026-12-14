@@ -24,6 +24,18 @@ parts = [{block = "static void pads_stick_in("}, {block = "static uint64_t hud_p
          {block = "void hos_stick_range("},
          {between = ["static volatile LONG xinput_pads_now;", "static void pads_read("]}, {block = "static void pads_read("}]
 
+[[pads_after_menu.mutant]]
+name = "R2's pull read afresh beside a cached reading (88aaa8254)"
+replace = [["        *buttons |= bound_pad_buttons(pad_raw_game);", "        *buttons |= bound_pad_buttons(pad_raw_game);\n        { uint64_t b2 = 0; int32_t s2[4] = {0}; hos_sdl_pads(&b2, s2, NULL, &pads_r2_seen, &pads_touch_seen); }"]]
+
+[[pads_after_menu.mutant]]
+name = "R2's pull not taken with the buttons"
+replace = [["pads_r2_seen = r2, pads_touch_seen = touch;", "pads_touch_seen = touch;"]]
+
+[[pads_after_menu.mutant]]
+name = "the touchpad's press not taken with the buttons"
+replace = [["pads_r2_seen = r2, pads_touch_seen = touch;", "pads_r2_seen = r2;"]]
+
 [pads_menu_block]
 source = "host/nn_hid.c"
 block = "{   /* (longshot) while the Insert menu is open the pads are its own"
@@ -59,25 +71,45 @@ replace = [["    if (sprint_excluded) return buttons;\n", ""]]
 name = "the keyboard's notes behind other windows"
 replace = [["const uint64_t notes = front ? hos_oc_note_bits : hos_oc_note_pad_bits;", "const uint64_t notes = hos_oc_note_bits;"]]
 
-[pad_r2]
+[pad_state]
 source = "host/pad_sdl.c"
-parts = [{block = "static int sample_stale(void) {"}, {block = "int hos_pad_r2_pull(void) {"}]
+block = "static int pads_state_take("
 
-[[pad_r2.mutant]]
-name = "a stale poll gives -1 (07922432e: a VR pull dropped, the read blocked)"
-replace = [["return sample_stale() && game_builder_pads_remote() ? 0 :", "return sample_stale() ? -1 :"]]
+[[pad_state.mutant]]
+name = "the pull read apart from the buttons' freshness"
+replace = [["    if (r2_pull) *r2_pull = fresh ? state_r2 : 0;", "    if (r2_pull) *r2_pull = state_r2;"]]
 
-[[pad_r2.mutant]]
-name = "an SDL pad's frozen pull dropped while its buttons are kept"
-replace = [["return sample_stale() && game_builder_pads_remote() ? 0 :", "return sample_stale() ? 0 :"]]
+[[pad_state.mutant]]
+name = "a stale builder's pull dropped but its buttons kept"
+replace = [["    if (fresh) *buttons |= state_buttons;", "    *buttons |= state_buttons;"]]
 
-[[pad_r2.mutant]]
-name = "a builder's stale pull kept while its buttons are dropped"
-replace = [["return sample_stale() && game_builder_pads_remote() ? 0 :", "return 0 ? 0 :"]]
+[[pad_state.mutant]]
+name = "the touchpad's press read apart from the buttons' freshness"
+replace = [["    if (touch_presses) *touch_presses = fresh ? state_touch : 0;", "    if (touch_presses) *touch_presses = state_touch;"]]
 
-[[pad_r2.mutant]]
-name = "stale only past 200 ms"
-replace = [["return at && hos_now_ns() - at > 100000000LL;", "return at && hos_now_ns() - at > 200000000LL;"]]
+[[pad_state.mutant]]
+name = "the pull not given"
+replace = [["    if (r2_pull) *r2_pull = fresh ? state_r2 : 0;", ""]]
+
+[motion_history]
+source = "host/pad_sdl.c"
+block = "int hos_sdl_motion_history(HosMotionSample *out, int max) {"
+
+[[motion_history.mutant]]
+name = "a VR sample served on whatever the headset says (88aaa8254)"
+replace = [["        fresh = hos_headset_aim_live(motion_headset - 1, motion_pose_ns);", "        fresh = 1;"]]
+
+[[motion_history.mutant]]
+name = "a VR sample expired by the builder's clock"
+replace = [["    if (motion_headset)\n        fresh = hos_headset_aim_live(", "    if (0)\n        fresh = hos_headset_aim_live("]]
+
+[[motion_history.mutant]]
+name = "the headset asked of the right hand whatever the readings' hand"
+replace = [["hos_headset_aim_live(motion_headset - 1, motion_pose_ns)", "hos_headset_aim_live(1, motion_pose_ns)"]]
+
+[[motion_history.mutant]]
+name = "the headset not told the readings' pose"
+replace = [["hos_headset_aim_live(motion_headset - 1, motion_pose_ns)", "hos_headset_aim_live(motion_headset - 1, 0)"]]
 
 [headset_pad]
 source = "host/headset_pad.h"
@@ -157,7 +189,7 @@ replace = [["a *= (float)strength / 100.0f;", ""]]
 source = "host/headset_pad.c"
 parts = [{block = "static int headset_on(void) {"}, {between = ["static int r2_seen = -1;", "/* (nn_hid.c pads_read, its reader's thread)"]},
          {block = "int hos_headset_pads(uint64_t *raw"}, {block = "int hos_headset_hookshot(int pad"},
-         {block = "int hos_headset_live(void) {"}, {block = "int hos_headset_motion(int64_t now"},
+         {block = "int hos_headset_live(void) {"}, {block = "int hos_headset_aim_live(int hand"}, {block = "int hos_headset_motion(int64_t now"},
          {between = ["static volatile uint32_t side_amp[2];", "void hos_headset_rumble_side("]},
          {block = "void hos_headset_rumble_side(int side"}, {block = "void hos_headset_rumble_poll(int64_t now"}]
 
@@ -244,3 +276,23 @@ replace = [["    return seen && now - seen < 1000000000LL;", "    return seen &&
 [[headset_pad_glue.mutant]]
 name = "the controllers' liveness kept with the Headset row off"
 replace = [["    if (!headset_on()) return 0;\n    const int64_t now = hos_now_ns();", "    const int64_t now = hos_now_ns();"]]
+
+[[headset_pad_glue.mutant]]
+name = "the aim live without its orientation tracked"
+replace = [["hand != aim || !hos_headset_read(&p) || !p.hand[aim].aimed) return 0;", "hand != aim || !hos_headset_read(&p)) return 0;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the aim live for a hand that is no longer the Aim hand"
+replace = [["if (aim < 0 || aim > 1 || hand != aim ||", "if (aim < 0 || aim > 1 ||"]]
+
+[[headset_pad_glue.mutant]]
+name = "a reading kept however old its pose"
+replace = [["    return age >= 0 && age <= 100000000;", "    return age >= 0;"]]
+
+[[headset_pad_glue.mutant]]
+name = "a reading from after the newest pose kept"
+replace = [["    return age >= 0 && age <= 100000000;", "    return age <= 100000000;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the pose's time not handed out"
+replace = [["*hand_out = hand, *pose_ns = p.time_ns;", "*hand_out = hand;"]]

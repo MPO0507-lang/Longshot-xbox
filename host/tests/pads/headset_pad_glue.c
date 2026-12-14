@@ -56,12 +56,13 @@ int main(void) {
         uint64_t raw = 0;
         int32_t s[4] = {0};
         float a[3], g[3], dt;
-        int64_t used;
+        int64_t used, pose_ns;
         int hand;
         pad.hand[1].buttons = MKWVK_HAND_LOWER;
         CHECK(hos_headset_pads(&raw, s) == 0 && raw == 0);
         CHECK(!hos_headset_live());
-        CHECK(hos_headset_motion(1, a, g, &dt, &used, &hand) == -1);
+        CHECK(!hos_headset_aim_live(1, 0));
+        CHECK(hos_headset_motion(1, a, g, &dt, &used, &hand, &pose_ns) == -1);
         {
             int fell = -1;
             CHECK(hos_headset_hookshot(0, 1, HS_SOURCE_FRONT, 0, &fell) == 0 && fell == 0);
@@ -221,43 +222,69 @@ int main(void) {
         pad.hand[0].active = pad.hand[1].active = 1, pad.hand[1].trigger = 0;
         read_pads();
     }
+    /* ---- (review F16) whether a kept reading of a hand's aim from one pose is still the game's, by the headset's own word:
+       that hand still the Aim hand, there with its aim tracked, the pose no older than 100 ms by the headset's newest
+       (pad_sdl.c hos_sdl_motion_history) ---- */
+    {
+        const int64_t ms = 1000000, t = 7000 * ms;
+        set.headset_aim_hand = 2, pad.hand[0].aimed = pad.hand[1].aimed = 1, pad.time_ns = t;
+        CHECK(hos_headset_aim_live(1, t));
+        CHECK(hos_headset_aim_live(1, t - 100 * ms));    /* (100 ms old: still) */
+        CHECK(!hos_headset_aim_live(1, t - 101 * ms));   /* (older: the poll stalled since, its readings out of date) */
+        CHECK(!hos_headset_aim_live(1, t + 1 * ms));     /* (from a pose after the newest: the clock stepped back) */
+        CHECK(!hos_headset_aim_live(0, t));              /* (the left hand's readings, the right the Aim hand now) */
+        pad.hand[1].aimed = 0;   /* (tracking lost: the orientation only estimated) */
+        CHECK(!hos_headset_aim_live(1, t));
+        pad.hand[1].aimed = 1, have_pad = 0;   /* (no headset frame for 200 ms) */
+        CHECK(!hos_headset_aim_live(1, t));
+        have_pad = 1, set.headset_aim_hand = 1, pad.hand[0].aimed = 0;   /* (the left hand's, untracked) */
+        CHECK(!hos_headset_aim_live(0, t));
+        pad.hand[0].aimed = 1;
+        CHECK(hos_headset_aim_live(0, t));
+        set.headset_aim_hand = 0;   /* (Aim hand Off) */
+        CHECK(!hos_headset_aim_live(0, t) && !hos_headset_aim_live(1, t));
+        set.headset_aim_hand = 2, set.headset = 0;   /* (the Headset row off) */
+        CHECK(!hos_headset_aim_live(1, t));
+        set.headset = 1;
+    }
     /* ---- the motion: once a pose, over the poses' times ---- */
     {
         float a[3], g[3], dt = -1;
-        int64_t used;
+        int64_t used, pose_ns = 0;
         int hand = -1;
         const int64_t T = 1000000000LL, ms = 1000000;   /* (the polls 4 ms apart on the same clock as the poses) */
         pose(1, T, 0);
-        CHECK(hos_headset_motion(T + 4 * ms, a, g, &dt, &used, &hand) == 1 && hand == 1 && g[1] == 0 && dt == 0);   /* (the first: no turn) */
-        CHECK(hos_headset_motion(T + 8 * ms, a, g, &dt, &used, &hand) == 0 && g[1] == 0 && dt == 0);   /* (the same pose: none) */
+        CHECK(hos_headset_motion(T + 4 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1 && hand == 1 && g[1] == 0 && dt == 0);   /* (the first: no turn) */
+        CHECK(pose_ns == T);   /* (the pose's own time, for the motion history's expiry) */
+        CHECK(hos_headset_motion(T + 8 * ms, a, g, &dt, &used, &hand, &pose_ns) == 0 && g[1] == 0 && dt == 0);   /* (the same pose: none) */
         pose(2, T + 11111111, 1);   /* (one 90 Hz frame later, 1 degree: 90 degrees a second) */
-        CHECK(hos_headset_motion(T + 16 * ms, a, g, &dt, &used, &hand) == 1);   /* (the poll's own clock says 16 ms: not used) */
+        CHECK(hos_headset_motion(T + 16 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1);   /* (the poll's own clock says 16 ms: not used) */
         CHECK(fabsf(dt - 0.011111111f) < 1e-6f);   /* (the time the aim integrates the turn over: the poses', too) */
         /* (90 degrees a second, smoothed from the reading before, 0: a = dt / (dt + 1 / (2 pi 2 Hz)) of it) */
         const float k = dt / (dt + 1 / (2 * 3.14159265f * 2));
         CHECK(fabsf(g[1] - k * 90 / 57.29578f) < 0.002f);
         pad.recentres++;   /* (a recentre: every pose jumps at once) */
         pose(3, T + 22222222, 40);
-        CHECK(hos_headset_motion(T + 24 * ms, a, g, &dt, &used, &hand) == 1 && g[1] == 0 && dt == 0);
+        CHECK(hos_headset_motion(T + 24 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1 && g[1] == 0 && dt == 0);
         set.headset_aim_hand = 1;   /* (Left) */
         pose(4, T + 33333333, 41);
-        CHECK(hos_headset_motion(T + 36 * ms, a, g, &dt, &used, &hand) == 1 && hand == 0 && g[1] == 0);
+        CHECK(hos_headset_motion(T + 36 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1 && hand == 0 && g[1] == 0);
         set.headset_aim_hand = 0;   /* (Off) */
-        CHECK(hos_headset_motion(T + 48 * ms, a, g, &dt, &used, &hand) == -1);
+        CHECK(hos_headset_motion(T + 48 * ms, a, g, &dt, &used, &hand, &pose_ns) == -1);
         set.headset_aim_hand = 2;
         pad.hand[1].aimed = 0;   /* (the hand not tracked) */
-        CHECK(hos_headset_motion(T + 60 * ms, a, g, &dt, &used, &hand) == -1);
+        CHECK(hos_headset_motion(T + 60 * ms, a, g, &dt, &used, &hand, &pose_ns) == -1);
         pad.hand[1].aimed = 1;
         /* (the runtime's clock steps back: started again, not waited on until it passes the old time) */
         pose(5, T + 77777777, 2);
-        CHECK(hos_headset_motion(T + 80 * ms, a, g, &dt, &used, &hand) == 1);
+        CHECK(hos_headset_motion(T + 80 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1);
         pose(6, T + 70000000, 3);
-        CHECK(hos_headset_motion(T + 84 * ms, a, g, &dt, &used, &hand) == 1 && g[1] == 0 && dt == 0);
+        CHECK(hos_headset_motion(T + 84 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1 && g[1] == 0 && dt == 0);
         pose(7, T + 81111111, 4);
-        CHECK(hos_headset_motion(T + 92 * ms, a, g, &dt, &used, &hand) == 1 && g[1] > 0 && dt > 0);
+        CHECK(hos_headset_motion(T + 92 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1 && g[1] > 0 && dt > 0);
         /* (a gap past 0.1 s: started again, no turn read over it) */
         pose(8, T + 300000000, 30);
-        CHECK(hos_headset_motion(T + 300 * ms, a, g, &dt, &used, &hand) == 1 && g[1] == 0 && dt == 0);
+        CHECK(hos_headset_motion(T + 300 * ms, a, g, &dt, &used, &hand, &pose_ns) == 1 && g[1] == 0 && dt == 0);
     }
     /* ---- the vibration: sent when it changes, again every 50 ms while it plays, its stop once ---- */
     {

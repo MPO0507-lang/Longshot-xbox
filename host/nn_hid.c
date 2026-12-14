@@ -472,10 +472,10 @@ static int parse_presses(const char *s, int64_t base_ms, int live);   /* (live: 
 
 static void parse_script(void) {
     {   /* start SDL's controller thread now: pads are open by the time the game window comes to the front */
-        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);
+        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses);
         uint64_t b = 0;
         int32_t st[4] = {0};
-        hos_sdl_pads(&b, st, NULL);
+        hos_sdl_pads(&b, st, NULL, NULL, NULL);
     }
     npresses = 0;
     script_t0 = hos_now_ns();
@@ -979,6 +979,8 @@ static void ff_pad_poll(uint64_t raw);   /* (Fast-forward toggle's pad presses, 
 /* (longshot) the pads open (SDL's or XInput's, the VR controllers apart) at pads_read's reading, as it gave their buttons:
    what could hold ZR, for the Hookshot's assist (a pad gone, or the builder's stalled, drops its ZR with it) */
 static int pads_open_seen;
+static int pads_r2_seen;   /* (and their R2's pull, 0 to 1000, read with their buttons: the Hookshot's) */
+static int pads_touch_seen;   /* (and a touchpad's Map and Pause press, 1 Minus, 2 Plus, read with them: read_input's) */
 
 static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     static int64_t next_read;
@@ -1002,9 +1004,11 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     int deck_builtin = 0;   /* (the Deck's built-in controls give gameplay input: its mouse must not) */
     int controlled = 0;   /* connected controllers, including idle ones */
     {   /* every controller SDL knows (DualSense, DualShock 4, Switch Pro, ...: hos/pad_sdl.c) */
-        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);
+        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses);
         static int was;
-        const int n = hos_sdl_pads(&raw, s, &deck_builtin);
+        int r2 = 0, touch = 0;
+        const int n = hos_sdl_pads(&raw, s, &deck_builtin, &r2, &touch);
+        pads_r2_seen = r2, pads_touch_seen = touch;
         if (n != was) hos_log("hid: %d controller%s through SDL", n, n == 1 ? "" : "s");
         was = n;
         sdl_pads = n;
@@ -1043,6 +1047,14 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     if (deck_builtin_input) *deck_builtin_input = deck_builtin;
     *buttons |= cached_buttons;
     stick_max(stick, s);
+}
+
+/* (longshot) a DualSense's or DualShock 4's touchpad as Map and Pause (pad_sdl.c; the Controls page's row): held as Minus
+   and Plus while the click is, from pads_read's reading (with the buttons it was read with), where the pads were read for
+   the game and not over the Insert menu (read_input) */
+static uint64_t pads_touch_buttons(void) {
+    if (!pads_touch_seen || hos_input_held()) return 0;
+    return (pads_touch_seen & 1 ? 1ULL << B_MINUS : 0) | (pads_touch_seen & 2 ? 1ULL << B_PLUS : 0);
 }
 
 /* Whether the controllers count while another window is in front: HOS_INPUT_BACKGROUND=1 or 0 decides when it is set,
@@ -1565,13 +1577,6 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
                     "the game's window behind another one, and the player's keyboard and mouse stay out");
     }
     input_in_front = game_in_front();
-    {   /* (longshot) a DualSense's or DualShock 4's touchpad as Map and Pause (pad_sdl.c; the Controls page's row): held as
-           Minus and Plus while the click is, where the pads count and not over the Insert menu */
-        int hos_pad_touch_presses(void);
-        const int touched = hos_pad_touch_presses();
-        if (touched && !hos_input_held() && (input_in_front || pads_in_background(getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING)))
-            *buttons |= (touched & 1 ? 1ULL << B_MINUS : 0) | (touched & 2 ? 1ULL << B_PLUS : 0);
-    }
     if (!input_in_front) {   /* (the pads alone, when the player asked for them behind other windows) */
         static const char *env;
         static int looked;
@@ -1581,7 +1586,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
             int32_t ps[4] = {0};
             pads_read(&pb, ps, NULL);
             input_source = HS_SOURCE_BEHIND;
-            *buttons |= pb;
+            *buttons |= pb | pads_touch_buttons();
             pads_stick_in(stick, ps);   /* (as in front: a scripted or bridge tilt already in stick stays as it is) */
             sprint_now = pad_sprint_down();
         }
@@ -1631,6 +1636,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
             ps[3] > 12000 || ps[3] < -12000)
             player_used();
     }
+    *buttons |= pads_touch_buttons();   /* (longshot) the touchpad's Map and Pause, from the pads' reading just above */
     for (int i = 0; i < HOS_SW_N; i++)
         if (bound_down(i, 0)) *buttons |= 1ULL << i, down |= 1ULL << i;
     /* (a button or a key counts as the player's input when it goes down, not at every read while it stays down: held, as
@@ -1817,7 +1823,10 @@ static void npad_states(Ctx *c) {
         /* The shortcut owns Down before the latch. A tap must never become a latched hold. */
         const uint64_t enabled = hos_hold_toggles(game_settings()) &
                                  ~((1ULL << B_PLUS) | (1ULL << B_MINUS) | (minimap ? 1ULL << B_DOWN : 0));
-        const int pads_behind = pads_in_background(getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING);
+        /* (the pads behind other windows as this read took them: read_input's record, not the row asked again; an
+           exclusive source's read has none, so there the row as it is) */
+        const int pads_behind = sprint_excluded ? pads_in_background(getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING)
+                                                : input_source == HS_SOURCE_BEHIND;
         const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !(sprint_excluded ? game_in_front() : input_in_front) &&
                           !pads_behind);
         /* Pause/map must release shield/aim before the game's menu reads input. */
@@ -1874,15 +1883,13 @@ static void npad_states(Ctx *c) {
         __atomic_store_n(&free_camera_height, height, __ATOMIC_RELAXED);
         /* (longshot) the Hookshot's squeeze to fire and let go to cancel (game-core's triggers; both off by default) */
         _Static_assert(B_ZR == 9 && B_B == 1, "longshot-game's triggers.rs ZR and B");
-        int hos_pad_r2_pull(void);   /* (pad_sdl.c: the pads' R2 pull, as their buttons are given) */
         int hos_headset_hookshot(int pad, int pads, int source, int zr_held, int *fell);   /* (headset_pad.c) */
         /* (longshot) the pull: the deeper of a pad's R2 and the right VR controller's, where the player's pads reach the
            game (read_input read them: none of theirs with an exclusive source's word, or behind with them not counting);
            ZR falling as what could hold it changed (the input's source, a VR hand gone) is no let-go. The source as this
            read took it: read_input's own record (input_source), not the background rows asked again */
         int fell;
-        const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), pads_open_seen, input_source, (int)(buttons >> B_ZR & 1),
-                                            &fell);
+        const int r2 = hos_headset_hookshot(pads_r2_seen, pads_open_seen, input_source, (int)(buttons >> B_ZR & 1), &fell);
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
                                       HOS_SETTING(hookshot_cancel, 0), menu_open || fell);
     }

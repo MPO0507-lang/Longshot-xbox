@@ -35,7 +35,11 @@ file = "host/nn_hid.c"
 has = ["controlled += hos_headset_pads(&raw, s);", "return env ? !env_value_off(env) : menu != 0 || hos_headset_live();",
        "hos_headset_rumble_side(dev, fmaxf(vibration_amp[dev][0], vibration_amp[dev][1]));",
        "hos_headset_rumble_side(0, 0), hos_headset_rumble_side(1, 0);",
-       "const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), pads_open_seen, input_source, (int)(buttons >> B_ZR & 1),",
+       "const int r2 = hos_headset_hookshot(pads_r2_seen, pads_open_seen, input_source, (int)(buttons >> B_ZR & 1), &fell);",
+       "        const int n = hos_sdl_pads(&raw, s, &deck_builtin, &r2, &touch);\n        pads_r2_seen = r2, pads_touch_seen = touch;",
+       "            *buttons |= pb | pads_touch_buttons();",
+       "    *buttons |= pads_touch_buttons();   /* (longshot) the touchpad's Map and Pause, from the pads' reading just above */",
+       "                                                : input_source == HS_SOURCE_BEHIND;",
        "HOS_SETTING(hookshot_cancel, 0), menu_open || fell);",
        "    pads_open_seen = sdl_pads | xinput_pads << 16;",
        "        if (played == MOVIE_PLAY_PAD) {",
@@ -69,5 +73,8 @@ why = "with no SDL controllers (HOS_NO_SDL, none found, or not starting) the VR 
 
 [[rule]]
 file = "host/pad_sdl.c"
-has = ["    motion_headset = vr_read;", "    if (game_builder_pads_remote() && !motion_headset)"]
-why = "a VR controller's aim holds through a stalled builder's pad exchange: the freshness check is the builder's pads' alone"
+has = ["    motion_headset = vr_read ? vr_hand + 1 : 0, motion_pose_ns = vr_pose_ns;",
+       "        state_buttons = b;\n        state_r2 = pulled, state_touch = presses;",
+       "    return pads_state_take(buttons, stick, deck_builtin_input, r2_pull, touch_presses);"]
+lacks = ["hos_pad_touch_presses", "hos_pad_r2_pull", "sample_stale"]
+why = "the pads' pull and touchpad press are published and read with their buttons, one poll's under one lock; the motion history knows whose readings it holds, a VR controller's expiring by the headset's own word on their hand and pose"

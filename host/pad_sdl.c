@@ -58,7 +58,8 @@ static volatile LONG pads_stopped;
 
 #define MAX_PADS 8
 #define MOTION_SRC_HEADSET (-3)   /* (longshot) motion_pad's value while a headset's controller is the source (host/headset_pad.c) */
-int hos_headset_motion(int64_t now, float accel[3], float gyro[3], float *dt, int64_t *used_ns, int *hand);   /* host/headset_pad.c */
+int hos_headset_motion(int64_t now, float accel[3], float gyro[3], float *dt, int64_t *used_ns, int *hand,
+                       int64_t *pose_ns);   /* host/headset_pad.c */
 void hos_headset_rumble_poll(int64_t now, int testing, float mod, int strength, int off);   /* host/headset_pad.c */
 #define MOTION_SRC_HID (-2)   /* (motion_pad's value while a controller read from its HID device is the source: no pad;
                                   its serial is the builder's reader's, game_builder_hid_imu) */
@@ -103,13 +104,12 @@ static struct {
     uint8_t xbox_direct;   /* (the Xbox mix it was opened with) */
     uint8_t touch_was, touch_press;   /* (the touchpad's click last poll; Map and Pause's press: 1 Minus, 2 Plus) */
 } pads[MAX_PADS];
-/* (longshot) R2's pull, 0 to 1000, the deepest of the pads' (the Hookshot's squeeze, nn_hid.c), and the touchpad's Map
-   and Pause press held (1 Minus, 2 Plus) */
-static volatile LONG r2_pull, touch_presses;
 static uint32_t pads_opened;
 static SRWLOCK state_lock = SRWLOCK_INIT;
 static uint64_t state_buttons;
 static int32_t state_stick[4];
+static int state_r2;   /* (longshot) R2's pull, 0 to 1000, the deepest of the pads' (the Hookshot's squeeze, nn_hid.c) */
+static int state_touch;   /* (longshot) the touchpad's Map and Pause press held (1 Minus, 2 Plus) */
 static int state_count;
 /* The builder's exchange can stall; readers must not keep using its last sample. */
 static int64_t state_sample_ns, motion_sample_ns;
@@ -117,20 +117,6 @@ static int state_deck_builtin;   /* (longshot) the Deck's built-in controls gave
 static char state_name[128];   /* the first controller's name (host/prompts.c: the button prompts' Auto) */
 static int state_type, state_sdl;   /* and its SDL type (the loaded SDL's numbers, 0 unknown), and that SDL (3, 2; 0 none) */
 static int state_switch2_pro;   /* the controller used last is a Switch 2 Pro Controller */
-/* the last poll is old (a builder's exchange stalled): as for the buttons, what it read counts no longer */
-static int sample_stale(void) {
-    AcquireSRWLockShared(&state_lock);
-    const int64_t at = state_sample_ns;
-    ReleaseSRWLockShared(&state_lock);
-    return at && hos_now_ns() - at > 100000000LL;
-}
-/* (nn_hid.c, the Hookshot's assist) R2's pull, the deepest of the pads' (0 to 1000), as their buttons are given now
-   (hos_sdl_pads): with the poll stale, the builder's pads give none (0), and SDL's own keep their last read, the pull too.
-   Only the pads': a VR controller's input is the headset's (host/headset_pad.c), whatever this poll does */
-int hos_pad_r2_pull(void) {
-    return sample_stale() && game_builder_pads_remote() ? 0 : (int)InterlockedCompareExchange(&r2_pull, 0, 0);
-}
-int hos_pad_touch_presses(void) { return sample_stale() ? 0 : (int)InterlockedCompareExchange(&touch_presses, 0, 0); }
 static volatile LONG rumble_low, rumble_high;   /* 0..65535, set by the vibration HLE */
 /* (the Insert menu's Rumble strength row, changed: a short rumble at the new strength, so the player feels what the row
    does, and that the controller rumbles at all) until when, hos_now_ns */
@@ -245,7 +231,8 @@ static void motion_keep_hid_bias(void) {
     memcpy(motion_hid_bias[i].bias, motion.bias, sizeof motion.bias), motion_hid_bias[i].t = motion.learned_t;
 }
 static int motion_head, motion_count, motion_live;
-static int motion_headset;   /* (longshot) the readings are a VR controller's (motion_poll's Aim hand), under state_lock */
+static int motion_headset;   /* (longshot) the readings are a VR controller's: its hand + 1 (0 none), under state_lock */
+static int64_t motion_pose_ns;   /* (longshot) and the time of the pose the newest is from (the headset's clock) */
 static volatile LONG gyro_status;   /* 0 no controller, 1 controllers but none with a gyro, 2 one with a gyro */
 
 void hos_stick_range(int percent, int32_t v[4]);                         /* nn_hid.c */
@@ -443,7 +430,8 @@ static void motion_poll(int64_t now, int count) {
     float vr_a[3], vr_g[3], vr_dt = 0;
     int64_t vr_used = 0;
     int vr_hand = -1;
-    const int vr_state = want ? hos_headset_motion(now, vr_a, vr_g, &vr_dt, &vr_used, &vr_hand) : -1;
+    int64_t vr_pose_ns = 0;
+    const int vr_state = want ? hos_headset_motion(now, vr_a, vr_g, &vr_dt, &vr_used, &vr_hand, &vr_pose_ns) : -1;
     int64_t other_used = hid_ok ? hid_input_ns : 0;
     for (int i = 0; vr_state >= 0 && i < MAX_PADS; i++)
         if (pads[i].gc && pads[i].motion_on && pads[i].used_ns > other_used) other_used = pads[i].used_ns;
@@ -568,7 +556,7 @@ static void motion_poll(int64_t now, int count) {
     if (fresh) motion_count = 0;
     if (motion_count < HOS_MOTION_HISTORY) motion_count++;
     motion_live = 1;
-    motion_headset = vr_read;
+    motion_headset = vr_read ? vr_hand + 1 : 0, motion_pose_ns = vr_pose_ns;
     motion_sample_ns = now;
     ReleaseSRWLockExclusive(&state_lock);
 }
@@ -1217,10 +1205,9 @@ static void pads_poll(void) {
             if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
                 b = 0; memset(s, 0, sizeof s); count = pulled = presses = 0; break;
             }
-        InterlockedExchange(&r2_pull, pulled);
-        InterlockedExchange(&touch_presses, presses);
         AcquireSRWLockExclusive(&state_lock);
         state_buttons = b;
+        state_r2 = pulled, state_touch = presses;   /* (with the buttons: one poll's, read together, hos_sdl_pads) */
         memcpy(state_stick, s, sizeof s);
         state_count = count;
         state_sample_ns = now;
@@ -1298,13 +1285,36 @@ void hos_sdl_pads_pump(void) {
 }
 #endif
 
+/* The last poll's state as one (hos_sdl_pads): under its lock and one verdict of freshness (the builder's pads, stalled,
+   give nothing), the buttons ORed in, the larger sticks kept, the Deck's built-in input and (longshot) R2's pull (0 to 1000,
+   the Hookshot's) and the touchpad's Map and Pause press (1 Minus, 2 Plus) when asked; how many controllers are open */
+static int pads_state_take(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses) {
+    AcquireSRWLockShared(&state_lock);
+    int fresh = 1;
+    if (game_builder_pads_remote()) fresh = state_sample_ns && hos_now_ns() - state_sample_ns <= 100000000LL;
+    const int n = fresh ? state_count : 0;
+    if (fresh) *buttons |= state_buttons;
+    for (int k = 0; k < 4; k++)
+        if (fresh && (state_stick[k] < 0 ? -state_stick[k] : state_stick[k]) > (stick[k] < 0 ? -stick[k] : stick[k]))
+            stick[k] = state_stick[k];
+    if (deck_builtin_input) *deck_builtin_input = fresh && state_deck_builtin;
+    if (r2_pull) *r2_pull = fresh ? state_r2 : 0;
+    if (touch_presses) *touch_presses = fresh ? state_touch : 0;
+    ReleaseSRWLockShared(&state_lock);
+    return n;
+}
+
 /* The controllers' merged state (nn_hid.c): ORs their inputs in (1 << HOS_PAD_*), keeps the larger stick
    deflections; returns how many controllers SDL has open. Starts the SDL thread on the first call. When
    deck_builtin_input is not NULL it is set to whether the Deck's built-in controls gave gameplay input in that same
-   poll (host/steam_pads.h): read under this lock, so it and the buttons describe one poll. */
-int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
+   poll (host/steam_pads.h), and (longshot) r2_pull to R2's pull (0 to 1000, the Hookshot's) and touch_presses to the
+   touchpad's Map and Pause press (1 Minus, 2 Plus) when not NULL: read under this lock, so they and the buttons describe one
+   poll (pads_state_take) */
+int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses) {
     static volatile LONG started;
     if (deck_builtin_input) *deck_builtin_input = 0;
+    if (r2_pull) *r2_pull = 0;
+    if (touch_presses) *touch_presses = 0;
     if (!started && !InterlockedExchange(&started, 1)) {
         if (env_on("HOS_NO_SDL")) {
             headset_without_sdl();
@@ -1326,27 +1336,22 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
             CreateThread(NULL, 0, pad_main, NULL, 0, NULL);   /* (no window: nothing else pumps SDL) */
 #endif
     }
-    AcquireSRWLockShared(&state_lock);
-    int fresh = 1;
-    if (game_builder_pads_remote()) fresh = state_sample_ns && hos_now_ns() - state_sample_ns <= 100000000LL;
-    const int n = fresh ? state_count : 0;
-    if (fresh) *buttons |= state_buttons;
-    for (int k = 0; k < 4; k++)
-        if (fresh && (state_stick[k] < 0 ? -state_stick[k] : state_stick[k]) > (stick[k] < 0 ? -stick[k] : stick[k]))
-            stick[k] = state_stick[k];
-    if (deck_builtin_input) *deck_builtin_input = fresh && state_deck_builtin;
-    ReleaseSRWLockShared(&state_lock);
-    return n;
+    return pads_state_take(buttons, stick, deck_builtin_input, r2_pull, touch_presses);
 }
 
 /* (motion) the latest readings for nn_hid.c's GetSixAxisSensorStates, newest first: up to max, how many there are; 0
    when there are none (Motion controls off, or no pad with a gyroscope) */
 int hos_sdl_motion_history(HosMotionSample *out, int max) {
+    int hos_headset_aim_live(int hand, int64_t pose_ns);   /* (host/headset_pad.c) */
     AcquireSRWLockShared(&state_lock);
     int fresh = 1;
-    /* (the builder's pads' readings drop with their stalled exchange; a VR controller's are the headset's, not the
-       builder's, so they hold as the last ones until the poll reads again) */
-    if (game_builder_pads_remote() && !motion_headset)
+    /* (the builder's pads' readings drop with their stalled exchange: their freshness is theirs, by its clock. A VR
+       controller's are the headset's, by its own word on the readings' own hand and pose (hos_headset_aim_live: still
+       the Aim hand, there, its aim tracked, the pose recent by the headset's clock), whatever any poll is doing; asked
+       under this lock, with the readings it judges (the renderer's lock it takes is taken under none of ours)) */
+    if (motion_headset)
+        fresh = hos_headset_aim_live(motion_headset - 1, motion_pose_ns);
+    else if (game_builder_pads_remote())
         fresh = motion_sample_ns && hos_now_ns() - motion_sample_ns <= 100000000LL;
     const int n = !motion_live || !fresh ? 0 : motion_count < max ? motion_count : max;
     for (int i = 0; i < n; i++) out[i] = motion_hist[(motion_head - i + HOS_MOTION_HISTORY) % HOS_MOTION_HISTORY];
