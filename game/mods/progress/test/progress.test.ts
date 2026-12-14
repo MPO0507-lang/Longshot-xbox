@@ -13,7 +13,8 @@ import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, areaMaps, areaOf, catal
   marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
-const TITLE = "Done and left";
+// (the window has no title of its own: its title bar is the mod's name alone)
+const TITLE = "";
 
 /** The player presses the window's key (F2) once */
 async function pressKey(game: FakeGame): Promise<void> {
@@ -620,9 +621,9 @@ export default {
   "F2 opens the window, which asks for a save on the title screen": async (game, assert) => {
     game.toTitle();
     await pressKey(game);
-    await untilText(game, "Load a save");
+    await untilText(game, "No save loaded");
     assert.ok(game.ui.window(TITLE)?.open, "the window is open");
-    assert.ok(game.ui.text().includes("Load a save"), game.ui.text());
+    assert.ok(game.ui.text().includes("Load a save to see"), game.ui.text());
     await pressKey(game);
     assert.ok(!game.ui.window(TITLE)?.open, "its key again closes it");
   },
@@ -640,10 +641,10 @@ export default {
     const before = game.ui.text();
     assert.ok(before.includes("Gerudo Valley"), before.slice(0, 1400));
     assert.ok(before.includes("Cliff Chest"), "Link's area chosen, its feasible chest listed");
-    // (each line's icon the game's map icon: a Piece of Heart's in colour while feasible, cut to one box with its taken
-    //  variant; the header's hearts and Skulltulas the game's too)
+    // (each line's icon the game's map icon: a Piece of Heart's in colour while feasible, cut to its own box, centred;
+    //  the header's hearts and Skulltulas the game's too)
     const [piece, taken] = ["MapIconCollectHeartPiece_00", "MapIconCollectHeartPieceCheck_00"];
-    for (const src of [`mapIcon:${piece}/${taken}`, `mapIcon:${piece}`, "mapIcon:MapIconCollectSkullSign_00"])
+    for (const src of [`mapIcon:${piece}`, "mapIcon:MapIconCollectSkullSign_00"])
       assert.equal(game.ui.image(src).state, "ready", src);
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     await game.frames(READ);
@@ -652,8 +653,8 @@ export default {
     game.ui.activate("All");
     await drawn(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), "All shows it again, done");
-    assert.equal(game.ui.image(`mapIcon:${taken}/${piece}`).state, "ready", "done: the game's taken variant");
-    assert.equal(game.ui.image("mapIcon:MapIconTreasure_00/MapIconTreasure_01?grey").state, "ready",
+    assert.equal(game.ui.image(`mapIcon:${taken}`).state, "ready", "done: the game's taken variant");
+    assert.equal(game.ui.image("mapIcon:MapIconTreasure_00?grey").state, "ready",
       "a chest not yet in reach (the Song of Storms' grotto): in grey");
   },
 
@@ -666,15 +667,15 @@ export default {
     const before = game.ui.text();
     assert.ok(before.includes("Valley of the Gerudo"), "the game's name: " + before.slice(0, 600));
     assert.ok(before.includes("Cliff Chest"), before.slice(0, 600));
-    // (the kit draws a list's scroll bar 12 px wide at its right end: the rows end before it, as the Insert menu's do)
+    // (the kit draws a list's scroll bar 12 px wide at its right end: the rows go under it, their text ends before it)
     for (const focusKey of ["zones", "lines"]) {
       const list = game.ui.find({ focusKey }), box = game.ui.layout(list);
-      const ends = game.ui.findAll({ kind: "Box" }, { within: list }).map((n) => {
+      const ends = game.ui.findAll({ kind: "Text" }, { within: list }).map((n) => {
         const r = game.ui.layout(n);
         return r.x + r.width;
       });
       assert.ok(ends.length > 0 && Math.max(...ends) <= box.x + box.width - 12,
-        `${focusKey}: rows end at ${Math.max(...ends)}, the scroll bar starts at ${box.x + box.width - 12}`);
+        `${focusKey}: text ends at ${Math.max(...ends)}, the scroll bar starts at ${box.x + box.width - 12}`);
     }
     game.checkPlace(FALL, { map: VALLEY });
     await game.frames(READ);
