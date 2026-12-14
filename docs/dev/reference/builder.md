@@ -18,6 +18,7 @@ and writes the game folder and its assets.
 | `crates/image` | The image: built from the code modules (laid out where Eden loads them, patched, relocated and bound) as `image.bin` and `image.json`, and read back as the lift lays it out |
 | `crates/cfg` | Discovery: the functions and their control flow, and the plan it gives (`cfg::plan`: the functions, tables, stubs) |
 | `crates/sites` | The [hook sites](hooks.md): the tables read, the signatures resolved, each site placed |
+| `crates/re-index` | The [reverse-engineering](reverse-engineering.md) code index: discovery's facts as files (`dev facts`, `dev disasm`) and the queries over them (`Longshot.exe mod re`) |
 | `crates/edits` | Every change Longshot makes to the game's functions as mid IR edits, in Rust data: each site's form, the supported build's patches (the output size, the gameplay HUD's wrapper), the host's entry hooks of the SDK's functions; per function, with a content key |
 | `crates/mir` | The mid IR: a function's blocks of typed SSA values over the guest state's locations, a verifier, a text dump |
 | `crates/sem` | Each instruction's semantics, from the Arm ARM, as mid IR: every integer, memory, atomic, system, floating-point and Advanced SIMD form the game uses |
@@ -760,8 +761,9 @@ python -I tests/py/test_lifter_semantics.py --cargo cargo --cxx clang++
   (`game_log.rs`, `crash_block.rs`), and the network broker's sockets among them; each `unsafe` block says why it
   holds in a `// SAFETY:` comment above it (one may cover a short run of plain calls).
 - `crates/a64/tests/llvm_mc.rs` checks the decoder against LLVM's disassembler (`llvm-mc -mcpu=cortex-a78c -M
-  no-aliases`) word for word: random words in every encoding group, both must agree on whether each is an instruction
-  and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).
+  no-aliases`; the register-offset loads and stores without `-M no-aliases`, which hides whether an X index, the LSL
+  form, is shifted) word for word: random words in every encoding group, both must agree on whether each is an
+  instruction and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).
 - `tests/py/test_lifter_semantics.py` runs every instruction the semantics cover against Unicorn: random words of every
   integer, memory and system group, each lifted as a function of its own (through the passes too), compiled and run
   from random registers, flags and memory, all compared after; then fixed edge states (SDIV of the most negative number

@@ -134,6 +134,8 @@ locations! {
     anim_graphParts = "anim.graphParts",
     /// GameActor's vtable: an actor is a GameActor when its first word is this.
     actors_vtable = "actors.vtable",
+    /// A model unit's material visibility setter (its virtual +0x1c8): the unit, the material's index, shown.
+    actors_materialSetVisible = "actors.materialSetVisible",
     /// The character controller's position change.
     actors_cctChangePosition = "actors.cctChangePosition",
     /// The actor's own position set (SeqOneShotSetPlayerPos's), direct with flag 0.
@@ -426,6 +428,33 @@ locations! {
     saves_managerOf = "saves.managerOf",
     /// An autosave asked of the save manager.
     saves_request = "saves.request",
+    // ---- the map screens (crate::map) ----
+    /// Plays one of Navi's voice lines (her voice object, a cell holding the line's name, the mode; x8 a 16-byte
+    /// handle back).
+    navi_voicePlay = "navi.voicePlay",
+    /// A layout part's root pane (the map markers' pictures).
+    map_paneRoot = "map.paneRoot",
+    /// A pane under a pane, by name.
+    map_paneFind = "map.paneFind",
+    /// A picture pane's textures' holder.
+    map_paneTextures = "map.paneTextures",
+    /// A texture bound to a picture pane's textures.
+    map_paneBind = "map.paneBind",
+    /// A pane's scale set.
+    map_paneScale = "map.paneScale",
+    /// A pane shown or hidden.
+    map_paneVisible = "map.paneVisible",
+    /// The pause map's floor change asked (the floor's picture loaded, then the icons, the tabs and the picture moved).
+    map_floorRequest = "map.floorRequest",
+    /// A floor tab of the pause map shown chosen or not.
+    map_floorTab = "map.floorTab",
+    // ---- the HUD's heart gauge (crate::heart_gauge) ----
+    /// The directory's lookup.
+    hud_find = "hud.find",
+    /// The heart gauge's sync with Link's life and heart containers.
+    hud_heartGaugeSync = "hud.heartGaugeSync",
+    /// The enter's second call.
+    hud_heartGaugeShow = "hud.heartGaugeShow",
 }
 
 /// How many named locations there are.

@@ -26,6 +26,7 @@
 #include "../gpu/vk/vk_api.h"
 #include "../game/game.h"   /* (game_prompts_pool, game_prompts_pool_gone: the Button prompts system mod's events) */
 #include "game_settings.h"   /* (HOS_SETTING_START: system/host-settings' nvn_rec_shift, shadow_bucket) */
+#include "game_host.h"   /* (hos_ui_texture_make, defined here) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -603,11 +604,17 @@ NV(nvnBufferInvalidateMappedRange) {
 NV(nvnBufferSetDebugLabel) {}
 
 /* ---- descriptor pools ---- */
+static volatile LONG tex_pool_n;   /* the game's texture pool's descriptors, the largest it made */
+static volatile LONG ui_tex_base;  /* the host's UI textures' first id, fixed at their first (hos_ui_texture_make); 0 before */
 NV(nvnTexturePoolInitialize) {
     nvn_dpool *o = (nvn_dpool *)P(0);
     o->pool = (const nvn_pool *)P(1);
     o->off = (int64_t)U64(2);
     o->n = I(3);
+    if (o->n > tex_pool_n) tex_pool_n = o->n;   /* (the host's UI textures' ids follow the game's own: hos_ui_texture_make) */
+    if (ui_tex_base && o->n > ui_tex_base)   /* (a pool made past the UI textures' ids: they are refused from now on) */
+        hos_log("nvn: a texture pool of %d descriptors reaches the host's UI textures' ids (from %ld): no more are made", o->n,
+                (long)ui_tex_base);
     rx_nvn_set_texture_pool_size(o->n);
     hos_log("nvn: texture pool of %d descriptors", o->n);
     RET(1);
@@ -898,6 +905,111 @@ NV(nvnTextureFinalize) {
     live_del(o);
     rx_nvn_texture_released(o);
     o->magic = 0;
+}
+
+/* (longshot) Textures the host makes for the game's own 2D UI to bind (game_host.h hos_ui_texture_make: a mod's PNG on
+   the game's map). As the button prompts' textures, they are GPU data in a memory pool of guest memory that the
+   renderer reads and watches as it does the game's; these pools are the host's own. A slot is guest memory kept for
+   the run (hos_region_alloc): a page for its pool and texture objects, then the storage (linear, one level). Its
+   texture is made as nvnTextureInitialize makes one and registered past the game's own descriptors (ids the game's
+   pool never holds), so the game's UI binds it by that id. A slot made again releases its texture before and makes a
+   new one over the same storage under the same id, both in order with the submits, as the game's own made in place. */
+#define HOS_UI_TEXTURES 256       /* (game_host.h: the slots, and the sides at most) */
+#define HOS_UI_TEXTURE_SIDE 256
+#define UI_TEX_STORAGE ((uint64_t)HOS_UI_TEXTURE_SIDE * HOS_UI_TEXTURE_SIDE * 4)
+/* The ids kept free past the game's largest pool when the first UI texture is made (a pool the game makes larger later
+   still fits under them), and the slots given guest memory at most (each 0x1000 + UI_TEX_STORAGE of the address space
+   above the heap, kept for the run: 96 of them, 25 MB; a slot past them is refused). */
+#define UI_TEX_ID_MARGIN 4096
+#define UI_TEX_REGION_SLOTS 96
+typedef struct { nvn_pool pool; nvn_tex tex; } ui_tex_objects;
+_Static_assert(sizeof(ui_tex_objects) <= 0x1000, "a UI texture's objects fit in the page before its storage");
+_Static_assert(UI_TEX_ID_MARGIN + HOS_UI_TEXTURES < (1 << 20), "the UI textures' ids are a texture handle's 20 bits");
+static uint64_t ui_tex_slots[HOS_UI_TEXTURES];   /* each slot's guest memory, 0 before its first texture */
+static uint32_t ui_tex_regions;                  /* the slots given guest memory */
+static SRWLOCK ui_tex_lock = SRWLOCK_INIT;
+
+uint32_t hos_ui_texture_make(uint32_t slot, uint32_t format, uint32_t width, uint32_t height, const uint8_t *pixels) {
+    if (slot >= HOS_UI_TEXTURES || format > 1 || !width || !height || width > HOS_UI_TEXTURE_SIDE ||
+        height > HOS_UI_TEXTURE_SIDE || !pixels || tex_pool_n <= 0) return 0;
+    nvn_texdesc d;
+    memset(&d, 0, sizeof d);
+    d.target = NVN_TEXTURE_TARGET_2D;
+    d.format = format ? NVN_FORMAT_R8 : NVN_FORMAT_RGBA8_SRGB;   /* (the game's UI pictures are sRGB, its shadows one channel) */
+    d.flags = NVN_TEXTURE_FLAGS_LINEAR;
+    d.width = width, d.height = height, d.depth = d.levels = 1;
+    d.swizzle_r = 2, d.swizzle_g = 3, d.swizzle_b = 4, d.swizzle_a = 5;
+    nvn_texlayout L;
+    nvn_tex_layout(&d, &L);
+    const uint32_t bpp = format ? 1 : 4, stride = nvn_tex_linear_stride(&d);
+    if (!L.size || L.size > UI_TEX_STORAGE || stride < width * bpp) return 0;
+    AcquireSRWLockExclusive(&ui_tex_lock);
+    /* (the ids: fixed at the first texture, past the game's largest pool and a margin, never moved: a handle given out
+       stays the texture's. A pool made past them since: refused, never a handle on the game's own descriptor) */
+    if (!ui_tex_base) {
+        const LONG base = tex_pool_n + UI_TEX_ID_MARGIN;
+        if (base + HOS_UI_TEXTURES >= (1 << 20)) {
+            ReleaseSRWLockExclusive(&ui_tex_lock);
+            return 0;
+        }
+        ui_tex_base = base;
+    }
+    const LONG ids = ui_tex_base;
+    if (tex_pool_n > ids) {
+        ReleaseSRWLockExclusive(&ui_tex_lock);
+        return 0;
+    }
+    uint64_t at = ui_tex_slots[slot];
+    if (!at) {
+        if (ui_tex_regions >= UI_TEX_REGION_SLOTS) {
+            static int told;
+            if (!told++) hos_log("nvn: the host's UI textures' memory is used up (%d slots): no more are made", UI_TEX_REGION_SLOTS);
+            ReleaseSRWLockExclusive(&ui_tex_lock);
+            return 0;
+        }
+        ui_tex_regions++;
+        at = hos_region_alloc(0x1000 + UI_TEX_STORAGE, 0x10000);
+        ui_tex_objects *o = at ? (ui_tex_objects *)hos_guest_range(at, sizeof(ui_tex_objects)) : NULL;
+        if (!o) {
+            ReleaseSRWLockExclusive(&ui_tex_lock);
+            return 0;
+        }
+        memset(o, 0, sizeof *o);
+        o->pool.magic = NVN_MAGIC('P', 'O', 'O', 'L');
+        o->pool.flags = NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED;
+        o->pool.mem = o->pool.gpu = at + 0x1000;
+        o->pool.size = UI_TEX_STORAGE;
+        hos_gpu_track(o->pool.gpu, o->pool.size, 1);   /* (as nvnMemoryPoolInitialize: the writes below reach the renderer) */
+        rx_nvn_pool_created(o->pool.gpu, o->pool.size);
+        ui_tex_slots[slot] = at;
+    }
+    ui_tex_objects *o = (ui_tex_objects *)hos_guest_range(at, sizeof(ui_tex_objects));
+    nvn_tex *t = &o->tex;
+    if (t->magic == NVN_MAGIC('T', 'E', 'X', 0) && t->serial) {   /* (the slot's texture before) */
+        live_del(t);
+        rx_nvn_texture_released(t);
+    }
+    int ok = 1;
+    for (uint32_t y = 0; y < height && ok; y++)
+        ok = nvn_gpu_write(o->pool.gpu + (uint64_t)y * stride, pixels + (uint64_t)y * width * bpp, (uint64_t)width * bpp);
+    memset(t, 0, sizeof *t);
+    if (!ok) {
+        ReleaseSRWLockExclusive(&ui_tex_lock);
+        return 0;
+    }
+    t->magic = NVN_MAGIC('T', 'E', 'X', 0);
+    t->d = d;
+    t->L = L;
+    t->pool = &o->pool;
+    t->off = 0;
+    t->gpu = o->pool.gpu;
+    t->serial = new_serial();
+    live_put(t);
+    rx_nvn_texture_created(t);
+    const uint32_t id = (uint32_t)ids + slot;
+    rx_nvn_register_texture((int)id, t, NULL);
+    ReleaseSRWLockExclusive(&ui_tex_lock);
+    return id;
 }
 NV(nvnTextureGetStorageClass) { RET(storage_class(&CTX(P(0))->d)); }
 NV(nvnTextureGetFlags) { RET((uint32_t)CTX(P(0))->d.flags); }
@@ -2183,6 +2295,9 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
         memcpy(&hd, r->cur + at, sizeof hd);
         if (hd.size < 8) break;
         if (hd.op == NOP_BIND_PROGRAM) hw -= hd.size - (8 + sizeof(nvn_p_bind_program));
+        if ((hd.op == NOP_DRAW && hd.size == sizeof hd + sizeof(nvn_p_pause_draw)) ||
+            (hd.op == NOP_DRAW_IDX && hd.size == sizeof hd + sizeof(nvn_p_pause_draw_idx)))
+            hw -= sizeof(uint64_t);   /* the host's page marker */
         at += hd.size;
     }
     r->cur += n;
@@ -2655,13 +2770,47 @@ NV(nvnCommandBufferSetPrimitiveRestart) {
     nvn_p_restart *r = REC(CB(P(0)), NOP_PRIMITIVE_RESTART, nvn_p_restart);
     r->enable = BOOL(1), r->index = I(2);
 }
+static _Thread_local uint64_t pause_header_frame, pause_header_caller, pause_header_page;
+
+void hos_nvn_pause_body_before(uint64_t frame, uint64_t page) {
+    pause_header_frame = frame;
+    pause_header_page = page;
+    pause_header_caller = frame && !(frame & 7) && hos_mem_region(frame, 8) ? G64(frame) : 0;
+}
+static uint64_t take_pause_body(Ctx *c, int count) {
+    if (!pause_header_frame || count <= 0) return 0;
+    // The picture can return to the layout renderer before it emits its batched NVN draw.
+    const uint64_t header = pause_header_frame, caller_frame = pause_header_caller;
+    pause_header_frame = 0;
+    uint64_t fp = c->x[29], lo = 0, len = 0;
+    hos_ctx_stack(c, &lo, &len);
+    for (int i = 0; i < 8 && fp && !(fp & 7) && len >= 16 && fp >= lo && fp - lo <= len - 16; ++i) {
+        if (fp == header || fp == caller_frame) return pause_header_page;
+        if (fp > caller_frame && fp > header) break;
+        if (!hos_mem_region(fp, 8)) break;
+        const uint64_t caller = G64(fp);
+        if (caller <= fp) break;
+        fp = caller;
+    }
+    return 0;
+}
+
+static nvn_p_draw *array_draw(Ctx *c) {
+    nvn_cmd *o = CB(P(0));
+    const uint64_t page = take_pause_body(c, I(3));
+    if (!page) return REC(o, NOP_DRAW, nvn_p_draw);
+    nvn_p_pause_draw *r = REC(o, NOP_DRAW, nvn_p_pause_draw);
+    r->page = page;
+    hw_fix(o, o->last_rec - sizeof r->page);
+    return &r->draw;
+}
 NV(nvnCommandBufferDrawArrays) {
-    nvn_p_draw *r = REC(CB(P(0)), NOP_DRAW, nvn_p_draw);
+    nvn_p_draw *r = array_draw(c);
     r->prim = I(1), r->first = I(2), r->count = I(3), r->instances = 1;
 }
 NV(nvnCommandBufferDrawArraysInstanced) {
     if (I(5) <= 0) return;   /* no instances: nothing */
-    nvn_p_draw *r = REC(CB(P(0)), NOP_DRAW, nvn_p_draw);
+    nvn_p_draw *r = array_draw(c);
     r->prim = I(1), r->first = I(2), r->count = I(3), r->base_instance = I(4), r->instances = I(5);
 }
 /* HOS_NVN_WATCH_DRAW=<index count> (debugging): who records indexed draws of that size (the first 60, call chains);
@@ -2687,7 +2836,13 @@ static void watch_draw(Ctx *c, int count) {
 static void draw_idx(Ctx *c, int base_vertex, int base_instance, int instances, uint64_t hw) {
     nvn_cmd *o = CB(P(0));
     watch_draw(c, I(3));
-    nvn_p_draw_idx *r = REC(o, NOP_DRAW_IDX, nvn_p_draw_idx);
+    const uint64_t page = take_pause_body(c, I(3));
+    nvn_p_draw_idx *r;
+    if (page) {
+        nvn_p_pause_draw_idx *marked = REC(o, NOP_DRAW_IDX, nvn_p_pause_draw_idx);
+        marked->page = page;
+        r = &marked->draw;
+    } else r = REC(o, NOP_DRAW_IDX, nvn_p_draw_idx);
     r->prim = I(1), r->itype = I(2), r->count = I(3), r->ibuf = U64(4);
     r->base_vertex = base_vertex, r->base_instance = base_instance, r->instances = instances;
     hw_fix(o, hw);
