@@ -303,7 +303,8 @@ static void make_dirs(const char *path) {   /* every parent of path */
 typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry;   /* (a listed folder's mod-only entries) */
 typedef struct {
     uint32_t progress;   /* (longshot) a progress.sav opened for writing: its number, else 0 (the slot's files, below) */
-    int caption, spoiled, destination_slot;
+    uint32_t caption;  /* Number of the progress writer this caption can complete. */
+    int spoiled, destination_slot;
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
@@ -383,12 +384,16 @@ static void slot_error(uint32_t *count, int32_t *last_slot, int32_t slot) {
 }
 static void slot_opened(Handle *fh, const char *path, int32_t slot) {
     fh->destination_slot = slot;
-    fh->caption = named(path, "caption.sav");
-    if (!named(path, "progress.sav")) return;
     AcquireSRWLockExclusive(&slot_lock);
-    fh->progress = ++progress_begun;
-    progress_begun_slot = slot;
-    progress_writers++;
+    if (named(path, "caption.sav")) {
+        /* A caption can precede its progress file. Bind it to at most one writer, even if the game
+           retries a failed progress write before publishing the slot. */
+        fh->caption = progress_writers || part_progress.number ? progress_begun : progress_begun + 1;
+    } else {
+        fh->progress = ++progress_begun;
+        progress_begun_slot = slot;
+        progress_writers++;
+    }
     ReleaseSRWLockExclusive(&slot_lock);
 }
 /* (`file`: its host path among the committed files, NULL when it could not be told) */
@@ -400,7 +405,7 @@ static void slot_closed(const Handle *fh, const char *file, int good) {
         char *slot = fh->progress ? part_progress.dir : part_caption.dir;
         snprintf(slot, HOS_FS_PATH, "%.*s", (int)(strlen(file) - strlen(name)), file);
         if (fh->progress) part_progress.number = fh->progress, part_progress.slot = fh->destination_slot;
-        else part_caption.number = 1, part_caption.slot = fh->destination_slot;
+        else part_caption.number = fh->caption, part_caption.slot = fh->destination_slot;
     } else if (fh->progress) part_progress.number = 0;
     else part_caption.number = 0;
     ReleaseSRWLockExclusive(&slot_lock);
@@ -415,7 +420,7 @@ static int under(const char *path, const char *root) {
 static void slot_committed(const char *root) {
     AcquireSRWLockExclusive(&slot_lock);
     /* Both files must belong to this publication. Either one can close first. */
-    if (part_progress.number && part_caption.number && part_progress.slot == part_caption.slot &&
+    if (part_progress.number && part_caption.number == part_progress.number && part_progress.slot == part_caption.slot &&
         !strcmp(part_progress.dir, part_caption.dir) && under(part_progress.dir, root)) {
         progress_done = part_progress.number, progress_done_slot = part_progress.slot, progress_done_ns = hos_now_ns();
     }
