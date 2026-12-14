@@ -64,6 +64,13 @@ void logf(const char* fmt, ...) {
 struct Device {
     VkDriverId driver_id{};
     bool eds3_blend = true, eds3_polygon = true, eds3_clamp = true, eds3_a2c = true;
+    // (device_policy.h: driver_census is MoltenVK's alone; read here from the driver id the test sets)
+    struct Policy {
+        struct Census {
+            const Device* d;
+            operator bool() const { return d->driver_id == VK_DRIVER_ID_MOLTENVK; }
+        } driver_census;
+    } policy{{this}};
 } dev;
 struct PipeEntry {
     std::atomic<uint8_t> fan_drawn{0};
@@ -150,7 +157,7 @@ uint64_t pipeline_key_before(const Program& p, const NvnState& s, const Targets&
 }
 uint64_t program_cache_stamp_before() {
     uint64_t h = translator_stamp();
-    const uint32_t format = kProgramCacheFormat;
+    const uint32_t format = program_cache_format();   // (the device's format, as program_cache_stamp has it)
     for (size_t i = 0; i < sizeof format; i++) h = (h ^ ((const uint8_t*)&format)[i]) * 1099511628211ull;
     return h;
 }
