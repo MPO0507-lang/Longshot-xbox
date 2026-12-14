@@ -907,8 +907,8 @@ static int game_main(int argc, char **argv) {
         extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
         uint32_t hos_output_size(int height);
         /* The picture for that shape (game/game.h game_wide_picture, the widescreen system mod's: an output of a shape of its
-           own, the Insert menu's Aspect ratio of 21:9, 16:10, 4:3 or a 32:9 surround, asks for that shape over HOS_ASPECT and
-           Ultrawide; a screen narrower than 16:9 keeps the game's height and is narrower; at most HOS_WIDE_MAX_PX pixels, as
+           own, or the Insert menu's Aspect ratio at the monitor's shape (21:9, 16:10, 4:3, a 32:9 surround); an output's own
+           shape is asked for over HOS_ASPECT and the Aspect ratio; a screen narrower than 16:9 keeps the game's height and is narrower; at most HOS_WIDE_MAX_PX pixels, as
            host/hos_wide_size.h's, which the Insert menu's Output and Render resolution rows share). The host keeps its words
            for the swapchain's size and the renderer (nn_applet.c, rx_backend.c); the game side logs it */
         GameWidePicture picture;

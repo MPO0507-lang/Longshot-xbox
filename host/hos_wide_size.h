@@ -33,8 +33,8 @@ static inline void hos_output_default(uint32_t sw, uint32_t sh, uint32_t *w, uin
     if ((uint64_t)sw * sh < 2560ULL * 1440 && hos_output_size_valid(sw, sh)) *w = sw, *h = sh;
 }
 
-/* An output size of a shape of its own: more than 1 % off 16:9 (16:10, 4:3, 21:9, 32:9...), as the Insert menu's Aspect ratio
-   row offers them. The picture takes that shape (its cameras and HUD as at the monitor's shape), over HOS_ASPECT and the
+/* An output size of a shape of its own: more than 1 % off 16:9 (16:10, 4:3, 21:9, 32:9...), as the Insert menu's Output
+   resolution row names them. The picture takes that shape (its cameras and HUD as at the monitor's shape), over HOS_ASPECT and the
    Aspect ratio's ultrawide=, which then only shape a 16:9 output. The same 1 % as host/hos_main.c's screen ratio. */
 static inline int hos_output_own_shape(uint32_t w, uint32_t h) {
     if (!w || !h) return 0;

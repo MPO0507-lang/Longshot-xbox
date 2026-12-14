@@ -89,7 +89,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             false,
             (1920, 1080),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1440>2560x1440n 3200x1800>3200x1800 3840x1080>3840x1080 3840x2160>3840x2160 5120x1440>5120x1440 5120x2880>5120x2880; aspects: 16:9*; boot: 2560x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1440>2560x1440n 3200x1800>3200x1800 3840x1080>3840x1080 3840x2160>3840x2160 5120x1440>5120x1440 5120x2880>5120x2880; aspects: 32:9*; boot: 2560x1440",
         ),
         (
             "1280x720,1920x1080,2560x1440,3840x2160,7680x4320",
@@ -184,12 +184,24 @@ fn another_monitors_shapes_are_offered_and_the_sizes_stay() {
     o.capabilities(&mut after);
     assert_eq!(before.sizes().len(), after.sizes().len());
     assert_eq!(before.aspects(), [("16:9".to_owned(), true)]);
-    assert_eq!(after.aspects(), [("21:9".to_owned(), true)], "the window's monitor is the 21:9 one");
+    // (the Aspect ratio's monitor's shape is the main monitor's, which the host widens to, not the window's)
+    assert_eq!(after.aspects(), [("16:9".to_owned(), true)], "the main monitor is still the 16:9 one");
     assert!(o.summary().contains("shapes 16:9, 21:9, 32:9"), "{}", o.summary());
     assert_ne!(before.generation, after.generation);
     // (a size chosen while running brings its shape too)
     o.chose((1920, 1200));
     assert!(o.summary().contains("16:10"), "{}", o.summary());
+}
+
+/// The Aspect ratio's monitor's shape is the main monitor's, the one the host widens the picture to: a window on a 16:9
+/// monitor beside a 21:9 main one still offers (and draws) 21:9.
+#[test]
+fn the_aspect_ratios_monitor_is_the_one_the_host_widens_to() {
+    let mut c = LsCapabilities::default();
+    run("", (1920, 1080), (3440, 1440), false, true, (0, 0)).capabilities(&mut c);
+    assert_eq!(c.aspects(), [("21:9".to_owned(), true)]);
+    run("", (3440, 1440), (1920, 1080), false, true, (0, 0)).capabilities(&mut c);
+    assert_eq!(c.aspects(), [("16:9".to_owned(), true)]);
 }
 
 /// Custom is always the list's last entry: the player's own size (the one started with, or one typed since: the one
@@ -240,7 +252,8 @@ fn a_monitor_followed_leaves_custom_as_it_was() {
     assert_eq!(custom(&empty), (0, 0), "an empty Custom stays empty");
     let mut c = LsCapabilities::default();
     empty.capabilities(&mut c);
-    assert_eq!(c.aspects(), [("21:9".to_owned(), true)], "the monitor's shape offered");
+    // (the main monitor's shape, the one the host widens to: the window's 21:9 is not)
+    assert_eq!(c.aspects(), [("16:9".to_owned(), true)], "the main monitor's shape offered");
 }
 
 /// More sizes than the menu's 64 choices hold (the game's own and Custom with them): the largest LISTED kept, and a
