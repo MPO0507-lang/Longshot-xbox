@@ -361,7 +361,8 @@ fn adopt_refuses_a_mod_changed_while_its_file_was_read() {
         )
     });
     assert!(changed.get(), "the download reported its progress");
-    assert_eq!(r.map(|_| ()).map_err(|e| e.code), Err("refused".into()));
+    // (a change while it downloaded is no lasting refusal: its own code, which a client may try again)
+    assert_eq!(r.map(|_| ()).map_err(|e| e.code), Err("content_changed".into()));
     assert!(crate::gamebanana::Origin::of_entry(w.profile().entry("mooki/hud").unwrap()).is_none());
 }
 

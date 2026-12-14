@@ -594,17 +594,22 @@ pub(crate) fn adopt(a: &GamebananaAdopt, env: &Env<'_, '_>) -> Result<Value, OpE
     };
     let v = serde_json::to_value(&origin).unwrap_or(Value::Null);
     // (under the profile's lock, the mod checked again: the same pin and files as were matched, never one replaced or
-    // removed while the file downloaded)
+    // removed while the file downloaded. Changed is `content_changed`, which a client may try again (the mod's files
+    // read anew); removed is `not_found`, as before the download)
     profile::edit(&dir, |p| {
-        let same = p.entry(&a.id).is_some_and(|e| {
-            e.pin() == entry.pin()
-                && profile::files_of(env.cx, &dir, e).is_ok_and(|f| f.files().hash() == have.as_str())
-        });
+        let Some(e) = p.entry(&a.id) else {
+            return Ok(Err(OpError::new(
+                "not_found",
+                format!("{}: removed from the profile while its file was read", a.id),
+            )));
+        };
+        let same = e.pin() == entry.pin()
+            && profile::files_of(env.cx, &dir, e).is_ok_and(|f| f.files().hash() == have.as_str());
         if !same {
-            return Ok(Err(OpError::refused(format!(
-                "{}: changed or removed while its file was read: adopt it again",
-                a.id
-            ))));
+            return Ok(Err(OpError::new(
+                "content_changed",
+                format!("{}: its files changed while GameBanana's file was read: adopt it again", a.id),
+            )));
         }
         if let Some(e) = p.entry_mut(&a.id) {
             e.set_value(gb::KEY, Some(&v));
