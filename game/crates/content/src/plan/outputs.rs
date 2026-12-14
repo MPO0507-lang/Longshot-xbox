@@ -1720,6 +1720,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn late_item_names_keep_existing_pouch_rows_in_place() {
+        // Keep the last two existing rows at indices 254 and 255 when a new pickup joins the table.
+        let mut c = Content::new("local/fruit", "USen");
+        let name = c.declare("item", br#"{"id":"Gem","from":"Obj_Fruit","lateName":true,"name":"Gem"}"#).unwrap();
+        assert_eq!(name, format!("Zed_{}_Gem", c.word()));
+        let place = format!(r#"{{"id":"Drop","map":"Field","actor":"{name}","position":[0,0,0]}}"#);
+        c.declare("place", place.as_bytes()).unwrap();
+        let saved = Content::from_plan("local/fruit", "USen", c.plan().as_bytes()).unwrap();
+        assert_eq!(saved.entry(0).unwrap().name, name);
+
+        let game = Game {
+            actor_info: Some("RSDB/ActorInfo.Product.1.rstbl.byml.zs"),
+            game_actor_info: Some("RSDB/GameActorInfo.Product.1.rstbl.byml.zs"),
+            pouch_actor_info: Some("RSDB/PouchActorInfo.Product.1.rstbl.byml.zs"),
+            mals: &["Mals/USen.Product.1.sarc.zs"],
+            ..Game::default()
+        };
+        let out = saved.outputs(&game).unwrap();
+        let spec = output(&out, &format!("packs/{name}.txt"));
+        assert_eq!(crate::pack::names(spec), Some((name.clone(), "Obj_Fruit".to_owned())));
+        let text = String::from_utf8_lossy(output(&out, "patches/texts-USen-0.json"));
+        for suffix in ["Name", "Caption", "GetCaption", "GetMessage"] {
+            assert!(text.contains(&format!("\"{name}_{suffix}\"")), "{text}");
+        }
+        assert!(String::from_utf8_lossy(output(&out, "patches/place-0.json")).contains(&name));
+
+        let row = |id: &str| dict(vec![("__RowId", Node::string(id)), ("ActorName", Node::string(id))]);
+        let mut rows: Vec<_> = (0..253).map(|i| row(&format!("A{i:03}"))).collect();
+        rows.extend([row("Obj_Fruit"), row("Pouch_A"), row("Pouch_B")]);
+        let mut legacy = Content::new("local/fruit", "USen");
+        legacy.declare("item", br#"{"id":"Gem","from":"Obj_Fruit"}"#).unwrap();
+        let mut shifted = byml(Node::Array(rows.clone()));
+        applied(&mut shifted, output(&legacy.outputs(&game).unwrap(), "patches/rows-PouchActorInfo.json"));
+        let root = shifted.root.unwrap();
+        assert_eq!(&root.as_array().unwrap()[255..], &rows[254..]);
+
+        for table in TABLES {
+            let mut doc = byml(Node::Array(rows.clone()));
+            applied(&mut doc, output(&out, &format!("patches/rows-{table}.json")));
+            let added = doc.root.unwrap();
+            let after = added.as_array().unwrap();
+            assert_eq!(after.len(), 257);
+            assert_eq!(&after[..256], rows.as_slice());
+            assert_eq!(after[256], row(&name));
+        }
+    }
+
+    #[test]
+    fn late_item_names_are_opt_in_and_keep_the_shared_id_checks() {
+        let mut c = Content::new("local/fruit", "");
+        for def in [
+            br#"{"id":"Gem","from":"Item_Fruit","lateName":true}"#.as_slice(),
+            br#"{"id":"Gem","from":"Object_Fruit","lateName":true}"#,
+            br#"{"id":"Gem","from":"Obj_Fruit","lateName":"Zed"}"#,
+            br#"{"id":"Gem","from":"Obj_Fruit","lateName":null}"#,
+        ] {
+            assert!(c.declare("item", def).is_err());
+        }
+        let late = br#"{"id":"Gem","from":"Obj_Fruit","lateName":true}"#;
+        assert!(c.declare("actor", late).is_err());
+        let normal = br#"{"id":"Gem","from":"Obj_Fruit"}"#;
+        assert_eq!(c.declare("item", normal).unwrap(), format!("Obj_{}_Gem", c.word()));
+        assert!(matches!(c.declare("item", late), Err(crate::plan::DeclareError::IdTaken { .. })));
+        let off = br#"{"id":"Pear","from":"Obj_Fruit","lateName":false}"#;
+        assert_eq!(c.declare("item", off).unwrap(), format!("Obj_{}_Pear", c.word()));
+    }
+
     /// A game of one map file with a villager placed in it, and the villager's schedule file.
     struct Village {
         map: Vec<u8>,
