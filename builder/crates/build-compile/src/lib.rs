@@ -1468,8 +1468,7 @@ fn link_renderer(
             "-U".into(), "_game_builder_message_box".into(), "-U".into(), "_hos_log_close".into(),
         ]));
         cmd.push(format!("@{}", vrsp.display()));
-        // (the shared LLVM libc++: the host preloads the copy beside the game before Vulkan, so the renderer and that same
-        // image are one runtime; the post-link step below points the load commands at @loader_path)
+        // (the system's libc++, the same one the host links: one C++ runtime in the process)
         cmd.push("-stdlib=libc++".into());
     } else if linux {
         // (its C++ runtime inside: the game folder runs where tools.lock's sysroot is older than the system)

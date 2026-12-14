@@ -865,14 +865,14 @@ void coopmat_init() {
     {   // (mma_layout.h table_split_vector_loads: Metal reads a vector through a pointer as aligned to its size)
         const char* e = std::getenv("RX_VK_GP_SPLIT");
         const bool by_default = dev.policy.gp_split_loads;
-        Shader::Backend::SPIRV::table_split_vector_loads = e && *e ? std::atoi(e) != 0 : by_default;
+        Shader::Backend::SPIRV::table_split_vector_loads = e && *e ? env_on("RX_VK_GP_SPLIT") : by_default;
         if (Shader::Backend::SPIRV::table_split_vector_loads && Shader::Backend::SPIRV::graphics_table_loads)
             logf("vk: 64- and 128-bit loads through the guest page table read as 32-bit words (RX_VK_GP_SPLIT=0: as vectors)");
     }
     {   // (mma_layout.h demote_guard: Metal lets a demoted fragment's colour writes through)
         const char* e = std::getenv("RX_VK_DEMOTE_GUARD");
         const bool by_default = dev.policy.demote_guard;
-        Shader::Backend::SPIRV::demote_guard = e && *e ? std::atoi(e) != 0 : by_default;
+        Shader::Backend::SPIRV::demote_guard = e && *e ? env_on("RX_VK_DEMOTE_GUARD") : by_default;
         if (Shader::Backend::SPIRV::demote_guard) logf("vk: a demoted fragment writes 0 to its colours (RX_VK_DEMOTE_GUARD=0: as written)");
     }
     if (Shader::Backend::SPIRV::graphics_table_loads == 1)
