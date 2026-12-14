@@ -1232,7 +1232,7 @@ mod tests {
         // (each copy doubles the list it copies into itself: the ones past the bound are refused, none is made)
         let ops: Vec<String> = (0..40).map(|_| r#"{"op": "add", "path": "A/-", "from": "A"}"#.to_owned()).collect();
         let a = run(&mut d, &format!(r#"{{"target": "t", "ops": [{}]}}"#, ops.join(",")));
-        assert!(a.applied > 0 && a.failures.len() > 0, "{} applied, {} failed", a.applied, a.failures.len());
+        assert!(a.applied > 0 && !a.failures.is_empty(), "{} applied, {} failed", a.applied, a.failures.len());
         assert!(whys(&a).iter().all(|w| w.starts_with("the copies of the file are more nodes")), "{:?}", whys(&a));
         let (nodes, _) = measure(d.root.as_ref().unwrap(), usize::MAX, 0).unwrap();
         assert!(nodes < 3 * COPIES, "the document stays within the bound: {nodes} nodes");
