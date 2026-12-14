@@ -548,6 +548,11 @@ pub struct Loader {
     /// The patch folders the views of the staging pass under way read, shared by its modules (`None`: no pass, a view
     /// reads its own).
     view_pass: Option<Arc<view::PassPatches>>,
+    /// The content modules whose stage anew a hot reload did not publish (its rebuild held a path back, or failed): put
+    /// back to what they were, they wait for the next start (offered) and are staged again at the next reload.
+    content_waits: Vec<String>,
+    /// The content stage as it was before the hot reload under way staged anew: put back should its rebuild hold a path.
+    staged_before: Option<hot::Staged>,
     /// The mods switched off while the game runs whose files stay served, since a content module below read them, as
     /// the log said once ([`Loader::hot_files`]).
     held_for_readers: Vec<String>,
@@ -1215,6 +1220,8 @@ impl Loader {
             pins_missing: Vec::new(),
             content_kept: Vec::new(),
             view_pass: None,
+            content_waits: Vec::new(),
+            staged_before: None,
             held_for_readers: Vec::new(),
             schema_checked: false,
             layers_host: None,
@@ -4462,7 +4469,7 @@ impl Loader {
         // (a mod on whose files wait for the next start offers it)
         let key = |r: &Row| if r.deferred.is_some() { 0x103 } else { self.row_key(r) };
         // (and what the layers serve that they should not, or no longer can)
-        let waiting = waiting.chain(&self.stale_files).chain(&self.reverted);
+        let waiting = waiting.chain(&self.stale_files).chain(&self.reverted).chain(&self.content_waits);
         let k = Self::key_of(waiting, self.rows.iter().map(|r| (r.id.as_str(), key(r))));
         if k == self.start_key() { 0 } else { k | 1 }
     }

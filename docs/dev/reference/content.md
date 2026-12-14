@@ -263,18 +263,21 @@ the list were on.
 - **Hot reload.** `Loader::hot_layers` runs the stage again from the first changed mod down, in the list's order: each
   changed mod's and every content module's below it, so each reads the outputs of those above it as staged anew. A
   plan whose reads all hash the same is kept, a check of sizes, listings and patch texts. The rebuild then holds back
-  the paths the size table has no room for; a module staged anew that read one (the file, or its folder's listing) is
-  put back to its outputs and declarations from before (`hot::Restaged`), and so is one whose outputs changed where a
-  held path may be one of them (its file in the module's outputs' folders, old or new, or a merged file, whose parts
-  are not told apart), and every reading module below one put back; the layers are built again without their new
-  outputs, so the declarations agree with what is served. A mod switched on or off while the game runs is checked
+  the paths the size table has no room for. When it holds any (or fails) and modules were staged anew, none of their
+  stage is published (`Inputs::edit`, `Rebuild::Staged`): the content stage as the reload found it (`hot::Staged`:
+  each staged module's `content_out`, and the whole `content_kept`; the runtime's services get declarations only
+  once published) is put back, the layers are built again with the outputs from before and the other changed files
+  as for any held path, and the modules wait in `Loader::content_waits`: the restart is offered (`Loader::changed`),
+  and the next reload stages them again from the first of them. Which module read or made what is not traced: any
+  held path holds all of it, so the declarations always agree with what is served. A mod switched on or off while the game runs is checked
   against the read sets of the modules below it (`Loader::read_below`: each read's hash over the game with that mod's
   layer alone and with none): one that changes a read waits for the next start (`Wait::Reads`; switched off, the
   layers stay as they are). A module past `content::plan::READS` keeps no read set (`Content::reads_over`): it counts
-  as having read every file, both for a held path and for a switch above it. No module runs for a switch.
+  as having read every file for a switch above it. No module runs for a switch.
 - **Checks.** `api::loader::tests` holds the view of every layer to the merged file, a reader below a changed mod run
-  again, hot reload's order with two changed mods and a reader between, a reader put back when its read is held, a
-  module put back when its new outputs are held, a switch that changes a read waiting, a switch above a reader past
+  again, hot reload's order with two changed mods and a reader between, a reload that holds a path publishing
+  none of its content stage (a reader that fails on the held file included), a reload that holds nothing publishing
+  it live and staging the waiting modules again, a switch that changes a read waiting, a switch above a reader past
   the read limit waiting, a pass parsing only the patches a read needs, a plan kept while nothing it read changed nor the `content.read` grant nor the
   game's build, a many-maps read noting each folder once, an asset patch that serves nothing not hiding a map, a pass
   reading each patch file once, and a newer or new table of a mod above read (the new one by the game's reader too,

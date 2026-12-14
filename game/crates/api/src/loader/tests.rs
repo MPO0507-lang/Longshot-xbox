@@ -3929,89 +3929,115 @@ fn hot_reload_runs_a_reader_below_a_changed_mod_again() {
     assert_eq!(size_in(&table, "Enemy_Octorok"), Some(9), "the mod below still wins");
 }
 
-/// Hot reload of a mod above a reader where the changed file is held back (here: the size table cannot be checked): the
-/// reader, staged against the new file, is put back to its outputs and declarations from before, as the old file stays
-/// served. Once the file is served, so is what the reader made of it.
+/// The content stage's declarations, each module's plan, in their order.
+fn plans(l: &Loader) -> Vec<(String, String)> {
+    l.content_kept.iter().map(|(m, c)| (m.as_str().to_owned(), c.plan())).collect()
+}
+
+/// Hot reload whose rebuild holds a path back (here: the size table cannot be checked, every changed file is held) with
+/// content modules staged anew: none of what they staged is published. Every module's outputs and declarations are as
+/// before the reload, a reader whose module fails on the new whole copy above it included, the old files stay served,
+/// and the restart is offered.
 #[test]
-fn hot_reload_puts_back_a_reader_whose_read_is_held() {
+fn hot_reload_that_holds_a_path_publishes_none_of_its_content_stage() {
     static LAYERS: content::layers::Layers = content::layers::Layers::new();
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "above");
-    disk.put("/p/mods/above/patches/size.json", size_patch("Enemy_Octorok", 5));
+    disk.put(format!("/p/mods/above/romfs/{ACTOR_INFO}"), table(&["Enemy_Octorok", "Item_Boots_Iron"]));
     content_mod(&disk, "me/reader", "named {\"from\": \"Enemy_Octorok\"}", "\"content.read\", \"content.add\"");
+    content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
     disk.put(
         "/p/profile.json",
         "{\"mods\":[{\"id\":\"local/above\",\"on\":true},{\"id\":\"me/reader\",\"granted\":[\"content.read\",\
-         \"content.add\"]}]}",
+         \"content.add\"]},{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}",
     );
     let rom = boots_game(&disk);
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
     let mut l = Loader::new(config(&disk, &[]));
     l.scan();
-    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 2);
     l.publish_layers(&LAYERS, Some(&rom), None);
     l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom: boots_game(&disk) }));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     l.start(&main, &mut services);
     let other = ModId::new("x/y");
-    assert!(services.content_resolve(&other, "me/reader:size5").is_some());
-    let out = row(&l, "me/reader").content_out.clone();
+    let size1 = services.content_resolve(&other, "me/reader:size1").expect("the reader's item");
+    let boots = services.content_resolve(&other, "mooki/boots:boots").expect("the boots");
+    let outs = [row(&l, "me/reader").content_out.clone(), row(&l, "mooki/boots").content_out.clone()];
+    let kept = plans(&l);
     let table = served(&LAYERS, &disk, ACTOR_INFO);
+    assert_eq!(l.changed(), 0);
+    // (the whole copy above replaced by one the reader's module fails on, and a second item for the boots, while every
+    // changed file is held)
     l.start_sizes = Some(None);
-    disk.put("/p/mods/above/patches/size.json", size_patch("Enemy_Octorok", 2));
-    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/above")]), Some(0), "held");
-    assert_eq!(served(&LAYERS, &disk, ACTOR_INFO), table, "the old table is served");
-    assert!(services.content_resolve(&other, "me/reader:size5").is_some(), "its declarations from before");
-    assert_eq!(services.content_resolve(&other, "me/reader:size2"), None, "not those made of the held file");
-    assert_eq!(row(&l, "me/reader").content_out, out, "its outputs from before");
-    // (the table no longer checked: the new file is served, and the reader's new content with it)
-    l.start_sizes = None;
-    assert!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/above")]).is_some_and(|n| n > 0));
-    assert!(services.content_resolve(&other, "me/reader:size2").is_some());
-}
-
-/// Hot reload of a content module whose outputs are held back (here: the size table cannot be checked): the old files
-/// stay served, and so do the declarations that name them: its new declarations are not published until its new
-/// outputs are served.
-#[test]
-fn hot_reload_keeps_the_declarations_of_outputs_it_holds_back() {
-    static LAYERS: content::layers::Layers = content::layers::Layers::new();
-    let disk = Arc::new(MemDisk::new());
-    content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
-    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
-    let rom = boots_game(&disk);
-    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
-    let mut l = Loader::new(config(&disk, &[]));
-    l.scan();
-    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
-    l.publish_layers(&LAYERS, Some(&rom), None);
-    l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom: boots_game(&disk) }));
-    let main = MainThread::for_tests();
-    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    l.start(&main, &mut services);
-    let other = ModId::new("x/y");
-    let boots = services.content_resolve(&other, "mooki/boots:boots").unwrap();
-    let out = row(&l, "mooki/boots").content_out.clone();
-    let root = [PathBuf::from("/p/mods/mooki/boots")];
-    // (a second item while every changed file is held: its pack is not served, nor is it declared)
-    l.start_sizes = Some(None);
+    disk.put(format!("/p/mods/above/romfs/{ACTOR_INFO}"), "not a table");
     disk.put(
         "/p/mods/mooki/boots/content.js",
         "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}\nitem {\"id\": \"more\", \"from\": \"Item_Boots_Iron\"}",
     );
-    assert_eq!(l.hot_layers(&mut services, &root), Some(0), "held");
-    assert_eq!(services.content_resolve(&other, "mooki/boots:more"), None, "not declared: its pack is not served");
+    let roots = [PathBuf::from("/p/mods/above"), PathBuf::from("/p/mods/mooki/boots")];
+    assert_eq!(l.hot_layers(&mut services, &roots), Some(0), "held");
+    assert_eq!(served(&LAYERS, &disk, ACTOR_INFO), table, "the old copy is served");
+    assert_eq!(services.content_resolve(&other, "me/reader:size1"), Some(size1), "the failed reader's declarations");
     assert_eq!(services.content_resolve(&other, "mooki/boots:boots"), Some(boots.clone()));
-    assert_eq!(row(&l, "mooki/boots").content_out, out, "its outputs from before");
-    assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{boots}.pack.zs")).is_some(), "its pack still served");
-    // (the table no longer checked: the new content is served and declared)
+    assert_eq!(services.content_resolve(&other, "mooki/boots:more"), None, "nothing staged now is declared");
+    assert_eq!(
+        [row(&l, "me/reader").content_out.clone(), row(&l, "mooki/boots").content_out.clone()],
+        outs,
+        "the outputs from before"
+    );
+    assert_eq!(plans(&l), kept, "the stage's declarations from before");
+    assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{boots}.pack.zs")).is_some(), "the boots' pack still served");
+    assert_ne!(l.changed(), 0, "the restart is offered");
+}
+
+/// Hot reload whose rebuild holds nothing publishes its content stage live, and stages again the modules a reload that
+/// held a path left waiting: their content is published once nothing is held, and the restart is no longer offered.
+#[test]
+fn hot_reload_that_holds_nothing_publishes_its_content_stage_live() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "above");
+    content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"local/above\",\"on\":true},{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}",
+    );
+    let rom = boots_game(&disk);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+    l.publish_layers(&LAYERS, Some(&rom), None);
+    l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom: boots_game(&disk) }));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    let other = ModId::new("x/y");
+    let boots = [PathBuf::from("/p/mods/mooki/boots")];
+    let item = |n: &str| format!("item {{\"id\": \"{n}\", \"from\": \"Item_Boots_Iron\"}}");
+    // (a second item, nothing held: declared and served at once)
+    disk.put("/p/mods/mooki/boots/content.js", format!("{}\n{}", item("boots"), item("more")));
+    assert!(l.hot_layers(&mut services, &boots).is_some_and(|n| n > 0));
+    let more = services.content_resolve(&other, "mooki/boots:more").expect("declared at once");
+    assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{more}.pack.zs")).is_some(), "its pack served at once");
+    assert_eq!(l.changed(), 0, "no restart offered");
+    // (a third while every changed file is held: it waits, offered)
+    l.start_sizes = Some(None);
+    disk.put("/p/mods/mooki/boots/content.js", format!("{}\n{}\n{}", item("boots"), item("more"), item("third")));
+    assert_eq!(l.hot_layers(&mut services, &boots), Some(0), "held");
+    assert_eq!(services.content_resolve(&other, "mooki/boots:third"), None);
+    assert_ne!(l.changed(), 0, "the restart is offered");
+    // (the table no longer checked: a change of the mod above, nothing held, stages the waiting module again)
     l.start_sizes = None;
-    assert!(l.hot_layers(&mut services, &root).is_some_and(|n| n > 0));
-    let more = services.content_resolve(&other, "mooki/boots:more").expect("declared once served");
-    assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{more}.pack.zs")).is_some());
+    disk.put("/p/mods/above/romfs/UI/new.bin", "new");
+    assert!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/above")]).is_some_and(|n| n > 0));
+    let third = services.content_resolve(&other, "mooki/boots:third").expect("staged again and declared");
+    assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{third}.pack.zs")).is_some());
+    assert_eq!(l.changed(), 0, "nothing waits");
 }
 
 /// A mod switched while the game runs that changes a file a content module below it read waits for the next start: one

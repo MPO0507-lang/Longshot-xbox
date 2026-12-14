@@ -1108,11 +1108,12 @@ for (const p of read.placementsSync("KokiriForest_Child", { param: "Drop__DropAc
   A module that reads more than 8192 files keeps no plan: it runs at every start, and counts as having read every
   file (a hot reload or a switch above it treats it so).
 - **Hot reload.** A change in a folder mod's files while the game runs ([hot reload](dev.md#files-content-and-patches))
-  runs your module again when yours is below that mod and read a file the change touched. When that file keeps its old
-  bytes until the next start (it needs a larger entry in the resource size table), what your module made of the new
-  one waits with it: your declarations and outputs from before stay. So do they when a file your new outputs would
-  change keeps its old bytes. A mod above yours switched on or off while the
-  game runs that changes a file you read waits for the next start; your module is not run again for a switch.
+  runs your module again when yours is below that mod and read a file the change touched. When that reload keeps any
+  file's old bytes until the next start (it needs a larger entry in the resource size table), nothing the content
+  modules staged in it is used: yours keeps its declarations and outputs from before, as every other module does, and
+  the Mods tab offers **Restart now**. Your module is staged again at the next reload, and its new content is used once
+  a reload keeps no file back. A mod above yours switched on or off while the game runs that changes a file you read
+  waits for the next start; your module is not run again for a switch.
 - **One answer.** `placementsSync` gives a map's placements as one value, at most 8 MiB as JSON together: past it the
   read is `LimitError` (read fewer, with `param` or `actor`). Your entry's `placements` hands them over in parts as
   they are read, with no such limit on the whole (your mod's heap still bounds it).

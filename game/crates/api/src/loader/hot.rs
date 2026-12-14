@@ -11,12 +11,11 @@
 //! 3. each path whose served file differs ([`content::layers::Builder::changes`]) is served anew from its next load,
 //!    unless it needs a larger entry in the resource size table than the table the game read at the start (it reads it
 //!    once): that path keeps its old file until the next start ([`content::layers::Builder::keep`]);
-//! 4. a content module staged anew that read a path held back (it read the new file, the old one stays served), or whose
-//!    outputs changed where a path is held back that they may serve (a file of its outputs' folders, old or new, or a
-//!    file merged of several layers), is put back to its outputs and declarations from before, and so is every one
-//!    below it that read: the layers are built again without their new outputs ([`Restaged`]), so what is served and
-//!    what is declared agree; their new content applies at the next start. A module that read more files than a plan
-//!    keeps (`content::plan::READS`) counts as having read every one;
+//! 4. when content modules were staged anew and the rebuild holds any path back (or fails), none of what they staged is
+//!    published: the content stage is put back whole to what it was before the reload ([`Staged`]: each module's
+//!    outputs and declarations), and the layers are built again with their outputs from before, the other files
+//!    changed as in step 3. Their new content waits for the next start, which is offered, and they are staged again at
+//!    the next reload (`Loader::content_waits`). A reload that holds nothing publishes all of it;
 //! 5. the new table is published, and when a path served anew was opened by the game since it started, the change is
 //!    noted as one that may need a restart to show ([`crate::services::restart_note`]).
 //!
@@ -37,7 +36,7 @@
 //! the rows ([`Job`]), runs a changed content module's stage itself, and takes in the outcome at a later frame's
 //! [`Loader::rebuild_poll`]. One rebuild runs at a time: what changes meanwhile is looked at once it is in.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -77,6 +76,13 @@ impl Wait {
     }
 }
 
+/// The content stage as a hot reload found it, before its modules were staged anew: each staged module's outputs'
+/// folder, and every module's declarations. Put back whole when the reload's rebuild holds a path back or fails.
+pub(super) struct Staged {
+    outs: Vec<(String, Option<PathBuf>)>,
+    kept: Vec<(ModId, content::plan::Content)>,
+}
+
 /// A path held back and the file it would have served: that file's path, size and time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Held {
@@ -89,33 +95,13 @@ pub(super) struct Held {
 enum Rebuild {
     /// A mod's files edited: the path keeps its old file.
     Edit,
+    /// A mod's files edited, with content modules staged anew: nothing is published when a path would be held (the
+    /// modules' outputs from before are built instead, `Inputs::edit`).
+    Staged,
     /// Mods added: nothing is published when a path would be held that was not, or another file of it.
     Whole,
     /// Mods left: a path newly held was theirs, and is the game's own.
     Leaving,
-}
-
-/// A content module staged anew for an edit, and what it was before: put back to that when what it read, or what it
-/// made, is not what the layers serve (`Inputs::put_back`).
-struct Restaged {
-    id: String,
-    /// The paths its module read (its plan's, as staged now).
-    reads: Vec<String>,
-    /// Its module read more files than a plan keeps: it counts as having read every one.
-    reads_all: bool,
-    /// Its outputs' folder as staged now, `None` when its stage failed (nothing of its content served any more).
-    new_out: Option<PathBuf>,
-    /// Its outputs' folder and declarations from before.
-    old_out: Option<PathBuf>,
-    old: Option<content::plan::Content>,
-    /// Why it was put back (empty: the rebuild failed, as the log said), `None` while it was not.
-    back: Option<String>,
-}
-
-/// Whether a read of `read` (a key; a folder's listing ends in `/`) read the held path `held` (a key): the file, or the
-/// folder it is in.
-fn read_held(read: &str, held: &str) -> bool {
-    read == held || read.strip_suffix('/').is_some_and(|dir| held.rsplit_once('/').is_some_and(|(d, _)| d == dir))
 }
 
 /// What a rebuild of the layers while the game runs needs of the game (`longshot-game`'s).
@@ -160,8 +146,12 @@ struct Serving {
 /// What a job is for.
 enum What {
     /// Mods' files edited: the changed content modules' declarations, the session's once the new layers are published,
-    /// and the modules staged anew.
-    Edit { names: String, declared: Vec<(ModId, Option<content::plan::Content>)>, readers: Vec<Restaged> },
+    /// and the modules staged anew with their outputs' folders from before.
+    Edit {
+        names: String,
+        declared: Vec<(ModId, Option<content::plan::Content>)>,
+        before: Vec<(String, Option<PathBuf>)>,
+    },
     /// The switched mods whose files are to be served are `want`, no longer what the layers serve.
     Switched { want: Vec<String> },
 }
@@ -187,8 +177,8 @@ struct Done {
     /// An edit's paths served anew, `None` when nothing was rebuilt.
     edit: Option<usize>,
     declared: Vec<(ModId, Option<content::plan::Content>)>,
-    /// The modules staged anew put back to what they were.
-    put_back: Vec<Restaged>,
+    /// The content modules staged anew wait for the next start: nothing they staged was published.
+    staged_waits: bool,
     ms: i64,
 }
 
@@ -214,19 +204,13 @@ impl Job {
         let Job { inputs, mut serving, what } = self;
         let mut done = Done::default();
         match what {
-            What::Edit { names, mut declared, mut readers } => {
-                done.edit = inputs.rebuild(&mut serving, &mut done, &names, Rebuild::Edit, &mut readers).ok();
-                if done.edit.is_some() {
-                    declared.retain(|(m, _)| !readers.iter().any(|r| r.back.is_some() && r.id == m.as_str()));
+            What::Edit { names, declared, before } => {
+                let (edit, waits) = inputs.edit(&mut serving, &mut done, &names, &before);
+                done.edit = edit;
+                done.staged_waits = waits;
+                if !waits {
                     done.declared = declared;
-                    readers.retain(|r| r.back.is_some());
-                } else {
-                    // (nothing published: every module staged for it is what it was, as its declarations are)
-                    for r in &mut readers {
-                        r.back.get_or_insert_with(String::new);
-                    }
                 }
-                done.put_back = readers;
             }
             What::Switched { want } => inputs.switch(&mut serving, &mut done, &want),
         }
@@ -246,13 +230,13 @@ impl Inputs {
         let before = serving.from.clone();
         if added.len() + usize::from(removed) > 1 {
             serving.from = want.to_vec();
-            if self.rebuild(serving, done, "mods switched", Rebuild::Whole, &mut []).is_ok() {
+            if self.rebuild(serving, done, "mods switched", Rebuild::Whole, &self.sources).is_ok() {
                 return;
             }
         }
         serving.from = kept;
         let left = if removed {
-            self.rebuild(serving, done, "mods switched off", Rebuild::Leaving, &mut []).map(|_| ())
+            self.rebuild(serving, done, "mods switched off", Rebuild::Leaving, &self.sources).map(|_| ())
         } else {
             Ok(())
         };
@@ -260,7 +244,7 @@ impl Inputs {
             Ok(()) => {
                 for id in added {
                     serving.from.push(id.clone());
-                    if let Err(why) = self.rebuild(serving, done, &id, Rebuild::Whole, &mut []) {
+                    if let Err(why) = self.rebuild(serving, done, &id, Rebuild::Whole, &self.sources) {
                         serving.from.pop();
                         done.defer.push((id, why));
                     }
@@ -273,48 +257,79 @@ impl Inputs {
         }
     }
 
+    /// An edit's rebuild. With content modules staged anew (`before`: each one's outputs' folder from before), all or
+    /// nothing for them: when a path would be held, the layers are built with their outputs from before instead, and
+    /// they wait for the next start. Its paths served anew, and whether the modules staged anew wait.
+    fn edit(
+        &self,
+        serving: &mut Serving,
+        done: &mut Done,
+        names: &str,
+        before: &[(String, Option<PathBuf>)],
+    ) -> (Option<usize>, bool) {
+        if before.is_empty() {
+            return (self.rebuild(serving, done, names, Rebuild::Edit, &self.sources).ok(), false);
+        }
+        match self.rebuild(serving, done, names, Rebuild::Staged, &self.sources) {
+            Ok(served) => (Some(served), false),
+            Err(Wait::NoRoom) => {
+                let mut sources = self.sources.clone();
+                for s in &mut sources {
+                    if let Some((_, out)) = before.iter().find(|(id, _)| *id == s.id) {
+                        s.content.clone_from(out);
+                    }
+                }
+                (self.rebuild(serving, done, names, Rebuild::Edit, &sources).ok(), true)
+            }
+            Err(_) => (None, true),
+        }
+    }
+
     fn rebuild(
         &self,
         serving: &mut Serving,
         done: &mut Done,
         names: &str,
         mode: Rebuild,
-        readers: &mut [Restaged],
+        sources: &[LayerSource],
     ) -> Result<usize, Wait> {
         let t0 = host_sys::time::now_ns();
         let host = self.host.as_ref();
         let disk = self.disk.as_ref();
-        let mut sources = self.sources.clone();
-        // (built again while a module staged anew is put back: at most once for each)
-        let (mut b, changes, held, mut archives) = loop {
-            let mut b = match host.layers().rebuild() {
-                Ok(b) => b,
-                Err(e) => {
-                    log(&format!(
-                        "mods: hot reload: {names}: files changed, and the layers cannot be rebuilt now ({e}): they \
-                         apply at the next start"
-                    ));
-                    return Err(Wait::Failed);
-                }
-            };
-            let (.., archives) =
-                build_layers(disk, &self.cache_dir, &sources, Some(&serving.from), &mut b, Some(host.rom()));
-            let changes = b.changes();
-            let held: Vec<Held> = self
-                .held_back(&b, &changes)
-                .into_iter()
-                .map(|key| {
-                    let file = b.find(&key).and_then(|e| {
-                        let made = e.made().map(|m| (m.to_owned(), 0, 0));
-                        made.or_else(|| e.top().map(|t| (t.host.clone(), t.size, t.mtime)))
-                    });
-                    Held { key, file }
-                })
-                .collect();
-            if !Inputs::put_back(readers, &held, &changes, &mut sources) {
-                break (b, changes, held, archives);
+        let mut b = match host.layers().rebuild() {
+            Ok(b) => b,
+            Err(e) => {
+                log(&format!(
+                    "mods: hot reload: {names}: files changed, and the layers cannot be rebuilt now ({e}): they apply \
+                     at the next start"
+                ));
+                return Err(Wait::Failed);
             }
         };
+        let (.., mut archives) =
+            build_layers(disk, &self.cache_dir, sources, Some(&serving.from), &mut b, Some(host.rom()));
+        let changes = b.changes();
+        let held: Vec<Held> = self
+            .held_back(&b, &changes)
+            .into_iter()
+            .map(|key| {
+                let file = b.find(&key).and_then(|e| {
+                    let made = e.made().map(|m| (m.to_owned(), 0, 0));
+                    made.or_else(|| e.top().map(|t| (t.host.clone(), t.size, t.mtime)))
+                });
+                Held { key, file }
+            })
+            .collect();
+        if mode == Rebuild::Staged
+            && let Some(h) = held.first()
+        {
+            let rel = changes.iter().find(|c| c.key == h.key).map_or(h.key.as_str(), |c| c.rel.as_str());
+            log(&format!(
+                "mods: hot reload: {names}: {rel} needs more room than the game has for it: the content modules' \
+                 changes of this reload wait for the next start"
+            ));
+            return Err(Wait::NoRoom);
+        }
         if mode == Rebuild::Whole
             && let Some(h) = held.iter().find(|h| !serving.held.contains(h))
         {
@@ -386,83 +401,6 @@ impl Inputs {
             (host_sys::time::now_ns() - t0) / 1_000_000
         ));
         Ok(served)
-    }
-
-    /// The modules staged anew whose new outputs do not agree with what the layers serve, put back to their outputs
-    /// from before in `sources` (their declarations, the session's, stay): one that read a path `held` back (it read
-    /// the new file, the old one stays served); one whose outputs changed, and a held path may be one of them, old or
-    /// new (its file in either outputs' folder, or a file merged of several layers, whose parts are not told apart
-    /// here): the path keeps its old file, which its old declarations name; and, below one put back, each that read
-    /// anything (it may have read that one's new outputs). A module that read more files than a plan keeps counts as
-    /// having read every one. Whether one was put back now (the layers are built again).
-    fn put_back(
-        readers: &mut [Restaged],
-        held: &[Held],
-        changes: &[content::layers::Change],
-        sources: &mut [LayerSource],
-    ) -> bool {
-        // (the host files of a held path: served before, and now)
-        let held_files: Vec<(&str, Option<&Path>, Option<&Path>)> = held
-            .iter()
-            .map(|h| {
-                let c = changes.iter().find(|c| c.key == h.key);
-                (h.key.as_str(), c.and_then(|c| c.was.as_deref()), c.and_then(|c| c.now.as_deref()))
-            })
-            .collect();
-        // (the folders a mod's own file is in: its folder, its outputs' as served and as staged now or before. A file in
-        // none is made of several layers)
-        let mut folders: Vec<PathBuf> =
-            sources.iter().flat_map(|s| [s.base.clone(), s.content.clone()]).flatten().collect();
-        folders.extend(readers.iter().flat_map(|r| [r.old_out.clone(), r.new_out.clone()]).flatten());
-        let mut any = false;
-        let mut above: Option<String> = None;
-        for r in readers.iter_mut() {
-            if r.back.is_none() {
-                let held_read = if r.reads_all {
-                    held.first().map(|h| h.key.clone())
-                } else {
-                    r.reads
-                        .iter()
-                        .find(|t| {
-                            let k = content::layers::key(t);
-                            held.iter().any(|h| read_held(&k, &h.key))
-                        })
-                        .cloned()
-                };
-                // (its outputs changed, and a held file is of them, or merged of layers it may be among)
-                let outs: Vec<&Path> = [&r.old_out, &r.new_out].into_iter().flatten().map(PathBuf::as_path).collect();
-                let held_out = (r.new_out != r.old_out)
-                    .then(|| {
-                        held_files.iter().find(|(_, was, now)| {
-                            [was, now].into_iter().flatten().any(|f| {
-                                outs.iter().any(|o| f.starts_with(o)) || !folders.iter().any(|d| f.starts_with(d))
-                            })
-                        })
-                    })
-                    .flatten();
-                let why = match (held_read, held_out, &above) {
-                    (Some(t), ..) if r.reads_all => {
-                        Some(format!("its module read more files than a plan keeps, and {t} is held to the next start"))
-                    }
-                    (Some(t), ..) => Some(format!("{t}, which its module read, is held to the next start")),
-                    (None, Some((k, ..)), _) => {
-                        Some(format!("{k}, which its outputs may serve, is held to the next start"))
-                    }
-                    (None, None, Some(a)) if !r.reads.is_empty() || r.reads_all => {
-                        Some(format!("its module read the game's files, and {a} above it waits for the next start"))
-                    }
-                    _ => None,
-                };
-                let Some(why) = why else { continue };
-                if let Some(s) = sources.iter_mut().find(|s| s.id == r.id) {
-                    s.content.clone_from(&r.old_out);
-                }
-                r.back = Some(why);
-                any = true;
-            }
-            above.get_or_insert_with(|| r.id.clone());
-        }
-        any
     }
 
     /// The changed paths that need a larger entry in the resource size table than the one the game read at the start
@@ -549,9 +487,12 @@ impl Loader {
         // The content modules below the first changed mod too: one that read a file a change above it touched runs
         // again, the others' plans are kept, a check of what they read; docs/modding/content.md#reading-the-games-data.
         // One pass in the list's order, so each module reads the outputs of the modules above it as staged anew)
+        // (and the modules whose stage waits since a reload that held a path: staged again. The stage as it was is
+        // kept, to be put back whole should this rebuild hold a path too)
         let mut declared = Vec::new();
-        let mut readers = Vec::new();
-        let first = rows.iter().min().copied().unwrap_or(self.rows.len());
+        let waiting = self.content_waits.iter().filter_map(|id| self.row(id)).min();
+        let first = rows.iter().copied().chain(waiting).min().unwrap_or(self.rows.len());
+        let mut before = Staged { outs: Vec::new(), kept: self.content_kept.clone() };
         self.view_pass = Some(Arc::default());
         for i in first..self.rows.len() {
             let id = self.rows[i].id.clone();
@@ -559,35 +500,22 @@ impl Loader {
                 continue;
             }
             let mid = ModId::new(id.as_str());
-            let old_out = self.rows[i].content_out.clone();
-            let old = self.content_kept.iter().find(|(k, _)| k == &mid).map(|(_, c)| c.clone());
+            before.outs.push((id.to_string(), self.rows[i].content_out.clone()));
             if host.stage(self, &id) {
                 let kept = self.content_kept.iter().find(|(k, _)| k == &mid).map(|(_, c)| c.clone());
-                let reads = kept.iter().flat_map(|c| c.reads()).map(|r| r.target.clone()).collect();
-                let reads_all = kept.as_ref().is_some_and(content::plan::Content::reads_over);
-                let new_out = self.rows[i].content_out.clone();
-                readers.push(Restaged { id: id.to_string(), reads, reads_all, new_out, old_out, old, back: None });
                 declared.push((mid, kept));
             } else {
                 // (its module failed, or its outputs cannot be made: nothing of its content is served any more, unless
-                // it is put back: a path its old outputs served is held)
+                // the rebuild holds a path: then all of the stage is put back)
                 self.rows[i].content_out = None;
                 self.content_kept.retain(|(k, _)| k != &mid);
-                let restaged = Restaged {
-                    id: id.to_string(),
-                    reads: Vec::new(),
-                    reads_all: false,
-                    new_out: None,
-                    old_out,
-                    old,
-                    back: None,
-                };
-                readers.push(restaged);
                 declared.push((mid, None));
             }
         }
         self.view_pass = None;
-        self.run_job(services, host, What::Edit { names, declared, readers }, Vec::new(), t0)
+        let outs = before.outs.clone();
+        self.staged_before = Some(before);
+        self.run_job(services, host, What::Edit { names, declared, before: outs }, Vec::new(), t0)
     }
 
     /// The frame's look, after anything changed: what waited for the layers to be free tried again, the layers built
@@ -835,6 +763,9 @@ impl Loader {
             // (a build that unwinds: the game's own stops at a panic)
             Err(_) => {
                 log("mods: hot reload: the rebuild's thread failed: its changes apply at the next start");
+                if let Some(before) = self.staged_before.take() {
+                    self.staged_put_back(before);
+                }
                 for id in &added {
                     self.defer(id, Wait::Failed);
                 }
@@ -853,7 +784,7 @@ impl Loader {
     /// A job's outcome taken in: what the layers serve now, the content declarations, the restart note, the mods
     /// that wait. An edit's paths served anew.
     fn take_in(&mut self, services: &mut Services, done: Done) -> Option<usize> {
-        let Done { serving, served, loaded, first, defer, edit, declared, put_back, .. } = done;
+        let Done { serving, served, loaded, first, defer, edit, declared, staged_waits, .. } = done;
         // (in the list's order)
         let mut from = serving.from;
         from.sort_by_key(|id| self.row(id).unwrap_or(usize::MAX));
@@ -870,20 +801,12 @@ impl Loader {
                 None => services.content_forget(&mid),
             }
         }
-        // (a module staged anew whose outputs are not served: its outputs and declarations from before, the session's)
-        for r in put_back {
-            let Some(i) = self.row(&r.id) else { continue };
-            self.rows[i].content_out = r.old_out;
-            let mid = ModId::new(r.id.as_str());
-            self.content_kept.retain(|(k, _)| k != &mid);
-            if let Some(c) = r.old {
-                self.content_kept.push((mid, c));
-            }
-            if let Some(why) = r.back.filter(|w| !w.is_empty()) {
-                log(&format!(
-                    "mods: hot reload: {}: content: {why}: what its module staged now applies at the next start",
-                    r.id
-                ));
+        // (an edit's content stage: published, or put back whole to what the session's declarations were made of)
+        if let Some(before) = self.staged_before.take() {
+            if staged_waits {
+                self.staged_put_back(before);
+            } else {
+                self.content_waits.clear();
             }
         }
         if let Some(rel) = first {
@@ -898,6 +821,22 @@ impl Loader {
         }
         self.tab_dirty = true;
         edit
+    }
+
+    /// The content stage put back to what it was before a hot reload staged anew (`before`), its modules waiting for
+    /// the next start (offered: [`Loader::changed`]) and staged again at the next reload.
+    fn staged_put_back(&mut self, before: Staged) {
+        let Staged { outs, kept } = before;
+        self.content_kept = kept;
+        for (id, out) in outs {
+            if let Some(i) = self.row(&id) {
+                self.rows[i].content_out = out;
+            }
+            if !self.content_waits.contains(&id) {
+                self.content_waits.push(id);
+            }
+        }
+        self.tab_dirty = true;
     }
 
     fn defer(&mut self, id: &str, why: Wait) {
