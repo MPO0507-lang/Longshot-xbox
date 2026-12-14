@@ -164,8 +164,11 @@ fn a_crash_without_the_host_side_writes_no_host_file() {
     log(&game, &[]);
     let paths = Paths::of_game(&game);
     let started = store::now() - 60;
-    crash::after_run(&paths, &Run { pid: 4252, started, exit: Exit { code: Some(139) }, oom: false, end: crashed(started) })
-        .expect("a crash");
+    crash::after_run(
+        &paths,
+        &Run { pid: 4252, started, exit: Exit { code: Some(139) }, oom: false, end: crashed(started) },
+    )
+    .expect("a crash");
     let local = game.join("bug-reports/local-only");
     assert!(!local.exists() || std::fs::read_dir(&local).unwrap().next().is_none(), "nothing local-only");
 }
@@ -217,9 +220,6 @@ fn a_crash_is_shown_reported_and_sent_once() {
         &game,
         &[
             "[hos Main] CRASH: exception 0xc0000005 (read 0x8) at /home/someone/longshot-game+0x10",
-            "[hos Main] CRASH: host rax 0000000000000001  rcx 0000000000000002  rdx 0000000000000003  rbx 0000000000000004",
-            "[hos Main] CRASH: host rip 00007ff6674f6040  eflags 00000246  ctx 0000020a5c3e1000",
-            "[hos Main] CRASH: host code at rip-16: 30 31 32 33 | 40 41 42 43",
             "[hos Main] CRASH:   x0 0000000000000001",
         ],
     );
@@ -247,10 +247,6 @@ fn a_crash_is_shown_reported_and_sent_once() {
             && json.contains("at longshot-game+0x10")
     );
     assert!(!json.contains("x0 0000") && !json.contains("someone"), "no memory rows, no home: {json}");
-    assert!(
-        !json.contains("host rax") && !json.contains("host rip") && !json.contains("host code"),
-        "no host rows: {json}"
-    );
     assert!(shown.contains("Map: Kokiri Forest"));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let posted = Rc::new(RefCell::new(Vec::new()));

@@ -6,7 +6,6 @@
 #endif
 #include "hos.h"
 #include "hos_crash_record.h"
-#include "hos_crash_host.h"
 #include "hos_paths.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -280,6 +279,12 @@ static uint64_t peek_guest(uint64_t a) {
     return G64(a);
 }
 
+#ifndef _WIN32   /* (hos_crash_record.c reads the signal bridge's CONTEXT by its head: rax to r15, rip, then EFlags) */
+_Static_assert(offsetof(CONTEXT, Rax) == 0 && offsetof(CONTEXT, R15) == 120 && offsetof(CONTEXT, Rip) == 128 &&
+                   offsetof(CONTEXT, EFlags) == 136,
+               "hos_crash_record.c HosPosixContextHead");
+#endif
+
 /* The builder's record first (host/hos_crash_record.h: the numbers into its block, then the builder reads them), before the
    CRASH lines below: those are the log's, still useful when they can run. */
 static void record_exception(EXCEPTION_POINTERS *info) {
@@ -297,9 +302,9 @@ static void record_exception(EXCEPTION_POINTERS *info) {
     context.guest_base = (uintptr_t)A64_MEM;
     context.guest_size = HOS_GUEST_SPACE;
     context.guest_registers = c ? c->x : NULL;
+    context.native_context = info->ContextRecord;   /* (the fault's registers: on Linux the signal bridge's CONTEXT) */
 #ifdef _WIN32
     context.native_exception = rec;
-    context.native_context = info->ContextRecord;
     context.exception_filter = 1;
 #else
     context.signal_number = (int)rec->ExceptionInformation[13];
@@ -449,16 +454,6 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
     }
 #endif
     Ctx *c = hos_ctx();
-    {   /* the host registers the fault left and the code around rip (hos_crash_host.h: Linux's record keeps none) */
-        const CONTEXT *x = info->ContextRecord;
-        const HosCrashHost h = {{x->Rax, x->Rcx, x->Rdx, x->Rbx, x->Rsp, x->Rbp, x->Rsi, x->Rdi, x->R8, x->R9, x->R10,
-                                 x->R11, x->R12, x->R13, x->R14, x->R15}, x->Rip, x->EFlags, (uint64_t)(uintptr_t)c};
-        uint64_t from, to;
-        hos_crash_code_window(rip, addr, &from, &to);
-        char lines[HOS_CRASH_HOST_LINES][HOS_CRASH_HOST_LINE];
-        const int n = hos_crash_host_lines(&h, (const uint8_t *)(uintptr_t)from, from, to, lines);
-        for (int i = 0; i < n; i++) hos_log("%s", lines[i]);
-    }
     if (c) {
         hos_log("CRASH: thread %s, sp %#llx", hos_thread_name(hos_self()), (unsigned long long)c->x[31]);
         for (int i = 0; i < 31; i += 4)

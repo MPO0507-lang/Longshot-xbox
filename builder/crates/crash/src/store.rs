@@ -250,12 +250,30 @@ pub fn prune_pending(paths: &Paths) {
         .collect();
     r.sort();
     let extra = r.len().saturating_sub(PENDING_KEEP);
+    let local = paths.reports.join("local-only");
     for (_, n) in &r[..extra] {
-        let p = pending.join(n);
-        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
-            let _ = fs::remove_file(p);
+        // (the record, and its host's side with it)
+        let host = local.join(format!("{}.host.txt", n.strip_suffix(".txt").unwrap_or(n)));
+        for p in [pending.join(n), host] {
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+                let _ = fs::remove_file(p);
+            }
         }
     }
+}
+
+/// A local-only file of record `record` (`local-only/<record stem>.<ending>`: the host's side of its crash,
+/// crate::record::host_side), never over another file or through a link. Local only: never sent, never in a report.
+pub fn write_local(paths: &Paths, record: &str, ending: &str, text: &str) -> bool {
+    let dir = paths.reports.join("local-only");
+    let stem = record.strip_suffix(".txt").unwrap_or(record);
+    fs::create_dir_all(&dir).is_ok()
+        && fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(format!("{stem}.{ending}")))
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .is_ok()
 }
 
 /// The minidump the builder took of the game's process `pid` while it crashed (`local-only/<pid>.dmp` and its

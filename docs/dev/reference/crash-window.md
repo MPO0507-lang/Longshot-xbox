@@ -24,17 +24,19 @@ no window. Crash records and logs themselves are covered in [developing](../deve
    records a crash the same way, with no window and nothing sent: a line on stderr names the record (none under
    `--wait-for-debugger`, whose debugger owns the stops). The builder loads nothing of the game's and never Vulkan.
 2. A crashing game (a fault, `hos_fatal`, a renderer FATAL) writes numbers into the block only: the signal or
-   exception, the registers, the guest's registers, a reason's index, its thread, and on Linux a bounded copy of its
+   exception, the registers (a fault's whole host set on both systems: on Linux from the signal bridge's `CONTEXT`),
+   the guest's registers and where they are, a reason's index, its thread, and on Linux a bounded copy of its
    two stacks (16 KB and 8 KB, a `write()` from the stack into the block's file, so a bad address is an error and
    never a second fault). Then it waits for the builder:
-   - Linux: it stops itself (`SIGSTOP`). The builder's wait sees the stop, reads `/proc/<pid>/maps` and the stacks
-     (`process_vm_readv`, from outside: the game's seccomp filter refuses that call to the game) and lets the game go on
+   - Linux: it stops itself (`SIGSTOP`). The builder's wait sees the stop, reads `/proc/<pid>/maps`, the stacks and the
+     code around a fault's rip (`process_vm_readv`, from outside: the game's seccomp filter refuses that call to the
+     game, and a page that can't be read is an error, never a fault) and lets the game go on
      (`SIGCONT`) to its `CRASH:` lines and its end. Where Yama refuses the read (`ptrace_scope` 3; at 2 a game in the
      private folders' user namespace is still the builder's to read, the builder owning that namespace), the record
      uses the game's copies and says so (`stack_source`).
    - Windows: it sets the request and waits (10 s at most). The builder reads the exception and context the game
      copied into the block, lists the modules and walks the stack with dbghelp through the process handle it holds,
-     takes the minidump when `HOS_CRASH_MINIDUMP` asks, and sets done.
+     reads the code around rip, takes the minidump when `HOS_CRASH_MINIDUMP` asks, and sets done.
 3. Once the game has ended, the crate's `after_run` writes the run's record into the game folder's
    `bug-reports/pending/` (an organized folder's `diagnostics/bug-reports/pending/`) (`crash-<UTC>.txt`, never over another; the newest 15 kept): the crash it read, else an unclean record when the game
    neither ended cleanly (the block's `ended` word, written at every clean exit) nor ran its crash handler (killed, out
@@ -42,6 +44,11 @@ no window. Crash records and logs themselves are covered in [developing](../deve
    run's settings file (the profile's `settings/settings.toml`, else the game folder's `settings/settings.toml`,
    `config/` in an organized folder), and the game folder's `longshot_defaults.ini` and `longshot_version.txt`. A crash before the block is mapped is an
    unclean record only, as a kill is.
+   A fault's record also gets `bug-reports/local-only/<record>.host.txt` (`crash::record::host_side`): the host
+   registers, rip and eflags, where the thread's guest registers are, and the code read around rip (up to 1 KB before
+   it and 256 bytes from it, inside its mapping). It holds the game's values and its lifted code, so like a minidump it
+   stays on the PC: never in the record, the log, a report or the diagnostics zip; a developer asks for it in private.
+   It goes when its record is pruned.
    A crash (not an unclean end) with a ray tracing row on in the run's settings file takes those rows and the preset out
    of it (`crash::safe`: a setting at its default has no line), so the next start has ray tracing off; the player turns
    it on again in the menu. A row set only for the run (`--set`, `LONGSHOT_SET`, `RX_VK_RT`) is not in the file.
@@ -108,11 +115,10 @@ Posting uses the system's `curl` (on Windows `%SystemRoot%\System32\curl.exe`): 
 | `log_tail` | The 150 lines before the first `CRASH:` line, 300 characters each |
 | `client` | Always `"Longshot"` |
 
-**Never sent:** register and memory rows, the guest's and the host's (they hold game memory), the code bytes around the
-host's rip (usually the lifted game's code; `crash::clean::memory_row` drops all three), key and pad bindings, the
-microphone's name, hardware hashes, audio device names, any file. The user's name and home folder are replaced (`~`,
-`%USERPROFILE%`, `<user>`); the server does it again. The game logs raw: the builder redacts each line as it copies the
-game's output into the log (`build_core::game_log`, by `crash::redact`).
+**Never sent:** register and memory rows (they hold game memory), anything in `bug-reports/local-only/`, key and pad
+bindings, the microphone's name, hardware hashes, audio device names, any file. The user's name and home folder are
+replaced (`~`, `%USERPROFILE%`, `<user>`); the server does it again. The game logs raw: the builder redacts each line as
+it copies the game's output into the log (`build_core::game_log`, by `crash::redact`).
 
 ## Out of memory (Linux)
 
@@ -139,7 +145,6 @@ with it.
   folders (`builder/crates/crash/tests/after_run.rs`).
 - `cargo test -p build-core crash_block`: the block's layout, and a stopped child read from outside (Linux).
 - `host/tests/crash/record.cpp`: the game's half (host/hos_crash_record.c) in a tiny child that faults, fails or is
-  killed, started and read by the builder's own code (`crash`'s `record_child` example), its records checked.
+  killed, started and read by the builder's own code (`crash`'s `record_child` example), its records and a fault's
+  local-only host file checked.
 - `host/tests/crash/wiring.toml`: the game has no crash helper or window any more.
-- `host/tests/crash/report_host.c` (`cuts.toml`'s `report_crash`): the CRASH lines' host registers and the code around
-  rip, from rip's page only, on each side's code (Windows' unwind walk, Linux's backtrace).

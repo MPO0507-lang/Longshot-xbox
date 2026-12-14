@@ -151,27 +151,6 @@ fn the_crash_lines_as_the_relay_reads_them() {
         ),
         ("[x] CRASH:   x0 0000000000000001", None),
         ("[x] CRASH: [x19+0x10] 00 11 22", None),
-        // (the host's registers at the fault hold the game's values, and its code bytes are the lifted game's: they stay
-        // in the player's log, as the guest's rows do)
-        (
-            "[x] CRASH: host rax 0000000000000001  rcx 0000000000000002  rdx 0000000000000003  rbx 0000000000000004",
-            None,
-        ),
-        (
-            "[x] CRASH: host rsp 00007ffc12345670  rbp 0000000000000006  rsi 000000008079e138  rdi 0000000000000008",
-            None,
-        ),
-        (
-            "[x] CRASH: host r8  0000000000000009  r9  000000000000000a  r10 000000000000000b  r11 000000000000000c",
-            None,
-        ),
-        (
-            "[x] CRASH: host r12 000000000000000d  r13 000000000000000e  r14 000000000000000f  r15 0000000000000010",
-            None,
-        ),
-        ("[x] CRASH: host rip 00007ff6674f6040  eflags 00000246  ctx 0000020a5c3e1000", None),
-        ("[x] CRASH: host code at rip-16: 30 31 32 33 | 40 41 42 43", None),
-        ("CRASH: host backtrace: longshot-game+0x1a", Some("CRASH: host backtrace: longshot-game+0x1a")),
         ("[x] vk: frame", None),
     ] {
         assert_eq!(report_line(line).as_deref(), want, "{line}");

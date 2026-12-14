@@ -27,6 +27,7 @@ _Static_assert(offsetof(HosCrashBlock, ended) == 8 && offsetof(HosCrashBlock, cl
                offsetof(HosCrashBlock, pc) == 48 && offsetof(HosCrashBlock, guest) == 96 &&
                offsetof(HosCrashBlock, run_id) == 352 && offsetof(HosCrashBlock, version) == 392 &&
                offsetof(HosCrashBlock, thread) == 520 && offsetof(HosCrashBlock, stack_bytes) == 568 &&
+               offsetof(HosCrashBlock, host) == 576 && offsetof(HosCrashBlock, guest_file) == 720 &&
                offsetof(HosCrashBlock, exception_record) == 1024 && offsetof(HosCrashBlock, context) == 1280,
                "build_core::crash_block reads the block at these offsets");
 _Static_assert(HOS_CRASH_GUEST_AT + HOS_CRASH_GUEST_CAP <= HOS_CRASH_BLOCK_SIZE, "the copies fit");
@@ -37,6 +38,8 @@ static HANDLE block_go, block_done;
 _Static_assert(sizeof(EXCEPTION_RECORD) <= 256 && sizeof(CONTEXT) <= 1280, "Windows' records fit");
 #else
 static int block_fd = -1;
+/* (host/posix/windows.h's CONTEXT, its head: what win32_posix.c context_from fills; mkw_glue.c asserts the offsets) */
+typedef struct { uint64_t gpr[16], rip; uint32_t eflags; } HosPosixContextHead;
 #endif
 
 static void copy_text(char *out, size_t cap, const char *s) {
@@ -142,6 +145,21 @@ int hos_crash_record_write(const HosCrashContext *c) {
         flags |= HOS_CRASH_F_GUEST;
     copy_in(offsetof(HosCrashBlock, thread), (uintptr_t)c->thread, sizeof b->thread - 1);
     b->thread[sizeof b->thread - 1] = 0;
+    b->guest_file = (uint64_t)(uintptr_t)c->guest_registers;
+    if (c->native_context) {   /* (the fault's host registers, the same words on both systems) */
+#ifdef _WIN32
+        const CONTEXT *x = (const CONTEXT *)c->native_context;
+        const uint64_t gpr[16] = {x->Rax, x->Rcx, x->Rdx, x->Rbx, x->Rsp, x->Rbp, x->Rsi, x->Rdi,
+                                  x->R8,  x->R9,  x->R10, x->R11, x->R12, x->R13, x->R14, x->R15};
+        const uint64_t rip = x->Rip, eflags = x->EFlags;
+#else
+        const HosPosixContextHead *x = (const HosPosixContextHead *)c->native_context;
+        const uint64_t *gpr = x->gpr, rip = x->rip, eflags = x->eflags;
+#endif
+        for (int i = 0; i < 16; i++) b->host[i] = gpr[i];
+        b->host[16] = rip, b->host[17] = eflags;
+        flags |= HOS_CRASH_F_HOST;
+    }
 #ifdef _WIN32
     b->tid = GetCurrentThreadId();
     if (c->native_exception && c->native_context) {

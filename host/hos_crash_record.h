@@ -14,6 +14,10 @@
    - Windows: it sets the block's request event and waits for the builder's done (at most 10 s). The builder reads the
      copied context, walks the stack and lists the modules through the process handle it holds, and writes the minidump
      when HOS_CRASH_MINIDUMP asks.
+   On both, a fault's host registers go into `host` (from Windows' CONTEXT, or on Linux the signal bridge's), and the
+   builder reads the code around rip from outside (a page it can't read is an error, never a fault): the two go into a
+   local-only file beside the record, never into the log or anything a report or an issue takes (they hold the game's
+   values and its lifted code).
    A clean end and a quit asked are two words in the block, so the builder tells a crash, a kill and a normal end apart.
    With no block (the builder gave none: a --prepare-shaders run) nothing is recorded. */
 
@@ -46,7 +50,10 @@ typedef struct HosCrashBlock {
     char thread[48];               /*  520: the thread's name */
     uint32_t stack_bytes;          /*  568: how much of the host stack is copied at HOS_CRASH_STACK_AT */
     uint32_t guest_stack_bytes;    /*  572: and of the guest stack at HOS_CRASH_GUEST_AT */
-    uint8_t spare[448];            /*  576 */
+    uint64_t host[18];             /*  576: a fault's host registers: rax rcx rdx rbx rsp rbp rsi rdi r8-r15 (Windows'
+                                               CONTEXT order), rip, eflags (HOS_CRASH_F_HOST) */
+    uint64_t guest_file;           /*  720: where the thread's guest registers are (its Ctx; 0 on a host thread) */
+    uint8_t spare[296];            /*  728 */
     uint8_t exception_record[256]; /* 1024: Windows: the EXCEPTION_RECORD (152 bytes) */
     uint8_t context[1280];         /* 1280: Windows: the CONTEXT (1232 bytes, 16-aligned) */
 } HosCrashBlock;
@@ -58,6 +65,7 @@ enum {
     HOS_CRASH_F_GUEST = 1,      /* guest[] holds the thread's guest registers */
     HOS_CRASH_F_CONTEXT = 2,    /* Windows: exception_record and context hold the exception */
     HOS_CRASH_F_FILTER = 4,     /* the unhandled-exception filter's (only it asks for the minidump) */
+    HOS_CRASH_F_HOST = 8,       /* host holds the fault's host registers */
 };
 
 typedef struct HosCrashContext {
@@ -70,7 +78,9 @@ typedef struct HosCrashContext {
     uint64_t guest_size;
     const uint64_t *guest_registers;  /* x0..x31; copied without dereferencing a bad pointer */
     const void *native_exception;     /* Windows EXCEPTION_RECORD when available */
-    const void *native_context;       /* Windows CONTEXT when available */
+    const void *native_context;       /* the fault's CONTEXT when available: Windows', or on Linux host/posix/windows.h's
+                                         as win32_posix.c's signal bridge fills it (its head: rax to r15 and rip as words,
+                                         then EFlags) */
     int exception_filter;             /* only this path asks for the minidump */
 } HosCrashContext;
 

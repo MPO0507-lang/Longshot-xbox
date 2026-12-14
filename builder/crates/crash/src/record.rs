@@ -8,7 +8,7 @@
 
 use crate::names;
 use crate::redact::Who;
-use build_core::crash_block::{F_FILTER, F_GUEST, Head, Map, Seen};
+use build_core::crash_block::{F_FILTER, F_GUEST, F_HOST, Head, Map, Seen};
 
 /// The most host frames a record lists.
 const FRAMES: usize = 32;
@@ -238,6 +238,51 @@ pub fn crash(seen: &Seen, run: &RunFacts, who: &Who, host: &str) -> String {
     );
     o.put("record_complete", "yes");
     o.0.join("\n") + "\n"
+}
+
+/// The host's side of a fault (the block's host registers, [`F_HOST`], and the code read around rip), for the local-only
+/// file beside record `record` (crate::store::write_local): the game's values and its lifted code, so never in the record,
+/// the log or anything a report or an issue takes. None when the block holds no host registers.
+#[must_use]
+pub fn host_side(seen: &Seen, record: &str) -> Option<String> {
+    let h = Head::parse(&seen.block);
+    if h.flags & F_HOST == 0 {
+        return None;
+    }
+    const NAMES: [&str; 16] =
+        ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
+    let rip = h.host[16];
+    let mut o = format!(
+        "Longshot crash, the host's side: local only. It holds the game's values and its code: never attach it to a \
+         public issue.\nrecord: {record}\n"
+    );
+    for row in NAMES.chunks(4).zip(h.host.chunks(4)) {
+        let cells: Vec<String> = row.0.iter().zip(row.1).map(|(n, v)| format!("{n:<3} {v:016x}")).collect();
+        o.push_str(&cells.join("  "));
+        o.push('\n');
+    }
+    o.push_str(&format!("rip {rip:016x}  eflags {:08x}\n", h.host[17] as u32));
+    o.push_str(&format!("guest registers at {:016x} (the thread's Ctx; 0 on a host thread)\n", h.guest_file));
+    let code = seen.memory.iter().find(|(at, b)| *at <= rip && rip - at < b.len() as u64);
+    let Some((from, bytes)) = code else {
+        o.push_str("code: not read (the builder could not read the game there)\n");
+        return Some(o);
+    };
+    let split = (rip - from) as usize;
+    let rows = |b: &[u8]| -> String {
+        b.chunks(32).map(|r| r.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ") + "\n").collect()
+    };
+    if split > 0 {
+        o.push_str(&format!("code before rip ({split} bytes from {from:016x}):\n"));
+        o.push_str(&rows(&bytes[..split]));
+    }
+    o.push_str(&format!("code from rip ({} bytes at {rip:016x}):\n", bytes.len() - split));
+    o.push_str(&rows(&bytes[split..]));
+    o.push_str(&format!(
+        "(decode from rip: those rows through `xxd -r -p`, then `objdump -D -b binary -m i386:x86-64 \
+         --adjust-vma=0x{rip:x}`; the bytes before it are a guess to resync from)\n"
+    ));
+    Some(o)
 }
 
 fn valid_run_id(id: &str) -> bool {

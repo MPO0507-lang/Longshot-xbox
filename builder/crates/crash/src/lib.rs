@@ -255,7 +255,14 @@ fn write_record(paths: &Paths, run: &Run, who: &Who) -> Option<String> {
             .unwrap_or_default(),
     };
     if let Some(seen) = &run.end.seen {
-        return store::write_record(paths, "crash", &record::crash(seen, &facts, who, &host), run.pid);
+        let name = store::write_record(paths, "crash", &record::crash(seen, &facts, who, &host), run.pid);
+        // (the fault's host registers and the code around it: beside the minidump's place, local only)
+        if let Some(n) = &name
+            && let Some(text) = record::host_side(seen, n)
+        {
+            store::write_local(paths, n, "host.txt", &text);
+        }
+        return name;
     }
     let h = &run.end.head;
     if h.ended || (!h.mapped && run.exit.code == Some(0)) {

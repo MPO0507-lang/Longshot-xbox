@@ -187,9 +187,9 @@ python -I scripts/dev.py update --gui               # all of it in a window: mer
 - **Open pull requests:** `--with` (or ticking them in the window) merges each one's head onto the build, after the
   main commit or your picks; one that conflicts is refused and named before your folder is touched. The list comes from
   the forge without signing in. An update without `--with` leaves out the open ones your build had, and says so.
-- **Logs:** `--logs` zips `logs/`, `bug-reports/` (never `bug-reports/local-only/`: its minidumps hold game and private
-  data), the settings files and the last build's log into `update/logs/`. Logs can name your user folder: read them
-  before you share them.
+- **Logs:** `--logs` zips `logs/`, `bug-reports/` (never `bug-reports/local-only/`: its minidumps and host files hold
+  game and private data), the settings files and the last build's log into `update/logs/`. Logs can name your user
+  folder: read them before you share them.
 - **Other options:** `--check` says what's new since the folder's build and builds nothing; `--force` builds even when
   the folder is on the newest commit; `--remote` and `--branch` follow another remote or branch (remembered). Each
   update's new commits go into `update/history.md`. It refuses while the game in that folder is running.
@@ -509,9 +509,11 @@ What the renderer's frame and timing lines mean: [profiling](reference/profiling
 After a crash the builder that started the game (`longshot-builder play`) writes `bug-reports/pending/crash-<UTC
 time>.txt` beside the log: version, time, exception or signal, thread, module offsets (the same numbers as the log's
 `CRASH:` lines) and bounded host and guest backtraces, which it read from the crashing game while the game waited for
-it. A run that ended neither cleanly nor through its crash handler (killed, out of memory) gets an
-`unclean-<UTC time>.txt`. The newest 15 are kept. The builder then shows the
-[crash window](reference/crash-window.md).
+it. A run that ended neither cleanly nor through its crash handler (killed, out of memory) gets an `unclean-<UTC
+time>.txt`. The newest 15 are kept. A fault's record also gets `bug-reports/local-only/<record>.host.txt`: the host
+registers at the fault and the code around rip, read by the builder from outside. It holds the game's values and its
+code: like a minidump, **never share it** in public (ask a player for it in private). The builder then shows the [crash
+window](reference/crash-window.md).
 
 | Switch | What it does |
 |---|---|

@@ -36,6 +36,10 @@ pub const EXCEPTION_AT: usize = 1024;
 pub const CONTEXT_AT: usize = 1280;
 /// How much of a stack the builder reads from outside, at most.
 pub const READ_CAP: usize = 256 << 10;
+/// How much code the builder reads before a fault's rip, at most (the instructions that led to it), and from it.
+pub const CODE_BEFORE: u64 = 1024;
+/// See [`CODE_BEFORE`].
+pub const CODE_AFTER: u64 = 256;
 
 /// `guest` holds the thread's guest registers.
 pub const F_GUEST: u32 = 1;
@@ -43,6 +47,8 @@ pub const F_GUEST: u32 = 1;
 pub const F_CONTEXT: u32 = 2;
 /// The unhandled-exception filter's (only it asks for the minidump).
 pub const F_FILTER: u32 = 4;
+/// `host` holds the fault's host registers.
+pub const F_HOST: u32 = 8;
 
 /// The block's head as the game wrote it (host/hos_crash_record.h `HosCrashBlock`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,6 +97,11 @@ pub struct Head {
     pub stack_bytes: usize,
     /// See [`Head::stack_bytes`].
     pub guest_stack_bytes: usize,
+    /// A fault's host registers ([`F_HOST`]): rax rcx rdx rbx rsp rbp rsi rdi r8-r15 (Windows' `CONTEXT` order), rip,
+    /// eflags.
+    pub host: [u64; 18],
+    /// Where the thread's guest registers are (its `Ctx`; 0 on a host thread).
+    pub guest_file: u64,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -118,6 +129,10 @@ impl Head {
         for (k, g) in guest.iter_mut().enumerate() {
             *g = u64_at(b, 96 + k * 8);
         }
+        let mut host = [0u64; 18];
+        for (k, r) in host.iter_mut().enumerate() {
+            *r = u64_at(b, 576 + k * 8);
+        }
         Head {
             mapped: true,
             ended: u32_at(b, 8) != 0,
@@ -141,6 +156,8 @@ impl Head {
             thread: text_at(b, 520, 48),
             stack_bytes: (u32_at(b, 568) as usize).min(STACK_CAP),
             guest_stack_bytes: (u32_at(b, 572) as usize).min(GUEST_CAP),
+            host,
+            guest_file: u64_at(b, 720),
         }
     }
 }
@@ -418,6 +435,24 @@ pub fn read_process(pid: u32, at: u64, n: usize) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The code around a fault's `rip` (`host[16]`, [`F_HOST`]) read through `read` (`n` bytes at an address, as many as
+/// could be from it): up to [`CODE_BEFORE`] before it and [`CODE_AFTER`] from it, inside the mapping that holds it (rip's
+/// page alone when none does); from rip's page when the bytes before it can't be read. None when rip itself can't be.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+fn read_code(maps: &[Map], rip: u64, read: impl Fn(u64, usize) -> Vec<u8>) -> Option<(u64, Vec<u8>)> {
+    let page = rip & !4095;
+    let (lo, hi) =
+        maps.iter().find(|m| m.lo <= rip && rip < m.hi).map_or((page, page.saturating_add(4096)), |m| (m.lo, m.hi));
+    let to = rip.saturating_add(CODE_AFTER).min(hi);
+    for from in [rip.saturating_sub(CODE_BEFORE).max(lo), page.max(lo)] {
+        let b = read(from, usize::try_from(to.saturating_sub(from)).ok()?);
+        if b.len() as u64 > rip - from {
+            return Some((from, b));
+        }
+    }
+    None
+}
+
 /// The part of `[at, at + cap)` inside the mapping that holds `at` (none when no mapping does).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn within(maps: &[Map], at: u64, cap: usize) -> usize {
@@ -450,6 +485,12 @@ fn look(pid: u32, block: Vec<u8>, h: &Head) -> Seen {
     } else {
         Source::None
     };
+    // (the code around the fault, from outside: a page the game can't give is an error here, never a fault there)
+    if h.flags & F_HOST != 0
+        && let Some(code) = read_code(&maps, h.host[16], |at, n| read_process(pid, at, n).unwrap_or_default())
+    {
+        memory.push(code);
+    }
     Seen { block, maps, memory, frames: None, source, when: now(), dump: None }
 }
 
@@ -715,6 +756,11 @@ mod win {
             }
         }
         let source = if frames.is_some() || !memory.is_empty() { Source::Process } else { Source::None };
+        if h.flags & F_HOST != 0
+            && let Some(code) = read_code(&maps, h.host[16], |at, n| read(game, at, n))
+        {
+            memory.push(code);
+        }
         Seen { block, maps, memory, frames, source, when: now(), dump: None }
     }
 }
@@ -754,6 +800,39 @@ mod tests {
         assert_eq!((h.reason, h.tid, h.pc, h.guest[31]), (3, 77, 0x1234, 0x40));
         assert_eq!((h.version.as_str(), h.thread.as_str()), ("v1.2.3", "Main"));
         assert_eq!(h.stack_bytes, STACK_CAP, "a count past the copy's room is cut to it");
+    }
+
+    #[test]
+    fn the_host_registers_are_read_at_the_c_offsets() {
+        let b = block_of(|b| {
+            b[44..48].copy_from_slice(&F_HOST.to_le_bytes());
+            for k in 0..18u64 {
+                b[576 + k as usize * 8..584 + k as usize * 8].copy_from_slice(&(0x100 + k).to_le_bytes());
+            }
+            b[720..728].copy_from_slice(&0x7f00_dead_b000u64.to_le_bytes());
+        });
+        let h = Head::parse(&b);
+        assert_eq!(h.flags, F_HOST);
+        assert_eq!((h.host[0], h.host[15], h.host[16], h.host[17]), (0x100, 0x10f, 0x110, 0x111));
+        assert_eq!(h.guest_file, 0x7f00_dead_b000);
+    }
+
+    #[test]
+    fn the_code_around_rip_is_read_inside_its_mapping() {
+        let maps = parse_maps("10000-14000 r-xp 00000000 08:01 1 /opt/longshot/longshot-game\n");
+        let every = |at: u64, n: usize| (at..at + n as u64).map(|a| a as u8).collect::<Vec<u8>>();
+        assert_eq!(read_code(&maps, 0x12000, every).map(|(f, b)| (f, b.len())), Some((0x11c00, 1280)));
+        // (near the mapping's ends: only what is inside it)
+        assert_eq!(read_code(&maps, 0x10100, every).map(|(f, b)| (f, b.len())), Some((0x10000, 0x200)));
+        assert_eq!(read_code(&maps, 0x13f80, every).map(|(f, b)| (f, b.len())), Some((0x13b80, 0x480)));
+        // (rip in no mapping: its page alone)
+        assert_eq!(read_code(&[], 0x20010, every).map(|(f, b)| (f, b.len())), Some((0x20000, 0x110)));
+        // (the page before rip's refused: from rip's page; rip's own refused: none)
+        let from_12000 = |at: u64, n: usize| if at < 0x12000 { Vec::new() } else { every(at, n) };
+        assert_eq!(read_code(&maps, 0x12010, from_12000).map(|(f, b)| (f, b.len())), Some((0x12000, 0x110)));
+        assert_eq!(read_code(&maps, 0x12010, |_, _| Vec::new()), None);
+        // (what was read ends before rip: none)
+        assert_eq!(read_code(&maps, 0x12010, |at, _| every(at, 0x10)), None);
     }
 
     #[test]
