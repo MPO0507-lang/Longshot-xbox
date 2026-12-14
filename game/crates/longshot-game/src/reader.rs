@@ -423,20 +423,38 @@ impl RomfsReader {
     /// game keeps them). Null when the actor has no pack or no schedule.
     fn schedule(&self, actor: &str) -> Result<Option<String>, Failure> {
         let rel = format!("Pack/Actor/{actor}.pack.zs");
+        if !served_exists(&rel) {
+            return Ok(None);
+        }
+        // (a pack the game has but cannot read is a failure; an actor with no schedule component is a null)
         let found = self
             .with(&rel, As::Pack, |k| {
                 let Kept::Pack(p) = k else { return None };
-                let file = content::pack::reference(p, actor, "AISchedule")?;
-                let inside = content::pack::member_bytes(p, &file).map(<[u8]>::to_vec);
-                Some((file, inside))
+                Some(content::pack::reference(p, actor, "AISchedule").map(|file| {
+                    let inside = content::pack::member_bytes(p, &file).map(<[u8]>::to_vec);
+                    (file, inside)
+                }))
             })
             .flatten();
+        let Some(found) = found else {
+            return Err((ErrorClass::Host, format!("{rel}: it cannot be read or decompressed")));
+        };
         let Some((file, inside)) = found else { return Ok(None) };
         let data = match inside {
             Some(b) => b,
-            None => read_served_raw(&file)
-                .or_else(|| read_served(&format!("{file}.zs")))
-                .ok_or_else(|| (ErrorClass::Host, format!("{actor}'s schedule {file}: it cannot be read")))?,
+            None => {
+                // (a path a pack names reaches the RomFS only as a path inside it: never out of it by a ".." or a
+                // drive, whatever a replaced pack says)
+                if !romfs_path_ok(&file) {
+                    return Err((
+                        ErrorClass::Host,
+                        format!("{actor}'s schedule {file}: it is not a path inside the RomFS"),
+                    ));
+                }
+                read_served_raw(&file)
+                    .or_else(|| read_served(&format!("{file}.zs")))
+                    .ok_or_else(|| (ErrorClass::Host, format!("{actor}'s schedule {file}: it cannot be read")))?
+            }
         };
         content::npc::schedule_json(&file, &data)
             .map(Some)
@@ -473,6 +491,15 @@ impl RomfsReader {
             read_served(&rel).ok_or_else(|| (ErrorClass::Host, format!("{rel}: it cannot be read or decompressed")))?;
         content::evfl::flow_json(&data, entry).map_err(|e| answer_failure(&e, &rel))
     }
+}
+
+/// Whether a path a game file names is one inside the RomFS: relative, of plain components (no `..`, no empty one, no
+/// drive, no backslash, no NUL).
+fn romfs_path_ok(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('/')
+        && !p.contains(['\\', ':', '\0'])
+        && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
 /// A schedule, rails or flow read's error as the mod is given it: over its size limit a `LimitError`, a file it cannot

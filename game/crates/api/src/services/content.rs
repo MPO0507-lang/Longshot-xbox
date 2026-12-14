@@ -151,6 +151,15 @@ impl PartSink for PromiseParts<'_> {
     }
 }
 
+/// A whole read's answer as a value. A character's schedule, a map's rails and an event flow are answers of their own
+/// limit (8 MiB, which the reader holds them to), not of the 256 KiB a value written by a script is held to.
+fn answer_value(job: &ReadJob, text: &str) -> ApiResult<Json> {
+    match job {
+        ReadJob::Schedule { .. } | ReadJob::Rails { .. } | ReadJob::Flow { .. } => Json::answer(text),
+        _ => Json::parse(text),
+    }
+}
+
 /// One read on the reader thread: in parts when the reader makes it so, else whole.
 fn read_one(reader: &dyn ContentReader, gate: &PartGate, job: &ReadJob, promise: Promise, settle: fn(Promise, Json)) {
     let parted = reader.read_parts(job, &mut PromiseParts { promise: &promise, gate });
@@ -160,7 +169,7 @@ fn read_one(reader: &dyn ContentReader, gate: &PartGate, job: &ReadJob, promise:
         Some(Ok(false)) => settle(promise, Json::null()),
         Some(Err((class, why))) => promise.reject(ApiError::new(class, why)),
         None => match reader.read(job) {
-            Ok(Some(text)) => match Json::parse(&text) {
+            Ok(Some(text)) => match answer_value(job, &text) {
                 Ok(j) => settle(promise, j),
                 Err(e) => {
                     promise.reject(ApiError::host(format!("content.read: the answer is no value: {}", e.message)))

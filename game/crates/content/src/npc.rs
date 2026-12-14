@@ -80,11 +80,17 @@ fn id(o: &mut String, v: u64) {
 /// A value as JSON: a 32-bit unsigned one by its name when [`hash_name`] knows it; a 64-bit one past 2^53 as 16 hex
 /// digits, a negative one as its decimal digits in a string (`"-9007199254740993"`); binaries as null.
 fn value(o: &mut String, n: &Node, depth: usize) {
+    value_in(o, n, depth, true);
+}
+
+/// [`value`], with the 32-bit unsigned numbers given by their names (`named`) or always as numbers: a field known to
+/// store a name has one, a rail's parameter is a number whatever it equals.
+fn value_in(o: &mut String, n: &Node, depth: usize, named: bool) {
     match n {
         Node::String(s) => o.push_str(&json_string(s)),
         Node::Bool(b) => o.push_str(if *b { "true" } else { "false" }),
         Node::Int(v) => num(o, f64::from(*v)),
-        Node::UInt(v) => match hash_name(*v) {
+        Node::UInt(v) => match hash_name(*v).filter(|_| named) {
             Some(name) => o.push_str(&json_string(name.as_bytes())),
             None => num(o, f64::from(*v)),
         },
@@ -103,7 +109,7 @@ fn value(o: &mut String, n: &Node, depth: usize) {
                 if i > 0 {
                     o.push(',');
                 }
-                value(o, x, depth + 1);
+                value_in(o, x, depth + 1, named);
             }
             o.push(']');
         }
@@ -115,7 +121,7 @@ fn value(o: &mut String, n: &Node, depth: usize) {
                 }
                 o.push_str(&json_string(k));
                 o.push(':');
-                value(o, x, depth + 1);
+                value_in(o, x, depth + 1, named);
             }
             o.push('}');
         }
@@ -126,7 +132,7 @@ fn value(o: &mut String, n: &Node, depth: usize) {
                     o.push(',');
                 }
                 let _ = write!(o, "\"{k:x}\":");
-                value(o, x, depth + 1);
+                value_in(o, x, depth + 1, named);
             }
             o.push('}');
         }
@@ -179,6 +185,9 @@ fn state(o: &mut String, s: &Node, story: bool) {
     }
     o.push_str(",\"actions\":[");
     for (i, a) in s.get("ActionSchedule").and_then(Node::as_array).map_or(&[][..], Vec::as_slice).iter().enumerate() {
+        if o.len() > SCHEDULE_JSON {
+            return;
+        }
         if i > 0 {
             o.push(',');
         }
@@ -206,6 +215,9 @@ fn state(o: &mut String, s: &Node, story: bool) {
     }
     o.push_str("],\"talk\":[");
     for (i, e) in s.get("EventEntry").and_then(Node::as_array).map_or(&[][..], Vec::as_slice).iter().enumerate() {
+        if o.len() > SCHEDULE_JSON {
+            return;
+        }
         if i > 0 {
             o.push(',');
         }
@@ -251,6 +263,9 @@ pub fn schedule_json(file: &str, data: &[u8]) -> Result<String, AnswerError> {
         first = false;
     }
     for s in root.and_then(|r| r.get("ConditionalSchedule")).and_then(Node::as_array).map_or(&[][..], Vec::as_slice) {
+        if o.len() > SCHEDULE_JSON {
+            break;
+        }
         if !first {
             o.push(',');
         }
@@ -274,24 +289,24 @@ fn u64_of(n: Option<&Node>) -> Option<u64> {
     }
 }
 
+/// A point's position: exactly three numbers of the kinds a placement's Translate has, all finite, else null.
 fn position(o: &mut String, n: Option<&Node>) {
-    let xs: Vec<f64> = n
-        .and_then(Node::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| match v {
-                    Node::Float(f) => Some(f64::from(*f)),
-                    Node::Double(d) => Some(*d),
-                    Node::Int(i) => Some(f64::from(*i)),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if xs.len() == 3 && xs.iter().all(|x| x.is_finite()) {
-        let _ = write!(o, "[{},{},{}]", xs[0], xs[1], xs[2]);
-    } else {
-        o.push_str("null");
+    let xs: Option<Vec<f64>> = n.and_then(Node::as_array).filter(|a| a.len() == 3).and_then(|a| {
+        a.iter()
+            .map(|v| match v {
+                Node::Float(f) => Some(f64::from(*f)),
+                Node::Double(d) => Some(*d),
+                Node::Int(i) => Some(f64::from(*i)),
+                Node::UInt(u) => Some(f64::from(*u)),
+                _ => None,
+            })
+            .collect()
+    });
+    match xs {
+        Some(xs) if xs.iter().all(|x| x.is_finite()) => {
+            let _ = write!(o, "[{},{},{}]", xs[0], xs[1], xs[2]);
+        }
+        _ => o.push_str("null"),
     }
 }
 
@@ -313,16 +328,22 @@ pub fn rails_json(files: &[(&str, &[u8])]) -> Result<String, AnswerError> {
         })
         .collect::<Result<_, _>>()?;
     // (who uses each rail: every placement's own Rails links, in both files)
-    let mut users: HashMap<u64, Vec<(u64, String)>> = HashMap::new();
+    let rail_ids: std::collections::HashSet<u64> = docs
+        .iter()
+        .flat_map(|(_, d)| d.root.as_ref().and_then(|r| r.get("Rails")).and_then(Node::as_array).into_iter().flatten())
+        .filter_map(|r| u64_of(r.get("Hash")))
+        .collect();
+    let mut users: HashMap<u64, Vec<(u64, &str)>> = HashMap::new();
     for (_, d) in &docs {
         for a in d.root.as_ref().and_then(|r| r.get("Actors")).and_then(Node::as_array).map_or(&[][..], Vec::as_slice) {
             let (Some(pid), Some(links)) = (u64_of(a.get("Hash")), a.get("Rails").and_then(Node::as_array)) else {
                 continue;
             };
-            let actor = a.get("Gyaml").and_then(Node::text).unwrap_or("").to_owned();
+            let actor = a.get("Gyaml").and_then(Node::text).unwrap_or("");
             for l in links {
-                if let Some(rail) = u64_of(l.get("Dst")) {
-                    users.entry(rail).or_default().push((pid, actor.clone()));
+                // (a link to a rail the maps do not have is no user of one)
+                if let Some(rail) = u64_of(l.get("Dst")).filter(|r| rail_ids.contains(r)) {
+                    users.entry(rail).or_default().push((pid, actor));
                 }
             }
         }
@@ -373,10 +394,13 @@ pub fn rails_json(files: &[(&str, &[u8])]) -> Result<String, AnswerError> {
                         n += 1;
                         o.push_str(&json_string(k));
                         o.push(':');
-                        value(&mut o, v, 1);
+                        value_in(&mut o, v, 1, false);
                     }
                 }
                 o.push_str("}}");
+                if o.len() > RAILS_JSON {
+                    break;
+                }
             }
             o.push_str("],\"users\":[");
             for (i, (pid, actor)) in users.get(&rid).map_or(&[][..], Vec::as_slice).iter().enumerate() {
@@ -388,6 +412,9 @@ pub fn rails_json(files: &[(&str, &[u8])]) -> Result<String, AnswerError> {
                 o.push_str(",\"actor\":");
                 o.push_str(&json_string(actor.as_bytes()));
                 o.push('}');
+                if o.len() > RAILS_JSON {
+                    break;
+                }
             }
             o.push_str("]}");
             if o.len() > RAILS_JSON {

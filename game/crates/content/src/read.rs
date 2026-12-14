@@ -741,7 +741,9 @@ fn put_links(x: &Doc<'_>, o: &mut Out, a: u32, from: &[u8], key: &str) {
     let Some((0xC0, lv)) = x.dict_get(a, from) else { return };
     let mut first = true;
     for d in dicts(x, lv, LINKS) {
-        let Some(to) = x.dict_get(d, b"Dst").and_then(|(t, v)| hash64(x, t, v)) else { continue };
+        let Some(to) = x.dict_get(d, b"Dst").and_then(|(t, v)| hash64(x, t, v)).filter(|&to| to != 0) else {
+            continue;
+        };
         o.put(&format!("{}{{\"to\":\"{to:016x}\"", if first { format!(",\"{key}\":[") } else { ",".to_owned() }));
         first = false;
         for (k, name) in [(&b"Name"[..], "name"), (&b"Gyaml"[..], "actor")] {

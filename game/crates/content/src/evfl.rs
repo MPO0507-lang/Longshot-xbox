@@ -323,6 +323,9 @@ struct Flow<'a> {
     nactors: usize,
     nentries: usize,
     relt: usize,
+    /// The params' containers and items written so far: what an event's params may make of a flow whose containers
+    /// refer to the same child again and again is bounded by it, as by the answer's size ([`FLOW_JSON`]).
+    steps: std::cell::Cell<usize>,
 }
 
 impl<'a> Flow<'a> {
@@ -366,6 +369,7 @@ fn flow_read(b: &[u8]) -> Result<Flow<'_>, String> {
         nactors: 0,
         nentries: 0,
         relt: r32(b, HDR_RELT) as usize,
+        steps: std::cell::Cell::new(0),
     };
     let fcp = r64(b, HDR_FLOWCHART_PTR);
     if r16(b, HDR_FLOWCHARTS) != 1 || !f.holds(fcp, 8) {
@@ -423,6 +427,10 @@ fn flow_read(b: &[u8]) -> Result<Flow<'_>, String> {
 
 /// The largest flow answer, as JSON.
 pub const FLOW_JSON: usize = 8 << 20;
+/// The containers and items of params written for one answer, at most: past it the answer is over its limit.
+const STEPS: usize = 1 << 21;
+/// The branches (cases, forks, calls) followed to find what an entry point reaches, at most.
+const BRANCHES: usize = 1 << 20;
 /// Containers of params nested deeper than this are written as null.
 const PARAMS_DEPTH: usize = 8;
 const CT_ARGUMENT: u8 = 0;
@@ -441,9 +449,19 @@ impl Flow<'_> {
         self.pstr(r64(self.b, at)).map_or_else(|| "null".to_owned(), crate::read::json_string)
     }
 
+    /// Whether the answer written so far, or the params' work, is past its limit: what follows is not written.
+    fn over(&self, o: &str) -> bool {
+        self.steps.set(self.steps.get() + 1);
+        o.len() > FLOW_JSON || self.steps.get() > STEPS
+    }
+
     /// A container of params at `p` (an event's, or one inside it) as a JSON object, by its DIC's names.
     fn params(&self, o: &mut String, p: u64, depth: usize) {
         let b = self.b;
+        if self.over(o) {
+            o.push_str("null");
+            return;
+        }
         if p == 0 || depth > PARAMS_DEPTH || !self.holds(p, 16) || b[p as usize] != CT_CONTAINER {
             o.push_str("null");
             return;
@@ -458,6 +476,9 @@ impl Flow<'_> {
         let dic = dic as usize;
         o.push('{');
         for i in 0..n {
+            if o.len() > FLOW_JSON {
+                break;
+            }
             if i > 0 {
                 o.push(',');
             }
@@ -478,7 +499,7 @@ impl Flow<'_> {
     /// One container item at `it` as JSON: its value (a list for an array), a nested container as an object.
     fn item(&self, o: &mut String, it: u64, depth: usize) {
         let b = self.b;
-        if !self.holds(it, 16) {
+        if self.over(o) || !self.holds(it, 16) {
             o.push_str("null");
             return;
         }
@@ -490,7 +511,9 @@ impl Flow<'_> {
         let n = usize::from(r16(b, it + 2));
         let data = it + 16;
         let one = |o: &mut String, at: usize, ty: u8| {
-            if !self.holds(at as u64, 8) {
+            // (a number or a bool takes 4 bytes, a pointer 8)
+            let width = if matches!(ty, CT_STRING | CT_STRING_ARRAY | CT_ARGUMENT) { 8 } else { 4 };
+            if !self.holds(at as u64, width) {
                 o.push_str("null");
                 return;
             }
@@ -516,7 +539,10 @@ impl Flow<'_> {
             CT_INT_ARRAY | CT_BOOL_ARRAY | CT_FLOAT_ARRAY | CT_STRING_ARRAY => {
                 let size = if ty == CT_STRING_ARRAY { 8 } else { 4 };
                 o.push('[');
-                for k in 0..n.min(4096) {
+                for k in 0..n {
+                    if o.len() > FLOW_JSON {
+                        break;
+                    }
                     if k > 0 {
                         o.push(',');
                     }
@@ -551,6 +577,10 @@ impl Flow<'_> {
     }
 }
 
+fn too_large() -> AnswerError {
+    AnswerError::TooLarge(format!("the flow is over {} KiB as JSON", FLOW_JSON >> 10))
+}
+
 /// An event's index as JSON: null for none.
 fn ev_index(i: u16) -> String {
     if i == NONE { "null".to_owned() } else { i.to_string() }
@@ -577,18 +607,31 @@ pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, Answer
     }
     let mut o = String::from("{\"entries\":[");
     let mut start = None;
+    let (mut found, mut mains) = (false, Vec::new());
     for k in 0..f.nentries {
         // (a flow with no names for its entry points: each null)
         let name = if dic == 0 { "null".to_owned() } else { f.ptext(dic as usize + 0x20 + 0x10 * k) };
         if k > 0 {
             o.push(',');
         }
+        let main = usize::from(r16(b, f.entries + k * ENTRY_SIZE + ENTRY_MAIN));
         if let Some(e) = entry
             && name == crate::read::json_string(e.as_bytes())
         {
-            start = Some(usize::from(r16(b, f.entries + k * ENTRY_SIZE + ENTRY_MAIN)));
+            // (found though it has no event: `start` is then null, and nothing follows)
+            found = true;
+            if main != usize::from(NONE) {
+                if main >= f.nevents {
+                    return Err(AnswerError::Unreadable("an entry point whose first event is not in the flow".into()));
+                }
+                start = Some(main);
+            }
         }
         o.push_str(&name);
+        mains.push((name, main));
+        if o.len() > FLOW_JSON {
+            return Err(too_large());
+        }
     }
     o.push_str("],\"actors\":[");
     for a in 0..f.nactors {
@@ -597,19 +640,29 @@ pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, Answer
         }
         let at = f.actors + a * ACTOR_SIZE;
         let _ = write!(o, "{{\"name\":{},\"sub\":{}}}", f.ptext(at), f.ptext(at + 8));
+        if o.len() > FLOW_JSON {
+            return Err(too_large());
+        }
     }
-    if entry.is_some() && start.is_none() {
+    if entry.is_some() && !found {
         return Ok(None);
     }
     let _ = write!(o, "],\"start\":{},\"events\":[", start.map_or_else(|| "null".to_owned(), |s| s.to_string()));
     // (the events to give: those the entry point reaches, else all)
     let mut give = vec![entry.is_none(); f.nevents];
     if let Some(s) = start {
+        // (an event is marked as it is queued, so none is queued twice; and the branches followed are bounded: a case
+        // list or a fork's can be as long as the file's events, for each of them)
         let mut open = vec![s];
+        give[s] = true;
+        let mut branches = 0usize;
+        let own = f.ptext(f.fc + 0x20);
+        let call = |flow: String, name: String| -> Option<usize> {
+            // (a call to an entry point of this very flow: its first event is reached through it)
+            (flow == "\"\"" || flow == own).then_some(())?;
+            mains.iter().find(|(n, _)| *n == name).map(|&(_, m)| m)
+        };
         while let Some(i) = open.pop() {
-            if i >= f.nevents || std::mem::replace(&mut give[i], true) {
-                continue;
-            }
             let e = f.events + i * f.es;
             let n = usize::from(r16(b, e + EV_A));
             let list = |at: usize, n: usize, size: usize, skip: usize| {
@@ -617,15 +670,32 @@ pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, Answer
                 let n = if f.holds(from, (n * size) as u64) { n } else { 0 };
                 (0..n).map(move |k| usize::from(r16(b, from as usize + k * size + skip))).collect::<Vec<_>>()
             };
+            let mut next = Vec::new();
             match b[e + EV_TYPE] {
-                EV_ACTION | EV_JOIN | EV_SUBFLOW => open.push(n),
-                EV_SWITCH => open.extend(list(e + EV_CASES, n, 8, 4)),
-                EV_FORK => {
-                    open.extend(list(e + EV_PARAMS, n, 2, 0));
-                    open.push(usize::from(r16(b, e + EV_B)));
+                EV_ACTION | EV_JOIN => next.push(n),
+                EV_SUBFLOW => {
+                    next.push(n);
+                    next.extend(call(f.ptext(e + 0x18), f.ptext(e + 0x20)));
                 }
-                EV_SUBFLOW_SWITCH if f.es >= 0x30 => open.extend(list(e + EV_CASES, n, 8, 4)),
+                EV_SWITCH => next.extend(list(e + EV_CASES, n, 8, 4)),
+                EV_FORK => {
+                    next.extend(list(e + EV_PARAMS, n, 2, 0));
+                    next.push(usize::from(r16(b, e + EV_B)));
+                }
+                EV_SUBFLOW_SWITCH if f.es >= 0x30 => {
+                    next.extend(list(e + EV_CASES, n, 8, 4));
+                    next.extend(call(f.ptext(e + 0x20), f.ptext(e + 0x28)));
+                }
                 _ => {}
+            }
+            branches += next.len();
+            if branches > BRANCHES {
+                return Err(AnswerError::TooLarge(format!("the flow's entry point reaches over {BRANCHES} branches")));
+            }
+            for x in next {
+                if x < f.nevents && !std::mem::replace(&mut give[x], true) {
+                    open.push(x);
+                }
             }
         }
     }
@@ -714,11 +784,14 @@ pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, Answer
             }
         }
         o.push('}');
-        if o.len() > FLOW_JSON {
-            return Err(AnswerError::TooLarge(format!("the flow is over {} KiB as JSON", FLOW_JSON >> 10)));
+        if o.len() > FLOW_JSON || f.steps.get() > STEPS {
+            return Err(too_large());
         }
     }
     o.push_str("]}");
+    if o.len() > FLOW_JSON {
+        return Err(too_large());
+    }
     Ok(Some(o))
 }
 

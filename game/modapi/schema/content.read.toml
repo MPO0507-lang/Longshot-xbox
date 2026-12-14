@@ -308,7 +308,7 @@ params = [
 ]
 returns = { type = "value", async = true, doc = "The schedule, or null: `{ file, lodDistance?, states }`, `file` its path in the RomFS." }
 throws = ["LimitError"]
-ts = "schedule(actor: string): Promise<{ file: string; lodDistance?: number; states: { when: { flag: string | null; [key: string]: Value } | null; actions: { at: string | null; type: string | number | null; division: string | number | null; setting: Value }[]; talk: { on: string; event: string; distance?: number }[] }[] } | null>"
+ts = "schedule(actor: string): Promise<{ file: string; lodDistance?: number; states: { when: { flag: string | null; [key: string]: Value } | null; actions: { at: string | null; type: string | number | null; division: string | number | null; setting: Value }[]; talk: { on: string; event: string | null; distance?: number }[] }[] } | null>"
 
 [[function]]
 name = "rails"
@@ -327,7 +327,7 @@ params = [
 ]
 returns = { type = "value", async = true, doc = "The rails, or null." }
 throws = ["LimitError"]
-ts = "rails(map: string): Promise<{ id: string; layer: \"dynamic\" | \"static\"; kind: string | null; name: string | null; closed: boolean; points: { id: string; position: [number, number, number] | null; params: Value }[]; users: { id: string; actor: string }[] }[] | null>"
+ts = "rails(map: string): Promise<{ id: string; layer: \"dynamic\" | \"static\"; kind: string | null; name: string | null; closed: boolean; points: { id: string | null; position: [number, number, number] | null; params: Value }[]; users: { id: string; actor: string }[] }[] | null>"
 
 [[function]]
 name = "flow"

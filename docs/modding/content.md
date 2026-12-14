@@ -927,7 +927,8 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   `rails` (`{ to, name }`: the rails it walks, as `rails` gives them).
 - **`schedule(actor)`**: a character's day, from its actor's `AISchedule` (a file of `Component/AIScheduleParam/`):
   `{ file, states }`, its default state first (`when` null), then each the story turns on by a flag (`when.flag`, null
-  for one the file gives no flag).
+  for one the file gives no flag). A talk's `event` is null when the file gives none, and a rail's point `id` when it
+  has no hash: check them before use.
   Each state's `actions` are what it does from an hour (`at` `"HH:MM"`, `type` `Action1`, `Wander1`, `Sleep1`...,
   `division` `Always`, `Free`, `Night`..., `setting` the rest), and its `talk` what happens when Link talks to it or
   comes near (`{ on, event, distance? }`, `event` a row of `row("EventSetting", event)`: its `FlowchartFileName` and
@@ -941,7 +942,9 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 - **`flow(name, { entry })`**: an event flow (`Event/EventFlow/<name>.bfevfl.zs`, with every mod's `patch`es): its
   `entries`, its `actors` and its `events`, each `{ i, name, type, ... }`: an `action` (`actor`, `action`, `params`,
   `next`), a `switch` (`query`, `params`, `cases` `[{ value, next }]`), a `fork`, a `join`, a `subflow` or a
-  `subflowSwitch` (another flow's entry point). `next`, `cases` and `forks` are indexes into `events` (`i`). A line is
+  `subflowSwitch` (another flow's entry point). `start`, `next`, `join`, `forks` and each case's `next` are an event's `i`, not
+  its place in `events`: with `entry`, `events` holds only what that entry point reaches, so look an event up by its `i`
+  (`events.find(e => e.i === next)`), never `events[next]`. An entry point with no event has `start` null and no events. A line is
   an action `EventTalk` whose `params.MessageId` is `EventFlowMsg/<file>:<label>` (`text("EventFlowMsg/<file>.msbt",
   label)` reads it); a flag's check or setting has `params.GameDataName`. With `entry` (`Talk`), only what that entry
   point reaches, from `start`. `null` when the game has no such flow or entry point; at most 8 MiB as JSON.
@@ -949,7 +952,7 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 ```ts
 const day = await read.schedule("Npc_Kokiri_Saria_Child");
 const talk = day?.states[0]?.talk.find(t => t.on === "OnPlayerTalk");
-const setting = talk && await read.row("EventSetting", talk.event);   // { FlowchartFileName, EntryPointName, ... }
+const setting = talk?.event ? await read.row("EventSetting", talk.event) : null;   // { FlowchartFileName, EntryPointName, ... }
 const flow = await read.flow("Npc_Kokiri_Saria_Child", { entry: "Talk" });
 const lines = flow?.events.filter(e => e.action === "EventTalk")
   .map(e => (e.params as { MessageId?: string } | undefined)?.MessageId);
