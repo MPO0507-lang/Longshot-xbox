@@ -400,12 +400,9 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
                 })
                 .collect()
         }
-        // (the monitor's shape, as the Aspect ratio row names it; "" its shape not known: Monitor's shape)
-        "aspects" => c
-            .aspects()
-            .into_iter()
-            .map(|(shape, _)| if shape.is_empty() { text_json("Monitor's shape") } else { monitor_choice(&shape) })
-            .collect(),
+        // (the Aspect ratio's shapes past its own two, 2 on, each by its name: the monitor's shape, its value 1, is the
+        // row's own choice, named by [`monitor_shape_choice`])
+        "aspects" => c.aspects().into_iter().filter(|(_, own)| !own).map(|(shape, _)| name_json(&shape)).collect(),
         // (each language by its own name: never translated)
         "menuLanguages" => c.menu_langs().iter().map(|n| name_json(n)).collect(),
         // (the game's, then those the mods on add: the codec's values past the game's 16, api::game_languages; only
@@ -1441,7 +1438,6 @@ impl Services {
             hint,
             setting: &setting,
             setting_text: &setting_text,
-            widened_ratio: super::devices::widened_ratio(),
         };
         f(&mut ctx)
     }
@@ -2484,11 +2480,12 @@ mod tests {
     }
 
     /// The Aspect ratio offers the two pictures the host draws, `ultrawide=0` the game's 16:9 and `ultrawide=1` the
-    /// monitor's shape, the latter by the monitor's shape where it is known. Since #2822 it went on with every shape of
-    /// the Output resolution's sizes ("16:9", "32:9" on a 21:9 monitor), each saved as a number past 1 that the host
-    /// reads as the monitor's shape: a "16:9" drew 21:9.
+    /// monitor's shape, the latter by the monitor's shape where it is known, then the other shapes of the Output
+    /// resolution's sizes, each a move of the Output resolution to a size of it. Since #2822 its shapes included 16:9 and
+    /// the monitor's own again ("16:9", "32:9" on a 21:9 monitor), each saved as a number past 1 that the host reads as
+    /// the monitor's shape, moving nothing: a "16:9" drew 21:9.
     #[test]
-    fn the_aspect_ratio_offers_the_games_16_9_and_the_monitors_shape() {
+    fn the_aspect_ratio_offers_the_games_16_9_the_monitors_shape_then_the_others() {
         use crate::services::output::{Output, Screens, Start};
         let path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
         let man = crate::manifest::parse_toml(&std::fs::read(path).expect("mod.toml"), crate::manifest::Reader::System)
@@ -2505,10 +2502,10 @@ mod tests {
             let d = service_decl_json(&r, Some(&caps));
             d["choices"].as_array().expect("choices").iter().map(plain_text).collect::<Vec<_>>()
         };
-        assert_eq!(texts(Some((3440, 1440))), ["Game's 16:9", "21:9 (monitor's)"]);
-        assert_eq!(texts(Some((1920, 1080))), ["Game's 16:9", "16:9 (monitor's)"]);
-        assert_eq!(texts(Some((1600, 1200))), ["Game's 16:9", "4:3 (monitor's)"]);
-        assert_eq!(texts(None), ["Game's 16:9", "Monitor's shape"], "the monitor's shape not known");
+        assert_eq!(texts(Some((3440, 1440))), ["Game's 16:9", "21:9 (monitor's)", "32:9"], "16:9 and 21:9 once");
+        assert_eq!(texts(Some((1920, 1080))), ["Game's 16:9", "16:9 (monitor's)", "21:9", "32:9"]);
+        assert_eq!(texts(Some((1600, 1200))), ["Game's 16:9", "4:3 (monitor's)", "21:9", "32:9"]);
+        assert_eq!(texts(None), ["Game's 16:9", "Monitor's shape", "21:9", "32:9"], "the monitor's shape not known");
     }
 
     /// The Output resolution's list: Custom first, then the most pixels first, of the sizes that make one picture the

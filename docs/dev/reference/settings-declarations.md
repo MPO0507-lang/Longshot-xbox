@@ -157,11 +157,7 @@ An expression: whole numbers, strings in quotes, names, `( )`, `!`, unary `-`, `
 - the computed facts, each with the names it reads (`settings::facts::COMPUTED`): `fg.running` (Frame generation as it
   runs while a change waits for a restart), `dlss.envPresetLetter`, `aspect.compare` (the monitor's shape against 16:9)
   and `output.compare` (a listed size against 16:9 or the screen), `dlss5.preset`, `dlss5.noCustom`, `simTurf.preset`,
-  `outputRes.w` and `outputRes.h` (the saved Output resolution's size), and the text facts `outputRes.shape`
-  (that size's shape when it is one of its own, else empty), `outputRes.otherShape` (the same, only when it is not
-  that monitor's shape: one the Aspect ratio cannot reach), `monitor.shape` (the shape of the monitor the host widened to:
-  the saved fullscreen monitor when Fullscreen is on, else the main one; empty where it is not known) and
-  `upscalers.whyLine` (the row's own line with why DLSS, FSR 4 and XeSS are not offered).
+  and the text fact `upscalers.whyLine` (the row's own line with why DLSS, FSR 4 and XeSS are not offered).
 
 What stays code: a binding's inputs (by its kind), a device list's missing device (by its `choicesFrom`), the Play
 recording rows (`services::recordings`), and the computed facts above.

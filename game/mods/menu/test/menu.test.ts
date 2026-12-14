@@ -2851,40 +2851,36 @@ export default {
       `the size typed set: ${JSON.stringify(game.menu.asked.slice(from))}`);
   },
 
-  "the Aspect ratio offers the game's 16:9 and the monitor's shape, its closed control the picture drawn while locked":
+  "the Aspect ratio offers the game's 16:9, the monitor's shape and the other shapes, never locked by the size":
   async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "display", kind: "choice", key: "ultrawide", label: "Aspect ratio", opens: "",
-        choices: ["Game's 16:9", "Monitor's shape"], codec: "aspect",
-        lockedWhen: [
-          { when: "outputRes.otherShape", text: "Set by the Output resolution (%ux%u).", vars: ["outputRes.w", "outputRes.h"] },
-          { when: "monitor.shape == '16:9'", text: "Your monitor is 16:9." }],
-        textWhen: [
-          { when: "outputRes.otherShape", text: "%s", vars: ["outputRes.otherShape"] },
-          { when: "monitor.shape == '16:9'", text: "%s (monitor's)", vars: ["monitor.shape"] }] },
+        choices: ["Game's 16:9", "Monitor's shape"], choicesFrom: "aspects", codec: "aspect",
+        lockedWhen: [{ when: "env.HOS_ASPECT", text: "%s is set: it chooses for this run.", vars: ["'HOS_ASPECT'"] }],
+        textWhen: [{ when: "env.HOS_ASPECT" }] },
       { page: "display", kind: "choice", key: "output_res", label: "Output resolution", opens: "",
         choices: ["2048x1152 (16:9)"], choicesFrom: "outputSizes", codec: "size" }]);
     // (a 21:9 monitor: each size its own picture, 3440x1440 the monitor's, 2560x1440 16:9, and a 4:3 size)
-    game.menu.caps({ aspect: "21:9",
+    game.menu.caps({ aspect: "21:9", shapes: ["4:3", "32:9"],
       sizes: [[3440, 1440, 3440, 1440, "native"], [2560, 1440, 2560, 1440], [1024, 768, 1024, 768]] });
     game.menu.setRow("output_res", { value: 2 }).setRow("ultrawide", { value: 0 });
     await reread(game);
     const row = () => input(game, "ultrawide");
-    assert.deepEqual(row().props.options, ["Game's 16:9", "21:9 (monitor's)"], "the two pictures the game draws");
+    assert.deepEqual(row().props.options, ["Game's 16:9", "21:9 (monitor's)", "4:3", "32:9"],
+      "the two pictures the host draws, then the other shapes");
     assert.notEqual(row().props.disabled, true, "a 16:9 Output resolution on a 21:9 monitor: the player's choice");
     assert.equal(game.ui.text(row()), "Game's 16:9");
-    // (a 4:3 Output resolution: its shape drawn, whatever the row says)
-    game.menu.setRow("output_res", { value: 3 });
+    // (a 4:3 Output resolution: the row shows its shape, the service's value for it, and stays the player's)
+    game.menu.setRow("output_res", { value: 3 }).setRow("ultrawide", { value: 2 });
     await reread(game);
-    assert.equal(row().props.disabled, true, "locked by the Output resolution");
-    assert.equal(game.ui.text(row()), "4:3", "the closed control: the shape drawn, not the saved Game's 16:9");
-    assert.equal(row().props.help, "Set by the Output resolution (1024x768).");
-    // (a 16:9 monitor: the game's 16:9 and the monitor's shape are one picture)
-    game.menu.caps({ aspect: "16:9", sizes: [[1920, 1080, 1920, 1080, "native"]] });
-    game.menu.setRow("output_res", { value: 1 });
+    assert.notEqual(row().props.disabled, true, "not locked by the Output resolution");
+    assert.equal(game.ui.text(row()), "4:3", `the shape drawn: ${game.ui.text(row())}`);
+    // (a 16:9 monitor: still the player's, the other shapes offered)
+    game.menu.caps({ aspect: "16:9", shapes: ["4:3", "21:9"], sizes: [[1920, 1080, 1920, 1080, "native"]] });
+    game.menu.setRow("output_res", { value: 1 }).setRow("ultrawide", { value: 1 });
     await reread(game);
-    assert.equal(row().props.disabled, true, "locked on a 16:9 monitor");
-    assert.equal(game.ui.text(row()), "16:9 (monitor's)");
+    assert.notEqual(row().props.disabled, true, "not locked on a 16:9 monitor");
+    assert.deepEqual(row().props.options, ["Game's 16:9", "16:9 (monitor's)", "4:3", "21:9"]);
   },
 
   "the power button's word is the menu's language's, and follows a change of it": async (game: Game, assert: Assert) => {

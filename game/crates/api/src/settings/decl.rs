@@ -127,9 +127,9 @@ pub enum Codec {
     Mic,
     /// `gpu_device=<n>` and `gpu_device_id=<card>`.
     Gpu,
-    /// The Aspect ratio: `ultrawide=1` for the monitor's own shape, `0` the game's 16:9 (a line past 1, saved by the
-    /// shapes list #2822 offered, reads as 1, as the host reads it). An `output_res` of a shape of its own draws that
-    /// shape whatever the line says.
+    /// The Aspect ratio: `ultrawide=1` for the monitor's own shape, `0` the game's 16:9, `2` on a shape of the Output
+    /// resolution's sizes (`output::Output::aspect_shapes`), which the host reads as `!= 0`, as it did the list #2822
+    /// offered. An `output_res` of a shape of its own draws that shape whatever the line says, and the row shows it.
     Aspect,
     /// Not kept: a view of another setting (Dynamic resolution of Resolution, the multiplier of Frame generation,
     /// Custom output size of Output resolution).

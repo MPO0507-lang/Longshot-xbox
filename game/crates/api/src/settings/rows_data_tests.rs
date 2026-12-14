@@ -42,8 +42,6 @@ struct At {
     missing: bool,
     hint: J,
     dynres: Option<bool>,
-    /// The ratio of the monitor the run widened to (`Ctx::widened_ratio`).
-    widened_ratio: crate::services::output::Ratio,
 }
 
 impl At {
@@ -56,7 +54,6 @@ impl At {
             missing: false,
             hint: J::Null,
             dynres: None,
-            widened_ratio: crate::services::output::Ratio::NONE,
         }
     }
 
@@ -73,7 +70,6 @@ impl At {
             hint: self.hint.clone(),
             setting: &get,
             setting_text: &|_| None,
-            widened_ratio: self.widened_ratio,
         };
         f(&ctx)
     }
@@ -582,13 +578,11 @@ fn unavailable_turf_shows_the_original_fallback_and_locks_the_choice() {
     assert!(a.ctx(2, |c| Rule::first(&row.locked_when, c)).is_some());
 }
 
-/// The Aspect ratio shows the picture the game draws, and is locked where its choice changes nothing or cannot be made:
-/// the Handheld profile draws the game's 16:9, an Output resolution of a third shape (neither 16:9 nor the monitor's)
-/// draws that shape, and on a 16:9 monitor the game's 16:9 and the monitor's shape are one picture. A 16:9 Output resolution (the game's own too) or one of the
-/// monitor's shape leaves the choice to the player: the two rows move each other. The lock follows the saved Output
-/// resolution and Profile.
+/// The Aspect ratio is locked only where something else chooses the picture: the Handheld profile draws the game's
+/// 16:9. An Output resolution of any shape, on any monitor (a 16:9 one too), leaves the choice to the player: the two
+/// rows move each other (a third shape's size shows that shape, `settings::service`'s `options_value`).
 #[test]
-fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
+fn the_aspect_ratio_is_locked_only_where_something_else_chooses_the_picture() {
     use crate::services::output::{Output, Screens, Start};
     let d = declared();
     let row = &d["ultrawide"];
@@ -612,7 +606,6 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     a.settings.insert("output_res", value_of(&wide, (2560, 1440)));
     a.settings.insert("handheld_profile", 0);
     a.caps = Some(wide);
-    a.widened_ratio = crate::services::output::Ratio::of((3440, 1440));
     assert_eq!((locked(&a), shown(&a)), (None, None), "21:9 monitor, 16:9 output: the player's choice");
     // (the game's own 2048x1152, and a size of the monitor's shape: the rows move each other)
     for size in [None, Some((2560, 1080)), Some((3440, 1440))] {
@@ -630,30 +623,22 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     assert_eq!(shown(&a), Some(t("Game's 16:9")));
     a.settings.insert("handheld_profile", 0);
 
+    // (a size of a third shape: the row shows it as its own value and moves the size back, never locked)
     let four_three = value_of(a.caps.as_ref().expect("caps"), (1024, 768));
     a.settings.insert("output_res", four_three);
-    assert_eq!(locked(&a), Some(with("Set by the Output resolution (%ux%u).", vec![json!(1024), json!(768)])));
-    assert_eq!(shown(&a), Some(with("%s", vec![json!("4:3")])), "the shape the Output resolution draws");
+    assert_eq!((locked(&a), shown(&a)), (None, None), "a 4:3 Output resolution: the player's choice");
 
+    // (a 16:9 monitor: the other shapes are still the player's)
     let sixteen_nine = caps((1920, 1080));
     a.settings.insert("output_res", value_of(&sixteen_nine, (1920, 1080)));
     a.caps = Some(sixteen_nine);
-    a.widened_ratio = crate::services::output::Ratio::GAME;
-    assert_eq!(
-        locked(&a),
-        Some(t("Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture."))
-    );
-    assert_eq!(shown(&a), Some(with("%s (monitor's)", vec![json!("16:9")])));
-    let three_four = value_of(a.caps.as_ref().expect("caps"), (1024, 768));
-    a.settings.insert("output_res", three_four);
-    assert_eq!(shown(&a), Some(with("%s", vec![json!("4:3")])), "the Output resolution's shape first");
+    assert_eq!((locked(&a), shown(&a)), (None, None), "a 16:9 monitor: the player's choice");
 }
 
 /// Texts of the rows' data no strings file has yet (English until translated): every other sentence the data says is
 /// a key of the menu's strings, so a sentence moved into the data letter for letter keeps its translations.
 const UNTRANSLATED: &[&str] = &[
     "%dx%d", // (the Render resolution's 3D size: digits in every language)
-    "%s",    // (the Aspect ratio's shape the Output resolution draws, "4:3": digits in every language)
     "DLSS FG (Streamline)",
     "NGX", // (the DLSS FG through row's value under RX_VK_DLSSG=0: NVIDIA's name, as its option)
     "CNN (E)",

@@ -56,15 +56,6 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // (the Aspect ratio's monitor's shape (value 1) against 16:9: 2 wider, 3 narrower, 4 16:9, 0 not known or the
     // game's 16:9)
     ("aspect.compare", &["value"]),
-    // (the saved Output resolution's shape when it is one of its own, more than 1 % off 16:9 ("4:3"), which the
-    // picture takes whatever the Aspect ratio says (`wide_size::own_shape`); "" a 16:9 one)
-    ("outputRes.otherShape", &["output_res", "custom_output_size"]),
-    ("outputRes.shape", &["output_res", "custom_output_size"]),
-    // (that Output resolution's width and height, 0 not known)
-    ("outputRes.w", &["output_res", "custom_output_size"]),
-    ("outputRes.h", &["output_res", "custom_output_size"]),
-    // (the window's monitor's shape as the Aspect ratio names it ("21:9"), "" not known)
-    ("monitor.shape", &[]),
     // (the Output resolution's listed size: 1 Custom, 2 the screen's own, 3 the reduced one, 4 larger than the
     // screen, 5 smaller, 0 none)
     ("output.compare", &["value"]),
@@ -197,9 +188,6 @@ pub struct Ctx<'a> {
     pub setting: &'a dyn Fn(&str) -> Option<i64>,
     /// Another setting's text by its key (a text row's).
     pub setting_text: &'a dyn Fn(&str) -> Option<String>,
-    /// The shape of the monitor the run widened the picture to (`services::devices::widened_ratio`), `Ratio::NONE` not
-    /// known.
-    pub widened_ratio: crate::services::output::Ratio,
 }
 
 /// A status field's value by name.
@@ -269,22 +257,6 @@ impl Ctx<'_> {
         self.caps.and_then(|c| c.aspects().into_iter().find(|(_, own)| *own)).map(|(s, _)| s).unwrap_or_default()
     }
 
-    /// The Output resolution saved (`output_res`, the value its place among this PC's sizes, 0 the game's own): its
-    /// size, a Custom with no size in the list yet by Custom output size's text; `None` not known.
-    fn saved_output(&self) -> Option<(u32, u32)> {
-        let value = (self.setting)("output_res")?;
-        if value <= 0 {
-            return Some(crate::services::output::GAME);
-        }
-        let z = self.caps?.sizes().get(usize::try_from(value - 1).ok()?).copied()?;
-        if z.w != 0 {
-            return Some((u32::from(z.w), u32::from(z.h)));
-        }
-        let text = (self.setting_text)("custom_output_size")?;
-        let (w, h) = text.split_once(['x', 'X'])?;
-        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
-    }
-
     fn computed(&self, name: &str) -> Option<Val> {
         let get = |k: &str| (self.setting)(k);
         Some(match name {
@@ -300,28 +272,6 @@ impl Ctx<'_> {
                 Val::Str(self.status.map(|s| char::from(s.dlss_env_preset).to_string()).unwrap_or_default())
             }
             "aspect.compare" => Val::Int(if self.value == 1 { aspect_compare(&self.monitor_shape()) } else { 0 }),
-            "monitor.shape" => Val::Str(self.monitor_shape()),
-            // (a shape of its own that is not the widened-to monitor's: the Aspect ratio cannot reach it, locked to it.
-            // The monitor's shape is the Aspect ratio's value 1, the rows moving each other)
-            "outputRes.otherShape" => Val::Str(
-                self.saved_output()
-                    .filter(|&z| {
-                        crate::services::output::own_shape(z)
-                            && crate::services::output::game_size(z, self.widened_ratio).is_none()
-                    })
-                    .map(crate::services::output::shape)
-                    .unwrap_or_default(),
-            ),
-            "outputRes.shape" => Val::Str(
-                self.saved_output()
-                    .filter(|&z| crate::services::output::own_shape(z))
-                    .map(crate::services::output::shape)
-                    .unwrap_or_default(),
-            ),
-            "outputRes.w" | "outputRes.h" => {
-                let z = self.saved_output().unwrap_or_default();
-                Val::Int(i64::from(if name == "outputRes.h" { z.1 } else { z.0 }))
-            }
             "output.compare" => Val::Int(self.caps.map_or(0, |c| {
                 let sizes = c.sizes();
                 let native = sizes.iter().find(|z| z.native != 0);

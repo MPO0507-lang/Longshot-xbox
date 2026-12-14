@@ -482,7 +482,6 @@ mod tests {
                 caps: None,
                 fog_area_loaded: false,
                 dynamic_resolution: None,
-                widened_ratio: crate::services::output::Ratio::NONE,
                 gyro: i32::try_from(f(Fact::Gyro)).unwrap_or(0),
                 missing: false,
                 hint: J::Null,

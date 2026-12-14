@@ -397,10 +397,16 @@ pub fn widened_ratio() -> output::Ratio {
     with_output(|o| o.as_ref().map_or(output::Ratio::NONE, output::Output::widened_ratio))
 }
 
-/// The Output resolution the Aspect ratio set to `monitor` moves `size` to (`output::Output::aspect_output`).
+/// The Output resolution the Aspect ratio set to `value` moves `size` to (`output::Output::aspect_output`).
 #[must_use]
-pub fn aspect_output(size: output::Size, monitor: bool) -> Option<output::Size> {
-    with_output(|o| o.as_ref()?.aspect_output(size, monitor))
+pub fn aspect_output(size: output::Size, value: i64) -> Option<output::Size> {
+    with_output(|o| o.as_ref()?.aspect_output(size, value))
+}
+
+/// The Aspect ratio's value an Output resolution of `size` shows, a shape of its own's (`output::Output::aspect_value`).
+#[must_use]
+pub fn aspect_value(size: output::Size) -> Option<i64> {
+    with_output(|o| o.as_ref()?.aspect_value(size))
 }
 
 /// The Aspect ratio moved the Output resolution from `from` to `to`, applied: the way back returns it

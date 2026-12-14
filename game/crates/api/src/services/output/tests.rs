@@ -46,7 +46,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (2560, 1440),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080n 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 16:9*; boot: 1920x1080",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080n 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 16:9* 21:9 32:9; boot: 1920x1080",
         ),
         (
             "",
@@ -55,7 +55,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (3440, 1440),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440n 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 21:9*; boot: 3440x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440n 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 21:9* 32:9; boot: 3440x1440",
         ),
         (
             "1920x1080,2560x1440,5120x1440,3840x1080",
@@ -64,7 +64,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (0, 0),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440n 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 32:9*; boot: 5120x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440n 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 32:9* 21:9; boot: 5120x1440",
         ),
         (
             "",
@@ -73,7 +73,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (1360, 768),
-            "sizes: 2560x1080>2560x1080 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 5120x1440>5120x1440 5120x2160>5120x2160 1360x768c; aspects: ?*; boot: 2560x1440",
+            "sizes: 2560x1080>2560x1080 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 5120x1440>5120x1440 5120x2160>5120x2160 1360x768c; aspects: ?* 21:9 32:9; boot: 2560x1440",
         ),
         (
             "",
@@ -82,7 +82,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (1280, 800),
-            "sizes: 1280x720>1280x720 1280x800>1280x800n 1920x1080>1920x1080 1920x1200>1920x1200 2560x1080>2560x1080 2560x1440>2560x1440 2560x1600>2560x1600 2880x1800>2880x1800 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 3840x2400>3840x2400 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 16:10*; boot: 1280x800",
+            "sizes: 1280x720>1280x720 1280x800>1280x800n 1920x1080>1920x1080 1920x1200>1920x1200 2560x1080>2560x1080 2560x1440>2560x1440 2560x1600>2560x1600 2880x1800>2880x1800 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 3840x2400>3840x2400 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 16:10* 21:9 32:9; boot: 1280x800",
         ),
         (
             "",
@@ -91,7 +91,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             false,
             (1920, 1080),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440n 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 16:9*; boot: 2560x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440n 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 16:9* 21:9 32:9; boot: 2560x1440",
         ),
         (
             "1280x720,1920x1080,2560x1440,3840x2160,7680x4320",
@@ -100,7 +100,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (3000, 1200),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160n 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880 3000x1200c; aspects: 16:9*; boot: 2560x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160n 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880 3000x1200c; aspects: 16:9* 21:9 5:2 32:9; boot: 2560x1440",
         ),
         (
             "",
@@ -109,7 +109,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             true,
             true,
             (3840, 2160),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 32:9*; boot: 2560x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: 32:9* 21:9; boot: 2560x1440",
         ),
         (
             "1920x1200,2560x1600,3840x2400",
@@ -118,7 +118,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (3840, 2160),
-            "sizes: 1280x800>1280x800 1920x1200>1920x1200 2560x1080>2560x1080 2560x1600>2560x1600n 2880x1800>2880x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2400>3840x2400 5120x1440>5120x1440 5120x2160>5120x2160 3840x2160c; aspects: 16:10*; boot: 2304x1440",
+            "sizes: 1280x800>1280x800 1920x1200>1920x1200 2560x1080>2560x1080 2560x1600>2560x1600n 2880x1800>2880x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2400>3840x2400 5120x1440>5120x1440 5120x2160>5120x2160 3840x2160c; aspects: 16:10* 21:9 32:9; boot: 2304x1440",
         ),
         (
             "",
@@ -127,7 +127,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (1920, 1200),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440n 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880 1920x1200c; aspects: 21:9*; boot: 3440x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440n 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880 1920x1200c; aspects: 21:9* 16:10 32:9; boot: 3440x1440",
         ),
         (
             "",
@@ -136,7 +136,7 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (0, 0),
-            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: ?*; boot: 2560x1440",
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880; aspects: ?* 21:9 32:9; boot: 2560x1440",
         ),
     ];
     for (modes, window, main, handheld, ultrawide, size, want) in cases {
@@ -185,9 +185,9 @@ fn another_monitors_shapes_are_offered_and_the_sizes_stay() {
     o.follow(Screens { modes: Vec::new(), window: Some((3440, 1440)), main: Some((1920, 1080)) });
     o.capabilities(&mut after);
     assert_eq!(before.sizes().len(), after.sizes().len());
-    assert_eq!(before.aspects(), [("16:9".to_owned(), true)]);
+    assert_eq!(before.aspects()[0], ("16:9".to_owned(), true));
     // (the Aspect ratio's monitor's shape is the one the host widened to at the start, not the window's now)
-    assert_eq!(after.aspects(), [("16:9".to_owned(), true)], "started on the 16:9 one");
+    assert_eq!(after.aspects()[0], ("16:9".to_owned(), true), "started on the 16:9 one");
     assert!(o.summary().contains("shapes 16:9, 21:9, 32:9"), "{}", o.summary());
     assert_ne!(before.generation, after.generation);
     // (a size chosen while running brings its shape too)
@@ -203,7 +203,7 @@ fn the_aspect_ratios_monitor_is_the_one_the_host_widened_to() {
     let shape = |o: &Output| {
         let mut c = LsCapabilities::default();
         o.capabilities(&mut c);
-        c.aspects()
+        c.aspects().into_iter().filter(|(_, own)| *own).collect::<Vec<_>>()
     };
     let at = |w: u32, h: u32| Screens { modes: Vec::new(), window: Some((w, h)), main: Some((1920, 1080)) };
     // (Fullscreen saved on a 21:9 monitor beside a 16:9 main one: the host widens to 21:9)
@@ -269,7 +269,7 @@ fn a_monitor_followed_leaves_custom_as_it_was() {
     let mut c = LsCapabilities::default();
     empty.capabilities(&mut c);
     // (the monitor's shape the host widened to at the start: the window's 21:9 now is not)
-    assert_eq!(c.aspects(), [("16:9".to_owned(), true)], "the started monitor's shape offered");
+    assert_eq!(c.aspects()[0], ("16:9".to_owned(), true), "the started monitor's shape offered");
 }
 
 /// More sizes than the menu's 64 choices hold (the game's own and Custom with them): the largest LISTED kept, and a
@@ -403,8 +403,98 @@ fn a_files_pair_moves_to_one_picture() {
     assert_eq!(pair_move((0, 0), uw, true, M, false), Some(PairMove::Aspect(false)), "0x0: the game's own");
     assert_eq!(pair_move((2560, 1080), uw, false, M, false), Some(PairMove::Aspect(true)), "the monitor's shape");
     assert_eq!(pair_move((2560, 1080), uw, true, M, false), None);
-    assert_eq!(pair_move((1024, 768), uw, true, M, false), None, "a third shape: the Aspect ratio locked to it");
+    assert_eq!(pair_move((1024, 768), uw, true, M, false), None, "a third shape: its own picture, the row shows it");
     assert_eq!(pair_move((1920, 1080), Ratio::GAME, true, M, false), None, "a 16:9 monitor");
+}
+
+/// The Aspect ratio's shapes past its own two, and the two rows moving each other through them: a shape chosen moves
+/// the Output resolution to a size of it at the height of the 16:9 size it stands for (4:3 from 1920x1080: 1440x1080),
+/// and an Output resolution of a shape of its own shows that shape in the Aspect ratio; the game's 16:9 and the
+/// monitor's shape bring it back. On a 16:9 monitor and on a 21:9 one.
+#[test]
+fn a_shape_chosen_moves_the_output_and_the_output_shows_its_shape() {
+    let at = |screen: Size| {
+        let start = Start { ultrawide: true, ..Start::default() };
+        let modes = vec![screen, (1920, 1080), (1440, 1080), (2560, 1080), (1920, 1200), (1280, 1024)];
+        Output::new(start, Screens { modes, window: Some(screen), main: Some(screen) })
+    };
+    let value = |o: &Output, name: &str| {
+        2 + i64::try_from(o.aspect_shapes().iter().position(|s| s == name).expect(name)).expect("small")
+    };
+
+    // (a 16:9 monitor: every shape but 16:9 past the two, narrowest first)
+    let o = at((1920, 1080));
+    let shapes = o.aspect_shapes();
+    assert!(!shapes.iter().any(|s| s == "16:9"), "16:9 is the row's own: {shapes:?}");
+    for name in ["5:4", "4:3", "16:10", "21:9", "32:9"] {
+        assert!(shapes.iter().any(|s| s == name), "{name} offered: {shapes:?}");
+    }
+    let ratios: Vec<f64> = shapes
+        .iter()
+        .filter_map(|s| s.split_once(':'))
+        .map(|(w, h)| w.parse::<f64>().expect("w") / h.parse::<f64>().expect("h"))
+        .collect();
+    assert!(ratios.windows(2).all(|w| w[0] < w[1]), "narrowest first: {shapes:?}");
+    let mut c = LsCapabilities::default();
+    o.capabilities(&mut c);
+    let listed: Vec<(String, bool)> = c.aspects();
+    assert_eq!(listed[0], ("16:9".to_owned(), true), "the monitor's first, value 1");
+    assert_eq!(listed[1..].iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(), shapes, "then the shapes, 2 on");
+    // (the menu without the run's Output, the fake game's, shows the same by the capabilities alone)
+    for size in o.all().into_iter().chain([(1440, 1080), (1352, 1080), (1728, 1080), (1192, 896)]) {
+        assert_eq!(caps_aspect_value(&c, size), o.aspect_value(size), "{size:?}");
+    }
+
+    // (the Aspect ratio moves the Output resolution: the user's example, 4:3 from 1920x1080)
+    let four_three = value(&o, "4:3");
+    assert_eq!(o.aspect_output((1920, 1080), four_three), Some((1440, 1080)), "4:3 at 1080");
+    assert_eq!(o.aspect_output((1920, 1080), value(&o, "16:10")), Some((1728, 1080)), "16:10 at 1080, not listed");
+    assert_eq!(o.aspect_output((1920, 1080), value(&o, "21:9")), Some((2560, 1080)), "the listed 21:9 at 1080");
+    assert_eq!(o.aspect_output((2560, 1440), four_three), Some((1920, 1440)), "a common 4:3 size at 1440");
+    assert_eq!(o.aspect_output((1600, 896), four_three), Some((1192, 896)), "none listed: 4:3 at 896, by 8");
+    assert_eq!(o.aspect_output(GAME, four_three), Some((1536, 1152)), "the game's own: 4:3 at its 1152");
+    // (and back: the game's 16:9 at the same height, either of the row's two on a 16:9 monitor)
+    assert_eq!(o.aspect_output((1440, 1080), 0), Some((1920, 1080)));
+    assert_eq!(o.aspect_output((1440, 1080), 1), Some((1920, 1080)), "a 16:9 monitor: its shape is the game's");
+    assert_eq!(o.aspect_output((1920, 1080), 1), None, "one picture already");
+    assert_eq!(o.aspect_output((1440, 1080), four_three), None, "that shape already");
+    assert_eq!(o.aspect_output((1440, 1080), value(&o, "21:9")), Some((2560, 1080)), "shape to shape, its height");
+    assert_eq!(o.aspect_output((1920, 1080), 2 + i64::try_from(shapes.len()).expect("small")), None, "past them");
+
+    // (the Output resolution moves the Aspect ratio: a shape of its own shows as itself, a 16:9 size as saved)
+    assert_eq!(o.aspect_value((1440, 1080)), Some(four_three));
+    assert_eq!(o.aspect_value((1024, 768)), Some(four_three), "any 4:3 size");
+    assert_eq!(o.aspect_value((2560, 1080)), Some(value(&o, "21:9")));
+    assert_eq!(o.aspect_value((1920, 1080)), None, "16:9: the saved 0 or 1");
+    assert_eq!(o.aspect_value(GAME), None);
+    // (every shape offered round trips: its size shows it, and the game's 16:9 brings back the 16:9 size)
+    for name in &shapes {
+        let v = value(&o, name);
+        let to = o.aspect_output((1920, 1080), v).unwrap_or_else(|| panic!("{name}: a size"));
+        assert_eq!(o.aspect_value(to), Some(v), "{name}: {to:?} shows it");
+        assert!(valid(to), "{name}: {to:?} drawn");
+    }
+
+    // (a 21:9 monitor: its shape is the row's value 1, not among the shapes; a 4:3 size reaches it and comes back)
+    let o = at((3440, 1440));
+    assert!(!o.aspect_shapes().iter().any(|s| s == "21:9" || s == "16:9"), "{:?}", o.aspect_shapes());
+    let four_three = value(&o, "4:3");
+    assert_eq!(o.aspect_output((1920, 1080), four_three), Some((1440, 1080)));
+    assert_eq!(o.aspect_output((2584, 1080), four_three), Some((1440, 1080)), "from the monitor's shape: its height");
+    assert_eq!(o.aspect_output((1440, 1080), 1), Some((2584, 1080)), "4:3 to the monitor's: its picture at 1080");
+    assert_eq!(o.aspect_output((1440, 1080), 0), Some((1920, 1080)));
+    assert_eq!(o.aspect_value((1440, 1080)), Some(four_three));
+    assert_eq!(o.aspect_value((2560, 1080)), None, "the monitor's shape: the saved value, 1");
+    assert_eq!(o.output_aspect((2560, 1080)), Some(true));
+    assert_eq!(o.output_aspect((1440, 1080)), None, "a shape of its own: the saved line kept, the row shows it");
+
+    // (the move kept: back from a shape to the size it came from, not the 16:9 one at its height)
+    let mut o = at((1920, 1080));
+    let four_three = value(&o, "4:3");
+    assert_eq!(o.aspect_output((1192, 896), 0), Some((1592, 896)), "no move kept: the 16:9 width at 896");
+    let to = o.aspect_output((1600, 896), four_three).expect("a 4:3 size");
+    o.keep_move((1600, 896), to);
+    assert_eq!(o.aspect_output(to, 0), Some((1600, 896)), "back as it went");
 }
 
 /// The run's Output: the Aspect ratio's moves at the monitor the host widened to, and the Aspect ratio an Output
@@ -414,28 +504,40 @@ fn the_output_moves_with_the_aspect_ratio_at_the_widened_to_monitor() {
     let screen = Some((3440, 1440));
     let start = Start { ultrawide: true, ..Start::default() };
     let o = Output::new(start, Screens { modes: vec![(3440, 1440)], window: screen, main: screen });
-    assert_eq!(o.aspect_output((1920, 1080), true), Some((2584, 1080)));
-    assert_eq!(o.aspect_output((2584, 1080), false), Some((1920, 1080)));
-    assert_eq!(o.aspect_output((5120, 2880), true), Some((5120, 2144)), "the budget's picture");
+    assert_eq!(o.aspect_output((1920, 1080), 1), Some((2584, 1080)));
+    assert_eq!(o.aspect_output((2584, 1080), 0), Some((1920, 1080)));
+    assert_eq!(o.aspect_output((5120, 2880), 1), Some((5120, 2144)), "the budget's picture");
     // (a triple screen wider than 48:9: its pictures are 48:9, still its shape, and come back)
     let triple = Some((7680, 1080));
     let start = Start { ultrawide: true, ..Start::default() };
-    let wide = Output::new(start, Screens { modes: vec![(7680, 1080), (1920, 1080)], window: triple, main: triple });
-    assert_eq!(wide.aspect_output((1920, 1080), true), Some((5760, 1080)));
+    let mut wide =
+        Output::new(start, Screens { modes: vec![(7680, 1080), (1920, 1080)], window: triple, main: triple });
+    assert_eq!(wide.aspect_output((1920, 1080), 1), Some((5760, 1080)));
     assert_eq!(wide.output_aspect((5760, 1080)), Some(true), "the monitor's shape, not a third one");
-    assert_eq!(wide.aspect_output((5760, 1080), false), Some((1920, 1080)));
+    assert_eq!(wide.aspect_output((5760, 1080), 0), Some((1920, 1080)));
+    // (and, once that size is listed (Custom), never a shape of its own to pick, which would show as the monitor's)
+    wide.chose((5760, 1080));
+    assert!(!wide.aspect_shapes().iter().any(|s| s == "48:9"), "{:?}", wide.aspect_shapes());
+    assert_eq!(wide.aspect_value((5760, 1080)), None);
     // (a 5:4 monitor at the smallest output: the row says the picture the host draws, 640x512, and comes back)
     let crt = Some((1280, 1024));
     let start = Start { ultrawide: true, ..Start::default() };
     let small = Output::new(start, Screens { modes: vec![(1280, 1024), (640, 360)], window: crt, main: crt });
-    assert_eq!(small.aspect_output((640, 360), true), Some((640, 512)), "not 448x360, under the game's 640");
-    assert_eq!(small.aspect_output((640, 512), false), Some((640, 360)));
+    assert_eq!(small.aspect_output((640, 360), 1), Some((640, 512)), "not 448x360, under the game's 640");
+    assert_eq!(small.aspect_output((640, 512), 0), Some((640, 360)));
     assert_eq!(o.output_aspect((3440, 1440)), Some(true));
     assert_eq!(o.output_aspect(GAME), Some(false));
     assert_eq!(o.output_aspect((1024, 768)), None);
     let mut c = LsCapabilities::default();
     o.capabilities(&mut c);
     assert_eq!((c.boot_output_w, c.boot_output_h), (3440, 1440), "2560x1440 at the monitor's shape");
+    // (a new install's default of a shape of its own, a 16:10 main screen's, stays: the host started it as it is)
+    let start = Start { ultrawide: true, ..Start::default() };
+    let laptop =
+        Output::new(start, Screens { modes: vec![(1280, 800), (3440, 1440)], window: screen, main: Some((1280, 800)) });
+    let mut own = LsCapabilities::default();
+    laptop.capabilities(&mut own);
+    assert_eq!((own.boot_output_w, own.boot_output_h), (1280, 800));
     let o = Output::new(Start::default(), Screens { modes: vec![(3440, 1440)], window: screen, main: screen });
     o.capabilities(&mut c);
     assert_eq!((c.boot_output_w, c.boot_output_h), (2560, 1440), "the game's 16:9");
@@ -471,49 +573,49 @@ fn a_size_comes_back_as_it_went_and_lines_read_as_the_host_reads_them() {
     let screen = Some((3440, 1440));
     let o =
         Output::new(Start::default(), Screens { modes: vec![(3440, 1440), (1360, 768)], window: screen, main: screen });
-    let wide = o.aspect_output((1360, 768), true).expect("a 16:9 size");
+    let wide = o.aspect_output((1360, 768), 1).expect("a 16:9 size");
     assert_eq!(wide, (1832, 768));
-    assert_eq!(o.aspect_output(wide, false), Some((1360, 768)), "the listed size, not 1368x768");
+    assert_eq!(o.aspect_output(wide, 0), Some((1360, 768)), "the listed size, not 1368x768");
     let o = Output::new(
         Start::default(),
         Screens { modes: vec![(3440, 1440), (1360, 768), (1368, 768)], window: screen, main: screen },
     );
-    assert_eq!(o.aspect_output(wide, false), Some((1368, 768)), "its own size where that is listed");
+    assert_eq!(o.aspect_output(wide, 0), Some((1368, 768)), "its own size where that is listed");
     // (past the widening budget: the host's shorter picture, and back at its height, or as it went where the move is
     // kept: devices::aspect_output)
     let o = Output::new(
         Start::default(),
         Screens { modes: vec![(3440, 1440), (3840, 2160), (1920, 1080)], window: screen, main: screen },
     );
-    assert_eq!(o.aspect_output((3840, 2160), true), Some((5120, 2144)));
-    assert_eq!(o.aspect_output((5120, 2144), false), Some((3840, 2160)), "no move kept: the listed size nearest it");
+    assert_eq!(o.aspect_output((3840, 2160), 1), Some((5120, 2144)));
+    assert_eq!(o.aspect_output((5120, 2144), 0), Some((3840, 2160)), "no move kept: the listed size nearest it");
     let surround = Some((5120, 1440));
     let mut o = Output::new(
         Start::default(),
         Screens { modes: vec![(5120, 1440), (3840, 2160), (3200, 1800)], window: surround, main: surround },
     );
-    assert_eq!(o.aspect_output((3840, 2160), true), Some((6256, 1760)));
-    assert_eq!(o.aspect_output((3200, 1800), true), Some((6256, 1760)), "the same picture");
-    assert_eq!(o.aspect_output((6256, 1760), false), Some((3840, 2160)), "no move kept: the listed size nearest it");
-    assert_eq!(o.aspect_output((3128, 1760), true), Some((6256, 1760)));
+    assert_eq!(o.aspect_output((3840, 2160), 1), Some((6256, 1760)));
+    assert_eq!(o.aspect_output((3200, 1800), 1), Some((6256, 1760)), "the same picture");
+    assert_eq!(o.aspect_output((6256, 1760), 0), Some((3840, 2160)), "no move kept: the listed size nearest it");
+    assert_eq!(o.aspect_output((3128, 1760), 1), Some((6256, 1760)));
     for from in [(3200, 1800), (3840, 2160)] {
         o.keep_move(from, (6256, 1760));
-        assert_eq!(o.aspect_output((6256, 1760), false), Some(from), "{from:?}: back as it went");
+        assert_eq!(o.aspect_output((6256, 1760), 0), Some(from), "{from:?}: back as it went");
     }
-    assert_eq!(o.aspect_output((5120, 1440), false), Some((2560, 1440)), "another size: the move kept is not its");
+    assert_eq!(o.aspect_output((5120, 1440), 0), Some((2560, 1440)), "another size: the move kept is not its");
     // (the other way: 7680x2160 to the game's 16:9 and back, not to the budget's picture of 3840x2160)
     o.keep_move((7680, 2160), (3840, 2160));
-    assert_eq!(o.aspect_output((3840, 2160), true), Some((7680, 2160)), "back as it went");
+    assert_eq!(o.aspect_output((3840, 2160), 1), Some((7680, 2160)), "back as it went");
     o.forget_move();
-    assert_eq!(o.aspect_output((3840, 2160), true), Some((6256, 1760)), "the player chose: no move kept");
+    assert_eq!(o.aspect_output((3840, 2160), 1), Some((6256, 1760)), "the player chose: no move kept");
     o.keep_move((3200, 1800), (6256, 1760));
     o.relist(Screens { modes: vec![(5120, 1440), (3840, 2160)], window: surround, main: surround });
-    assert_eq!(o.aspect_output((6256, 1760), false), Some((3200, 1800)), "kept as the list is read again");
-    assert_eq!(o.aspect_output((2560, 1440), true), Some((5120, 1440)), "within the budget: its height");
-    assert_eq!(o.aspect_output((5120, 1440), false), Some((2560, 1440)));
+    assert_eq!(o.aspect_output((6256, 1760), 0), Some((3200, 1800)), "kept as the list is read again");
+    assert_eq!(o.aspect_output((2560, 1440), 1), Some((5120, 1440)), "within the budget: its height");
+    assert_eq!(o.aspect_output((5120, 1440), 0), Some((2560, 1440)));
     let o =
         Output::new(Start::default(), Screens { modes: vec![(1600, 1200)], window: Some((1600, 1200)), main: None });
-    assert_eq!(o.aspect_output((4400, 3304), false), None, "5872x3304: none the game draws");
+    assert_eq!(o.aspect_output((4400, 3304), 0), None, "5872x3304: none the game draws");
     let start = Start { ultrawide: true, aspect_set: true, ..Start::default() };
     let o = Output::new(start, Screens { modes: vec![(3440, 1440)], window: screen, main: screen });
     let mut c = LsCapabilities::default();

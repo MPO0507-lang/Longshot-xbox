@@ -1094,8 +1094,10 @@ time, and the game's and the control bridge's threads read it or ask it to hold 
 - **The output sizes and shapes are the game's too** (`api` `services/output.rs`): the Output resolution's sizes from
   the screen's modes and sizes, following the window's screen, the picture each makes, and the Aspect ratio's monitor's
   shape, the one the host widened to at the start (the saved fullscreen monitor when Fullscreen is on, else the main
-  one). The Aspect ratio and the Output resolution move each other, one picture (`settings/service.rs`
-  `pair_follows`: the player's change from the menu, its Reset or the control bridge), and a file where they part is
+  one), then the sizes' other shapes. The Aspect ratio and the Output resolution move each other, one picture
+  (`settings/service.rs` `pair_follows`: the player's change from the menu, its Reset or the control bridge; a shape
+  moves the size to that shape at the same height, and a size of a shape of its own shows that shape:
+  `options_value`), and a file where they part is
   moved once the monitor is known (`longshot-game` `settings_now.rs` `pair_aspect_output`). The renderer asks the host for the run's picture size (`MkwVkHost.output_picture`).
 - **The renderer says why in codes.** A setting it locks (`RENDERER_LOCK`) and an upscaler it does not offer come back as a
   reason code (`not_dlss`, `fsr4:3`), which the game turns into the menu's text (`api` `services/renderer_reasons.rs`).
