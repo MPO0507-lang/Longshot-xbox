@@ -114,9 +114,10 @@ impl Found {
 }
 
 /// The mods the downloaded file `path` (named `name` on GameBanana) holds, unpacked into `scratch` when it is an
-/// archive. `(root_name, only_name)` name its mods in the emulators' layout: the one it holds alone `only_name` when
-/// given (the name a mod installed from it before has, as `import --name` names the one mod of a file, at its root or
-/// in a folder), else one at its root `root_name` (one in a folder its folder's name).
+/// archive. `(root_name, only_name)` name its mods in the emulators' layout: `only_name`, when given (the name a mod
+/// installed from it before has), names the one it holds alone, at its root or in a folder (as `import --name` names a
+/// file's one mod), or of several the one at its root; else one at its root is `root_name`, and one in a folder has
+/// its folder's name.
 fn contents(
     path: &Path,
     name: &str,
@@ -144,7 +145,9 @@ fn contents(
     Ok(emus
         .into_iter()
         .map(|p| {
-            let named = match only_name.filter(|_| only) {
+            // (one alone: the saved name wherever it sits; of several, the one at the root has it, each other its
+            // folder's)
+            let named = match only_name.filter(|_| only || p == dir) {
                 Some(n) => Some(n.to_owned()),
                 None => (p == dir).then(|| root_name.to_owned()),
             };
@@ -655,7 +658,7 @@ pub(crate) fn adopt(a: &GamebananaAdopt, env: &Env<'_, '_>) -> Result<Value, OpE
         match (&it.found, &it.bundle) {
             (Found::Emulator(p, root), _) => {
                 let mut names: Vec<Option<String>> = Vec::new();
-                if emulators == 1 && installed_name.is_some() {
+                if (emulators == 1 || root.is_some()) && installed_name.is_some() {
                     names.push(installed_name.clone());
                 }
                 // (as an install names it: one at the root after the GameBanana mod, one in a folder by its folder)

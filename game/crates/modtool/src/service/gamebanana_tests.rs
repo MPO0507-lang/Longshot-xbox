@@ -691,3 +691,36 @@ fn an_old_launchers_import_under_the_zips_name_is_adopted_and_updated_in_place()
         assert_eq!((o.file, o.named.as_deref()), (1931, Some(stem)));
     }
 }
+
+/// A file of several emulator mods (one at its root, a patch set beside it): the saved name names the root one alone,
+/// the set keeps its folder's. After GameBanana's title changes, an update replaces both in place and a pack's pin
+/// (its name the root one's) still finds its mod.
+#[test]
+fn a_root_mod_beside_a_patch_set_keeps_its_saved_name_after_a_title_change() {
+    let w = World::new("gb-root-and-set");
+    let files = |v: &[u8]| zip(&[("romfs/UI/a.bin", v), ("atmosphere/exefs_patches/fps/e0.ips", b"PATCHEOF")]);
+    w.offer(9, "Sprint", &[(11, "sprint_aaaaa.zip", files(b"one"))]);
+    let r = w.install(9, 11, None, false, &[]).expect("installed");
+    let mut ids: Vec<String> =
+        r["mods"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect();
+    ids.sort();
+    assert_eq!(ids, ["local/fps", "local/sprint"], "{r}");
+    let root_hash = w.profile().entry("local/sprint").and_then(crate::gamebanana::Origin::of_entry).unwrap().sha256;
+    // (renamed on GameBanana, a new upload)
+    w.offer(9, "Sprint Deluxe", &[(12, "sprint_bbbbb.zip", files(b"two")), (11, "sprint_aaaaa.zip", files(b"one"))]);
+    let plan = w.install(9, 12, None, true, &[]).expect("a plan");
+    let rows: Vec<(&str, bool)> =
+        plan["mods"].as_array().unwrap().iter().map(|m| (m["id"].as_str().unwrap(), m["replaces"] == true)).collect();
+    assert!(rows.contains(&("local/sprint", true)) && rows.contains(&("local/fps", true)), "{plan}");
+    // (a pack's pin of the root mod, named as it was saved, is still found in the old file)
+    let pinned = w.b.with(|cx| {
+        let net: Rc<dyn crate::net::Net> = w.net.clone();
+        let env = Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false };
+        super::pinned_files(&env, "local/sprint", &root_hash, (9, 11, Some("Sprint"))).map(|p| p.dir.is_dir())
+    });
+    assert_eq!(pinned.map_err(|e| e.text), Ok(true));
+    w.install(9, 12, None, false, &["local/sprint", "local/fps"]).expect("updated");
+    let mut ids: Vec<String> = w.profile().mods().iter().map(|e| e.id()).collect();
+    ids.sort();
+    assert_eq!(ids, ["local/fps", "local/sprint"], "replaced in place, no second copy");
+}
