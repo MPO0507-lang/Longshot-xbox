@@ -1580,6 +1580,12 @@ impl Step<'_, '_, '_> {
                     (self.names)(np.layer)
                 ));
             }
+            // (the skin first: a pack served with no model under the project it names would find none; one whose
+            // model cannot be served is not served, as the game's own actor stays)
+            if !self.skin(np, &spec, &name, &from, &base) {
+                self.count(np.layer).packs_failed += 1;
+                continue;
+            }
             if !self.serve(&rel, key, &pack) {
                 self.count(np.layer).packs_failed += 1;
                 continue;
@@ -1588,7 +1594,6 @@ impl Step<'_, '_, '_> {
                 self.out.used.insert(record);
             }
             self.count(np.layer).packs += 1;
-            self.skin(np, &spec, &name, &from, &base);
         }
     }
 
@@ -1618,9 +1623,13 @@ impl Step<'_, '_, '_> {
     fn content_identity(&self, rel: &str) -> u64 {
         let id = self.identity(rel);
         let by_game = self.b.find(&layers::key(rel)).is_none_or(|e| e.made().is_none() && e.top().is_none());
+        // (a layer's or a made file's identity stands alone: the game's bytes under it are never read for it)
+        if !by_game {
+            return id;
+        }
         match self.rom.game_raw(rel).or_else(|| self.rom.game(rel)) {
-            Some(d) if by_game => mix(mix_str(id, "bytes"), &d),
-            _ => id,
+            Some(d) => mix(mix_str(id, "bytes"), &d),
+            None => id,
         }
     }
 
@@ -1762,15 +1771,15 @@ impl Step<'_, '_, '_> {
     /// with the skin's textures and served under the skin's project, with each texture its image made a BNTX
     /// (`crate::assets::skin`). Said when it cannot be made: the copied model is then served unchanged under the skin's
     /// project, which the actor's pack and its ActorInfo row name, and the actor shows the copied model's textures.
-    fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) {
+    fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) -> bool {
         let who = (self.names)(np.layer);
         let sk = match crate::pack::skin(spec) {
-            Ok(sk) if sk.textures.is_empty() => return,
+            Ok(sk) if sk.textures.is_empty() => return true,
             Ok(sk) => sk,
             Err(_) => {
                 let line = format!("{who}: content: {name}'s skin is not a pack spec's");
                 self.say(&line);
-                return;
+                return true;
             }
         };
         let Some(model_rel) = self.model_rel_of(base, from) else {
@@ -1778,14 +1787,14 @@ impl Step<'_, '_, '_> {
                 "{who}: content: {name}'s skin: {from} has no model to skin (no ModelProjectName and FmdbName)"
             );
             self.say(&line);
-            return;
+            return true;
         };
         let fmdb =
             leaf(&model_rel).split_once('.').map_or("", |(_, f)| f.strip_suffix(".bfres.zs").unwrap_or(f)).to_owned();
         if !self.is_file(&model_rel) {
             let line = format!("{who}: content: {name}'s skin: the model {model_rel} is not a file of the game's");
             self.say(&line);
-            return;
+            return true;
         }
         // (the key: the spec, the model as served, each image's bytes and each game texture as served; one whose
         // pixels are read, tinted or painted over, by its bytes: a game update may change them and keep the size)
@@ -1807,13 +1816,13 @@ impl Step<'_, '_, '_> {
                 let path = self.made_path(r, key);
                 self.serve_made(r, &path);
             }
-            return;
+            return true;
         }
         let t0 = host_sys::time::now_ns();
         let Some((model, _)) = self.served(&model_rel) else {
             let line = format!("{who}: content: {name}'s skin is not made: {model_rel} cannot be decompressed");
             self.say(&line);
-            return;
+            return false;
         };
         let made = {
             let step = &*self;
@@ -1834,8 +1843,7 @@ impl Step<'_, '_, '_> {
                 let line =
                     format!("{who}: content: {name}'s skin is not made: {e}; it has the copied model's textures");
                 self.say(&line);
-                self.skin_unchanged(&model, &sk.project, &fmdb, key, &format!("{who}: content: {name}"));
-                return;
+                return self.skin_unchanged(&model, &sk.project, &fmdb, key, &format!("{who}: content: {name}"));
             }
         };
         // (all written, then all served: a skin half made is not served)
@@ -1846,8 +1854,7 @@ impl Step<'_, '_, '_> {
             if !self.rom.exists(&path) {
                 if !self.rom.write(&path, &m.data, true) {
                     host_sys::log::warn(&format!("mods: cannot write {}: {name}'s skin is not served", path.display()));
-                    self.skin_unchanged(&model, &sk.project, &fmdb, key, &format!("{who}: content: {name}"));
-                    return;
+                    return self.skin_unchanged(&model, &sk.project, &fmdb, key, &format!("{who}: content: {name}"));
                 }
                 self.out.written += 1;
             }
@@ -1864,19 +1871,20 @@ impl Step<'_, '_, '_> {
             (host_sys::time::now_ns() - t0) / 1_000_000
         );
         self.say(&line);
+        true
     }
 
     /// A skin that cannot be made: the copied model as it is, served under the skin's project, which the actor's pack
-    /// and ActorInfo row name already ([`crate::assets::skin_unchanged`]). Said when that cannot be either.
-    fn skin_unchanged(&mut self, model: &[u8], project: &str, fmdb: &str, key: u64, said: &str) {
+    /// and ActorInfo row name already ([`crate::assets::skin_unchanged`]). Said when that cannot be either; `false`
+    /// then, as when it cannot be written.
+    fn skin_unchanged(&mut self, model: &[u8], project: &str, fmdb: &str, key: u64, said: &str) -> bool {
         match crate::assets::skin_unchanged(model, project, fmdb) {
-            Ok(m) => {
-                // (its own key: a skin made later, with the same inputs, is not taken for this)
-                self.serve(&format!("{}.zs", m.path), mix_str(key, "unchanged"), &m.data);
-            }
+            // (its own key: a skin made later, with the same inputs, is not taken for this)
+            Ok(m) => self.serve(&format!("{}.zs", m.path), mix_str(key, "unchanged"), &m.data),
             Err(e) => {
                 let line = format!("{said}'s skin: the copied model cannot be served unchanged either: {e}");
                 self.say(&line);
+                false
             }
         }
     }

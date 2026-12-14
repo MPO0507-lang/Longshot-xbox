@@ -308,13 +308,14 @@ fn skin_format(how: SkinFormat, orig: Option<&bntx::Info>) -> u32 {
 
 /// The stored channel each sampled red, green and blue is read from (the BRTI's channel sources, `comp`: 2 red to 5
 /// alpha), each stored channel once (the first sampled channel it feeds); `None` for a constant (0 zero, 1 one) or one
-/// already given. The decoder gives the stored channels and the writer keeps `comp`, so a colour meant for what the
+/// already given, or one the sampled alpha is read from too. The decoder gives the stored channels and the writer keeps `comp`, so a colour meant for what the
 /// shader samples goes to these.
 fn sampled_rgb(comp: [u8; 4]) -> [Option<usize>; 3] {
     let mut out = [None; 3];
     for (j, o) in out.iter_mut().enumerate() {
         let k = comp[j].checked_sub(2).map(usize::from).filter(|k| *k < 4);
-        if k.is_some() && !comp[..j].contains(&comp[j]) {
+        // (a stored channel the sampled alpha is read from too is left alone: changing it would change the alpha)
+        if k.is_some() && !comp[..j].contains(&comp[j]) && comp[j] != comp[3] {
             *o = k;
         }
     }
@@ -980,5 +981,23 @@ mod tests {
         assert_eq!(column(0), [255, 255, 255, 255], "red stays full: no dark fringe");
         assert_eq!(column(1), [0, 64, 191, 255], "green: the paint's alpha, filtered");
         assert_eq!(column(3), [255, 255, 255, 255], "the texture's alpha kept");
+    }
+
+    /// A stored channel the shader samples as alpha too is never tinted or painted: the sampled alpha stays.
+    #[test]
+    fn a_tint_leaves_a_channel_the_alpha_is_sampled_from() {
+        let model = bfres("Body", "Game.Body", &["Tex_A"], &["Root"], 64);
+        let t = SkinTexture {
+            texture: "Tex_A".into(),
+            format: SkinFormat::Rgba8,
+            file: String::new(),
+            game: Some("Tex_A".into()),
+            tint: Some([0, 51, 0]),
+        };
+        // (red and alpha both sampled from the stored red)
+        let game = bntx::from_rgba("Tex_A", bntx::format::RGBA8_SRGB, [2, 3, 4, 2], &[200; 16], 2, 2).unwrap();
+        let made = skin(&model, "P", "Body", &[t], |_| Some(game.clone())).unwrap();
+        let px = decode::texture(&made[0].data, 64).unwrap().1;
+        assert_eq!(px[..4], [200, 40, 0, 200], "the stored red kept for the alpha, green tinted, blue to 0");
     }
 }
