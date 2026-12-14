@@ -549,6 +549,10 @@ replace = [["    if (env_on_or(\"RX_VK_ORDER_PIN\", 0))", "    if (!env_on_or(\"
 name = "RX_VK_ORDER_PIN on when unset"
 replace = [["    if (env_on_or(\"RX_VK_ORDER_PIN\", 0))", "    if (env_on_or(\"RX_VK_ORDER_PIN\", 1))"]]
 
+[[swe_fns.mutant]]
+name = "RX_VK_ORDER_PIN kept again after every wake"
+replace = [["        poll = false;", "        poll = false; if (env_on_or(\"RX_VK_ORDER_PIN\", 0)) replay_pin_keep();"]]
+
 [swe_signal]
 source = "gpu/vk/vk_replay.cpp"
 block = "void event_signal_queued(uint64_t gpu, uint32_t value) {"

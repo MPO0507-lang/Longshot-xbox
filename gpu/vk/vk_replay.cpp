@@ -4190,7 +4190,7 @@ std::chrono::steady_clock::time_point watch_hold_until() {   // (a millisecond p
 void sync_watch() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk order");
     if (env_on_or("RX_VK_ORDER_PIN", 0))
-        logf("vk: RX_VK_ORDER_PIN=1: the order thread %s", replay_pin_keep() ? "stays on the replay's core" : "is pinned per replay, as 0");
+        logf("vk: RX_VK_ORDER_PIN=1: the order thread %s", replay_pin_keep() ? "stays on the replay's core" : "could not keep the replay's core, using normal replay affinity");
     const bool by_event = order_watch_on.load(std::memory_order_acquire);   // (set before this thread was made)
     bool poll = false;   // (by_event: the next look in a millisecond, as before, not at the next kick)
     for (;;) {

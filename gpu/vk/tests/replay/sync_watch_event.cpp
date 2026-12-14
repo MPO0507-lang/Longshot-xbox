@@ -237,10 +237,25 @@ static int run_case(const char* name) {
         for (int i = 0; i < 50; i++) stop(1), signal(), go(1);
         stop(1, true), stop(2), signal();
         EXPECT(mkwvk::st_watch_kicks.load() == 0 && blocked_since_ns.load() == 0);
-    } else if (c == "order_pin") {   // (RX_VK_ORDER_PIN=1: the watch keeps its pin once, before it first sleeps)
+    } else if (c == "order_pin") {   // (RX_VK_ORDER_PIN=1: the watch keeps its pin once, before it first sleeps, and not again)
         order_pin = 1;
+        hold = 50;
         start_watch();
         asleep_idle();
+        EXPECT(pin_keeps == 1);
+        stop(1);   // (woken: a queue stopped; at its deadline a look, then a drain, then idle again)
+        asleep_timed();
+        EXPECT(until(2000, [] { return drains.load() == 1; }));
+        asleep_idle(2);
+        hold = 1000;   // (woken again, by a CPU signal this time: a look long before its deadline)
+        stop(2);
+        asleep_timed(2);
+        { std::lock_guard in_wait(order_watch().mu); }   // (its mutex free: the watch is inside wait_until, not before it)
+        signal();
+        EXPECT(until(500, [] { return looks.load() >= 2; }));
+        EXPECT(drains == 1);
+        go(2);
+        asleep_idle(3);
         EXPECT(pin_keeps == 1);
     } else if (c == "off") {
         switch_on = false;
