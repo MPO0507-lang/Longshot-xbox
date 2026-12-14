@@ -1976,9 +1976,9 @@ uint64_t translator_stamp() {
             const uint32_t split = 0x73706c74u;   // ("splt")
             add(&split, sizeof split);
         }
-        // (and the demoted fragments' colour writes as 0, mma_layout.h demote_guard: only when on)
+        // (and the demoted fragments' writes dropped, mma_layout.h demote_guard: only when on)
         if (Shader::Backend::SPIRV::demote_guard) {
-            const uint32_t dg = 0x32677264u;   // ("drg2": the demoted flag a Function variable)
+            const uint32_t dg = 0x33677264u;   // ("drg3": SampleMask 0 at the end once demoted)
             add(&dg, sizeof dg);
         }
         // (and the default meshlet culling list, when one applies and RX_VK_MESH_NOCULL is unset: the variable itself is hashed below)

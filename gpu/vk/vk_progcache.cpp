@@ -71,6 +71,11 @@ namespace mkwvk {
 /// 5: a record's answers may hold texel buffer codecs (Program::Answer with desc | Program::kTexelAnswer, vk_shader.cpp texel_entries)
 /// 6: a record's head holds Program::presence_words (NullShader: the presence bits its stages read, Profile::emulate_null_descriptors)
 constexpr uint32_t kProgramCacheFormat = 6;
+/// The format this device's cache is written and read in: kProgramCacheFormat on MoltenVK, where formats 5 and 6 add what only it
+/// fills (texel codecs' answers, presence_words); 4 elsewhere, so every other GPU keeps its cache's format and records as they were
+uint32_t program_cache_format() {
+    return dev.driver_id == VK_DRIVER_ID_MOLTENVK ? kProgramCacheFormat : 4u;
+}
 // (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&
@@ -103,7 +108,7 @@ uint64_t program_cache_stamp_of(uint32_t format) {
 }
 
 uint64_t program_cache_stamp() {
-    static const uint64_t stamp = program_cache_stamp_of(kProgramCacheFormat);
+    static const uint64_t stamp = program_cache_stamp_of(program_cache_format());
     return stamp;
 }
 
@@ -119,7 +124,7 @@ bool pipelines_stamp_ok(uint64_t stamp) {
         for (uint32_t format = 1; format < kProgramCacheFormat; format++) s[format] = program_cache_stamp_of(format);
         return s;
     }();
-    for (uint32_t format = 1; format < kProgramCacheFormat; format++)
+    for (uint32_t format = 1; format < program_cache_format(); format++)
         if (stamp == earlier[format]) return true;
     return false;
 }
@@ -786,7 +791,7 @@ void put_head(std::vector<uint8_t>& o, const Program& p) {
     put(o, p.fallback_record_words);
     put(o, p.fallback_payload_words);
     put(o, p.fallback_task_threads);
-    put(o, p.presence_words);   // (format 3)
+    if (program_cache_format() >= 6) put(o, p.presence_words);   // (format 6)
 }
 void get_head(Reader& r, Program& p) {
     const uint32_t kind = r.get<uint32_t>();
@@ -800,7 +805,7 @@ void get_head(Reader& r, Program& p) {
     p.fallback_record_words = r.get<uint32_t>();
     p.fallback_payload_words = r.get<uint32_t>();
     p.fallback_task_threads = r.get<uint32_t>();
-    p.presence_words = r.get<uint16_t>();
+    if (program_cache_format() >= 6) p.presence_words = r.get<uint16_t>();
 }
 
 /// Shader::Info is plain data but for these members (the boost containers are heap vectors here, static_vector too);
@@ -1037,7 +1042,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
             p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
             p.stages[k].calls = fallback_size::spirv_calls(spirv[k].data(), spirv[k].size());
             p.stages[k].lane_free = fallback_lanes::spirv_lane_free(spirv[k].data(), spirv[k].size());
-            p.stages[k].array_length = spirv_lengths::array_length(spirv[k].data(), spirv[k].size());
+            if (dev.policy.set_for_lengths) p.stages[k].array_length = spirv_lengths::array_length(spirv[k].data(), spirv[k].size());
             p.stages[k].words = (uint32_t)std::min<size_t>(spirv[k].size(), UINT32_MAX);
             note_private_memory(p, k, spirv[k]);   // (RX_VK_LMEM_LOG)
             note_local_weight(p, k, spirv[k]);
@@ -1241,7 +1246,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
             st.lane_free = fallback_lanes::spirv_lane_free(spirv.data(), spirv.size());
-            st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());
+            if (dev.policy.set_for_lengths) st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());
             st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
             note_private_memory(*p, (size_t)k, spirv);   // (RX_VK_LMEM_LOG)
             note_local_weight(*p, (size_t)k, spirv);
@@ -1372,7 +1377,8 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
     st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
     st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
     st.lane_free = fallback_lanes::spirv_lane_free(spirv.data(), spirv.size());
-    st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());   // (a light program's layout may be made already)
+    if (dev.policy.set_for_lengths)   // (a light program's layout may be made already; MoltenVK's set_for_lengths alone reads it)
+        st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());
     st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
     note_private_memory(p, 0, spirv);   // (RX_VK_LMEM_LOG)
     note_local_weight(p, 0, spirv);
