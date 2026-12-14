@@ -43,6 +43,13 @@ const RESHADE = [
 
 const SPEAKER_LAYOUT = ["Speaker layout", "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo."];
 
+const SAVE_FAILURES = [
+  "A previous save is still pending. It may finish later.",
+  "No autosave slot is available.",
+  "The game couldn't open the save file. Check access to the save folder. The game may still save later.",
+  "The game couldn't finish saving. It may still save later.",
+];
+
 const OUTPUT_DEVICE = [
   "Output device", "Where the game plays sound. Changes apply without restarting the game.",
   "Where the game plays sound. A change briefly restarts only the audio stream.",
@@ -141,6 +148,10 @@ export default {
 
   "the speaker layout, output device and custom output texts are translated": async (_game: Game, assert: Assert) => {
     translated(assert, [...SPEAKER_LAYOUT, ...OUTPUT_DEVICE, ...CUSTOM_OUTPUT], true);
+  },
+
+  "paused power-save failure messages are translated": async (_game: Game, assert: Assert) => {
+    translated(assert, SAVE_FAILURES, true);
   },
 
   "the microphone test's texts are translated": async (_game: Game, assert: Assert) => {
