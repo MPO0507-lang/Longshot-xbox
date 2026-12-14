@@ -234,6 +234,20 @@ mod tests {
     }
 
     #[test]
+    fn narrow_banner_leaves_room_for_both_prompts_and_a_title_at_large_menu_size() {
+        for w in [640.0, 480.0, 400.0] {
+            let m = Screen { w, h: 1440.0, unit: 2.4, safe: 72.0, ..Screen::default() };
+            let b = m.banner();
+            let [left, _, right, _] = b.tabs;
+            let scale = dp(b.unit);
+            assert!(right - left >= (2.0 * 72.0 + 240.0) * scale - 0.01, "{w}: {b:?}");
+            assert!(b.brand_width >= b.logo_size && m.safe + b.brand_width <= left);
+            assert!(right <= b.build_right && b.build_right < b.action[0]);
+            assert_eq!(b.action[2], w - m.safe);
+        }
+    }
+
+    #[test]
     fn banner_preserves_the_logo_build_and_exit_at_every_size() {
         for mut m in screens() {
             for ratio in [32.0 / 9.0, 21.0 / 9.0, 16.0 / 9.0, 1.6, 4.0 / 3.0, 1.25, 1.0, 0.75] {

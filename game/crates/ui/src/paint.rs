@@ -1889,18 +1889,21 @@ fn an_edge_caption_preserves_whole_letters_and_fades_across_a_partial_glyph() {
     assert_eq!(render(4.0, 12.0), glyphs, "the ink fits even if the padding does not");
     assert!(render(0.0, 4.0).is_empty());
     assert!(render(12.0, 20.0).is_empty());
-    for (left, right, first_u, last_u, alpha) in
-        [(8.0, 20.0, 0.5, 0.75, [0.125, 0.375, 0.625, 0.875]), (0.0, 8.0, 0.25, 0.5, [0.875, 0.625, 0.375, 0.125])]
-    {
+    for (left, right, opaque, clear) in [(8.0, 20.0, 12.0, 8.0), (0.0, 8.0, 4.0, 8.0)] {
         let faded = render(left, right);
         assert_eq!(faded.textures, glyphs.textures);
         assert_eq!(faded.batches.len(), 1);
-        assert_eq!(faded.quads.len(), 4);
-        assert_eq!(faded.quads[0].uv[0], first_u);
-        assert_eq!(faded.quads[3].uv[2], last_u);
-        for (q, a) in faded.quads.iter().zip(alpha) {
-            assert_eq!(q.color, glyph.color.map(|c| c * a));
-            assert_eq!(q.clip, glyph.clip);
-        }
+        assert_eq!(faded.quads.len(), 1, "one quad per glyph for a one-sided fade");
+        let q = faded.quads[0];
+        assert_eq!(q.color, glyph.color);
+        assert_eq!(q.clip, glyph.clip);
+        assert_eq!(q.border, [opaque, 0.0, clear, 0.0]);
     }
+    let both = render(6.0, 10.0);
+    assert_eq!(both.quads.len(), 2, "split only where the fade turns");
+    let (a, b) = (both.quads[0], both.quads[1]);
+    assert_eq!(a.border, [8.0, 0.0, 6.0, 0.0]);
+    assert_eq!(b.border, [8.0, 0.0, 10.0, 0.0]);
+    assert_eq!((a.rect[2], b.rect[0]), (8.0, 8.0));
+    assert_eq!((a.uv[2], b.uv[0]), (0.5, 0.5));
 }

@@ -1543,17 +1543,18 @@ fn hosted_banner_fades_both_cut_names_but_neither_the_selected_name_nor_the_keys
         let x = f32::midpoint(q.rect[0], q.rect[2]);
         if q.clip == 0 || (left..right).contains(&x) {
             assert_eq!(q.color[3], 1.0);
+            assert_eq!(q.border, [0.0; 4]);
             whole += 1;
         } else {
-            edges[usize::from(x >= right)].push(q.color[3]);
+            edges[usize::from(x >= right)].push([q.border[0], q.border[2]]);
         }
     }
     assert!(whole >= 10);
-    for edge in &edges {
-        assert!(edge.iter().any(|a| *a < 0.2) && edge.iter().any(|a| *a > 0.8));
+    for (i, edge) in edges.iter().enumerate() {
+        let [opaque, clear] = edge[0];
+        assert!(edge.iter().all(|e| *e == [opaque, clear]));
+        assert!(if i == 0 { opaque > clear } else { opaque < clear });
     }
-    assert!(edges[0].first() < edges[0].last());
-    assert!(edges[1].first() > edges[1].last());
 }
 
 #[test]
@@ -1566,7 +1567,7 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
     let menu = |wheel| Input {
         flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
         dt: 1.0 / 60.0,
-        pointer: [120.0, 140.0],
+        pointer: [300.0, 40.0],
         wheel_at: Some([300.0, 40.0]),
         wheel: [0.0, wheel],
         host: Some(Host {
@@ -1615,7 +1616,12 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
     u.tick(&menu(-30.0));
     u.tick(&menu(0.0));
     assert_eq!(changes(&mut u), vec![Payload::Number(6.0)]);
+    let layouts = u.core.work.layouts;
+    let hovered = u.core.hover_tab;
     settle(&mut u);
+    u.tick(&menu(0.0));
+    assert_ne!(u.core.hover_tab, hovered, "titles crossed the stationary pointer");
+    assert_eq!(u.core.work.layouts, layouts, "changing the hovered title only needs paint");
     assert_eq!(u.core.output().flags & out::ANIMATING, 0);
     let end = cells(&u);
     let hit = u.core.hit((1, 2)).unwrap().clone();
@@ -1711,6 +1717,24 @@ fn banner_wheel_keeps_the_latest_request_across_intermediate_selections() {
 }
 
 #[test]
+fn banner_resize_preserves_pending_choices_and_fractional_wheel_input() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
+        "titles": ["Display", "Graphics", "Gameplay", "Audio"], "selected": 0, "onChange": true
+    }], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    let mut input = Input { wheel_at: Some([960.0, 36.0]), wheel: [0.0, -1.5], ..menu_input(false, 0) };
+    u.tick(&input);
+    assert_eq!(changes(&mut u), [Payload::Number(1.0)]);
+    input.host.as_mut().unwrap().bar = Some([720.0, 0.0, 1200.0, 80.0]);
+    input.wheel[1] = 0.0;
+    u.tick(&input);
+    input.wheel[1] = -0.5;
+    u.tick(&input);
+    assert_eq!(changes(&mut u), [Payload::Number(2.0)]);
+}
+
+#[test]
 fn banner_wheel_reversals_survive_late_replies() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
@@ -1743,13 +1767,15 @@ fn banner_input_during_resize_uses_the_last_painted_titles() {
         u.tick(&input);
         let [left, right] = u.core.widgets.banner.as_ref().unwrap().cells[4];
         input.pointer = [f32::midpoint(left, right), 40.0];
-        input.host.as_mut().unwrap().bar = Some([721.0, 0.0, 1201.0, 80.0]);
+        let smaller = [600.0, 0.0, 1020.0, 80.0];
+        assert!(input.pointer[0] > smaller[2]);
+        input.host.as_mut().unwrap().bar = Some(smaller);
         if wheel {
             input.wheel[1] = -1.0;
         } else {
             input.pressed = button::LEFT;
         }
-        u.core.tick(&input, 1922, 1080);
+        u.core.tick(&input, 1620, 1080);
         assert_eq!(changes(&mut u), [Payload::Number(4.0)], "wheel {wheel}");
     }
 }
