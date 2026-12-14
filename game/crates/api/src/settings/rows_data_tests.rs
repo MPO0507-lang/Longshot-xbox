@@ -577,6 +577,62 @@ fn unavailable_turf_shows_the_original_fallback_and_locks_the_choice() {
     assert!(a.ctx(2, |c| Rule::first(&row.locked_when, c)).is_some());
 }
 
+/// The Aspect ratio shows the picture the game draws, and is locked where its choice changes nothing: the Handheld
+/// profile draws the game's 16:9, an Output resolution of a shape of its own (more than 1% off 16:9) draws that shape,
+/// and on a 16:9 monitor the game's 16:9 and the monitor's shape are one picture. A 16:9 Output resolution on a monitor
+/// of another shape leaves the choice to the player. The lock follows the saved Output resolution and Profile.
+#[test]
+fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
+    use crate::services::output::{Output, Screens, Start};
+    let d = declared();
+    let row = &d["ultrawide"];
+    let caps = |screen: (u32, u32)| {
+        let start = Start { ultrawide: true, size: (2560, 1440), ..Start::default() };
+        let modes = vec![(3440, 1440), (2560, 1080), (2560, 1440), (1920, 1080), (1024, 768), screen];
+        let o = Output::new(start, Screens { modes, window: Some(screen), main: Some(screen) });
+        let mut c = LsCapabilities::default();
+        o.capabilities(&mut c);
+        c
+    };
+    // (the Output resolution's value of a size: the game's own 0, then the list's)
+    let value_of = |c: &LsCapabilities, size: (u16, u16)| {
+        let at = c.sizes().iter().position(|z| (z.w, z.h) == size).expect("listed");
+        i64::try_from(at).expect("small") + 1
+    };
+    let mut a = At::new();
+    let locked = |a: &At| a.ctx(1, |c| Rule::first(&row.locked_when, c));
+    let shown = |a: &At| a.ctx(1, |c| Rule::first(&row.text_when, c));
+    let wide = caps((3440, 1440));
+    a.settings.insert("output_res", value_of(&wide, (2560, 1440)));
+    a.settings.insert("handheld_profile", 0);
+    a.caps = Some(wide);
+    assert_eq!((locked(&a), shown(&a)), (None, None), "21:9 monitor, 16:9 output: the player's choice");
+    a.settings.insert("output_res", 0);
+    assert_eq!((locked(&a), shown(&a)), (None, None), "the game's own 2048x1152 is 16:9 too");
+
+    a.settings.insert("handheld_profile", 1);
+    assert_eq!(locked(&a), Some(t("The Handheld profile uses the game's 16:9.")));
+    assert_eq!(shown(&a), Some(t("Game's 16:9")));
+    a.settings.insert("handheld_profile", 0);
+
+    let four_three = value_of(a.caps.as_ref().expect("caps"), (1024, 768));
+    a.settings.insert("output_res", four_three);
+    assert_eq!(locked(&a), Some(with("Set by the Output resolution (%ux%u).", vec![json!(1024), json!(768)])));
+    assert_eq!(shown(&a), Some(with("%s", vec![json!("4:3")])), "the shape the Output resolution draws");
+
+    let sixteen_nine = caps((1920, 1080));
+    a.settings.insert("output_res", value_of(&sixteen_nine, (1920, 1080)));
+    a.caps = Some(sixteen_nine);
+    assert_eq!(
+        locked(&a),
+        Some(t("Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture."))
+    );
+    assert_eq!(shown(&a), Some(with("%s (monitor's)", vec![json!("16:9")])));
+    let three_four = value_of(a.caps.as_ref().expect("caps"), (1024, 768));
+    a.settings.insert("output_res", three_four);
+    assert_eq!(shown(&a), Some(with("%s", vec![json!("4:3")])), "the Output resolution's shape first");
+}
+
 /// Texts of the rows' data no strings file has yet (English until translated): every other sentence the data says is
 /// a key of the menu's strings, so a sentence moved into the data letter for letter keeps its translations.
 const UNTRANSLATED: &[&str] = &[

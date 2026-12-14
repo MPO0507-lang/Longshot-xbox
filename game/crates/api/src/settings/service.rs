@@ -1974,6 +1974,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A saved Aspect ratio past the monitor's shape (`ultrawide=2` and on: a shape of the list #2822 offered, which
+    /// the host and the widescreen mod read as `!= 0`) reads as the monitor's shape, the picture it drew: the row's
+    /// two values are the game's 16:9 (0) and the monitor's shape (1).
+    #[test]
+    fn a_saved_aspect_ratio_past_the_monitors_shape_reads_as_the_monitors_shape() {
+        let path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man = crate::manifest::parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("graphics");
+        let spec = man.settings.iter().find(|s| s.id == "ultrawide").expect("the Aspect ratio");
+        for (line, value) in [("0", 0), ("1", 1), ("2", 1), ("4", 1), ("9", 1)] {
+            let opts = MemOptions::with(&[("ultrawide", line)]);
+            assert_eq!(options_value(&opts, spec), Some(J::from(value)), "ultrawide={line}");
+        }
+    }
+
     #[test]
     fn a_script_mods_setting_kept_in_the_options_file_is_a_row_of_the_menu() {
         host_sys::fake::reset();
