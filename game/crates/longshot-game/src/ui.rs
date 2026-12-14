@@ -161,7 +161,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         pause_overlay: Default::default(),
         taken: (c.flags & game_ui::input::flag::TAKEN != 0).then_some(c.taken),
         // (version 12: the windows the host shows popped out, the one the pointer is in, the one with the focus)
-        //  (version 18: each with the size the player gave its system window; 16 bytes each before it)
+        //  (version 18: each with the size the player gave its system window and its number; 16 bytes each before it)
         popouts: if c.version >= 18 {
             // SAFETY: the caller's: `npopouts` of them.
             unsafe { slice(c.popouts, c.npopouts) }
@@ -171,13 +171,20 @@ unsafe fn input_of(c: &InputC) -> Input {
                     scale: p.scale,
                     close: p.close != 0,
                     size: (p.size.iter().all(|v| v.is_finite() && *v > 0.0)).then_some(p.size),
+                    size_gen: p.size_gen,
                 })
                 .collect()
         } else if c.version >= 12 {
             // SAFETY: the caller's: `npopouts` of them, in the layout of their version.
             unsafe { slice(c.popouts.cast::<PopoutC16>(), c.npopouts) }
                 .iter()
-                .map(|p| game_ui::input::Popout { key: p.key, scale: p.scale, close: p.close != 0, size: None })
+                .map(|p| game_ui::input::Popout {
+                    key: p.key,
+                    scale: p.scale,
+                    close: p.close != 0,
+                    size: None,
+                    size_gen: 0,
+                })
                 .collect()
         } else {
             Vec::new()

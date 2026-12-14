@@ -837,49 +837,55 @@ static int pop_top_refused(PopTop *t, uint32_t gen, int was) {
     t->set = was;
     return t->gen == gen ? ++t->tries : 0;
 }
-/* (pop_lock) a pop-out window's size, window units: what was last asked of SDL (asked_*), what SDL last said it is
-   (units_*), and whether that ask is still to come back (sizing); the player's own size, virtual px (user; 0, 0 none),
-   and the sizes the player gave it that UI has not caught up with yet (lag, oldest first, nlag of them) */
-enum { POP_LAG = 16 };
+/* (pop_lock) a pop-out window's size, window units: what UI last asked (asked_*, and asked_gen, the player's resize it
+   answers), what SDL last said it is (units_*), and the sizes asked of SDL still to come back (pend, oldest first, npend of
+   them: a compositor may answer two asks late, the first after the second was asked); the player's own size (user, virtual
+   px; user_w, user_h in units; 0 none) and its number (gen: one more for every size the player gives it, 0 none yet) */
+enum { POP_PEND = 4 };
 typedef struct PopSize {
-    int asked_w, asked_h, units_w, units_h, sizing, nlag;
-    int lag[POP_LAG][2];
+    int asked_w, asked_h, units_w, units_h, user_w, user_h, npend;
+    uint32_t asked_gen, gen;
+    int pend[POP_PEND][2];
     float user[2];
 } PopSize;
-/* (pop_lock) its window made at w x h units, as asked */
+/* (pop_lock) its window made at w x h units, as asked: that size still to come back, no size of the player's */
 static void pop_size_made(PopSize *s, int w, int h) {
-    s->asked_w = s->units_w = w, s->asked_h = s->units_h = h, s->sizing = 1, s->nlag = 0;
+    memset(s, 0, sizeof *s);
+    s->asked_w = s->units_w = s->pend[0][0] = w, s->asked_h = s->units_h = s->pend[0][1] = h, s->npend = 1;
 }
 static int pop_size_near(int w, int h, int x, int y) { return w - x <= 1 && x - w <= 1 && h - y <= 1 && y - h <= 1; }
-/* (pop_lock) UI's ask this turn, w x h units: 1 when the window is to be sized to it. An ask is taken when it changes,
-   and sizes the window only when it is neither that size already nor a size the player gave it: UI asks a size the
-   player gave a present or more after the player gave it, so while the player drags an edge its asks are the drag's
-   earlier steps, never to size the window back. UI asking the newest one has caught up. A size within a unit of one is
-   that one (UI's virtual px rounded back to units) */
-static int pop_size_ask(PopSize *s, int w, int h) {
-    if (w <= 0 || h <= 0 || (w == s->asked_w && h == s->asked_h)) return 0;
-    s->asked_w = w, s->asked_h = h;
-    for (int i = s->nlag - 1; i >= 0; i--)
-        if (pop_size_near(s->lag[i][0], s->lag[i][1], w, h)) {
-            if (i == s->nlag - 1) s->nlag = 0;
-            return 0;
-        }
-    if (pop_size_near(s->units_w, s->units_h, w, h)) return 0;
-    s->sizing = 1, s->nlag = 0;   /* (a size of UI's own, its mod's: no earlier ask follows the player's any more) */
+/* (pop_lock) UI's ask this turn, w x h units, answering the player's resize gen (MkwUiPopoutAsk.size_gen): 1 when the
+   window is to be sized to it. An ask is taken when it changes, and sizes the window only when it answers the player's
+   newest resize (UI asks a size the player gave a present or more after the player gave it: while the player drags an
+   edge its asks answer the drag's earlier steps, never to size the window back, however many steps the drag takes), is
+   not the size the player gave (UI caught up), and is not the size the window is or was last asked of SDL. A size
+   within a unit of one is that one (UI's virtual px rounded back to units) */
+static int pop_size_ask(PopSize *s, int w, int h, uint32_t gen) {
+    if (w <= 0 || h <= 0 || (w == s->asked_w && h == s->asked_h && gen == s->asked_gen)) return 0;
+    s->asked_w = w, s->asked_h = h, s->asked_gen = gen;
+    if (gen != s->gen) return 0;
+    if (s->gen && pop_size_near(s->user_w, s->user_h, w, h)) return 0;
+    const int *last = s->npend ? s->pend[s->npend - 1] : (const int[]){s->units_w, s->units_h};
+    if (pop_size_near(last[0], last[1], w, h)) return 0;
+    /* (a size of UI's own, its mod's: asked of SDL, and still to come back) */
+    if (s->npend == POP_PEND) memmove(s->pend[0], s->pend[1], sizeof s->pend[0] * (POP_PEND - 1)), s->npend--;
+    s->pend[s->npend][0] = w, s->pend[s->npend][1] = h, s->npend++;
     return 1;
 }
-/* (pop_lock) SDL says the window is w x h units now; k its units per virtual px. The ask in flight come back: 0. Else the
-   player's (or the window manager's) size: kept in user, virtual px, for UI, and among the sizes UI catches up with: 1 */
+/* (pop_lock) SDL says the window is w x h units now; k its units per virtual px. A size asked of SDL come back (it and
+   those asked before it done with): 0. Else the player's (or the window manager's) size: kept in user, virtual px, for
+   UI, under a new number (gen): 1 */
 static int pop_size_now(PopSize *s, int w, int h, float k) {
     if (w <= 0 || h <= 0 || !(k > 0)) return 0;
     s->units_w = w, s->units_h = h;
-    if (s->sizing && w == s->asked_w && h == s->asked_h) {
-        s->sizing = 0;
-        return 0;
-    }
-    s->user[0] = (float)w / k, s->user[1] = (float)h / k;
-    if (s->nlag == POP_LAG) memmove(s->lag[0], s->lag[1], sizeof s->lag[0] * (POP_LAG - 1)), s->nlag--;
-    s->lag[s->nlag][0] = w, s->lag[s->nlag][1] = h, s->nlag++;
+    for (int i = 0; i < s->npend; i++)
+        if (s->pend[i][0] == w && s->pend[i][1] == h) {
+            s->npend -= i + 1;
+            memmove(s->pend[0], s->pend[i + 1], sizeof s->pend[0] * (size_t)s->npend);
+            return 0;
+        }
+    s->user[0] = (float)w / k, s->user[1] = (float)h / k, s->user_w = w, s->user_h = h;
+    if (!++s->gen) s->gen = 1;
     return 1;
 }
 /* how a press at x, y (window units) of a w x h window resizes it: HOS_SDL_HIT_* by its edge (POP_EDGE deep, a corner
@@ -904,6 +910,7 @@ typedef struct Pop {
     uint32_t id;
     int wanted, made, close, failed, shown;
     float size[2], drag[4];
+    uint32_t size_gen;   /* (the player's resize its asked size answers: MkwUiPopoutAsk.size_gen) */
     char title[128];
     int titled, min_w, min_h;
     PopSize sz;   /* (its size: asked, as it is, as the player gave it) */
@@ -991,6 +998,7 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         p->wanted = 1;
         if (p->size[0] != want[a].size[0] || p->size[1] != want[a].size[1]) sync = 1;
         memcpy(p->size, want[a].size, sizeof p->size);
+        if (p->size_gen != want[a].size_gen) p->size_gen = want[a].size_gen, sync = 1;
         memcpy(p->drag, want[a].drag, sizeof p->drag);
         char t[128];
         const uint32_t nt = want[a].title ? (want[a].ntitle < sizeof t ? want[a].ntitle : (uint32_t)sizeof t - 1) : 0;
@@ -1007,7 +1015,7 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         MkwVkPopout *g = &got[n++];
         memset(g, 0, sizeof *g);
         g->key = p->key, g->scale = p->scale > 0 ? p->scale : 1.0f, g->close = (uint32_t)p->close;
-        g->size[0] = p->sz.user[0], g->size[1] = p->sz.user[1];   /* (the player's size, every call while it is open) */
+        g->size[0] = p->sz.user[0], g->size[1] = p->sz.user[1], g->size_gen = p->sz.gen;   /* (the player's size, every call while it is open) */
         /* (a button pressed or let go in it since the last report was over it, whatever came after: a leave queued
            behind a quick click would otherwise lose the click) */
         g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->pressed || p->released);
@@ -1225,7 +1233,7 @@ static void popouts_turn(void) {
         p->scale = scale, p->density = density;
         const float k = scale / density;
         uw = (int)(p->size[0] * k + 0.5f), uh = (int)(p->size[1] * k + 0.5f);
-        resize = pop_size_ask(&p->sz, uw, uh);
+        resize = pop_size_ask(&p->sz, uw, uh, p->size_gen);
         mw = (int)(POP_MIN_W * k + 0.5f), mh = (int)(POP_MIN_H * k + 0.5f);
         if (uw > 0 && uh > 0) mw = mw < uw ? mw : uw, mh = mh < uh ? mh : uh;
         if (mw != p->min_w || mh != p->min_h) p->min_w = mw, p->min_h = mh, least = 1;

@@ -42,8 +42,9 @@ const POP_SETTLE: f64 = 0.3;
 /// A popped-out window's size as the player gave its system window (the desktop's edges, Alt+drag).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PopSized {
-    /// What its host said last (`Popout::size`, virtual px): another one is the player's new size.
-    told: [f32; 2],
+    /// The number of the player's resize its host said last (`Popout::size_gen`): another one is the player's new
+    /// size, even one they gave before, and the ask says it ([`PopoutAsk::size_gen`]).
+    size_gen: u32,
     /// The size it is laid out at, virtual px of its own (at least [`POP_MIN`]); none: its own, as its props say.
     size: Option<[f32; 2]>,
     /// Its `width` and `height` props when the player sized it: when its mod gives others, those win again.
@@ -2168,17 +2169,19 @@ impl Core {
         }
         for p in input.popouts.iter().filter(|p| !p.close) {
             let k = key(p.key);
-            let Some(told) = p.size.filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0)) else { continue };
             if !self.popped.contains_key(&k) {
                 continue;
             }
             let against = props(k);
             let laid = self.pop_laid_size(k);
-            let e = self.pop_sized.entry(k).or_insert(PopSized { told: [0.0; 2], size: None, against, tell_at: None });
-            if e.told == told {
+            let e = self.pop_sized.entry(k).or_insert(PopSized { size_gen: 0, size: None, against, tell_at: None });
+            // (a resize of the player's it has not seen: by its number, so the same size given again, after its mod's,
+            //  is one too)
+            if e.size_gen == p.size_gen {
                 continue;
             }
-            e.told = told;
+            e.size_gen = p.size_gen;
+            let Some(told) = p.size.filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0)) else { continue };
             // (the size it is laid out at already, as a system window just made says: nothing the player did)
             if laid.is_some_and(|l| (l[0] - told[0]).abs() < 0.5 && (l[1] - told[1]).abs() < 0.5) {
                 continue;
@@ -3386,6 +3389,7 @@ impl Core {
                     size,
                     drag: [0.0, 0.0, (size[0] - 2.0 * TITLE_BAR * own).max(0.0), TITLE_BAR * own],
                     on_top: node.is_some_and(|n| n.props.pop_out_on_top),
+                    size_gen: self.pop_sized.get(k).map_or(0, |e| e.size_gen),
                 })
             })
             .collect();

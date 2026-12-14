@@ -19,9 +19,9 @@ static std::string from_to(const std::string& s, const std::string& a, const std
 TEST_CASE("ui_draw.h's numbers are draw.rs's") {
     const std::string draw = read_repo_file("game/crates/ui/src/draw.rs"), header = read_repo_file("gpu/vk/ui_draw.h");
     src_has_all(draw, {"size_of::<Quad>(), 112", "size_of::<Vertex>(), 24", "size_of::<Clip>(), 48", "size_of::<Batch>(), 20",
-                       "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 18;", "size_of::<crate::input::PopoutC>(), 24",
+                       "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 18;", "size_of::<crate::input::PopoutC>(), 32", "size_of::<crate::input::PopoutAskC>(), 56",
                        "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8 + 8", "offset_of!(FrameC, pause_display), 144"});
-    src_has_all(header, {"sizeof(MkwUiFrame) == 152", "#define MKW_UI_QUAD_SHAPE 0u", "sizeof(MkwUiPopoutIn) == 24 && offsetof(MkwUiPopoutIn, size) == 16", "#define MKW_UI_QUAD_SHADOW 1u",
+    src_has_all(header, {"sizeof(MkwUiFrame) == 152", "#define MKW_UI_QUAD_SHAPE 0u", "sizeof(MkwUiPopoutIn) == 32 && offsetof(MkwUiPopoutIn, size) == 16 && offsetof(MkwUiPopoutIn, size_gen) == 24", "sizeof(MkwUiPopoutAsk) == 56", "#define MKW_UI_QUAD_SHADOW 1u",
                          "#define MKW_UI_QUAD_MASK 2u", "#define MKW_UI_QUAD_IMAGE 3u", "#define MKW_UI_QUAD_GRADIENT 4u"});
 }
 
@@ -161,12 +161,14 @@ TEST_CASE("the pop-out windows") {
     src_has_all(from_to(ev, "case HOS_SDL_EV_RESIZED:", "break;"), {"hos_sdl_window_size(p->w, &uw, &uh);", "pop_size_now(&p->sz, uw, uh,"});
     src_has_all(src_block(sdl, "static int pop_hit(void *w, int x, int y, void *data) {"),
                 {"hit = pop_edge(x, y, p->sz.units_w, p->sz.units_h);", "if (hit == HOS_SDL_HIT_NORMAL && x >= p->drag[0] * k"});
-    src_has_all(turn, {"resize = pop_size_ask(&p->sz, uw, uh);", "if (least) hos_sdl_set_window_min_size(w, mw, mh);",
+    src_has_all(turn, {"resize = pop_size_ask(&p->sz, uw, uh, p->size_gen);", "if (least) hos_sdl_set_window_min_size(w, mw, mh);",
                        "pop_size_made(&p->sz, uw > 0 ? uw : 1, uh > 0 ? uh : 1);", "hos_sdl_window_hit_test(nw, pop_hit, NULL);"});
     src_lacks(turn, {"p->units_w = uw"});
     CHECK(src_has(src_block(sdl, "int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {"),
-                  "g->size[0] = p->sz.user[0], g->size[1] = p->sz.user[1];"));
-    CHECK(src_has(src_block(ui, "void ui_tick() {"), "pop_in[npop_in++] = MkwUiPopoutIn{g.key, g.scale, g.close, {g.size[0], g.size[1]}};"));
+                  "g->size[0] = p->sz.user[0], g->size[1] = p->sz.user[1], g->size_gen = p->sz.gen;"));
+    CHECK(src_has(src_block(sdl, "int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {"),
+                  "if (p->size_gen != want[a].size_gen) p->size_gen = want[a].size_gen, sync = 1;"));
+    CHECK(src_has(src_block(ui, "void ui_tick() {"), "pop_in[npop_in++] = MkwUiPopoutIn{g.key, g.scale, g.close, {g.size[0], g.size[1]}, g.size_gen};"));
     CHECK(ui_pop_size_run() == 0);
 
     const std::string win = read_repo_file("host/display.c");
