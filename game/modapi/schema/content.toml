@@ -409,7 +409,7 @@ slot's actors, and `icon` is its icon there, a PNG made the game's icon texture 
 yet seen in a game run. `slot: { id }` assigns an independent shortcut row and a named + menu pane. The layout supplies the pane \
 (docs/modding/content.md#a-slot-and-an-icon-in-the-pause-menu)."""
 params = [
-  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin?, animations?, icon?, slot? }` \
+  { name = "def", type = "value", doc = """The item: `{ id, from, lateName?, name?, description?, params?, rows?, pouch?, model?, skin?, animations?, icon?, slot? }` \
 (docs/modding/content.md#items)""" },
 ]
 ts = "item(def: ContentItem): string"
