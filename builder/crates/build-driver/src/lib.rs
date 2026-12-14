@@ -23,6 +23,7 @@ pub mod bug_report;
 pub mod build;
 pub mod channel;
 pub mod clashes;
+pub mod d3d12_gpu;
 pub mod dev_runtime;
 pub mod folder;
 pub mod game_ops;

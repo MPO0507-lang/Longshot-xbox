@@ -1498,7 +1498,17 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     {
         let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref() == Some(std::ffi::OsStr::new(build_driver::shaders::PIPELINE_CACHE_PROBE_ARG)) {
+        let first = args.next();
+        if first.as_deref() == Some(std::ffi::OsStr::new(build_driver::d3d12_gpu::PROBE_ARG)) {
+            return match build_driver::d3d12_gpu::adapters().and_then(|all| serde_json::to_string(&all).ok()) {
+                Some(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                None => ExitCode::FAILURE,
+            };
+        }
+        if first.as_deref() == Some(std::ffi::OsStr::new(build_driver::shaders::PIPELINE_CACHE_PROBE_ARG)) {
             let validation = args.next().as_deref() == Some(std::ffi::OsStr::new("1"));
             let devices = build_core::vulkan::pipeline_cache_devices(validation);
             return match serde_json::to_string(&devices) {

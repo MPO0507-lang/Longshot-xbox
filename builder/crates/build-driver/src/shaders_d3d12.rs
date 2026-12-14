@@ -3,6 +3,7 @@
 //! prepared for the one it plays on, and one prepared already is not prepared again at each start. It is in the game
 //! folder's `cache/`, as that back end's caches are: they are no part of the shared shader cache folder.
 
+use crate::d3d12_gpu::{self, Start};
 use crate::shaders::{D3D12_MODULE, chooses_d3d12, d3d12_driver_id, gpu_settings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -27,15 +28,37 @@ struct Record {
     files: Vec<(String, u64, u64, String)>,
 }
 
-/// Whether the game in `folder` plays on the Direct3D 12 back end: the folder has it, and the environment (`get`) does
-/// not choose Vulkan over it.
-pub(crate) fn plays(folder: &Path, windows: bool, get: &impl Fn(&str) -> Option<String>) -> bool {
-    windows && folder.join(D3D12_MODULE).is_file() && chooses_d3d12(get)
+/// Whether the game in `folder`, started with `profile`, plays on the Direct3D 12 back end: the folder has it, no switch
+/// (the environment's, `get`, or the file of switches') chooses Vulkan over it, and the GPU it takes can run it.
+pub(crate) fn plays(
+    folder: &Path,
+    profile: Option<&Path>,
+    windows: bool,
+    get: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    plays_where(folder, profile, windows, get, || d3d12_gpu::start(folder, profile, get))
 }
 
-/// The Direct3D drivers and the GPU the game in `folder` would play on with `profile`'s settings.
+fn plays_where(
+    folder: &Path,
+    profile: Option<&Path>,
+    windows: bool,
+    get: &impl Fn(&str) -> Option<String>,
+    start: impl FnOnce() -> Start,
+) -> bool {
+    windows
+        && folder.join(D3D12_MODULE).is_file()
+        && chooses_d3d12(&|k: &str| d3d12_gpu::switch(folder, profile, get, k))
+        && start() != Start::Vulkan
+}
+
+/// The GPU the game in `folder` plays on with `profile`'s settings, and its driver: the adapter the back end takes.
+/// Where Windows did not say, each adapter's driver and what chooses among them.
 fn driver_of(folder: &Path, profile: Option<&Path>, get: &impl Fn(&str) -> Option<String>) -> Option<String> {
-    d3d12_driver_id(|| gpu_settings(folder, profile), get)
+    match d3d12_gpu::start(folder, profile, get) {
+        Start::On(adapter) => serde_json::to_string(&adapter).ok(),
+        _ => d3d12_driver_id(|| gpu_settings(folder, profile), &|k| d3d12_gpu::switch(folder, profile, get, k)),
+    }
 }
 
 /// What the preparation is made from: the back end, Mesa's compiler and the game's shader list.
@@ -146,8 +169,17 @@ mod tests {
     #[test]
     fn a_preparation_is_kept_until_its_back_end_its_driver_or_its_caches_change() {
         let d = folder("d3d12-record");
-        assert!(plays(&d, true, &|_| None) && !plays(&d, false, &|_| None));
-        assert!(!plays(&d, true, &|k| (k == "RX_D3D12").then(|| "0".into())), "Vulkan chosen: its shaders prepared");
+        let none = |_: &str| None;
+        let on = || Start::On(d3d12_gpu::Adapter::default());
+        assert!(plays_where(&d, None, true, &none, on) && !plays_where(&d, None, false, &none, on));
+        assert!(plays_where(&d, None, true, &none, || Start::Unknown));
+        assert!(!plays_where(&d, None, true, &none, || Start::Vulkan), "a GPU it cannot start on: Vulkan's prepared");
+        let vulkan = |k: &str| (k == "RX_D3D12").then(|| "0".to_string());
+        assert!(!plays_where(&d, None, true, &vulkan, on), "Vulkan chosen: its shaders prepared");
+        let profile = d.join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("longshot_env.txt"), "RX_D3D12=0\n").unwrap();
+        assert!(!plays_where(&d, Some(&profile), true, &none, on), "chosen in the file the launch reads");
         assert!(!kept_for(&d, "driver 1"), "never prepared: the Vulkan preparation's record says nothing of this one");
         remember_for(&d, "driver 1");
         assert!(kept_for(&d, "driver 1"));

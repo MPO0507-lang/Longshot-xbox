@@ -290,10 +290,10 @@ pub fn has_d3d12(exe: &Path) -> bool {
     exe.parent().is_some_and(|dir| dir.join(D3D12_MODULE).is_file())
 }
 
-/// Whether the game program `exe` starts on the Direct3D 12 back end: it is beside it ([`has_d3d12`]) and no switch in
-/// the environment chooses Vulkan ([`chooses_d3d12`]).
-pub fn plays_d3d12(exe: &Path, get: impl Fn(&str) -> Option<String>) -> bool {
-    has_d3d12(exe) && chooses_d3d12(&get)
+/// Whether the game program `exe`, started with `profile`, plays on the Direct3D 12 back end: it is beside it, no switch
+/// chooses Vulkan, and the GPU it would take can run it. The shader preparation goes by the same answer.
+pub fn plays_d3d12(exe: &Path, profile: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> bool {
+    exe.parent().is_some_and(|dir| shaders_d3d12::plays(dir, profile, cfg!(windows), &get))
 }
 
 /// Whether the environment (`get`) leaves the Direct3D 12 back end chosen where a game folder has it: `RX_D3D12`, else
@@ -451,12 +451,34 @@ pub(crate) type PipelineCacheIdentity = [u8; 24];
 #[cfg(windows)]
 pub const PIPELINE_CACHE_PROBE_ARG: &str = "--probe-pipeline-cache-devices";
 
+/// The last line a private subcommand of the builder prints, run in a process of its own for 10 s at most, with the
+/// builder's working directory and environment. `None` when it failed.
+#[cfg(windows)]
+pub(crate) fn own_probe(args: &[&str]) -> Option<String> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let mut cmd = build_core::child::command(&exe);
+    cmd.args(args).current_dir(exe.parent()?);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = build_core::child::spawn(&mut cmd).ok()?;
+    let result = std::cell::RefCell::new(None);
+    let start = std::time::Instant::now();
+    let exit = wait_for_child(
+        child,
+        &|stream, line| {
+            if stream == Some("stdout") {
+                *result.borrow_mut() = Some(line.to_owned());
+            }
+        },
+        &|| start.elapsed() >= Duration::from_secs(10),
+    );
+    if matches!(exit, Ok(Some(0))) { result.into_inner() } else { None }
+}
+
 /// Ask the system Vulkan driver from a bounded subprocess of the builder. Only GPU settings and switches are read
 /// from the game folder. The probe starts with the builder's own working directory and environment.
 #[cfg(windows)]
 pub(crate) fn pipeline_cache_identity(game: &Path, profile: Option<&Path>) -> Option<PipelineCacheIdentity> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let cwd = exe.parent()?;
     if exe.starts_with(game.canonicalize().ok()?) {
         return None;
     }
@@ -488,27 +510,8 @@ pub(crate) fn pipeline_cache_identity(game: &Path, profile: Option<&Path>) -> Op
         |key: &str| get(key).map(|s| s.to_string_lossy().into_owned()).or_else(|| switches.get(key).map(str::to_owned));
     let validation = switch("RX_VK_VALIDATION")
         .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "off" | "no"));
-    let mut cmd = build_core::child::command(&exe);
-    cmd.args([PIPELINE_CACHE_PROBE_ARG, if validation { "1" } else { "0" }]).current_dir(cwd);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = build_core::child::spawn(&mut cmd).ok()?;
-    let result = std::cell::Cell::new(None);
-    let start = std::time::Instant::now();
-    let exit = wait_for_child(
-        child,
-        &|stream, line| {
-            if stream == Some("stdout")
-                && let Ok(devices) = serde_json::from_str::<build_core::vulkan::Vulkan>(line)
-            {
-                result.set(Some(devices));
-            }
-        },
-        &|| start.elapsed() >= Duration::from_secs(10),
-    );
-    if !matches!(exit, Ok(Some(0))) {
-        return None;
-    }
-    let devices = result.into_inner()?;
+    let answer = own_probe(&[PIPELINE_CACHE_PROBE_ARG, if validation { "1" } else { "0" }])?;
+    let devices = serde_json::from_str::<build_core::vulkan::Vulkan>(&answer).ok()?;
     let raw = switch("RX_VK_DEVICE");
     let (mut menu, card) = if raw.is_none() { gpu_settings(game, profile.as_deref()) } else { (0, String::new()) };
     if let Some(value) = switch("LONGSHOT_SET") {
@@ -1199,7 +1202,8 @@ fn scene_preparation_mode(
 }
 
 /// Whether [`prepare_unless_kept`] would run the preparation in game folder `folder` now (its last one's key is not
-/// this one's, or it has none), read with no Vulkan call and nothing run: a launcher says a wait is coming.
+/// this one's, or it has none), read with no Vulkan call: a launcher says a wait is coming. Nothing is run but, for a game
+/// with the Direct3D 12 back end, the question which GPU it takes (crate::d3d12_gpu).
 pub fn would_prepare(
     folder: &Path,
     profile: Option<&Path>,
@@ -1210,7 +1214,7 @@ pub fn would_prepare(
     if skipped(true, windows, &get).is_some() {
         return false;
     }
-    if shaders_d3d12::plays(folder, windows, &get) {
+    if shaders_d3d12::plays(folder, profile, windows, &get) {
         return shaders_d3d12::would_prepare(folder, profile, &get);
     }
     let cache = cache_of(folder, &get);
@@ -1240,7 +1244,7 @@ pub fn note_failed(
     level: CompileShaders,
     get: impl Fn(&str) -> Option<String>,
 ) {
-    if shaders_d3d12::plays(folder, windows, &get) {
+    if shaders_d3d12::plays(folder, profile, windows, &get) {
         return shaders_d3d12::note_failed(folder, profile, &get);
     }
     let cache = cache_of(folder, &get);
@@ -1278,7 +1282,7 @@ pub fn prepare_unless_kept(
     };
     // (a game folder with the Direct3D 12 back end plays on it (longshot-builder's play.rs): its shaders alone, by a
     // record of their own; the Vulkan ones are prepared once the choice is back on Vulkan)
-    if shaders_d3d12::plays(folder, windows, &get) {
+    if shaders_d3d12::plays(folder, profile, windows, &get) {
         let kept = shaders_d3d12::kept(folder, profile, &get);
         r.shaders_cached(kept);
         if kept {
@@ -1633,7 +1637,7 @@ fn windows_drivers(
     id
 }
 
-/// [`driver_id`] for the Direct3D 12 back end, which no Vulkan driver says anything of: each adapter's Direct3D driver
+/// [`driver_id`] for the Direct3D 12 back end where Windows did not say which GPU it takes (crate::d3d12_gpu): each adapter's Direct3D driver
 /// and device, and what chooses among them (gpu/d3d12/d3d_device.cpp): `RX_D3D12_ADAPTER`, else the GPU device row,
 /// `row` ([`gpu_settings`]). `None` but on Windows.
 pub(crate) fn d3d12_driver_id(

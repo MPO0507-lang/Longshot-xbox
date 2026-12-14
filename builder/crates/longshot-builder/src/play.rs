@@ -596,7 +596,7 @@ impl Host for Player<'_> {
         play::game_profile(&mut c, profile);
         // (the Direct3D 12 back end, which only a game folder built for it has beside the game; a switch the player set
         // chooses over it, host/rx_backend.c)
-        if build_driver::shaders::plays_d3d12(program, build_driver::env) {
+        if build_driver::shaders::plays_d3d12(program, Some(profile), build_driver::env) {
             c.env("RX_D3D12", "1");
             if build_driver::shaders::d3d12_prepares_in_play(program, Some(profile), build_driver::env) {
                 c.env("RX_D3D12_PREPARE", "1");

@@ -1156,8 +1156,15 @@ choice is in the profile's key only when it is on, so no other profile is built 
 - puts them beside `longshot-game.exe`, the licences in `data/licenses/`;
 - prepares that back end's shaders in place of the Vulkan ones ([how](shader-preparation.md)): up to an hour the first time.
 
-Play then starts the game with `RX_D3D12=1`, unless `RX_D3D12` or `HOS_D3D12` is set; a back end that does not start
-leaves the game on Vulkan. The record says what came of it (`longshot_build.json`'s `d3d12`, absent when not asked):
+Play then starts the game with `RX_D3D12=1`, unless `RX_D3D12` or `HOS_D3D12` is set (in the environment or the file of
+switches) or the GPU it would take can't run that back end; a back end that does not start leaves the game on Vulkan.
+**One answer** decides the launch, which shaders are prepared and what their record is kept for
+(`build_driver::d3d12_gpu`): the builder asks Windows for the GPUs in a process of its own
+(`--probe-direct3d12-adapters`, 10 s at most), takes the one the back end takes (`RX_D3D12_ADAPTER`, the GPU device row,
+else Windows' high-performance one) and looks for what that back end needs: resource binding tier 3, shader model 6.6, GPU
+upload heaps. Without them the Vulkan shaders are prepared. The record's key has that GPU and its driver, so a change of
+either prepares again, and another GPU's driver does not. If Windows gives no answer, every adapter's driver is in the key
+and the back end is tried. The record says what came of it (`longshot_build.json`'s `d3d12`, absent when not asked):
 `placed`; `no_frame_generation` (Intel's files could not be had, `xefg_skipped`); `skipped` (Mesa's could not be had,
 `d3d12_skipped`: the game is built and plays on Vulkan). After the last two a Rebuild tries again; a play does not.
 Turned off, the next build takes the DLLs out and prepares the Vulkan shaders.
