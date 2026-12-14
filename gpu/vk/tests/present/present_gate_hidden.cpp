@@ -61,18 +61,21 @@ static HANDLE GetCurrentThread() { return nullptr; }
 static void SetThreadDescription(HANDLE, const wchar_t*) {}
 
 namespace mkwvk {
-static char last_log[512];
 static std::mutex stage_mu;
 static std::string stage_said;   // (the presenter's line for a slow stage, the last one)
-static void logf(const char* f, ...) {
+static bool stage_said_locked = false;   // (and whether presenter.mu was held while it was written)
+static bool presenter_mu_free();
+static void logf(const char* f, ...) {   // (the watch's thread and the presenter's: each its own buffer)
+  char line[512];
   va_list a;
   va_start(a, f);
-  std::vsnprintf(last_log, sizeof last_log, f, a);
+  std::vsnprintf(line, sizeof line, f, a);
   va_end(a);
-  std::printf("log: %s\n", last_log);
-  if (std::strstr(last_log, "presenter thread: a present's stage took")) {
+  std::printf("log: %s\n", line);
+  if (std::strstr(line, "presenter thread: a present's stage took")) {
+    const bool locked = !presenter_mu_free();
     std::lock_guard g(stage_mu);
-    stage_said = last_log;
+    stage_said = line, stage_said_locked = locked;
   }
 }
 struct QueueCall { explicit QueueCall(const char*) {} };   // (vk_internal.h: names the call for a long hold's line)
@@ -123,6 +126,16 @@ struct Pace {
 #include "cut/gate_hidden_presenter.inc"
 ;
 Presenter presenter;
+// (tried from another thread for 50 ms: the logging one may hold it, and main's takes it briefly)
+static bool presenter_mu_free() {
+  bool free = false;
+  std::thread([&] {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (!free && std::chrono::steady_clock::now() < until)
+      if (presenter.mu.try_lock()) presenter.mu.unlock(), free = true;
+  }).join();
+  return free;
+}
 #include "cut/gate_hidden_loop.inc"
 
 // ---- the presents ----
@@ -201,6 +214,7 @@ int main() {
     const char* at = std::strstr(stage_said.c_str(), "vkQueuePresentKHR ");
     if (at) call_ms = std::atof(at + std::strlen("vkQueuePresentKHR "));
     check(call_ms >= 1000, "hidden: the held present call is said with its time once it is back (vkQueuePresentKHR, over 1 s)");
+    check(!stage_said_locked, "hidden: the stage line is written with presenter.mu let go");
   }
   const Snap b = snap();
   check(b.gate == 2 && b.cpu == 1 && b.bad == 0, "hidden: the value is signalled once (from the CPU), never a value that does not go up");

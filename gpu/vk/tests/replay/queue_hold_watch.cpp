@@ -30,6 +30,8 @@ static int WideCharToMultiByte(unsigned, unsigned long, const wchar_t* w, int, c
 
 namespace mkwvk {
 static std::string said;
+static bool (*held_now)() = nullptr;   // (whether the timed lock is held while a line is written)
+static bool said_held = false;
 void logf(const char* f, ...) {
     char line[512];
     va_list a;
@@ -37,9 +39,10 @@ void logf(const char* f, ...) {
     std::vsnprintf(line, sizeof line, f, a);
     va_end(a);
     said += line, said += "\n";
+    if (held_now && held_now()) said_held = true;
 }
 namespace rec {
-static int events[4];   // (what the recorder was told, by phase)
+static int events[5];   // (what the recorder was told, by phase)
 void queue_lock_event(int phase, bool) { events[phase]++; }
 }  // namespace rec
 #include "cut/qhw_queue_mutex.inc"
@@ -48,11 +51,17 @@ void queue_lock_event(int phase, bool) { events[phase]++; }
 using namespace mkwvk;
 
 static QueueMutex present_mu, other_mu{false};
+static bool present_mu_held() {   // (tried from another thread: the logging one may hold it)
+    bool took = false;
+    std::thread([&] { if (present_mu.m.try_lock()) present_mu.m.unlock(), took = true; }).join();
+    return !took;
+}
 static void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 static bool has(const char* text) { return said.find(text) != std::string::npos; }
 
 TEST_CASE("a long hold of dev.present_mu said, with its thread and its longest call") {
     queue_lock_hook = queue_hold_watch;
+    held_now = present_mu_held;
     said.clear();
     {
         std::lock_guard lk(present_mu);
@@ -64,6 +73,7 @@ TEST_CASE("a long hold of dev.present_mu said, with its thread and its longest c
     CHECK_MESSAGE(has(" ms by mkw_vk test, "), said);
     CHECK_MESSAGE(has(" ms of it in vkDeviceWaitIdle\n"), said);   // (the longest call, not the last nor the first)
     CHECK_MESSAGE((rec::events[1] == 1 && rec::events[2] == 1), "the recorder is told of the lock still");
+    CHECK_MESSAGE(!said_held, "the line is written once dev.present_mu is let go");
 
     said.clear();
     { std::lock_guard lk(present_mu); sleep_ms(5); }   // (short: nothing)

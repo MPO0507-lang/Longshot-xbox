@@ -93,8 +93,9 @@ Every hand-off is a job or a present, but for the recorder's packets:
    The headset session has a queue of its own and its own lock ([headset](headset.md#the-thread)): an OpenXR runtime's
    calls, which may wait for its server, are never made under `dev.present_mu` where the family has a queue to spare.
    A hold of `dev.present_mu` of 100 ms or more is said by the thread that held it, with the longest named call it made in
-   it (`QueueCall`: an idle wait, a present, a runtime's call), at most once a second: `vk: the replay's queue's lock
-   (dev.present_mu) held ... ms by <thread>, ... ms of it in <call>`. Guest threads are named by the line's own prefix.
+   it (`QueueCall`: an idle wait, a present, a runtime's call), at most once a second, once the lock is let go: `vk: the
+   replay's queue's lock (dev.present_mu) held ... ms by <thread>, ... ms of it in <call>`. Guest threads are named by the
+   line's own prefix.
 6. **Every wait is bounded.** The presenter waits for a copy at most 4 s and a drain at most 5 s; a readback waits at
    most `RX_VK_READBACK_WAIT_MS` (250 ms) for its value; a device lost ends the waits.
 
@@ -266,7 +267,8 @@ Elsewhere the call returns at once and the thread costs a hand-off.
   one before's where that wait blocked until it was shown; one that came back with it shown already gives no sample
   (below the refresh, most). The log: `vk: under FIFO each present waits until ... is shown (...)` at the first present
   and at a change.
-- A present with a stage of 100 ms or more is said with each stage's time, at most once a second: `vk: presenter thread:
+- A present with a stage of 100 ms or more is said with each stage's time, at most once a second, the line written with
+  `presenter.mu` let go: `vk: presenter thread:
   a present's stage took 100 ms or more: the copy's fence ..., its pacing ..., the queue's lock ..., vkQueuePresentKHR
   ... (immediate, VkResult 0), the wait until shown ..., after it ...`. A drain that gives up after 5 s (`its present not
   made in 5 s`) is followed by the line that says which stage held it, once the present comes back.

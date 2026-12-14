@@ -568,4 +568,8 @@ replace = [["    ::mkwvk::rec::queue_lock_event(phase, settles);\n    if (settle
 
 [[qhw_watch.mutant]]
 name = "a named call of an earlier hold kept"
-replace = [["        t_queue_call = nullptr, t_queue_call_ns = 0;\n", ""]]
+replace = [["        t_queue_call = nullptr, t_queue_call_ns = 0, t_hold_said_ns = 0;\n", "        t_hold_said_ns = 0;\n"]]
+
+[[qhw_watch.mutant]]
+name = "a long hold said before the lock is let go"
+replace = [["if (ns >= kQueueHoldLongMs * 1000000) t_hold_said_ns = ns;", "if (ns >= kQueueHoldLongMs * 1000000) queue_hold_said(ns, t_queue_call, t_queue_call_ns);"]]

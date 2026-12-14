@@ -109,7 +109,7 @@ State& st() {
 }
 
 /// A runtime call that may use the session's queue, named: one that took kSlowCallMs or more is said (the call, its time), at most
-/// once a second (the rest counted in the next line)
+/// once a second (the rest counted in the next line), once the queue's lock is let go
 constexpr int64_t kSlowCallMs = 100;
 void slow_call(const char* name, int64_t ns) {
     static std::chrono::steady_clock::time_point said_at{};
@@ -123,10 +123,15 @@ void slow_call(const char* name, int64_t ns) {
 }
 template <class F, class... A>
 XrResult held(const char* name, F call, A... args) {
-    const auto queue = queue_hold();
-    const QueueCall named(name);
-    const XrResult r = call(args...);
-    if (const int64_t ns = named.ns(); ns >= kSlowCallMs * 1000000) slow_call(name, ns);
+    XrResult r;
+    int64_t ns;
+    {
+        const auto queue = queue_hold();
+        const QueueCall named(name);
+        r = call(args...);
+        ns = named.ns();
+    }
+    if (ns >= kSlowCallMs * 1000000) slow_call(name, ns);
     return r;
 }
 #define HELD(call, ...) held(#call, call, __VA_ARGS__)
@@ -306,7 +311,7 @@ bool make_session() {
                   sp.graphicsProperties.maxSwapchainImageHeight);
     logf("vk: headset: %s: %ux%u an eye, FOV %s, swapchain format %d of %zu, %s", sp.systemName,
          views[0].recommendedImageRectWidth, views[0].recommendedImageRectHeight, vp.fovMutable ? "mutable" : "fixed", (int)s.format,
-         formats.size(), dev.headset_queue ? "on a queue of its own" : "on the replay's queue (its family has none to spare)");
+         formats.size(), dev.headset_queue ? "on a queue of its own" : "on the replay's queue");
     return true;
 }
 
@@ -599,7 +604,10 @@ int own_queue(uint32_t family_queues, uint32_t taken) {
         logf("vk: headset: RX_VK_HEADSET_QUEUE=%s: the session on the replay's queue", e);
         return -1;
     }
-    return rules::session_queue(family_queues, taken);
+    const int q = rules::session_queue(family_queues, taken);
+    if (q < 0)
+        logf("vk: headset: the replay's queue family has %u queues, all taken: the session on the replay's queue", family_queues);
+    return q;
 }
 
 void start() {

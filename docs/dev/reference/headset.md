@@ -124,13 +124,18 @@ queued behind the replay's own, and the call holds `dev.present_mu`, which every
 runtime that waits holds the headset's screen alone. (PRF-39: with WiVRn on a Quest 3 the game stopped for 5 s every 30 to
 60 s, the recorder blocked on `dev.present_mu`; the log did not say which thread held it.) The copy into the screen's
 swapchain waits on the replay's timeline for the picture it reads: that wait is what makes the picture's writes seen on the
-other queue, and the timeline is past its value already. An idle-wait of the whole device takes this queue's lock too, after
-the others, for at most 1 s. Where the family has no queue to spare (one or two queues, the present gate taking the second),
-the session is on the replay's queue under `dev.present_mu`, as before.
+other queue, and the timeline is past its value already. The renderer's idle waits (`device_wait_idle_locked`, the probe's,
+the benchmark's) then wait for the renderer's own queues one by one (`vkQueueWaitIdle`), never for the device: the session's
+queue is the runtime's, and a runtime stalled there, or a copy left behind by a close that gave up on it, holds neither the
+game nor its close. Where the family has no queue to spare (one queue, or two with the present gate taking the second), or
+with `RX_VK_HEADSET_QUEUE=0`, the session is on the replay's queue under `dev.present_mu`, as before, and the idle waits are
+the whole device's; the log says which (`on a queue of its own`, `on the replay's queue`, and why on its own line).
 
-A call of the runtime that takes 100 ms or more is said, with its name, its time and its queue: `vk: headset: the OpenXR
-runtime's xrEndFrame took ... ms, on the session's own queue` (at most once a second, the others counted in the next line).
-A hold of the replay's queue's lock that long is said too, by the thread that held it ([threads](threads.md)).
+A call made through `held()` (the calls above that may use the queue) that takes 100 ms or more is said, with its name, its
+time and its queue, once the queue's lock is let go: `vk: headset: the OpenXR runtime's xrEndFrame took ... ms, on the
+session's own queue` (at most once a second, the others counted in the next line). The thread's own waits (`xrWaitFrame`,
+`xrWaitSwapchainImage`) are not timed: they wait for the headset's display by design. A hold of the replay's queue's lock
+that long is said too, by the thread that held it ([threads](threads.md)).
 
 The thread records into a command buffer of its own, outside the recorder (`gpu/vk/tests/recorder/recorder_sync.cpp`).
 
@@ -141,4 +146,4 @@ The thread records into a command buffer of its own, outside the recorder (`gpu/
 | A call of the thread fails | The same, the line names the call |
 | The game closes | The session is asked to stop, the thread joined; 2 s at most. A close while the start makes the session lets it go, and no thread starts after a close. A copy the GPU has not finished by then is left with the session, its swapchain and the copy's pool for the process's exit, never destroyed under it (`gpu/vk/tests/headset/headset_close_gpu.cpp`) |
 | The GPU lost | As without a headset |
-| The runtime stalls in a call | On the session's own queue, its screen in the headset stops and the replay's submits go on (the line above names the call) |
+| The runtime stalls in a call that may use the queue | On the session's own queue, its screen in the headset stops and the replay's submits go on (the line above names a call made through `held()`) |

@@ -483,8 +483,7 @@ std::string queue_holder_name() {
     }
     return name;
 }
-/// (the holder's own thread, as it lets dev.present_mu go: the line is written before the lock is) A hold of ns: said when it
-/// is long
+/// (the holder's own thread, once it has let dev.present_mu go) A hold of ns: said when it is long
 void queue_hold_said(int64_t ns, const char* call, int64_t call_ns) {
     if (ns < kQueueHoldLongMs * 1000000) return;
     static std::atomic<int64_t> said_at{0};
@@ -505,20 +504,24 @@ void queue_hold_said(int64_t ns, const char* call, int64_t call_ns) {
          who.empty() ? "this thread" : who.c_str(), what, more);
 }
 /// QueueMutex's events (queue_lock_hook): the recorder's (rec::queue_lock_event), and the replay's queue's lock's holds timed on the
-/// thread that holds it (settles: dev.present_mu, the one lock that does). The named calls (QueueCall) count from the lock's taking
-thread_local int64_t t_present_since = 0;
+/// thread that holds it (settles: dev.present_mu, the one lock that does). The named calls (QueueCall) count from the lock's
+/// taking. A long hold is said once the lock is let go (4): the log's own wait, should it flush, holds no submit
+thread_local int64_t t_present_since = 0, t_hold_said_ns = 0;
 thread_local int t_present_depth = 0;
 void queue_hold_watch(int phase, bool settles) {
-    if (settles && phase == 2 && t_present_depth > 0 && --t_present_depth == 0) {   // (before it is let go: a long hold said)
-        const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - t_present_since;
-        ::mkwvk::rec::queue_lock_event(phase, settles);
-        if (ns >= kQueueHoldLongMs * 1000000) queue_hold_said(ns, t_queue_call, t_queue_call_ns);
+    if (phase == 4) {
+        if (settles && t_hold_said_ns) queue_hold_said(std::exchange(t_hold_said_ns, 0), t_queue_call, t_queue_call_ns);
         return;
     }
     ::mkwvk::rec::queue_lock_event(phase, settles);
     if (settles && phase == 1 && t_present_depth++ == 0) {
         t_present_since = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        t_queue_call = nullptr, t_queue_call_ns = 0;
+        t_queue_call = nullptr, t_queue_call_ns = 0, t_hold_said_ns = 0;
+    } else if (settles && phase == 2 && t_present_depth > 0 && --t_present_depth == 0) {   // (before it is let go: a long one kept)
+        const int64_t ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() -
+            t_present_since;
+        if (ns >= kQueueHoldLongMs * 1000000) t_hold_said_ns = ns;
     }
 }
 // (RX_VK_RECORDER_PARTS: the queue locks tell the recorder when they are taken and let go, vk_internal.h QueueMutex)
@@ -752,44 +755,33 @@ void queue_flush() {
     std::lock_guard lk(dev.present_mu);
     queue_flush_locked();
 }
-/// (an idle-wait of the whole device, the other queues' locks held) The headset session's queue's lock too (vk_headset.cpp), as
-/// every queue's, polled for at most kHeadsetIdleWaitMs: then the wait goes on without it, said once. A runtime stalled in a
-/// call on that queue, or the headset's thread left behind by a close that gave up on it, holds neither the game nor its close
-constexpr int kHeadsetIdleWaitMs = 1000;
-static std::unique_lock<QueueMutex> headset_queue_for_idle() {
-    std::unique_lock hq(dev.headset_queue_mu, std::defer_lock);
-    if (!dev.headset_queue) return hq;
-    const QueueCall named("the headset queue's lock");
-    for (int ms = 0; !hq.try_lock(); ms++) {
-        if (ms < kHeadsetIdleWaitMs) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
-        }
-        static std::atomic<bool> told{false};
-        if (!told.exchange(true))
-            logf("vk: an idle-wait of the device went on without the headset queue's lock (held %d ms by the OpenXR runtime's call)",
-                 kHeadsetIdleWaitMs);
-        break;
+/// (an idle-wait, the renderer's queues' locks held) The renderer's queues idle. With the headset session on a queue of its own
+/// (vk_headset.cpp), each of the renderer's queues is waited for, not the device: that queue is the OpenXR runtime's, used under
+/// its own lock, so it is neither touched here nor waited for (a runtime stalled on it, or the headset's copy left behind by a
+/// close that gave up on it, holds neither the game nor its close). Without it, the whole device
+static VkResult renderer_queues_wait_idle() {
+    if (!dev.headset_queue) {
+        const QueueCall named("vkDeviceWaitIdle");
+        return vkDeviceWaitIdle(dev.device);
     }
-    return hq;
+    const QueueCall named("vkQueueWaitIdle");
+    VkResult r = vkQueueWaitIdle(dev.queue);
+    if (r == VK_SUCCESS && dev.present_queue) r = vkQueueWaitIdle(dev.present_queue);
+    return r;
 }
 void device_wait_idle_locked() {   // (dev.present_mu held)
     queue_flush_locked();
     std::lock_guard pq(dev.present_queue_mu);
     present_gate_release_locked();   // (the present gate's held submits let go: the presenter cannot signal while this lock is held)
-    std::lock_guard pr(dev.presenter_queue_mu);   // (the presenter thread's queue too: every queue is idle-waited)
-    const auto hq = headset_queue_for_idle();     // (and the headset session's, at most kHeadsetIdleWaitMs)
-    const QueueCall named("vkDeviceWaitIdle");
-    vkDeviceWaitIdle(dev.device);
+    std::lock_guard pr(dev.presenter_queue_mu);   // (the presenter thread's queue too: every renderer queue is idle-waited)
+    renderer_queues_wait_idle();
 }
 bool device_idle_for_probe_locked() {   // (same locks, but retirement needs to know the wait succeeded)
     queue_flush_locked();
     std::lock_guard pq(dev.present_queue_mu);
     present_gate_release_locked();
     std::lock_guard pr(dev.presenter_queue_mu);
-    const auto hq = headset_queue_for_idle();
-    const QueueCall named("vkDeviceWaitIdle");
-    return vkDeviceWaitIdle(dev.device) == VK_SUCCESS;
+    return renderer_queues_wait_idle() == VK_SUCCESS;
 }
 namespace {
 /// (RX_VK_RECORDER_PARTS: the parts handed over submitted first, at most settle_ns, before the look at what is held: a part
@@ -3484,16 +3476,20 @@ void bench_frame(int64_t presents) {
     prof_full++;   // (every phase timed, not one draw in eight: the A/B differences are small)
     std::memcpy(prof0, prof_ns, sizeof prof0);
     const size_t ub_before = ub_updates.size();
-    queue_flush();
+    // (the idle waits the renderer's, under the queues' locks: a headset session's queue is the OpenXR runtime's)
+    const auto idle = [] {
+        std::lock_guard qk(dev.present_mu);
+        device_wait_idle_locked();
+    };
     for (int i = 0; i < times; i++) {
-        vkDeviceWaitIdle(dev.device);
+        idle();
         ub_updates.resize(ub_before);   // (the last time's uniform updates are written: as if pruned)
         ub_active_recompute();
         const auto t0 = std::chrono::steady_clock::now();
         for (const auto& h : frame_submits) bench_replay(h);
         ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
-    vkDeviceWaitIdle(dev.device);
+    idle();
     prof_full--;
     int64_t draws1 = 0;
     draw_stats(&draws1, &sk, &di, &pl);
@@ -9258,7 +9254,10 @@ void presenter_loop() {
         presenter.ahead = false;
         presenter.busy = false;
         presenter.cv.notify_all();
-        {   // (a stage of this present that took kPresenterStageLongMs or more: said, with each stage's time, at most once a second)
+        // (a stage of this present that took kPresenterStageLongMs or more: said, with each stage's time, at most once a second;
+        // the line made under presenter.mu and written once it is let go, so a drain or hand-over is not held by the log)
+        char stage_line[400] = "";
+        {
             const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
             const double fence = ms(t0, t1), paced = ms(t1, t1p), lock = ms(t1p, tq), call = ms(tq, tp);
             const double after = ms(tp, std::chrono::steady_clock::now()) - waited_ms;
@@ -9268,16 +9267,23 @@ void presenter_loop() {
                 const auto now = std::chrono::steady_clock::now();
                 if (said_at != std::chrono::steady_clock::time_point{} && now - said_at < std::chrono::seconds(1)) {
                     unsaid++;
-                } else {   // (said with presenter.mu held: a drain or hand-over waiting meanwhile waits that much more)
+                } else {
                     said_at = now;
-                    logf("vk: presenter thread: a present's stage took %.0f ms or more: the copy's fence %.1f ms, its pacing %.1f, "
-                         "the queue's lock %.1f, vkQueuePresentKHR %.1f (%s, VkResult %d), the wait until shown %.1f, after it %.1f "
-                         "(%d more since the last line)", kPresenterStageLongMs, fence, paced, lock, call,
-                         dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR ? "FIFO" : dev.swap_mode == VK_PRESENT_MODE_IMMEDIATE_KHR
-                         ? "immediate" : "mailbox", (int)res, waited_ms, after, unsaid);
+                    const char* mode = dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR ? "FIFO"
+                        : dev.swap_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "mailbox";
+                    std::snprintf(stage_line, sizeof stage_line,
+                        "vk: presenter thread: a present's stage took %.0f ms or more: the copy's fence %.1f ms, its pacing %.1f, "
+                        "the queue's lock %.1f, vkQueuePresentKHR %.1f (%s, VkResult %d), the wait until shown %.1f, after it %.1f "
+                        "(%d more since the last line)", kPresenterStageLongMs, fence, paced, lock, call, mode, (int)res, waited_ms,
+                        after, unsaid);
                     unsaid = 0;
                 }
             }
+        }
+        if (stage_line[0]) {
+            lk.unlock();
+            logf("%s", stage_line);
+            lk.lock();
         }
     }
 }

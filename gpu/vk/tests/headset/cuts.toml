@@ -192,4 +192,8 @@ between = ["/// A runtime call that may use the session's queue, named", "#defin
 
 [[headset_held.mutant]]
 name = "a slow runtime call not said"
-replace = [["if (const int64_t ns = named.ns(); ns >= kSlowCallMs * 1000000) slow_call(name, ns);", "(void)named;"]]
+replace = [["    if (ns >= kSlowCallMs * 1000000) slow_call(name, ns);\n", ""]]
+
+[[headset_held.mutant]]
+name = "a slow runtime call said under the queue's lock"
+replace = [["        ns = named.ns();\n    }\n    if (ns >= kSlowCallMs * 1000000) slow_call(name, ns);", "        ns = named.ns();\n        if (ns >= kSlowCallMs * 1000000) slow_call(name, ns);\n    }"]]
