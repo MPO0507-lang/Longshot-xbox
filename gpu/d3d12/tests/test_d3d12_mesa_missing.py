@@ -39,6 +39,7 @@ FOUND, OWN = "bool translator_found() {", "std::wstring own_folder() {"
 
 HARNESS = r"""
 #include <windows.h>
+#include "long_path.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -152,6 +153,7 @@ def main():
     no_short_paths(fails)
     api = API.read_text(encoding="utf-8")
     code = HARNESS.replace("@@WIDEN@@", block(DEVICE.read_text(encoding="utf-8"), "std::wstring widen(const char* text) {") + "\n" +
+                           block(DEVICE.read_text(encoding="utf-8"), "std::wstring load_path(const std::wstring& path) {") + "\n" +
                            block(DEVICE.read_text(encoding="utf-8"), "std::wstring module_path(HMODULE module) {"))
     code = code.replace("@@FOUND@@", block(api, OWN) + "\n" + block(api, FOUND) if FOUND in api else "")
     code = code.replace("@@MKWVK_INIT@@", block(api, "const MkwVkRenderer* mkwvk_init(const MkwVkHost* host) {"))
@@ -163,7 +165,7 @@ def main():
         (folder / "fake.cpp").write_text(FAKE, encoding="utf-8")
         exe = folder / "longshot.exe"
         rc, out = run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                       "-Wno-unused-parameter", "-Wno-format-security", str(folder / "init.cpp"), "-o", str(exe)] + static)
+                       "-Wno-unused-parameter", "-Wno-format-security", "-I", str(ROOT / "host"), str(folder / "init.cpp"), "-o", str(exe)] + static)
         if rc:
             print(out[:3000])
             print("FAIL: mkwvk_init does not build")

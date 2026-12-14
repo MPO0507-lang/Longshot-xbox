@@ -69,6 +69,7 @@ void thread_named(const wchar_t* what);
 void replay_thread_priority(const char* what);
 std::string narrow(const wchar_t* text);  // UTF-16 to UTF-8
 std::wstring widen(const char* text);     // UTF-8 to UTF-16
+std::wstring load_path(const std::wstring& path);   // a file's path as LoadLibraryExW takes it, however long it is
 std::wstring module_path(HMODULE module);  // a loaded module's file, however long its path is; "" when it can't be told
 
 // (d3d_device.cpp DllMain: set in the DLL's DLL_PROCESS_DETACH when the process ends, before the static destructors run.

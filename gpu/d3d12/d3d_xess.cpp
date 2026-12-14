@@ -1,7 +1,7 @@
 // (longshot) Intel XeSS Super Resolution on the Direct3D 12 back end (docs/d3d12.md section 9): Intel's library, the XeSS
 // context and its execution. The frame chain it draws with, and where it draws, is d3d_temporal.cpp's. The Vulkan back end's
 // gpu/vk/vk_xess.cpp is the reference: the same library, found the same way (xess_rules.h library_dirs: RX_VK_XESS_DIR, the
-// executable's folder, the game folder), loaded with LoadLibraryExA with its own folder first in the search, for the libraries
+// executable's folder, the game folder), loaded with LoadLibraryExW with its own folder first in the search, for the libraries
 // it loads beside it. Its functions are taken by name (GetProcAddress) with the types of Intel's MIT headers
 // (third_party/xess); the import library is not linked, so a PC without the DLL runs as before. Windows only, as Intel's
 // library is.
@@ -136,9 +136,10 @@ bool load() {
     for (const std::string& dir : xr::library_dirs(getenv("RX_VK_XESS_DIR"), exe_dir, game_dir)) {
         where += (where.empty() ? "" : ", ") + dir;
         const std::string path = dir + "\\" + kLibrary;
-        if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        const std::wstring wide = load_path(widen(path.c_str()));
+        if (GetFileAttributesW(wide.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         // (the libraries it loads lie beside it: its folder first in the search. A relative RX_VK_XESS_DIR the flags refuse)
-        l.lib = LoadLibraryExA(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        l.lib = LoadLibraryExW(wide.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!l.lib) {
             logf("d3d12: Intel XeSS: %s not loaded (Windows error %lu)", path.c_str(), (unsigned long)GetLastError());
             continue;

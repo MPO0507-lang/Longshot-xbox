@@ -3,7 +3,7 @@
 // it makes, which it does not run without. The Vulkan back end's NVIDIA Reflex (gpu/vk/vk_reflex.cpp) is the model: the same
 // places in the frame for the same markers.
 //
-// Intel's library is loaded as XeSS's is (d3d_xess.cpp: xess_rules.h library_dirs, LoadLibraryExA, its functions by name with
+// Intel's library is loaded as XeSS's is (d3d_xess.cpp: xess_rules.h library_dirs, LoadLibraryExW, its functions by name with
 // the types of Intel's MIT headers, third_party/xess/inc/xell), so a PC without libxell.dll runs as before; scripts/fetch.py
 // xefg fetches it. RX_D3D12_XELL=1: latency reduction on; =2: its markers and reports alone (the frames as without it, for a
 // comparison); XeSS Frame Generation turns it on. Off: nothing of XeLL's is loaded or called.
@@ -122,7 +122,7 @@ std::vector<std::string> intel_dirs() {
 
 bool intel_library_found(const char* file) {
     for (const std::string& dir : intel_dirs())
-        if (GetFileAttributesA((dir + "\\" + file).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+        if (GetFileAttributesW(load_path(widen((dir + "\\" + file).c_str())).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
     return false;
 }
 
@@ -131,9 +131,10 @@ void* intel_library(const char* file, const char* who) {
     for (const std::string& dir : intel_dirs()) {
         where += (where.empty() ? "" : ", ") + dir;
         const std::string path = dir + "\\" + file;
-        if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        const std::wstring wide = load_path(widen(path.c_str()));
+        if (GetFileAttributesW(wide.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         // (the libraries it loads lie beside it: its folder first in the search, as XeSS's)
-        HMODULE lib = LoadLibraryExA(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        HMODULE lib = LoadLibraryExW(wide.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!lib) {
             logf("d3d12: %s: %s not loaded (Windows error %lu)", who, path.c_str(), (unsigned long)GetLastError());
             continue;

@@ -19,6 +19,7 @@
 #include "game_settings.h"   /* (HOS_SETTING_START) */
 #include "game_host.h"   /* (hos_output_size) */
 #include "hos_wide_size.h"
+#include "long_path.h"
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
@@ -877,8 +878,8 @@ static void flush_early(void) {
 }
 
 #ifdef _WIN32
-/* The module dll beside the executable, loaded by its wide path: one over MAX_PATH bytes in UTF-8 is still a path Windows
-   loads from. said: the path in UTF-8, for the log (cut to cap). NULL: not loaded (GetLastError) */
+/* The module dll beside the executable, loaded by its wide path, with the extended-length prefix past MAX_PATH
+   (long_path.h). said: the path in UTF-8, for the log (cut to cap). NULL: not loaded (GetLastError) */
 static HMODULE load_beside(const char *dll, char *said, size_t cap) {
     static wchar_t path[32768];   /* (the one thread that starts the renderer) */
     const size_t room = sizeof path / sizeof path[0];
@@ -890,7 +891,9 @@ static HMODULE load_beside(const char *dll, char *said, size_t cap) {
     for (size_t i = 0; i <= strlen(dll); i++) path[at + i] = (unsigned char)dll[i];   /* (our own names: ASCII) */
     const int told = WideCharToMultiByte(CP_UTF8, 0, path, -1, said, (int)cap, NULL, NULL);
     if (!told) snprintf(said, cap, "%s", dll);   /* (too long for the log's line) */
-    return LoadLibraryW(path);
+    static wchar_t file[sizeof path / sizeof path[0] + 8];
+    if (!long_path(path, file, sizeof file / sizeof file[0])) return SetLastError(ERROR_FILENAME_EXCED_RANGE), NULL;
+    return LoadLibraryW(file);
 }
 #endif
 

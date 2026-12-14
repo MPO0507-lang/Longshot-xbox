@@ -4,6 +4,7 @@
 #include "d3d_options.h"   // (the GPU device row)
 #include "d3d_recorder.h"
 
+#include "../../host/long_path.h"
 #include "../vk/perf_report.h"   // (a lost device's event: the performance summary's last)
 #include "../vk/vk_fps.h"   // (the FPS counter's Breakdown: its GPU waits and GPU time)
 
@@ -76,6 +77,14 @@ std::wstring widen(const char* text) {
     std::wstring s((size_t)n - 1, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text, -1, s.data(), n);
     return s;
+}
+std::wstring load_path(const std::wstring& path) {
+    if (path.size() < 240) return path;
+    std::wstring full(32768, L'\0'), out(32768, L'\0');
+    const DWORD n = GetFullPathNameW(path.c_str(), (DWORD)full.size(), full.data(), nullptr);   // (no . or .. under \\?\)
+    if (!n || n >= full.size() || !long_path(full.c_str(), out.data(), out.size())) return path;
+    out.resize(wcslen(out.c_str()));
+    return out;
 }
 std::wstring module_path(HMODULE module) {
     std::wstring p(32768, L'\0');   // (Windows' longest: a path over MAX_PATH came back cut short, and read as a whole one)

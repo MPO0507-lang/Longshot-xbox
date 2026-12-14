@@ -49,7 +49,7 @@ bool translator_found() {
     }
     tries.push_back(own_folder() + L"\\spirv_to_dxil.dll");
     for (const std::wstring& t : tries) {
-        HMODULE h = LoadLibraryExW(t.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        HMODULE h = LoadLibraryExW(load_path(t).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!h) continue;
         if (GetProcAddress(h, "spirv_to_dxil") && GetProcAddress(h, "spirv_to_dxil_free")) return true;
         FreeLibrary(h);

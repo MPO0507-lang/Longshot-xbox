@@ -712,7 +712,7 @@ const Mesa& mesa() {
         }
         tries.push_back(own_folder() + L"\\spirv_to_dxil.dll");
         for (const std::wstring& t : tries) {
-            HMODULE h = LoadLibraryExW(t.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+            HMODULE h = LoadLibraryExW(load_path(t).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
             if (!h) continue;
             r.convert = (spirv_to_dxil_fn)(void*)GetProcAddress(h, "spirv_to_dxil");
             r.release = (spirv_to_dxil_free_fn)(void*)GetProcAddress(h, "spirv_to_dxil_free");

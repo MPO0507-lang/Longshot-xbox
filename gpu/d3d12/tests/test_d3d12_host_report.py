@@ -114,6 +114,7 @@ static struct Dll *dll_named(const char *path) {
     const char *name = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
     return !strcmp(name, "longshot_d3d12.dll") ? &d3d12_dll : !strcmp(name, "longshot_vk.dll") ? &vk_dll : NULL;
 }
+#include "long_path.h"
 static HMODULE LoadLibraryW(const wchar_t *wide) {
     char path[1300];
     if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, path, sizeof path, NULL, NULL)) return NULL;
@@ -278,7 +279,7 @@ def main():
         (folder / "host_report.c").write_text(code, encoding="utf-8")
         exe = folder / "host_report.exe"
         r = subprocess.run([args.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                            "-Wno-unused-parameter", str(folder / "host_report.c"), "-o", str(exe)],
+                            "-Wno-unused-parameter", "-I", str(ROOT / "host"), str(folder / "host_report.c"), "-o", str(exe)],
                            creationflags=flags, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=600)
         if r.returncode:
