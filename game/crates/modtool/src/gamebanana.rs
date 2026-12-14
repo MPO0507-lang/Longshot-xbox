@@ -176,7 +176,8 @@ impl Switch {
         if self.on() {
             Ok(())
         } else {
-            Err(OpError::refused("GameBanana is off on this PC (mod gamebanana on turns it on)"))
+            // (its own code, not `refused`: it passes once the player turns GameBanana on, which a client may offer)
+            Err(OpError::new("gamebanana_off", "GameBanana is off on this PC (mod gamebanana on turns it on)"))
         }
     }
 }

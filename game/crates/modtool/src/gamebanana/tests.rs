@@ -198,7 +198,7 @@ fn the_switch_is_off_until_turned_on() {
     let dir = crate::testing::Scratch::new("gamebanana-switch");
     let s = Switch::of(dir.path());
     assert!(!s.on());
-    assert_eq!(s.require().map_err(|e| e.code), Err("refused".into()));
+    assert_eq!(s.require().map_err(|e| e.code), Err("gamebanana_off".into()));
     s.set(true).expect("on");
     assert!(Switch::of(dir.path()).on());
     s.set(false).expect("off");

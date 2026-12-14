@@ -87,12 +87,15 @@ fn gamebanana_is_off_until_turned_on_and_never_the_games() {
     let w = World::new("gb-off");
     w.cli(Op::Gamebanana(GamebananaSwitch { on: Some(false) }));
     assert_eq!(w.cli(Op::Gamebanana(GamebananaSwitch::default())), json!({"on": false}));
+    // (every op that asks GameBanana says it is off by its own code, not `refused`: the switch alone still answers)
     for op in [
         Op::GamebananaSearch(GamebananaSearch::default()),
         Op::GamebananaDetails(GamebananaMod { mod_id: 1 }),
         Op::GamebananaUpdates(GamebananaUpdates {}),
+        Op::GamebananaInstall(GamebananaInstall { mod_id: 1, file: 2, id: None, plan: true, replace: vec![] }),
+        Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: "me/x".into(), mod_id: 1, file: 2 }),
     ] {
-        assert_eq!(w.op(Caller::Cli, op).map_err(|e| e.code), Err("refused".into()));
+        assert_eq!(w.op(Caller::Cli, op).map_err(|e| e.code), Err("gamebanana_off".into()));
     }
     assert!(w.net.log.lock().unwrap().is_empty(), "nothing asked of GameBanana while it is off");
     assert_eq!(
@@ -265,7 +268,7 @@ fn a_pins_files_are_kept_only_with_their_content_hash() {
     assert!(again.dir.join("mod.toml").is_file());
     // (GameBanana off: refused, the kept download never read)
     w.cli(Op::Gamebanana(GamebananaSwitch { on: Some(false) }));
-    assert_eq!(code(pinned("mooki/hud", &hash, (5, 7))), Err("refused".into()));
+    assert_eq!(code(pinned("mooki/hud", &hash, (5, 7))), Err("gamebanana_off".into()));
 }
 
 #[test]
