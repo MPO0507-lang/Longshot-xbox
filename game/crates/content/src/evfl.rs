@@ -549,33 +549,43 @@ fn op_str<'o>(op: &'o Json, key: &str) -> Option<&'o str> {
 }
 
 /// Each action or branch op of a flow patch whose `next`, `before` or `then` is an id that only an op after it gives:
-/// the ops apply in order, so when it is applied that id names no event yet and the op is left out. Each such op's
-/// index, and why. Read from the patch alone: a name that no op before it gives is taken for one of the flow's events,
-/// unless an op after it gives it as its id (a mod naming its own id as one of the game's events would be unclear
-/// anyway).
+/// the ops apply in order, so when it is applied that id names no event of the patch yet. Each such op's index, and
+/// why. Read from the patch alone, so it can't tell whether the flow has an event of that name: when it has none, the
+/// game leaves the op out; when it has one, the op names the flow's event (a name is the patch's own id only once an
+/// op before has given it) and putting the later op first would change where it goes. A check reports these as
+/// warnings for that reason.
 #[must_use]
 pub fn later_ids(ops: &[PatchOp]) -> Vec<(usize, String)> {
     fn id_of(op: &PatchOp) -> Option<&str> {
         let j = op.value.as_ref()?;
         matches!(op_str(j, "op"), Some("action" | "branch")).then_some(op.key.as_deref()).flatten()
     }
+    // (each id's ops, in order: once for the patch, not once per name an op gives)
+    let mut at: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(id) = id_of(op) {
+            at.entry(id).or_default().push(i);
+        }
+    }
     let mut out = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         let Some(j) = op.value.as_ref().filter(|_| id_of(op).is_some()) else { continue };
         for key in ["next", "before", "then"] {
             let Some(name) = op_str(j, key) else { continue };
-            if ops[..i].iter().any(|o| id_of(o) == Some(name)) {
+            let Some(list) = at.get(name) else { continue };
+            if list[0] < i {
                 continue;
             }
-            let Some(k) = ops[i + 1..].iter().position(|o| id_of(o) == Some(name)) else { continue };
-            let k = i + 1 + k;
+            let Some(&k) = list.get(list.partition_point(|&x| x <= i)) else { continue };
             out.push((
                 i,
                 format!(
                     "its \"{key}\" is \"{}\", the id of op {}, after it: the ops apply in order, so an op names only \
-                     the flow's events and the ids of the ops before it (put op {} before op {})",
+                     the flow's events and the ids of the ops before it. If the flow has no event \"{}\", the game \
+                     leaves this op out: put op {} before op {} (if it has one, this op goes to the flow's event)",
                     cut(name, 40),
                     k + 1,
+                    cut(name, 40),
                     k + 1,
                     i + 1
                 ),
@@ -1994,6 +2004,7 @@ pub(crate) mod tests {
         assert_eq!(found.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0], "op 1 alone: {found:?}");
         assert!(found[0].1.contains("its \"next\" is \"Second\", the id of op 2, after it"), "{found:?}");
         assert!(found[0].1.contains("put op 2 before op 1"), "{found:?}");
+        assert!(found[0].1.contains("if it has one, this op goes to the flow's event"), "{found:?}");
         // (as the game applies it: op 1 left out, as `later_ids` says; op 3's First then names no event either)
         let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
         let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
@@ -2018,6 +2029,16 @@ pub(crate) mod tests {
                {"op": "action", "id": "Later", "actor": "EventSystemActor", "action": "EventWait"}"#,
         );
         assert!(later_ids(&p.ops).is_empty());
+        // (a name that is one of the flow's events and a later op's id: named, as the patch alone can't tell, but it
+        // applies, the op going to the flow's event)
+        let p = patch(
+            r#"{"op": "action", "id": "Wait", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+               {"op": "action", "id": "End1", "actor": "EventSystemActor", "action": "EventWait"}"#,
+        );
+        assert_eq!(later_ids(&p.ops).iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0]);
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert_eq!(out.applied, 2);
     }
     const PATCH_A: &str = r#"
         {"op": "action", "id": "Extra", "actor": "EventSystemActor", "action": "EventWait",
