@@ -26,8 +26,9 @@ import { global as store } from "longshot/storage";
 import { areaMap, areaMapNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow, closeWindow, follow, hereNow, isMarked,
   load, onChange, openWindow, placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
-import { KIND_ICONS, SHOWS, STORY, areaMaps, cell, current, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn,
-  kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones } from "./view";
+import { KIND_ICONS, SHOWS, STORY, WINDOW_LEAST, areaMaps, cell, current, firstView, fitted, floorAt, floorOf, fullName,
+  groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones }
+  from "./view";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
 
@@ -49,10 +50,12 @@ const BAR = 14;
 const EDGE = 22;
 
 const s = styles({
-  // (the page against the title bar and the window's edges, its header stuck under the title: no window padding)
-  win: { padding: 0 },
+  // (the page against the title bar and the window's edges, its header stuck under the title: no window padding; its
+  //  system window resized, popped out, no smaller than its controls need)
+  win: { padding: 0, minSize: WINDOW_LEAST },
   page: { flexDirection: "column", size: { width: "100%", height: "100%" }, background: "$card", fontSize: TEXT },
-  head: { flexDirection: "row", alignItems: "center", gap: 22, flexShrink: 0, padding: { left: EDGE, right: EDGE, top: 10, bottom: 10 } },
+  // (wrapping where a language's words are longer than the least window has room for)
+  head: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 22, flexShrink: 0, padding: { left: EDGE, right: EDGE, top: 10, bottom: 10 } },
   // (4 px over its top: centred, the figures' ink sat higher than the buttons' middle, their line keeping room under
   //  them for descenders that digits have not)
   stat: { flexDirection: "row", alignItems: "center", gap: 8, padding: { top: 4 } },
@@ -280,7 +283,7 @@ function Progress({ onClose }: { onClose: () => void }): UiNode {
       <Box style={s.page}>
         {c ? <Atlas c={c} />
           : <Box style={s.empty}>
-            <Text style={brokenWhy() ? s.danger : s.emptyText}>{brokenWhy() ? t("The catalogue cannot be read: {why}", { why: brokenWhy() }) : "…"}</Text>
+            <Text style={[s.emptyText, brokenWhy() ? s.danger : null]}>{brokenWhy() ? t("The catalogue cannot be read: {why}", { why: brokenWhy() }) : "…"}</Text>
           </Box>}
       </Box>
     </Window>
@@ -331,7 +334,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   useEffect(() => {
     if (states)
       Promise.all([areaMap(chosen), areaPlaces(c, chosen)]).catch(() => undefined);
-  }, [chosen, !!states]);
+  }, [chosen, gameState().age === "adult", !!states]);
   const grouped = useMemo(() => states ? groups(c, states, chosen, kept.show, off) : [], [states, chosen, kept, off]);
   // (every other line shaded down the whole list, the kinds' headings left out of the count)
   const rows = useMemo(() => {
@@ -398,7 +401,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
       {/* (the kit's HintBar: the Insert menu's controller bar's look) */}
       <HintBar inset={EDGE} hints={[
         { action: "tabs", label: t("List / Map") },
-        ...(kept.map ? [{ action: "updown" as const, label: t("Points") }]
+        ...(kept.map ? [{ action: "updown" as const, also: "leftright" as const, label: t("Points") }]
           : [{ action: "updown" as const, label: t("Line") }, { action: "leftright" as const, label: t("Areas and lines") }]),
         { action: "back", label: t("Close") },
       ]} />
@@ -562,10 +565,13 @@ interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string
 function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
   chosen: string; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void; onPick: (line: number) => void }): UiNode {
   const tx = textsNow();
+  // (the map is Link's age's (shared.ts's areaMap): read, and shown, by the area and his age, which can change while a
+  //  popped-out window shows the map)
+  const g = gameState(), adult = g.age === "adult", key = `${chosen}/${adult}`;
   // (a map read before shows at once)
   const known = (): MapRead | null => {
     const map = areaMapNow(chosen), places = areaPlacesNow(chosen);
-    return map !== undefined && places ? { key: chosen, map, places } : null;
+    return map !== undefined && places ? { key, map, places } : null;
   };
   const [read, setRead] = useState<MapRead | null>(known);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
@@ -580,19 +586,20 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
       return;
     }
     Promise.all([areaMap(chosen), areaPlaces(c, chosen)]).then(
-      ([map, places]) => live && setRead({ key: chosen, map, places }),
-      () => live && setRead({ key: chosen, map: null, places: new Map(), failed: true }));
+      ([map, places]) => live && setRead({ key, map, places }),
+      () => live && setRead({ key, map: null, places: new Map(), failed: true }));
     return () => {
       live = false;
     };
-  }, [chosen]);
-  const here = read?.key === chosen ? read : null;
+  }, [key]);
+  // (the read shown on this render: the one of the area and age now, else the cache's, as the effect will set it)
+  const here = read?.key === key ? read : known();
   const frame = here?.map?.frame ?? null;
   const lines = useMemo(() => rows.flatMap((r) => ("line" in r ? [r.line] : [])), [rows]);
-  // (Link does not move while the window has the input: his map and age as it opened)
-  const g = gameState(), maps = areaMaps(mapAreaOf(chosen), g.age === "adult", g.map ?? null);
+  // (the maps Link's age and his map give the places; the points worked out again when the map read or they change)
+  const maps = areaMaps(mapAreaOf(chosen), adult, g.map ?? null);
   const points = useMemo(() => (here && frame ? mapPoints(c, lines, (l) => placeIn(l, here.places, maps)?.at, frame)
-    : []), [here, lines]);
+    : []), [here?.map, here?.places, lines, maps.join("|")]);
   const pickedLine = (rows[pickRow] as { line?: number } | undefined)?.line;
   const picked = points.find((p) => p.line === pickedLine) ?? points[0];
   const floors = frame?.floors ?? [];

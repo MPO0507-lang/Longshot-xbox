@@ -311,7 +311,7 @@ the mod lays out itself), `Page` and `PageBody` (a page whole, and its rows scro
 a picker page), `SearchField`, `ScreenKeyboard` and `searchItems` ([a search](#a-search)), `Checklist` (what a player has, a row each under headings: a checkbox, a count's slider or a level's
 `Choice`; [below](#picker-pages-and-checklists)),
 `ReorderList` (a list the player puts in order, [below](#a-list-the-player-puts-in-order)),
-`HintBar` (a window's controller bar at its foot, as the Insert menu's own looks: each hint's key cap or button glyph and its label),
+`HintBar` (a window's controller bar at its foot, as the Insert menu's own looks: each hint's key cap or button glyph, by the input the player uses, and its label; a hint's `also`, a second glyph for the same label),
 `SettingRow` (one of the mod's [declared settings](settings.md) as its standard row, bound to its value) and
 `HelpLine` (the `label` and `help` of the control the player is at in its window, as the Insert menu's help card shows
 them for a hosted page: a Box's `onHelp` hears them as they change). The Insert

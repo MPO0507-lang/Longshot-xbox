@@ -492,15 +492,22 @@ export function Page(p: { style?: StyleRef; hints?: readonly Hint[]; children?: 
 
 /** A window's controller bar, as the Insert menu's own looks (the game draws that one for the menu alone): solid,
  *  48 px tall, each hint its key cap or button glyph on the sand, then its label in sand. For a window's foot, the
- *  whole width; `inset` its hints' start from the left edge (default 22) */
-export function HintBar(p: { hints: readonly Hint[]; inset?: number; style?: StyleRef }): UiNode {
+ *  whole width; `inset` its hints' start from the left edge (default 22). A hint's `also`: a second action's glyph
+ *  beside its first, for one label (a map's points, moved up and down and sideways) */
+export function HintBar(p: { hints: readonly (Hint & { also?: Hint["action"] })[]; inset?: number; style?: StyleRef }):
+  UiNode {
+  // ("grab", a reorderable list's: the controller's Y, which is "compact"'s, or Ctrl+Space with the keys, as the menu's
+  //  bar shows it)
+  const cap = (action: Hint["action"], keyName: string | undefined): UiNode => (
+    <ButtonPrompt style={s.hintCap} action={action === "grab" ? "compact" : action}
+      keyName={action === "grab" ? keyName ?? "Ctrl+Space" : keyName} />
+  );
   return (
     <Box style={withStyle([s.hintBar, { padding: { left: p.inset ?? 22, right: p.inset ?? 22 } }], p.style)}>
       {p.hints.map((h) => (
-        <Box key={`${h.action}:${h.keyName ?? ""}:${h.label}`} style={s.hint}>
-          {/* ("grab", a reorderable list's: Ctrl+Space with the keys, as the menu's bar shows it) */}
-          <ButtonPrompt style={s.hintCap} action={h.action === "grab" ? "key" : h.action}
-            keyName={h.action === "grab" ? h.keyName ?? "Ctrl+Space" : h.keyName} />
+        <Box key={`${h.action}:${h.also ?? ""}:${h.keyName ?? ""}:${h.label}`} style={s.hint}>
+          {cap(h.action, h.keyName)}
+          {h.also ? cap(h.also, undefined) : null}
           <Text style={s.hintLabel} maxLines={1}>{h.label}</Text>
         </Box>
       ))}
