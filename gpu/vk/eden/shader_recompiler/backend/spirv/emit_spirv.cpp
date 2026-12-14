@@ -310,9 +310,7 @@ Id DefineMain(EmitContext& ctx, IR::Program& program) {
         block->SetDefinition(ctx.OpLabel());
     }
     // (longshot, mma_layout.h demote_guard) a fragment that demotes: a Function bool, false until a demote sets it
-    const bool guard{demote_guard && ctx.stage == Stage::Fragment && program.info.uses_demote_to_helper_invocation &&
-                     ctx.profile.support_demote_to_helper_invocation && !program.syntax_list.empty() &&
-                     program.syntax_list.front().type == IR::AbstractSyntaxNode::Type::Block};
+    const bool guard{ctx.stage == Stage::Fragment && ctx.demote_guarded};
     if (guard) {
         ctx.AddLabel();
         ctx.demoted_var = ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U1),

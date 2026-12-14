@@ -281,6 +281,8 @@ public:
     Id sample_id{};
     Id is_helper_invocation{};
     Id demoted_var{};   // (longshot, mma_layout.h demote_guard: a Function bool set by a demote)
+    bool demote_guarded{};   // (longshot, mma_layout.h demote_guard: this fragment stage demotes and is guarded)
+    bool demote_owns_sample_mask{};   // (longshot: SampleMask declared for the guard alone, written ~0 or 0 at the end)
     Id subgroup_local_invocation_id{};
     Id software_matrix_function{};   // (longshot: emit_spirv_warp.cpp)
     Id wmma16_function{};   // (longshot: emit_spirv_warp.cpp DefineWmma16MatrixFunction)

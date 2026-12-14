@@ -103,8 +103,9 @@ inline int graphics_table_loads = 0;
 // (vk_coopmat.cpp); RX_VK_GP_SPLIT=0 off, 1 on
 inline bool table_split_vector_loads = false;
 // (longshot) Metal: a fragment's colour writes made after it demoted itself reach the target (a console shader's discard
-// followed by a write of 1.0 drew the particles' quads as white blocks). On: a fragment that uses demote writes 0 to its
-// colours once demoted (a Function bool set at the demote; the HelperInvocation built-in zeroed live pixels). RX_VK_DEMOTE_GUARD
+// followed by a write of 1.0 drew the particles' quads as white blocks). On: a fragment that uses demote writes SampleMask 0
+// at its end once demoted (a Function bool set at the demote; the HelperInvocation built-in zeroed live pixels), which drops
+// every attachment write whatever the blend state or output type. RX_VK_DEMOTE_GUARD
 inline bool demote_guard = false;
 // (longshot) The mesh fallback's mesh workgroups keep their attribute region (the stage buffer's vertex and primitive lines, up to
 // 32 KB) in a slot of a pool in the records buffer instead of in workgroup memory (emit_spirv.h MESH_FALLBACK_POOL_*). Intel

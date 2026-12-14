@@ -4181,7 +4181,12 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
             frag_depth = DefineOutput(*this, F32[1], std::nullopt);
             Decorate(frag_depth, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
         }
-        if (info.stores_sample_mask) {
+        // (longshot, mma_layout.h demote_guard) a guarded stage writes SampleMask 0 once demoted, so it has one
+        demote_guarded = demote_guard && info.uses_demote_to_helper_invocation &&
+                         profile.support_demote_to_helper_invocation && !program.syntax_list.empty() &&
+                         program.syntax_list.front().type == IR::AbstractSyntaxNode::Type::Block;
+        demote_owns_sample_mask = demote_guarded && !info.stores_sample_mask;
+        if (info.stores_sample_mask || demote_guarded) {
             const Id array_type{TypeArray(U32[1], Const(1U))};
             sample_mask = DefineOutput(*this, array_type, std::nullopt);
             Decorate(sample_mask, spv::Decoration::BuiltIn, spv::BuiltIn::SampleMask);
