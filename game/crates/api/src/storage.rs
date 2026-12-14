@@ -1617,7 +1617,7 @@ mod tests {
     use crate::disk::{DiskError, EditLock, Entry, EntryKind, MemDisk};
     use crate::manifest::{Reader, parse};
 
-    struct FailSaveDisk(MemDisk);
+    struct FailSaveDisk(MemDisk, Option<PathBuf>);
 
     impl Disk for FailSaveDisk {
         fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, DiskError> {
@@ -1642,6 +1642,9 @@ mod tests {
             self.0.rename(from, to)
         }
         fn remove_file(&self, path: &Path) -> bool {
+            if self.1.as_deref() == Some(path) && self.0.kind(path) == Some(EntryKind::File) {
+                return false;
+            }
             self.0.remove_file(path)
         }
         fn remove_dir(&self, path: &Path) -> bool {
@@ -1670,7 +1673,7 @@ mod tests {
     fn save_receipt_tracks_written_slot_and_save_write_failures() {
         host_sys::fake::reset();
         let main = MainThread::for_tests();
-        let disk = Arc::new(FailSaveDisk(MemDisk::new()));
+        let disk = Arc::new(FailSaveDisk(MemDisk::new(), None));
         let mut s = Storage::new(StorageConfig {
             disk: Arc::clone(&disk) as Arc<dyn Disk>,
             root: "/u/modstore".into(),
@@ -1693,6 +1696,40 @@ mod tests {
         s.frame(&main, 0, None, &mut j);
         let receipt = s.save_receipt();
         assert_eq!((receipt.serial, receipt.slot, receipt.idle, receipt.failures), (1, 7, true, 1));
+    }
+
+    #[test]
+    fn save_receipt_counts_failed_stale_file_removal() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let stale = "/u/modstore/save/0001/slot_07/a~b.json";
+        let disk = Arc::new(FailSaveDisk(MemDisk::new(), Some(stale.into())));
+        disk.0.put(stale, b"old playthrough data".to_vec());
+        let mut s = Storage::new(StorageConfig {
+            disk: Arc::clone(&disk) as Arc<dyn Disk>,
+            root: "/u/modstore".into(),
+            save_root: None,
+            save_profile: None,
+            mods_list: None,
+            save_user: Box::new(|| Some("0001".into())),
+        });
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(5));
+        s.frame(&main, 0, None, &mut j);
+
+        notes.note(Note::Written(6));
+        s.frame(&main, 0, None, &mut j);
+        let receipt = s.save_receipt();
+        assert_eq!((receipt.serial, receipt.slot, receipt.idle, receipt.failures), (1, 6, true, 0));
+
+        notes.note(Note::Written(7));
+        s.frame(&main, 0, None, &mut j);
+        let receipt = s.save_receipt();
+        assert_eq!(disk.0.get(stale).as_deref(), Some(b"old playthrough data".as_slice()));
+        assert_eq!((receipt.serial, receipt.slot, receipt.idle, receipt.failures), (2, 7, true, 1));
     }
 
     const SECOND: i64 = 1_000_000_000;

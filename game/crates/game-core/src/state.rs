@@ -268,6 +268,9 @@ mod tests {
             fake::write_u32(ENTRY + 8, crate::flags::hash(kind.name().as_bytes()));
             assert_eq!(crate::pause::types(), Some(kind.bit()));
             assert_eq!(stale(), Mode::Paused, "{kind:?} must preserve the current slot");
+            assert_eq!(mode_of(true, Some(IN_MAP_NS), true, false, false), Mode::Loading);
+            assert_eq!(mode_of(true, Some(IN_MAP_NS), false, true, false), Mode::Movie);
+            assert_eq!(mode_of(true, Some(IN_MAP_NS), false, false, true), Mode::Movie);
             assert_eq!(mode_of(false, Some(IN_MAP_NS), false, false, false), Mode::Title);
             assert_eq!(mode_of(true, None, false, false, false), Mode::Title);
         }
