@@ -173,8 +173,8 @@ pub fn wait_for(mut again: impl FnMut() -> *mut u8, size: usize, hooks: &mut imp
 /// The game's hooks: the thread's sleep, the host's log and its out-of-memory end. No Rust allocation (the log lines
 /// are printf-style calls with static formats); the host's C does allocate with its own malloc: the log's queue copies
 /// each line (`_strdup`; refused, the line is written at once instead), and the notice needs a thread of its own
-/// (refused, no notice: the line and the FATAL still). On Linux the end shows no notice (`hos_alloc_gave_up_rust`). In a
-/// test or a `fake` build there is no host to call: no wait, no line, and the end only counted ([`GAVE_UP`]).
+/// (refused, no notice: the line and the FATAL still). On Linux the end shows no notice (`hos_alloc_gave_up_rust`). In
+/// a test or a `fake` build there is no host to call: no wait, no line, and the end only counted ([`GAVE_UP`]).
 struct Real;
 
 #[cfg(any(test, feature = "fake"))]
@@ -260,8 +260,8 @@ impl Hooks for Real {
 }
 
 /// `HOS_TEST_ALLOC_REFUSE=<text>` whose text is in [`WHAT`]: at the 600th present, one Rust allocation of 1 PB, refused
-/// on any PC, to see what a player sees at the commit limit (the wait, the line, the notice on Windows and the stop), as
-/// the renderer's switch does for its C++. Called once a present (`game_presented`): one atomic add when off.
+/// on any PC, to see what a player sees at the commit limit (the wait, the line, the notice on Windows and the stop),
+/// as the renderer's switch does for its C++. Called once a present (`game_presented`): one atomic add when off.
 pub fn refuse_test() {
     use core::sync::atomic::{AtomicU32, Ordering};
     static PRESENTS: AtomicU32 = AtomicU32::new(0);
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_refusal_that_passes_waits_for_it() {
-        // (the log's case: 1 MiB + 16 refused at the commit limit, commit given back meanwhile; here after 3 more tries)
+        // (the log's case: 1 MiB + 16 refused at the commit limit, commit given back since; here after 3 more tries)
         let (given, tries, hooks) = run(3, 1_048_592);
         assert!(given, "the allocation came through on its 4th try again, but it was not returned");
         assert_eq!(tries, 4);
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn the_allocator_hands_out_and_takes_back_what_the_system_does() {
-        // (the common path: allocations, zeroed ones, a grown and a shrunk realloc, through `Waiting` as the game's are)
+        // (the common path: allocations, zeroed ones, a grown and a shrunk realloc, through `Waiting`, as the game's)
         let a = Waiting;
         for (size, align) in [(1, 1), (24, 8), (4096, 64), (1 << 20, 16), (3 << 20, 4096)] {
             let layout = Layout::from_size_align(size, align).unwrap();
@@ -390,16 +390,16 @@ mod tests {
     /// More than any PC has: refused by the system on every try.
     const PB: usize = 1 << 50;
 
-    /// The value, unknown to the optimiser: on Linux `System` is libc's `malloc`, which LLVM knows, and a `malloc` whose
-    /// pointer is only tested for null is taken away and called not null (Windows' `HeapAlloc` is not).
+    /// The value, unknown to the optimiser: on Linux `System` is libc's `malloc`, which LLVM knows, and a `malloc`
+    /// whose pointer is only tested for null is taken away and called not null (Windows' `HeapAlloc` is not).
     fn opaque<T>(v: T) -> T {
         core::hint::black_box(v)
     }
 
     #[test]
     fn a_refused_allocation_goes_through_the_wait_to_the_out_of_memory_end() {
-        // (the allocator's wiring: alloc, alloc_zeroed and realloc each reach the wait and its end; the end returns in a
-        // test, so the caller gets null, as std's handle_alloc_error would then see)
+        // (the allocator's wiring: alloc, alloc_zeroed and realloc each reach the wait and its end; the end returns in
+        // a test, so the caller gets null, as std's handle_alloc_error would then see)
         let a = Waiting;
         let huge = Layout::from_size_align(PB, 1).unwrap();
         let small = Layout::from_size_align(64, 8).unwrap();
