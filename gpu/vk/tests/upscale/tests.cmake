@@ -83,3 +83,5 @@ ls_test(psycho_output_bind SOURCES psycho_output_bind.cpp NO_DOCTEST CUTS psycho
         INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -Wno-unused-variable WARN)
 ls_test(psycho_product_gate SOURCES psycho_product_gate.cpp
         INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" NEEDS glslang WARN)
+ls_test(psycho_signed_output SOURCES psycho_signed_output.cpp NO_DOCTEST CUTS psycho_signed_output
+        FLAGS -Wno-unused-function WARN)

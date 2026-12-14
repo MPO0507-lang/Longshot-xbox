@@ -424,3 +424,12 @@ parts = [{ between = ["    const VkPipeline out_pipe =", "    const auto prep ="
 name = "the temporal output selects one pipeline but binds the stock pipeline"
 replace = [["vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, out_pipe);", "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.out);"]]
 output = "wrong bound output route or layout"
+
+[psycho_signed_output]
+source = "gpu/vk/shaders/dlss_out_wide_fit.comp"
+parts = [{ between = ["    const vec3 restored =", "\n}"] }]
+
+[[psycho_signed_output.mutant]]
+name = "clip negative BT.709 components at the signed output store"
+replace = [["vec4(restored, 1.0)", "vec4(max(restored, vec3(0.0)), 1.0)"]]
+output = "lost signed colour at the upscale store"
