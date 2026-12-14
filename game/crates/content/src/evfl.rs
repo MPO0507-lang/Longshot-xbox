@@ -433,7 +433,6 @@ const STEPS: usize = 1 << 21;
 const BRANCHES: usize = 1 << 20;
 /// Containers of params nested deeper than this are written as null.
 const PARAMS_DEPTH: usize = 8;
-const CT_ARGUMENT: u8 = 0;
 const CT_INT_ARRAY: u8 = 7;
 const CT_BOOL_ARRAY: u8 = 8;
 const CT_FLOAT_ARRAY: u8 = 9;
