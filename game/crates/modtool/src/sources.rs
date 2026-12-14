@@ -804,22 +804,16 @@ impl Place {
         Ok(f)
     }
 
-    /// A moved source's cached files (its listing) copied to its new folder, when that has no listing yet. The
-    /// listing goes last and whole (written to a temporary name, then linked in), so an interrupted copy leaves none
-    /// there and the next read copies again, and a listing another builder wrote there meanwhile is never replaced.
+    /// A moved source's listing copied to its new folder, when that has none yet: whole (written to a temporary name,
+    /// then linked in), so an interrupted copy leaves none there and the next read copies again, and a listing another
+    /// builder wrote there meanwhile is never replaced. Nothing else of the folder is carried.
     fn carry_listing(&self, from: &Path, to: &Path) {
         if to.join(LISTING).exists() {
             return;
         }
         let Ok(listing) = std::fs::read(from.join(LISTING)) else { return };
-        let Ok(entries) = std::fs::read_dir(from) else { return };
         if std::fs::create_dir_all(to).is_err() {
             return;
-        }
-        for e in entries.flatten() {
-            if e.file_name() != LISTING && e.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = std::fs::copy(e.path(), to.join(e.file_name()));
-            }
         }
         // (never over a listing another builder has written meanwhile, a fresher one from the new address: written
         // under a temporary name, then linked in, which fails if one is there already)
