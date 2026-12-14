@@ -377,17 +377,22 @@ fn size_json(z: &host_sys::settings_link::LsSize) -> J {
 /// The Output resolution's own text, as its closed row shows it (`value` the row's, `ultrawide` the Aspect ratio's): the
 /// list's ([`size_json`]: the picture and its shape) less `Native` (a narrow row cuts it); for a 16:9 size the host widens with the Aspect
 /// ratio at the monitor's shape (a file that follows the monitor it starts on), the picture drawn, 2584x1080 (21:9)
-/// for 1920x1080 on a 21:9 monitor. `None` for Custom (its field says the size) or a value past the sizes.
+/// for 1920x1080 on a 21:9 monitor, a Custom 1600x904 2160x904. `None` for any other Custom (its field says the size)
+/// or a value past the sizes.
 fn output_closed_text(r: &MenuRow, value: i64, ultrawide: i64, caps: &LsCapabilities) -> Option<J> {
     let SettingKind::Choice { choices, .. } = &r.kind else { return None };
     let own = i64::try_from(choices.len()).ok()?;
     let z = caps.sizes().get(usize::try_from(value.checked_sub(r.native.first)?.checked_sub(own)?).ok()?).copied()?;
-    if z.custom != 0 || z.w == 0 {
+    if z.w == 0 {
         return None;
     }
-    // (the list's text less "Native"; a 16:9 size the host widens, the picture it draws)
+    // (the list's text less "Native"; a 16:9 size the host widens, the picture it draws, a Custom one's too (its field
+    //  keeps the size typed); any other Custom the list's "Custom")
     let size = (u32::from(z.w), u32::from(z.h));
     let widened = if ultrawide != 0 { super::devices::widened_picture(size) } else { None };
+    if z.custom != 0 && widened.is_none() {
+        return None;
+    }
     Some(match widened {
         Some((w, h)) => json!({ "key": "%ux%u (%s)", "vars": [w, h, super::output::shape((w, h))] }),
         None if z.native != 0 => {
@@ -2608,6 +2613,11 @@ mod tests {
         crate::services::devices::set_output_for_tests(Some(crate::services::output::Output::new(start, screens)));
         assert_eq!(closed_at(1), Some(json!({ "key": "%ux%u (%s)", "vars": [2584, 1080, "21:9"] })), "widened");
         assert_eq!(closed_at(0), Some(json!({ "key": "%ux%u (%s)", "vars": [1920, 1080, "16:9"] })), "the game's 16:9");
+        // (a saved Custom 16:9 size with the monitor's shape: the picture drawn; its field keeps 1600x904)
+        caps.sizes[2] = LsSize { custom: 1, ..own(1600, 904) };
+        let custom_at = |ultrawide: i64| output_closed_text(&r, 3, ultrawide, &caps);
+        assert_eq!(custom_at(1), Some(json!({ "key": "%ux%u (%s)", "vars": [2160, 904, "21:9"] })), "Custom, widened");
+        assert_eq!(custom_at(0), None, "Custom at the game's 16:9: the list's Custom");
         crate::services::devices::set_output_for_tests(None);
     }
 

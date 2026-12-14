@@ -106,8 +106,13 @@ fn shapes_read_and_compare_as_whole_numbers() {
     assert_eq!(Ratio::parse("2.4e"), Some(Ratio::new(12, 5)), "no digits after the e: no exponent, as atof");
     assert_eq!(Ratio::parse("1e400").map(Ratio::clamp), Some(Ratio::SURROUND), "past 32 bits: the widest");
     assert_eq!(Ratio::parse("2e-12"), None, "under 32 bits' smallest: none");
+    // (any length of digits, as atof: a whole part past 32 bits, leading zeros in the fraction)
+    assert_eq!(Ratio::parse("24000000000e-10"), Some(Ratio::new(12, 5)));
+    assert_eq!(Ratio::parse("0.0000000024e9"), Some(Ratio::new(12, 5)));
+    assert_eq!(Ratio::parse("0.000024E5"), Some(Ratio::new(12, 5)));
+    assert_eq!(Ratio::parse("99999999999").map(Ratio::clamp), Some(Ratio::SURROUND), "past 32 bits: the widest");
     assert_eq!(Ratio::parse("2.1234567891234"), Some(Ratio::new(2_123_456_789, 1_000_000_000)), "nine places");
-    for none in ["", "0", "0:9", "21:0", "-2", "x", ":9", "99999999999"] {
+    for none in ["", "0", "0:9", "21:0", "-2", "x", ":9"] {
         assert_eq!(Ratio::parse(none), None, "{none:?}");
     }
     assert_eq!(Ratio::parse("5.3333").map(Ratio::clamp), Some(Ratio::SURROUND), "a ten-thousandth under 48:9");

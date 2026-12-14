@@ -141,9 +141,10 @@ impl Ratio {
     }
 
     /// `HOS_ASPECT`'s text: `a:b` or `a/b` (21:9, 3440:1440, blanks around the `:` too), or a number (2.3889,
-    /// 2.388888...: its digits over their power of ten, as many after the point as 32 bits hold, eight or nine; an
-    /// exponent after it too, `24e-1` 2.4). Blanks and a `+` before it, and anything after it, are left out, as C's
-    /// `atof` did; `None` for no shape (none written, 0, a negative).
+    /// 2.388888...: its digits over their power of ten, as many as 32 bits hold, nine or ten; a whole part past them
+    /// and an exponent, `24e-1` 2.4 and `24000000000e-10` too, as `atof` read them; past 32 bits the widest shape).
+    /// Blanks and a `+` before it, and anything after it, are left out, as C's `atof` did; `None` for no shape (none
+    /// written, 0, a negative, one under 32 bits' smallest).
     #[must_use]
     pub fn parse(text: &str) -> Option<Ratio> {
         let t = text.trim_start();
@@ -151,37 +152,41 @@ impl Ratio {
         let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
         let whole_end = digits(t);
         let rest = &t[whole_end..];
-        let whole: u32 = if whole_end == 0 { 0 } else { t[..whole_end].parse().ok()? };
         if let Some(b) = rest.trim_start().strip_prefix([':', '/']).filter(|_| whole_end > 0) {
+            let whole: u32 = t[..whole_end].parse().ok()?;
             let b = b.trim_start();
             let b_end = digits(b);
             let den: u32 = b[..b_end].parse().ok()?;
             let r = Ratio::new(whole, den);
             return r.is_known().then_some(r);
         }
-        let mut num = u64::from(whole);
-        let mut den = 1u64;
+        // (the number as atof reads it: its digits while they fit 32 bits, the rest a power of ten (a whole part's) or
+        //  left out (a fraction's), then an exponent; 24000000000e-10 is 2.4, 0.0000000024e9 2.4 too)
+        let (mut sig, mut ten) = (0u64, 0i64);
+        let mut take = |c: u8, fraction: bool| {
+            let next = sig * 10 + u64::from(c - b'0');
+            if next <= u64::from(u32::MAX) {
+                sig = next;
+                if fraction {
+                    ten -= 1;
+                }
+            } else if !fraction {
+                ten += 1;
+            }
+        };
+        t[..whole_end].bytes().for_each(|c| take(c, false));
         let mut after = rest;
         if let Some(frac) = rest.strip_prefix('.') {
             let frac_end = digits(frac);
             if whole_end == 0 && frac_end == 0 {
                 return None;
             }
-            // (the digits while the number and its power of ten fit 32 bits: 5.333333333's ninth is left out, 5.33333333)
-            for c in frac[..frac_end].bytes().take(9) {
-                let next = num * 10 + u64::from(c - b'0');
-                if next > u64::from(u32::MAX) {
-                    break;
-                }
-                (num, den) = (next, den * 10);
-            }
+            frac[..frac_end].bytes().for_each(|c| take(c, true));
             after = &frac[frac_end..];
         } else if whole_end == 0 {
             return None;
         }
-        // (an exponent, as atof reads one: `e` or `E`, a sign, digits; none written after the `e`: no exponent. Each
-        //  power of ten takes a ten off the denominator or puts one on the number, past 32 bits the widest shape;
-        //  a negative one puts a ten on the denominator while it fits, else takes a digit off the number)
+        // (an exponent: `e` or `E`, a sign, digits; none written after the `e`, no exponent)
         if let Some(e) = after.strip_prefix(['e', 'E']) {
             let (neg, e) = match e.strip_prefix('-') {
                 Some(e) => (true, e),
@@ -189,22 +194,25 @@ impl Ratio {
             };
             let e_end = digits(e);
             if e_end > 0 {
-                let mut ten = e[..e_end].parse::<u32>().unwrap_or(u32::MAX).min(64);
-                while ten > 0 && num != 0 {
-                    if !neg && den.is_multiple_of(10) {
-                        den /= 10;
-                    } else if !neg {
-                        num = (num * 10).min(u64::from(u32::MAX));
-                    } else if den * 10 <= u64::from(u32::MAX) {
-                        den *= 10;
-                    } else {
-                        num /= 10;
-                    }
-                    ten -= 1;
-                }
+                let n = e[..e_end].parse::<i64>().unwrap_or(i64::MAX).min(1000);
+                ten += if neg { -n } else { n };
             }
         }
-        // (a whole part past 32 bits is none)
+        // (sig x 10^ten: past 32 bits the widest shape there is, under them a digit taken off sig while the power of
+        //  ten does not fit the denominator, none once no digit is left)
+        let (mut num, mut den) = (sig, 1u64);
+        while ten > 0 && num != 0 {
+            num = (num * 10).min(u64::from(u32::MAX));
+            ten -= 1;
+        }
+        while ten < 0 && num != 0 {
+            if den * 10 <= u64::from(u32::MAX) {
+                den *= 10;
+            } else {
+                num /= 10;
+            }
+            ten += 1;
+        }
         let (num, den) = (u32::try_from(num).ok()?, u32::try_from(den).ok()?);
         let r = Ratio::new(num, den);
         r.is_known().then_some(r)

@@ -679,6 +679,12 @@ fn every_shape_offered_is_one_the_moves_reach_and_a_tall_size_comes_back() {
     assert!(!shapes.iter().any(|s| s == "32:9"), "a wider one cut: {shapes:?}");
     assert!(o.aspect_value((3440, 1440)).is_some());
     assert!(o.aspect_value((1880, 1080)).is_some(), "the player's own");
+    // (a listed size picked in the run: its shape stays too, 32:9 for 5120x1440)
+    o.chose((5120, 1440));
+    let shapes = o.aspect_shapes();
+    assert_eq!(shapes.len(), CAPS_LIST - 1, "{shapes:?}");
+    assert!(shapes.iter().any(|s| s == "32:9"), "the size the run has now: {shapes:?}");
+    assert!(o.aspect_value((5120, 1440)).is_some());
     let ratios: Vec<f64> = shapes
         .iter()
         .filter_map(|n| o.all().into_iter().find(|&s| own_shape(s) && shape(s) == *n))
