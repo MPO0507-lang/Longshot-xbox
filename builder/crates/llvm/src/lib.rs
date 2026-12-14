@@ -26,6 +26,8 @@ use std::fmt::Write;
 mod hotsplit_tests;
 mod sync;
 
+pub use sync::{Shape, Summaries, Summary, every as sync_every, summarize};
+
 /// The context's layout (builder/rt/a64.h's `GuestContext`, which asserts it): byte offsets of its fields.
 pub mod ctx {
     /// `x[0]`; `x[n]` is at `8 * n`, and `x[31]` is SP.
@@ -198,6 +200,9 @@ pub struct Module {
     symbols: BTreeSet<String>,
     /// The host's functions the IR calls or takes the address of, by name: their declarations.
     host_functions: BTreeMap<String, String>,
+    /// The program's summaries ([`Module::set_summaries`]): a direct call of a function with one stores only what it
+    /// or the caller may read (sync.rs). None: every dirty location is stored at every call.
+    summaries: Option<std::sync::Arc<Summaries>>,
     /// The host's globals the IR reads or writes, by name: their declarations.
     host_globals: BTreeMap<String, String>,
     /// The module's `source_filename`, when given.
@@ -263,10 +268,17 @@ impl Module {
             unlikely: None,
             symbols: BTreeSet::new(),
             host_functions: BTreeMap::new(),
+            summaries: None,
             host_globals: BTreeMap::new(),
             source_filename: None,
             split: None,
         }
+    }
+
+    /// The program's summaries for its functions' direct calls ([`summarize`]): each call stores only the dirty
+    /// locations its callee or the caller after it may read.
+    pub fn set_summaries(&mut self, summaries: std::sync::Arc<Summaries>) {
+        self.summaries = Some(summaries);
     }
 
     /// The module made for LLVM's hot-cold splitting (a hot unit's, unless `LONGSHOT_HOT_SPLIT=0`; the compile's
@@ -733,7 +745,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
             }
         }
-        let sync = sync::sync(f, m.opts.callee_saved, m.opts.slim.sync);
+        let sync = sync::sync(f, m.opts.callee_saved, m.opts.slim.sync, m.summaries.as_deref());
         FnWriter {
             m,
             f,
