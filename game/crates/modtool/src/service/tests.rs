@@ -2180,3 +2180,48 @@ fn signed_pack_preview_shows_a_withdrawn_release_without_installing_it() {
         assert!(!w.b.profile_dir.as_ref().unwrap().join("modpacks").exists());
     });
 }
+
+/// A source's listing that can't be written (its folder read-only): adding the source says so and keeps nothing; a
+/// refresh keeps it as the source's error, and the listing before stays.
+#[cfg(unix)]
+#[test]
+fn a_listing_that_cant_be_written_fails_an_add_and_is_a_refreshs_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let w = World::new("unwritable-listing");
+    let one = mod_files("a/hud", "1.0.0", "");
+    w.net.serve("https://cdn.example/1.lsmod", lsmod(&borrowed(&one)));
+    let url = "https://site.example/longshot-repo.json";
+    let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &hash(&one), "https://cdn.example/1.lsmod")]}]);
+    w.serve_repo(url, 1, &mods);
+    let place = crate::sources::Place::new(w.b.cache.path());
+    let probe = crate::sources::Source {
+        url: url.into(),
+        path: None,
+        kind: crate::sources::Kind::Repo,
+        name: String::new(),
+        key: None,
+        follow_branch: false,
+        fetched: None,
+        error: None,
+    };
+    let at = place.dir_of(&probe);
+    let lock = |mode: u32| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::create_dir_all(&at).unwrap();
+    lock(0o555);
+    let added = w.op(Caller::Cli, Op::SourceAdd(SourceAdd { url: url.into(), yes: true, ..SourceAdd::default() }));
+    lock(0o755);
+    let e = added.expect_err("an add whose listing can't be written fails");
+    assert!(e.text.contains("listing"), "{}", e.text);
+    assert!(place.read().unwrap().sources.iter().all(|s| s.url != url), "the source is not kept");
+    // (added for real, then its folder read-only: a refresh keeps the failure as the source's error)
+    w.add(url);
+    let before = std::fs::read(at.join("listing-2.json")).unwrap();
+    std::fs::remove_file(at.join("listing.json")).unwrap();
+    lock(0o555);
+    let list = w.op(Caller::Cli, Op::Sources(SourcesArgs { refresh: true }));
+    lock(0o755);
+    let list = list.unwrap();
+    let mine = list.as_array().unwrap().iter().find(|s| s["url"] == url).unwrap().clone();
+    assert!(mine["error"].as_str().is_some_and(|e| e.contains("listing")), "{mine}");
+    assert_eq!(std::fs::read(at.join("listing-2.json")).unwrap(), before, "the listing before stays");
+}

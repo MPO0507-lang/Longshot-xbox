@@ -933,6 +933,7 @@ impl Place {
         let dir = self.dir_of(s);
         let failed = |e: String| OpError::new("failed", e);
         let to = dir.join(LEGACY_LISTING);
+        let mut made = false;
         if !to.exists() {
             let mut older = serde_json::to_value(l).map_err(|e| failed(e.to_string()))?;
             let mut releases: Vec<&mut serde_json::Value> = Vec::new();
@@ -966,14 +967,20 @@ impl Place {
                 });
             let _ = std::fs::remove_file(&tmp);
             match put {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-                    return Err(failed(format!("{}: {e}", to.display())));
-                }
-                _ => (),
+                Ok(()) => made = true,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(failed(format!("{}: {e}", to.display()))),
             }
         }
         let text = serde_json::to_vec(l).map_err(|e| failed(e.to_string()))?;
-        build_core::fsx::write_atomic(&dir.join(LISTING), &text).map_err(|e| failed(e.to_string()))
+        build_core::fsx::write_atomic(&dir.join(LISTING), &text).map_err(|e| {
+            // (the older builders' listing made for it goes too: alone, it would be read as this source's, its
+            // releases without what they need)
+            if made {
+                let _ = std::fs::remove_file(&to);
+            }
+            failed(format!("{}: {e}", dir.join(LISTING).display()))
+        })
     }
 }
 
@@ -1121,6 +1128,20 @@ mod tests {
         let older: Listing = serde_json::from_slice(&std::fs::read(at.join(LEGACY_LISTING)).unwrap()).unwrap();
         assert_eq!(older.mods.len(), 1);
         assert_eq!(place.listing(&s), l);
+    }
+
+    #[test]
+    fn where_this_builders_listing_cant_be_written_the_older_one_made_for_it_goes_too() {
+        let dir = crate::testing::Scratch::new("sources-listing-2-fails");
+        let place = Place { root: dir.path().to_path_buf() };
+        let s = a_source("https://h/o/never-fetched");
+        let at = place.dir_of(&s);
+        // (a folder where listing-2.json goes: no file can be renamed over it)
+        std::fs::create_dir_all(at.join(LISTING)).unwrap();
+        let l = Listing { mods: vec![RepoMod { id: "a/b".into(), ..RepoMod::default() }], ..Listing::default() };
+        assert!(place.write_listing(&s, &l).is_err());
+        assert!(!at.join(LEGACY_LISTING).exists(), "no older listing left to be read as this source's");
+        assert!(place.listing(&s).mods.is_empty());
     }
 
     #[test]
