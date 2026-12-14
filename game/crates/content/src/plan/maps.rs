@@ -194,12 +194,16 @@ impl Exit {
         (0..3).all(|k| local[k].abs() <= self.half[k])
     }
 
-    /// Whether Link, his feet at `feet` (`player.state().position`), is in its box.
+    /// Whether Link, his feet at `feet` (`player.state().position`), is in its box: the point [`LINK_FEET_UP`] above
+    /// them, so an exit set on a floor holds him standing on it (the game puts his feet a hair under the floor).
     #[must_use]
     pub fn holds_link(&self, feet: [f64; 3]) -> bool {
-        self.holds(feet)
+        self.holds([feet[0], feet[1] + LINK_FEET_UP, feet[2]])
     }
 }
+
+/// How far above Link's feet an exit looks for him (m).
+pub const LINK_FEET_UP: f64 = 0.1;
 
 /// The flag an entrance is there by: `<word>.Arrive_<id>`, which no `content.flag` of the mod's can be (a flag's id is
 /// letters and digits).
