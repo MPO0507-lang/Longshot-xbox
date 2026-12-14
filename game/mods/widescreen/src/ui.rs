@@ -19,6 +19,8 @@
 
 use std::collections::HashMap;
 
+pub(crate) use game_core::menus::pause_pages::PAGE_STRIDE;
+
 use crate::layout::{CANVAS_HALF, CANVAS_HALF_Y};
 use crate::wide::{HUD_FULL, HUD_MAX, UiShape};
 
@@ -53,8 +55,6 @@ const SIDE: f32 = 1100.0;
 const CROSS: f32 = 0.25;
 /// Wider panes count by their origin only: glows, hit boxes, backdrops.
 const SIZE_CAP: f32 = 960.0;
-/// The pause menu's pages along their strips.
-pub(crate) const PAGE_STRIDE: f32 = 4280.0;
 /// How deep the plan looks into a tree.
 const DEPTH: u32 = 48;
 /// How far up a pane's ancestors are followed.
@@ -159,7 +159,8 @@ impl Node {
         self.kind != TYPE_NULL && self.kind != TYPE_PART
     }
 
-    /// The minimap's panes that move as one across, whatever they show.
+    /// The minimap's panes that move as one, across and up and down, whatever they show (planned by how far its icons
+    /// reached, the map and its icons had been moved apart on a narrower screen: Longshot #3817).
     #[must_use]
     pub fn live_map_anchor(&self) -> bool {
         self.map_mode == MapMode::Minimap && (self.class.minimap_group || self.class.rule == Rule::KeepOrigin)
@@ -745,6 +746,7 @@ impl Ui {
                         | Rule::Grow
                         | Rule::Spread
                         | Rule::SpreadWide
+                        | Rule::PauseHighlight
                         | Rule::Left
                         | Rule::Right
                         | Rule::Strip
@@ -850,7 +852,8 @@ impl Ui {
             let c = next;
             next = self.s.next_sibling[c];
             let n = self.nodes[c];
-            if n.class.lkind != LayoutKind::Plain || n.class.rule == Rule::Keep {
+            // (the minimap: moved down as one when it is placed, whatever it shows, Longshot #3817)
+            if n.class.lkind != LayoutKind::Plain || n.class.rule == Rule::Keep || n.live_map_anchor() {
                 continue;
             }
             if n.kind == TYPE_PART && n.oy.abs() < 1.0 {
@@ -1041,7 +1044,7 @@ impl Ui {
                     let mid = if n.x1 > n.x0 { (n.x0 + n.x1) * 0.5 } else { n.ox };
                     self.s.plan_new[i] = (mid - self.s.rest[i]) * (self.shape.mwx - 1.0);
                 }
-                if n.in_menu && n.class.rule == Rule::SpreadWide {
+                if n.in_menu && matches!(n.class.rule, Rule::SpreadWide | Rule::PauseHighlight) {
                     self.s.wide_new[i] = self.shape.mwx;
                 }
                 if !matches!(n.class.rule, Rule::Left | Rule::Right) {
