@@ -25,7 +25,9 @@ game gives no facing of his to read); it takes no click from the point under it.
 to point (the engine's focus), the line chosen ringed and named beside its point, in full below; the mouse picks one
 too. The card's button (A on it, or a click) marks the line chosen on the spot, where its point is: an entry in
 Longshot's registry `markers`, which the game draws in the world, its label cut to the 64 bytes the game takes, kept
-until the line is done, the mark taken away or a save loaded. A dungeon's map opens on the whole dungeon (All, first in
+until the line is done, the mark taken away or a save loaded. The List's card has the same button (Right from the row,
+then A, or a click), for a line with a place in the area's maps; a marked line has a dot in its icon's corner, on the
+map's point and the List's row. A dungeon's map opens on the whole dungeon (All, first in
 the column of floors at its left), all its places and Link on it; a floor (A or a click) shows its rooms over the
 whole dungeon at 22 %, with its own places and Link when he is on it. A place is on the floor whose map the game's
 map screen shows it on (`mapFrame`'s floors' `places`: its chests and Gold Skulltulas), else on its room's one floor
@@ -41,7 +43,7 @@ game gets no input then.
   placements from the player's own game files).
 - `src/view.ts`: the rules (pure): the atlas's areas and groups, each line's value cell, its texts in the menu's
   language (`text`, each as the catalogue writes it, with a capital), the marks, Link's area, the map's points.
-  `src/shared.ts`: the catalogue, the texts and the states, shared, and the map tab's reads and marks on the spot.
+  `src/shared.ts`: the catalogue, the texts and the states, shared, and the area's places and the marks on the spot.
   `src/main.tsx`: the window. `src/companions.tsx`: the corner panel and the marks in the world. While the window is open, or the corner panel or the marks need them
   in play, Progress listens to `progress.changed`, so the game reads the save's values once a second; with none of
   them, nothing is read. The window and the companions also ask `states()` themselves: with no read under 3 s old
