@@ -340,7 +340,7 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     o.codegen.watch_stores = env("LONGSHOT_WATCH_STORES").is_some_and(|v| v == "1");
     // (the float fast paths without their check, MXCSR following FPCR.FZ: on unless LONGSHOT_FP_NATIVE is an off word)
     o.fp_native = fp_native_on(env("LONGSHOT_FP_NATIVE").as_deref());
-    // (the marks, the slow calls and the sync written smaller, LONGSHOT_SLIM: off by default)
+    // (the marks, the slow calls and the sync written smaller, LONGSHOT_SLIM: on unless an off word)
     o.codegen.slim = slim(env("LONGSHOT_SLIM").as_deref())?;
     // (the skip list is not even read with the switch off, the default)
     let on = env("LONGSHOT_FP_NAN_MID");
@@ -360,10 +360,11 @@ pub fn fp_native_on(v: Option<&str>) -> bool {
     v.is_none_or(|v| build_core::switch(v) != Some(false))
 }
 
-/// The parts of the lifted code `LONGSHOT_SLIM`'s value `v` has written smaller ([`lift::whole::Slim`]): none when unset or an
-/// off word ([`build_core::switch`]), [`lift::whole::Slim::ON`] for an on word, else the parts it names (`marks,sync`).
+/// The parts of the lifted code `LONGSHOT_SLIM`'s value `v` has written smaller ([`lift::whole::Slim`]):
+/// [`lift::whole::Slim::ON`] when unset or an on word, none for an off word ([`build_core::switch`]: empty, `0`, `off`,
+/// `no`, `false`), else the parts it names (`marks,sync`).
 pub fn slim(v: Option<&str>) -> Result<lift::whole::Slim> {
-    let Some(v) = v else { return Ok(lift::whole::Slim::default()) };
+    let Some(v) = v else { return Ok(lift::whole::Slim::ON) };
     match build_core::switch(v) {
         Some(true) => Ok(lift::whole::Slim::ON),
         Some(false) => Ok(lift::whole::Slim::default()),
@@ -1085,12 +1086,12 @@ mod tests {
     }
 
     #[test]
-    fn the_smaller_code_is_off_unless_the_switch_asks_for_it_whole_or_by_part() {
-        for off in [None, Some("0"), Some(""), Some("off"), Some("no"), Some("false")] {
-            assert_eq!(slim(off).unwrap(), lift::whole::Slim::default(), "{off:?}");
+    fn the_smaller_code_is_on_unless_the_switch_turns_it_off_whole_or_by_part() {
+        for off in ["0", "", "off", "no", "false"] {
+            assert_eq!(slim(Some(off)).unwrap(), lift::whole::Slim::default(), "{off:?}");
         }
-        for on in ["1", "on", "yes", "true", " ON "] {
-            assert_eq!(slim(Some(on)).unwrap(), lift::whole::Slim::ON, "{on:?}");
+        for on in [None, Some("1"), Some("on"), Some("yes"), Some("true"), Some(" ON ")] {
+            assert_eq!(slim(on).unwrap(), lift::whole::Slim::ON, "{on:?}");
         }
         let marks = lift::whole::Slim { marks: true, ..lift::whole::Slim::default() };
         assert_eq!(slim(Some("marks")).unwrap(), marks);

@@ -18,7 +18,7 @@
 //!   (on), `--no-hot-split` (off) and `--hot-split-skip <list>` over them; the float fast paths of an add, subtract,
 //!   multiply, divide, fused multiply-add and square root without their check as the build makes them, by
 //!   `LONGSHOT_FP_NATIVE` (on unless an off word), or `--fp-native` (on) and `--no-fp-native` (off) over it; the marks,
-//!   the slow calls and the sync written smaller by `LONGSHOT_SLIM` (off unless set), or `--slim <0, 1 or parts>` over
+//!   the slow calls and the sync written smaller by `LONGSHOT_SLIM` (on unless an off word), or `--slim <0, 1 or parts>` over
 //!   it;
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
 //!   units), `--jobs N`, `--store <dir>`, `--force`;
