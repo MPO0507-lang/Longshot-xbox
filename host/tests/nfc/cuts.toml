@@ -8,6 +8,14 @@ block = "HLE(_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE)"
 source = "host/nn_nfp.c"
 between = ["static int tag_ending(const char *name) {", "/* The folder listed again, at most once a second (nfc_lk held) */"]
 
+[nfc_tap]
+source = "host/nn_nfp.c"
+block = "int hos_nfc_tap(int index) {"
+
+[nfc_detection]
+source = "host/nn_nfp.c"
+parts = [{block = "HLE(_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE)"}, {block = "HLE(_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE)"}]
+
 [[nfc_model_info.mutant]]
 name = "the figure's type read as the series (#2489)"
 replace = [["m[3] = tag[0x5a];", "m[3] = tag[0x57];"]]
