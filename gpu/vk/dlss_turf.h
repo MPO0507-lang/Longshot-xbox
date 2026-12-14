@@ -70,17 +70,25 @@ constexpr const Known* program(uint64_t key) {
 constexpr uint32_t kEyeWords[3] = {47, 51, 55};
 constexpr uint32_t kOriginWord = 16, kFlagWord = 24, kUnfadedBit = 1u << 18, kWidthWord = 87, kFadeWord = 96, kCutWord = 108;
 
-/// RX_VK_DLSS_TURF: unset or 1, every blade; 0, off; a larger number, the reach from the camera in the game's units past
-/// which blades keep the camera's motion; "show", every blade and each pixel drawn gets one fixed motion (with
-/// RX_VK_DLSS_DEBUG=motion that is a picture of what the pass draws)
+/// The reach the blades' motion is drawn within by default, in the game's units from the camera (about a metre each:
+/// the turf's patches are 0.25 apart). Past it a blade is a few pixels and its own move under a pixel: at PM's place in
+/// Hyrule Field (2026-12-14, 5120x2160, running in circles) made frames were as sharp with 20 as with every blade in
+/// each band of the picture, near to far, and the pass drew 150,000 of 1.7 million blades: about 0.3 ms of GPU time a
+/// frame in place of about 2 ms. (The turf itself reaches 100 at its highest preset and fades from 43)
+constexpr float kDefaultReach = 20.0f;
+
+/// RX_VK_DLSS_TURF: unset or 1, the blades within kDefaultReach; 0, off; a larger number, the reach from the camera in
+/// the game's units past which blades keep the camera's motion; "all", every blade; "show", the blades within the reach
+/// and each pixel drawn gets one fixed motion (with RX_VK_DLSS_DEBUG=motion that is a picture of what the pass draws)
 struct Switch {
     bool on = true, show = false;
-    float reach = 0;   // (0: no limit)
+    float reach = kDefaultReach;   // (0: no limit)
 };
 constexpr Switch parse_switch(const char* text) {
     Switch s;
     if (!text || !*text) return s;
     if (text[0] == 's' && text[1] == 'h' && text[2] == 'o' && text[3] == 'w' && !text[4]) return s.show = true, s;
+    if (text[0] == 'a' && text[1] == 'l' && text[2] == 'l' && !text[3]) return s.reach = 0, s;
     float v = 0, scale = 1;
     bool point = false, digits = false;
     for (const char* p = text; *p; p++) {

@@ -222,7 +222,7 @@ TEST_CASE("a pool's push constants: the frame before's values, or this frame's w
     CHECK(paired.shape_then[0] == 0.25f);
     CHECK(paired.flat_now == 0u);
     CHECK(paired.flat_then == 1u);
-    CHECK(paired.reach == 0.0f);
+    CHECK(paired.reach == dlss_turf::kDefaultReach);   // (a Switch as unset: the default reach)
     // no frame before: its values are this frame's, and the pool is not drawn (turf_motion leaves it out)
     sw.show = true, sw.reach = 40.0f;
     const dlss_turf::Push alone = dlss_turf::push(now, nullptr, 0, 18, sw);
@@ -280,26 +280,39 @@ TEST_CASE("the frame before's table is paired with only when it is that frame's"
     CHECK(src_has(chain, "if (s.turf_frame != frame) s.turf.clear();"));
 }
 
-TEST_CASE("RX_VK_DLSS_TURF: on when unset, 0 off, a number over 1 the reach, show") {
+TEST_CASE("RX_VK_DLSS_TURF: on within the default reach when unset, 0 off, a number over 1 the reach, all, show") {
     using dlss_turf::parse_switch;
+    using dlss_turf::kDefaultReach;
+    // (20 units: as sharp as every blade at PM's place in Hyrule Field, for about a tenth of the blades drawn)
+    CHECK(kDefaultReach == 20.0f);
     CHECK(parse_switch(nullptr).on);
-    CHECK(parse_switch(nullptr).reach == 0.0f);
+    CHECK(parse_switch(nullptr).reach == kDefaultReach);
     CHECK(!parse_switch(nullptr).show);
     CHECK(parse_switch("").on);
+    CHECK(parse_switch("").reach == kDefaultReach);
     CHECK(parse_switch("1").on);
-    CHECK(parse_switch("1").reach == 0.0f);
+    CHECK(parse_switch("1").reach == kDefaultReach);
     CHECK(!parse_switch("0").on);
     CHECK(!parse_switch("0.0").on);
     CHECK(parse_switch("40").on);
     CHECK(parse_switch("40").reach == 40.0f);
     CHECK(parse_switch("2.5").reach == 2.5f);
+    CHECK(parse_switch("all").on);   // (every blade: no limit)
+    CHECK(parse_switch("all").reach == 0.0f);
+    CHECK(!parse_switch("all").show);
+    CHECK(parse_switch("alls").reach == kDefaultReach);   // (not a value: as unset)
     CHECK(parse_switch("show").on);
     CHECK(parse_switch("show").show);
+    CHECK(parse_switch("show").reach == kDefaultReach);   // (it shows what the pass draws)
     CHECK(parse_switch("shown").on);   // (not a value: as unset)
     CHECK(!parse_switch("shown").show);
     CHECK(parse_switch("-3").on);
-    CHECK(parse_switch("-3").reach == 0.0f);
-    static_assert(!parse_switch("0").on && parse_switch("12").reach == 12.0f);
+    CHECK(parse_switch("-3").reach == kDefaultReach);
+    static_assert(!parse_switch("0").on && parse_switch("12").reach == 12.0f && parse_switch("all").reach == 0.0f);
+    // (a pool's push constants carry the reach the shaders compare with)
+    const dlss_turf::Frame f;
+    CHECK(dlss_turf::push(f, nullptr, 0, 18, parse_switch(nullptr)).reach == kDefaultReach);
+    CHECK(dlss_turf::push(f, nullptr, 0, 18, parse_switch("all")).reach == 0.0f);
 }
 
 TEST_CASE("the turf's programs are the two kinds' pre-pass, and the chain and the draw recording take them") {

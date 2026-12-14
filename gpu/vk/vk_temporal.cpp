@@ -1464,14 +1464,17 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
 
 using TurfPush = dlss_turf::Push;
 
-/// RX_VK_DLSS_TURF (dlss_turf::parse_switch), read once; the first call says what it is when it is not the default
+/// RX_VK_DLSS_TURF (dlss_turf::parse_switch), read once; the first call says what it is
 const dlss_turf::Switch& turf_switch() {
     static const dlss_turf::Switch sw = [] {
         const char* env = getenv("RX_VK_DLSS_TURF");
         const dlss_turf::Switch v = dlss_turf::parse_switch(env);
         if (!v.on) logf("vk: upscaler: turf motion: off (RX_VK_DLSS_TURF=%s)", env);
         else if (v.show) logf("vk: upscaler: turf motion: every pixel it draws gets one fixed motion (RX_VK_DLSS_TURF=show)");
-        else if (v.reach > 0) logf("vk: upscaler: turf motion: blades within %.1f units of the camera (RX_VK_DLSS_TURF)", v.reach);
+        else if (v.reach > 0)
+            logf("vk: upscaler: turf motion: blades within %.1f units of the camera (%s)", v.reach,
+                 v.reach == dlss_turf::kDefaultReach ? "the default; RX_VK_DLSS_TURF=all: every blade" : "RX_VK_DLSS_TURF");
+        else logf("vk: upscaler: turf motion: every blade (RX_VK_DLSS_TURF=all)");
         return v;
     }();
     return sw;
