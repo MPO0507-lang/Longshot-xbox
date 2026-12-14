@@ -94,7 +94,8 @@ def widening_checks(draw):
     before(bp, "pass_start_barrier(cmd);", call, "begin_pass: the widening after the pass-start barrier")
     before(bp, 'full_barrier(cmd, "barrier (after BC slice loads)");', call, "begin_pass: the widening after the BC slice loads")
     before(bp, call, "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the widening before the pass")
-    keep = "if (pass_keeps(ps, at) && !depth_clear_aspect) return;"
+    keep = "same = pass_keeps(ps, at) && !depth_clear_aspect && !color_clear_mask;"
+    before(bp, keep, "if (same) return;", "begin_pass: a kept pass returns before anything is recorded")
     before(bp, keep, call, "begin_pass: no widening for a pass already open")
     before(bp, keep, "end_pass(cmd);", "begin_pass: pass_keeps decides whether the pass is kept")
     keeps = function(draw, "bool pass_keeps(const Pass& ps, const Targets& at) {")
@@ -173,7 +174,7 @@ def at_draw_checks(draw):
     if d.count("widen8_before_draw(") != 1 or call not in d:
         raise SystemExit("draw: the widening at the draw is not asked for once, for the 8-bit indexed draws that bind 8-bit indices")
     before(d, "if (!seg_build().pending.empty()) {", call, "draw: the widening at the draw after the segment gathers it may read")
-    before(d, "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);", call,
+    before(d, "const bool recorded = !(p.fallback && d.mesh) || batched || fallback_record(cmd, p, d);", call,
            "draw: after the mesh fallback's dispatches")
     # (Integration 39, MeshBatch: the widening at the draw, which may end the pass (a batch's too: end_pass emits it first), is asked
     # before the draw goes into an open batch's segment: a batch's restart-off 8-bit draws end the batch for the widening at the draw)
@@ -191,7 +192,7 @@ def at_draw_checks(draw):
 def bind_checks(draw):
     """The two 8-bit binds: the range where Table::find gives one, else the 8-bit bind as before; the draws that may write memory"""
     d = function(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    use = "const W8Bind w8 = d.itype == 0 ? widen8_range(cmd, d, ib, cb.dyn.restart) : W8Bind{};"
+    use = "const W8Bind w8 = d.itype == 0 && !widen_u8 ? widen8_range(cmd, d, ib, cb.dyn.restart) : W8Bind{};"
     bind16 = "if (w8) bind_index(cmd, w8.buffer, w8.offset, VK_INDEX_TYPE_UINT16);"
     if d.count(use) != 2 or d.count(bind16) != 2:
         raise SystemExit("draw: the direct and indirect 8-bit binds do not both ask widen8_range")

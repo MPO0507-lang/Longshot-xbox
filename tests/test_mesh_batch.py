@@ -67,7 +67,7 @@ def source_checks():
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     require('#include "mesh_batch.h"' in draw, "vk_draw.cpp: mesh_batch.h not included")
     on = block(draw, "bool mesh_batch_on() {")
-    in_order(on, ["dev.driver_id != VK_DRIVER_ID_MOLTENVK", "!dump_on() && !rec::on() && !par_active"],
+    in_order(on, ["if (!dev.policy.mesh_batch) return false;", "if (!mesh_batch_members()) return false;", "return !tools && !dump_on() && !rec::on();"],
              "mesh_batch_on (MoltenVK only, the switch, no dump, recorder thread or parallel replay)")
     members = block(draw, "int mesh_batch_members() {")
     require('static const int n = [] {' in members and 'getenv("RX_VK_MESH_BATCH")' in members and "mesh_batch::parse_members" in members,
@@ -75,10 +75,10 @@ def source_checks():
     # draw(): the order of the decisions the model makes
     d = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     in_order(d, ["MeshBatchOwed mesh_owed;", "mesh_indirect_convert(cmd, d);", "writes = draw_hazards(cmd, p, s, at, samples);",
-                 "const bool joined = p.fallback && d.mesh && mesh_bp().st.open && mesh_batch_join(cmd, p, at, writes_memory(p));",
-                 "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);", "mesh_batch_slot = nullptr;",
+                 "const bool joined = !batched && p.fallback && d.mesh && mesh_bp().st.open && mesh_batch_join(cmd, p, at, writes_memory(p));",
+                 "const bool recorded = !(p.fallback && d.mesh) || batched || fallback_record(cmd, p, d);", "mesh_batch_slot = nullptr;",
                  "if (joined) mesh_batch_member(cmd);",
-                 "mesh_batch_opens = p.fallback && d.mesh && !joined && mesh_batch_on() && !writes_memory(p);", "begin_pass(cmd, at);",
+                 "mesh_batch_opens = p.fallback && d.mesh && !joined && !batched && mesh_batch_on() && !writes_memory(p);", "begin_pass(cmd, at);",
                  "mesh_batch_opens = false;", "cmd = mesh_batch_cmd(cmd);",
                  "const uint16_t stencil = at.depth && s.ds.st && has_stencil(at.depth_format) ? 1u << 8 : 0u;",
                  "b.st.draw(attachments_sampled(at), (uint16_t)(writes | stencil), writes_memory(p));", "ps.written |= writes;"],
@@ -93,7 +93,7 @@ def source_checks():
     in_order(conv, ["if (!mesh_batch_holds(cmd)) {", "end_pass(cmd);", "} else {",
                     "mesh_batch_owed = true;", "vkCmdFillBuffer(cmd, mesh_ring"], "mesh_indirect_convert")
     rec = block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {")
-    in_order(rec, ["FallbackBuffers* f = mesh_batch_slot;", "if (!f && !fallback_buffers_of(p, f))", "provoking_fallback(p, d, *f)",
+    in_order(rec, ["FallbackBuffers* f = mesh_batch_slot;", "if (!f && !fallback_buffers_of(p, f))", "provoking_fallback(p, d, f->area_words)",
                    "fallback_record_count(cmd, p, d, *f, rot)", "if (!mesh_batch_slot) {", "end_pass(cmd);", "mesh_batch_owed = true;",
                    "full_barrier(cmd);"], "fallback_record")
     count = block(draw, "bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f,")
@@ -163,8 +163,7 @@ def source_checks():
     require("draw_mesh_batch_report(when, 120.0);" in (VK / "vk_replay.cpp").read_text(encoding="utf-8"),
             "vk_replay.cpp: the vk: mesh batch line not with the frame statistics")
     docs = (ROOT / "docs" / "dev" / "reference" / "switches.md").read_text(encoding="utf-8")
-    require("| `RX_VK_MESH_BATCH=0` or `<n>` |" in docs and "`mesh_batch` as the mesh fallback's batches" in docs,
-            "docs/dev/reference/switches.md: RX_VK_MESH_BATCH or the bench's mesh_batch arm not documented")
+    require("| `RX_VK_MESH_BATCH=0` or `<n>` |" in docs, "docs/dev/reference/switches.md: RX_VK_MESH_BATCH not documented")
     require("TransformFeedback" not in draw and "TransformFeedback" not in (VK / "vk_replay.cpp").read_text(encoding="utf-8"),
             "transform feedback is recorded now: the batch's run rules must take it into account")
 

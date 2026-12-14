@@ -14492,8 +14492,7 @@ void widen8_drawn(VkCommandBuffer cmd, const Program& p) {
 /// (Widen8, index8_raw) Primitive restart as dynamic_state sets it for a draw (its rule word for word, tests/test_widen8.py), asked
 /// before the pass begins
 bool draw_restart(const NvnState& s, VkPrimitiveTopology topo, bool mesh) {
-    return !mesh && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&
-                topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    return !mesh && restart_in_use(s.restart, topo);
 }
 struct W8Bind {
     VkBuffer buffer = VK_NULL_HANDLE;
