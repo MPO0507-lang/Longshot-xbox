@@ -2029,6 +2029,39 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_rule_between_gift_and_count_finishes_the_named_give() {
+        let g = DungeonGame::new();
+        let ever = core::sync::atomic::AtomicBool::new(false);
+        let key = "Item_Dungeon_SmallKey_ForestTemple";
+        let rule = gift_of(0, "Item_Bomb", key, 3);
+        fake::write(g.gtext, b"Item_Bomb\0");
+        g.node_count(Some(10));
+        {
+            let live = gift_table(&[rule], &[], &ever).expect("the only gift");
+            gift(&live, g.gframe, g.gnode);
+        }
+        assert_eq!(fake::read(g.gtext, 22), b"Item_Dungeon_SmallKey\0");
+        assert!(g.given().is_empty());
+
+        // No chest rewards. Removing the last gift must leave the count site enabled
+        // for the action that already read the replacement name (#3964 F1).
+        let live = gift_table(&[], &[], &ever).expect("giftCount must still run");
+        assert!(live.gifts().is_empty() && live.places.is_empty());
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = 0x8400_8000;
+        let mut caller = guest::GuestCtx::new(&mut raw);
+        assert_eq!(gift_count_with(&mut caller, g.gframe, 10), 1);
+        assert_eq!(g.given(), [(g.held, 3), (g.total, 3)]);
+        assert_eq!(crate::items::held(key), Some(3));
+        assert!(dungeon_add(&mut caller, Some(&live), DungeonKind::SmallKey, 1), "hold the current dungeon's add");
+        assert!(!dungeon_add(&mut caller, Some(&live), DungeonKind::SmallKey, 1), "only once");
+        assert!(g.given().is_empty());
+        assert_eq!(g.act("Item_Bomb", &[], &[], 10), 10);
+        assert_eq!(fake::read(g.gtext, 10), b"Item_Bomb\0");
+        assert!(g.given().is_empty());
+    }
+
+    #[test]
     fn the_gifts_table_stays_up_once_a_dungeons_item_was_a_gift() {
         // (#3964's review, F1: rewards.giftCount is up while the gifts' table is published. A give rewards.gift wrote
         // for a dungeon's item must reach it even when the last rule went between the two sites, on another thread)
