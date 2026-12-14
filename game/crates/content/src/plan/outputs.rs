@@ -6,9 +6,9 @@ use std::f64::consts::PI;
 use super::curve;
 use super::declare::{
     Action, RANGE_KEYS, State, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file,
-    model_texture_file, names_a_word, own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file,
-    range_of, ref_stem, routine_actions, routine_door, routine_spot, routine_states, schedule_file, skin_file,
-    skin_format, texture_name_of,
+    model_texture_file, names_a_word, own_actor, own_place, path_closed, path_files, path_knots, path_stops,
+    place_file, range_of, ref_stem, routine_actions, routine_door, routine_spot, routine_states, schedule_file,
+    skin_file, skin_format, texture_name_of,
 };
 use super::raw::Src;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
@@ -2816,10 +2816,8 @@ mod tests {
     fn a_states_holds_replaces_what_the_games_action_already_says() {
         let (c, mut game) = state_alone();
         let hold = crate::patch::flag_hash(HELD);
-        game.schedule.game_actions = vec![vec![GameAction {
-            kind: 0,
-            setting: vec![("EquipmentStateWhenWalk".to_owned(), Node::UInt(hold))],
-        }]];
+        game.schedule.game_actions =
+            vec![vec![GameAction { kind: 0, setting: vec![("EquipmentStateWhenWalk".to_owned(), Node::UInt(hold))] }]];
         let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
         let mut schedule = village_schedule();
         applied(&mut schedule, output(&out, "patches/schedule-0.json"));

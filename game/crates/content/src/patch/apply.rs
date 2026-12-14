@@ -1230,8 +1230,7 @@ mod tests {
     fn copies_of_a_file_into_itself_are_bounded_in_all_and_in_depth() {
         let mut d = doc(dict(vec![("A", Node::Array(vec![Node::Int(1), Node::Int(2)]))]));
         // (each copy doubles the list it copies into itself: the ones past the bound are refused, none is made)
-        let ops: Vec<String> =
-            (0..40).map(|_| r#"{"op": "add", "path": "A/-", "from": "A"}"#.to_owned()).collect();
+        let ops: Vec<String> = (0..40).map(|_| r#"{"op": "add", "path": "A/-", "from": "A"}"#.to_owned()).collect();
         let a = run(&mut d, &format!(r#"{{"target": "t", "ops": [{}]}}"#, ops.join(",")));
         assert!(a.applied > 0 && a.failures.len() > 0, "{} applied, {} failed", a.applied, a.failures.len());
         assert!(whys(&a).iter().all(|w| w.starts_with("the copies of the file are more nodes")), "{:?}", whys(&a));
