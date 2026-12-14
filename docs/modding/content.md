@@ -813,14 +813,17 @@ node is **one** thing:
 **What it makes**: an event flow (`Event/EventFlow/<word>_<id>.bfevfl.zs`), a message file (`EventFlowMsg/<word>_<id>.msbt`)
 with every text in every language of the game, the rows of `EventSetting` and `GameAnalyzedEventInfo` that name its
 events, and the `EventEntry` of the character's own schedule, in every state of it. The copied character's own talk is
-replaced in the copy only.
+replaced in the copy only. The `EventEntry` lists of its schedules are set whole: the copy keeps none of the other
+proximity events the game's character had, only the talk and, with `near`, the near text.
 
 **Your script and a talk** meet at flags: the talk asks and sets them, the script reads, sets and watches them
 ([Flags](#flags)). A talk that loops needs a choice (or a question with something said on the way) to get out by: one that
 could never end is refused, as is a node that leads nowhere it says.
 
 For one of **the game's** characters, patch its event flow ([Event flows](files.md#event-flows)) and its texts.
-**Preview**: written from the game's own 240 talks; a game run has yet to show one.
+**Preview**: written from the game's own 240 talks. A game run has shown a talk on a mod's character, as a child and as
+an adult, run to its end: its texts and choices, `if` with a flag, rupees, the child and a chance, `set`, `add`, `rupees`,
+`play` and `call`. Not yet seen: `has`, `give` and `take` with an item in the pouch, `near`, and a `wait` at 60 frames a second.
 
 ## Typed patches
 

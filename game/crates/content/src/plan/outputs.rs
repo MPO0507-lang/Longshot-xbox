@@ -580,7 +580,14 @@ impl Content {
             b.s(", \"rows\": [\n  ");
             b.s(&ops.join(",\n  "));
             b.s("\n]}\n");
-            o.emit(format!("patches/rows-{table}.json"), b);
+            // (one patch the reader takes, or none made: a table's patch the merge skipped would leave the talks' flows
+            // and actors served without their rows)
+            let file = format!("patches/rows-{table}.json");
+            if ops.len() > crate::patch::OPS || b.0.len() >= crate::patch::MAX {
+                let (max_ops, max_bytes) = (crate::patch::OPS, crate::patch::MAX);
+                return Err(OutputError::TooLarge { file, ops: ops.len(), bytes: b.0.len(), max_ops, max_bytes });
+            }
+            o.emit(file, b);
         }
         Ok(())
     }

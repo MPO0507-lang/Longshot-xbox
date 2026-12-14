@@ -512,6 +512,58 @@ mod tests {
         }
     }
 
+    /// The relocation table lists each pointer the fixture's layout has, by where it stands (from the header, the
+    /// flowchart, its actors, events and entry points), not only the ones it happens to hold: a writer that leaves one
+    /// out, the flowchart's events among them, fails here.
+    #[test]
+    fn the_relocation_table_names_every_pointer_the_layout_has() {
+        let f = made();
+        let b = write(&f);
+        let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        let relt = u32_at(0x18);
+        let mut listed = Vec::new();
+        for k in 0..u32_at(relt + 0x24) {
+            let (base, mask) = (u32_at(relt + 0x28 + 8 * k), u32_at(relt + 0x2c + 8 * k));
+            listed.extend((0..32).filter(|bit| mask >> bit & 1 == 1).map(|bit| base + 8 * bit));
+        }
+        let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize;
+        let mut want = vec![0x28, 0x30, 0x38, 0x40];
+        let chart = u64_at(0x28);
+        want.push(chart);
+        let block = u64_at(chart);
+        want.extend([0x20, 0x28, 0x30, 0x38, 0x40].map(|o| block + o));
+        let (actors, events, entries) = (u64_at(block + 0x28), u64_at(block + 0x30), u64_at(block + 0x40));
+        for i in 0..f.actors.len() {
+            want.extend([0, 8, 0x10, 0x18, 0x20, 0x28].map(|o| actors + 0x38 * i + o));
+        }
+        for (i, e) in f.events.iter().enumerate() {
+            let at = events + 0x30 * i;
+            want.push(at);
+            match e {
+                Event::Action { params, .. } if params.is_some() => want.push(at + 0x10),
+                Event::Action { .. } => {}
+                Event::Switch { params, .. } => {
+                    want.push(at + 0x18);
+                    if params.is_some() {
+                        want.push(at + 0x10);
+                    }
+                }
+                Event::SubFlow { params, .. } => {
+                    want.extend([at + 0x18, at + 0x20]);
+                    if params.is_some() {
+                        want.push(at + 0x10);
+                    }
+                }
+            }
+        }
+        for i in 0..f.entries.len() {
+            want.extend([0, 0x10].map(|o| entries + 0x20 * i + o));
+        }
+        for at in want {
+            assert!(listed.contains(&at), "the pointer field at {at:#x} is not in the relocation table");
+        }
+    }
+
     #[test]
     fn a_dictionary_finds_each_name() {
         let names = ["IsWaitEnd", "IsCloseDialog", "A", "AB", "ChoiceLabel1", "ChoiceLabel2", "ASName"];

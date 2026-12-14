@@ -107,6 +107,11 @@ fn actor_named(c: &Content, v: Option<&Json>, what: &str) -> R {
     if names_a_word(name) && own_actor(c, name).is_none() {
         bail!("{what} \"{}\" is another mod's: a talk gives and takes the game's and this mod's own", cut(name, 63));
     }
+    if let Some(own) = own_actor(c, name)
+        && own.kind != Kind::Item
+    {
+        bail!("{what} \"{}\" is an actor of this mod's, not an item(): a talk gives, takes and asks for items", cut(name, 63));
+    }
     Ok(())
 }
 
@@ -259,6 +264,9 @@ fn node_ok(c: &Content, d: &Json, id: &str, node: &Json, localized: &dyn Fn(Opti
                     bail!("{what}: \"call\" is {{ flow, entry, params }}: a flow of the game's and its entry point");
                 }
             }
+            if call.get("params").is_some_and(|p| *p != Json::Null && p.as_object().is_none()) {
+                bail!("{what}: \"params\" is an object of bools, numbers and texts by name: {{ \"Count\": 3 }}");
+            }
             let params = call.get("params").and_then(Json::as_object).unwrap_or_default();
             // (as the flow writes them: a whole number an int of 32 bits, another a float, a text as it is)
             let fits = |v: &Json| match v {
@@ -333,12 +341,62 @@ pub(super) fn talk_ok(c: &Content, d: &Json, localized: &dyn Fn(Option<&Json>, &
     if let Some(id) = endless(d) {
         bail!("a talk's node \"{id}\" comes back to itself with no choice on the way: it would never end");
     }
+    if let Some(id) = never_ends(d, start) {
+        bail!("a talk's node \"{id}\" has no way out: every way on from it comes back round (leave one \"next\", \"to\", \"then\" or \"else\" out, to end there)");
+    }
     let name = format!("{}_{id}", c.word);
     let file = format!("EventFlowMsg/{name}.msbt");
     if c.decls.iter().any(|e| e.kind == Kind::Messages && e.name == file) {
         bail!("the message file {file} is this mod's already: a talk of another id");
     }
+    // (the game's files are found by a name without regard to case: two talks \"Chat\" and \"chat\" would share one)
+    if c.decls.iter().any(|e| e.kind == Kind::Talk && e.name.eq_ignore_ascii_case(&name)) {
+        bail!("a talk of this mod's has an id that is this one's but for its case: \"{}\"", cut(id, 40));
+    }
     Ok(name)
+}
+
+/// A node reachable from `start` from which no way leads to an end, if there is one. A way ends where a node leaves its
+/// `next`, a choice's `to`, `then` or `else` out; the nodes that can reach one are found by working back from them.
+fn never_ends<'a>(d: &'a Json, start: &str) -> Option<&'a str> {
+    let list = nodes(d);
+    let outs = |node: &Json| -> Vec<Option<String>> {
+        let get = |from: &Json, key: &str| from.get(key).and_then(Json::as_str).map(str::to_owned);
+        if node.get("if").is_some() {
+            return vec![get(node, "then"), get(node, "else")];
+        }
+        if node.get("choices").is_some() {
+            return choices(node).iter().map(|ch| get(ch, "to")).collect();
+        }
+        vec![get(node, "next")]
+    };
+    let ways: Vec<(&str, Vec<Option<String>>)> = list.iter().map(|(id, n)| (id.as_str(), outs(n))).collect();
+    let mut can_end: Vec<&str> = Vec::new();
+    loop {
+        let before = can_end.len();
+        for (id, out) in &ways {
+            if !can_end.contains(id) && out.iter().any(|w| w.as_deref().is_none_or(|to| can_end.contains(&to))) {
+                can_end.push(id);
+            }
+        }
+        if can_end.len() == before {
+            break;
+        }
+    }
+    let mut open = vec![start];
+    let mut seen: Vec<&str> = Vec::new();
+    while let Some(at) = open.pop() {
+        if seen.contains(&at) {
+            continue;
+        }
+        seen.push(at);
+        let Some((id, out)) = ways.iter().find(|(id, _)| *id == at) else { continue };
+        if !can_end.contains(id) {
+            return Some(id);
+        }
+        open.extend(out.iter().flatten().map(String::as_str));
+    }
+    None
 }
 
 /// A node a talk would never end at, if there is one: one that leads back to itself by `next` alone, or over nodes that
@@ -662,21 +720,28 @@ fn reached(g: &Game<'_>, name: &str, own: &[u8], entry: &str) -> Result<Vec<Stri
     let mut files: Vec<(String, Option<Vec<u8>>)> = vec![(name.to_owned(), Some(own.to_vec()))];
     let mut open = vec![(name.to_owned(), entry.to_owned(), false)];
     while let Some((flow, entry, direct)) = open.pop() {
-        if seen.iter().any(|(f, x)| *f == flow && *x == entry) {
-            continue;
-        }
-        seen.push((flow.clone(), entry.clone()));
         if !files.iter().any(|(f, _)| *f == flow) {
             let bytes = g.files.and_then(|f| f.file(&format!("Event/EventFlow/{flow}.bfevfl.zs")));
             files.push((flow.clone(), bytes));
         }
-        let Some((_, Some(bytes))) = files.iter().find(|(f, _)| *f == flow) else {
-            // (a flow of the game's own that its files do not have is passed over; one the talk names is not)
-            if direct && g.files.is_some_and(|f| f.reads_files()) {
-                return Err(format!("the game has no event flow {flow}"));
+        let bytes = files.iter().find(|(f, _)| *f == flow).and_then(|(_, b)| b.as_deref());
+        let reads = g.files.is_some_and(|f| f.reads_files());
+        // (each call the talk's own flow makes is checked, though another way may have reached its entry first; a
+        // flow of the game's own that its files do not have is passed over, one the talk names is not)
+        if direct && reads {
+            if flow == name {
+                return Err(format!("the talk calls its own flow {flow}: a call is a flow of the game's"));
             }
+            let Some(bytes) = bytes else { return Err(format!("the game has no event flow {flow}")) };
+            if crate::evfl::sub_flows(bytes, &entry).is_none() {
+                return Err(format!("the game's event flow {flow} has no entry point {entry}"));
+            }
+        }
+        if seen.iter().any(|(f, x)| *f == flow && *x == entry) {
             continue;
-        };
+        }
+        seen.push((flow.clone(), entry.clone()));
+        let Some(bytes) = bytes else { continue };
         for (f, x) in crate::evfl::sub_flows(bytes, &entry).unwrap_or_default() {
             let f = if f.is_empty() { flow.clone() } else { f };
             if f != name && !out.contains(&f) {
@@ -742,6 +807,7 @@ pub(super) fn event_entry(e: &Decl) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::outputs::GameFiles;
 
     fn talker() -> (Content, String) {
         let mut c = Content::new("a/b", "");
@@ -820,6 +886,98 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_with_a_way_out_is_a_talk() {
+        let (mut c, name) = talker();
+        let def = format!(
+            r#"{{"id": "Chat", "actor": "{name}", "start": "a", "nodes": {{
+                "a": {{"say": "x", "choices": [{{"text": "again", "to": "b"}}, {{"text": "bye"}}]}},
+                "b": {{"say": "y", "next": "a"}}}}}}"#
+        );
+        c.declare("talk", def.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_mod_actor_is_no_item_to_give_or_ask_for() {
+        let (mut c, name) = talker();
+        for verb in [format!(r#""give": "{name}""#), format!(r#""take": "{name}""#)] {
+            let def = format!(r#"{{"id": "Chat", "actor": "{name}", "start": "a", "nodes": {{"a": {{{verb}}}}}}}"#);
+            let said = c.declare("talk", def.as_bytes()).unwrap_err().to_string();
+            assert!(said.contains("is an actor of this mod's, not an item()"), "{said}");
+        }
+    }
+
+    #[test]
+    fn talk_ids_that_differ_by_case_or_a_messages_file_of_a_talk_are_refused() {
+        let (mut c, name) = talker();
+        let other = c.declare("actor", br#"{"id": "Smith", "from": "Npc_Villager", "name": "Smith"}"#).unwrap();
+        let def = |id: &str, actor: &str| {
+            format!(r#"{{"id": "{id}", "actor": "{actor}", "start": "a", "nodes": {{"a": {{"say": "x"}}}}}}"#)
+        };
+        let talk = c.declare("talk", def("Chat", &name).as_bytes()).unwrap();
+        let said = c.declare("talk", def("chat", &other).as_bytes()).unwrap_err().to_string();
+        assert!(said.contains("but for its case"), "{said}");
+        // (a message file of the talk's own name, declared after the talk, is the talk's: refused as the other way is)
+        let leaf = talk.strip_prefix(&format!("{}_", c.word)).unwrap();
+        let file = format!(r#"{{"file": "EventFlowMsg/{leaf}.msbt", "labels": {{"hello": "Hi"}}}}"#);
+        let said = c.declare("messages", file.as_bytes()).unwrap_err().to_string();
+        assert!(said.contains("is a talk's of this mod's"), "{said}");
+    }
+
+    struct Flows(Vec<(String, Vec<u8>)>);
+    impl GameFiles for Flows {
+        fn model_of(&self, name: &str) -> Result<crate::plan::outputs::GameModel, String> {
+            Err(format!("no model {name}"))
+        }
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            self.0.iter().find(|(n, _)| path == format!("Event/EventFlow/{n}.bfevfl.zs")).map(|(_, b)| b.clone())
+        }
+        fn schedule_of(&self, actor: &str) -> Result<crate::plan::outputs::GameSchedule, String> {
+            Err(format!("no schedule {actor}"))
+        }
+        fn animations_of(&self, actor: &str) -> Result<Vec<String>, String> {
+            Err(format!("no animations {actor}"))
+        }
+        fn plays(&self, _: &[String], _: &[&str]) -> bool {
+            false
+        }
+    }
+
+    /// A call whose flow the game has but whose entry point it lacks, or that names the talk's own flow, is refused.
+    #[test]
+    fn a_call_names_a_flow_and_an_entry_the_game_has() {
+        let sub = |flow: &str, entry: &str| Flow {
+            name: "Own".to_owned(),
+            actors: Vec::new(),
+            events: vec![Event::SubFlow {
+                flow: flow.to_owned(),
+                entry: entry.to_owned(),
+                params: None,
+                next: NONE,
+            }],
+            entries: vec![("Talk".to_owned(), 0)],
+        };
+        let theirs = crate::flow::write(&Flow {
+            name: "Theirs".to_owned(),
+            actors: Vec::new(),
+            events: vec![Event::SubFlow {
+                flow: "Other".to_owned(),
+                entry: "Real".to_owned(),
+                params: None,
+                next: NONE,
+            }],
+            entries: vec![("Real".to_owned(), 0)],
+        });
+        let game = Flows(vec![("Theirs".to_owned(), theirs)]);
+        let g = Game { files: Some(&game), ..Game::default() };
+        let run = |flow: &str, entry: &str| reached(&g, "Own", &crate::flow::write(&sub(flow, entry)), "Talk");
+        assert_eq!(run("Theirs", "Real").unwrap(), ["Other", "Theirs"]);
+        let said = run("Theirs", "Fake").unwrap_err();
+        assert!(said.contains("has no entry point Fake"), "{said}");
+        assert!(run("Nowhere", "Real").unwrap_err().contains("has no event flow Nowhere"));
+        assert!(run("Own", "Talk").unwrap_err().contains("its own flow"));
+    }
+
+    #[test]
     fn a_wait_is_counted_at_the_games_60_frames_a_second() {
         // (a wait of 2 lasted about 1 s in the game at 60 frames a second: the event's Frames are the game's frames)
         let (mut c, name) = talker();
@@ -851,6 +1009,18 @@ mod tests {
             (r#""start": "a", "nodes": {"a": {"give": "Item_M00000000_X"}}"#, "is another mod's"),
             (r#""start": "a", "nodes": {"a": {"rupees": 0}}"#, "how many it gives"),
             (r#""start": "a", "nodes": {"a": {"say": "x", "next": "a"}}"#, "comes back to itself"),
+            (
+                r#""start": "a", "nodes": {"a": {"say": "x", "next": "b"}, "b": {"if": {"chance": true}, "then": "a", "else": "a"}}"#,
+                "has no way out",
+            ),
+            (
+                r#""start": "a", "nodes": {"a": {"say": "x", "choices": [{"text": "p", "to": "a"}, {"text": "q", "to": "b"}]}, "b": {"say": "y", "next": "a"}}"#,
+                "has no way out",
+            ),
+            (
+                r#""start": "a", "nodes": {"a": {"call": {"flow": "F", "entry": "E", "params": [1]}}}"#,
+                "is an object of bools, numbers and texts",
+            ),
             (
                 r#""start": "a", "nodes": {"a": {"if": {"chance": true}, "then": "b"}, "b": {"set": ":Met", "next": "a"}}"#,
                 "comes back to itself",

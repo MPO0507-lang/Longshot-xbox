@@ -819,7 +819,7 @@ doc = """A conversation of a character of the mod's, as data: its texts in every
 of flags, items, rupees and the hour, flags set, items given and taken. It is made into an event flow of the mod's own, \
 the message file its texts are in and the rows that name its events, and the character's schedule says it is what \
 happens when Link talks to it (docs/modding/content.md#talks). A script follows it by the flags it sets. **Preview**: \
-written from the game's own talks; a game run has yet to confirm it."""
+written from the game's own talks; a game run has confirmed a talk's texts, choices, \nconditions, flags, rupees, `play` and `call`, and not yet `has`, `give` and `take` with a pouch item, `near` or a `wait` at 60 frames \na second."""
 params = [
   { name = "def", type = "value", doc = "The talk: `{ id, actor, start, nodes, greet?, near? }` (docs/modding/content.md#talks)" },
 ]

@@ -1784,8 +1784,11 @@ fn messages_ok(c: &Content, d: &Json) -> R<String> {
         );
     };
     let name = cut(&format!("{folder}/{}_{leaf}.msbt", c.word), NAME - 1).to_owned();
-    if c.decls.iter().any(|e| e.kind == Kind::Messages && e.name == name) {
+    if c.decls.iter().any(|e| e.kind == Kind::Messages && e.name.eq_ignore_ascii_case(&name)) {
         bail!("the message file {name} is this mod's already (content.text adds labels to it)");
+    }
+    if c.decls.iter().any(|e| e.kind == Kind::Talk && super::talk::message_file(e).eq_ignore_ascii_case(&name)) {
+        bail!("the message file {name} is a talk's of this mod's: its texts are in it");
     }
     let labels = d.get("labels").and_then(Json::as_object).filter(|l| (1..=1024).contains(&l.len()));
     let Some(labels) = labels else {
