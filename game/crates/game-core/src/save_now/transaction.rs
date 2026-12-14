@@ -343,6 +343,23 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_native_choice_still_requires_a_safe_slot_after_the_exit_expires() {
+        for competing in [false, true] {
+            *watch() = Some(Watch { trace: None, target: TARGET, paused: false, stage: Stage::Choosing });
+            if competing {
+                requested();
+            }
+            let guarded = choosing();
+            finish(1, At::Failed(Why::Busy));
+            let delayed = choosing();
+            let accepted = chosen(TARGET);
+            let released = watch().take().is_none();
+            assert!(guarded && delayed, "a delayed save must never reach the stock six-slot chooser");
+            assert!(accepted && released, "the validated late write has no exit to satisfy");
+        }
+    }
+
+    #[test]
     fn live_chooser_can_bind_once_to_a_recent_autosave_in_the_same_quest() {
         let reused = Target { logical: 6, file: 14, record: 2, ..TARGET };
         for (paused, choice, accepted) in
