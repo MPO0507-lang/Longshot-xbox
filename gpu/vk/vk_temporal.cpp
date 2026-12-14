@@ -775,15 +775,7 @@ bool pose_read_at_draw(const State& s, const State::Skin& k, bool staged) {
 // ---- (longshot) SegXfer: a skinned draw's reads across a segment's cut (docs/dev/reference/segmented-binding.md). gpu_buffer_bind returns such
 // a range empty; actor_motion's failure branches bind it piece by piece (gpu_span_bind, after the dispatch's admission, which
 // demanded it: temporal_actor_demands). Only where a domain exists (gpu_span_any: macOS) ----
-/// A refused read (no room in the recording's arena): logged at error level and counted (the first 16, then every 1000th); the
-/// draw is skipped, as one whose buffers are not bound
-std::atomic<int64_t> st_seg_xfer_refused{0};
-void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
-    const int64_t n = ++st_seg_xfer_refused;
-    if (n <= 16 || n % 1000 == 0)
-        logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s: skipped (%lld so far)", what, (unsigned long long)gpu,
-                (unsigned long long)size, why, (long long)n);
-}
+// (a refused read: seg_xfer_refused, vk_internal.h)
 /// The pose's bytes of s (its bones, or its origin) into the pose buffer at at: one copy per piece, in order
 void pose_pieces(VkCommandBuffer cmd, const SpanRef& s, VkBuffer pose, uint64_t at) {
     span_xfer::split(s, 0, s.size, [&](uint32_t, const SpanPiece& q, uint64_t offset, uint64_t from, uint64_t bytes) {

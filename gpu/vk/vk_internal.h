@@ -437,6 +437,9 @@ struct SpanRef {
 /// per-draw SegSig building takes the span-layout lock per descriptor (consumer plan R1e; caching it is a measured follow-up).
 /// Any thread, no lock
 bool gpu_span_any();
+/// A read across a segment's cut that cannot be recorded (no room in the recording's arena): logged at error level and counted
+/// (the first 16, then every 1000th); the caller leaves its draw out (vk_draw.cpp)
+void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why);
 /// [gpu, gpu + size) bound: one piece when one memory holds it (the ordinary binding), else one piece per segment it spans. gpu as
 /// gpu_buffer_bind takes it (a virtual pool's address is translated first). Only from a consumer's failure branch (above). Each
 /// piece's address is its buffer's (the import's, or the mirror's when the binding is the mirror) plus offset, 0 only where

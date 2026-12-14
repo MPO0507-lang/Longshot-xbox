@@ -225,15 +225,7 @@ int format_class(VkFormat f) {
     }
 }
 
-/// (longshot, SegXfer) A copy whose buffer side is across a segment's cut and cannot be recorded (no room in the recording's
-/// arena): skipped, logged at error level and counted (the first 16, then every 1000th), never silently
-std::atomic<int64_t> st_seg_xfer_refused{0};
-void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
-    const int64_t n = ++st_seg_xfer_refused;
-    if (n <= 16 || n % 1000 == 0)
-        logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s: skipped (%lld so far)", what, (unsigned long long)gpu,
-                (unsigned long long)size, why, (long long)n);
-}
+// (longshot, SegXfer) a copy across a cut that cannot be recorded: seg_xfer_refused, vk_internal.h
 } // namespace
 
 void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to_image) {

@@ -10950,8 +10950,8 @@ void dump_pieces(VkCommandBuffer cmd, const SpanRef& s, const char* what) {
         dump_buffer(cmd, q.buffer, offset, bytes, label);
     });
 }
-/// A side read that cannot be recorded (no room in the recording's arena): logged at error level and counted (the first 16, then
-/// every 1000th); its draw is left out
+} // namespace
+/// (vk_internal.h) A side read across a segment's cut that cannot be recorded; vk_temporal.cpp's skinned draws use it too
 std::atomic<int64_t> st_seg_xfer_refused{0};
 void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
     const int64_t n = ++st_seg_xfer_refused;
@@ -10959,7 +10959,6 @@ void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char*
         logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s: left out (%lld so far)", what, (unsigned long long)gpu,
                 (unsigned long long)size, why, (long long)n);
 }
-} // namespace
 void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     if (perf_lines::lines()) [[unlikely]] perf_lines::pass_end(ps.open);   // (PerfInstr L1, L2, L3, L6: why it ends, before the open check)
