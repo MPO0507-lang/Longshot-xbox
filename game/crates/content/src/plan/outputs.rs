@@ -2805,7 +2805,7 @@ mod tests {
         let root = schedule.root.unwrap();
         let list = root.get("ConditionalSchedule").unwrap().as_array().unwrap();
         assert_eq!(list.len(), 3);
-        let state = list.iter().find(|e| e.get("ConditionFlag") != Some(&Node::string("Other_Flag"))).unwrap();
+        let state = list.iter().find(|e| e.get("ConditionFlag") == Some(&Node::string("Game_Flag"))).unwrap();
         let action = &state.get("ActionSchedule").unwrap().as_array().unwrap()[0];
         assert!(action.get("ActionType").is_some() && action.get("ActionTimeDivision").is_some(), "{action:?}");
         let other = list.iter().find(|e| e.get("ConditionFlag") == Some(&Node::string("Other_Flag"))).unwrap();
