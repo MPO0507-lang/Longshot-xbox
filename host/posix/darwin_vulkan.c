@@ -5,10 +5,10 @@
    LoaderDriverInterface.md (a manifest's relative library_path is relative to the manifest's folder). */
 #if defined(__APPLE__)
 #include "darwin_vulkan.h"
+#include "darwin_process.h"
 #include "darwin_metal_cache.h"
 #include <dlfcn.h>
 #include <limits.h>
-#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -78,12 +78,10 @@ int hos_darwin_vulkan_driver(const char *requested, const char *user_files, int 
     return HOS_DARWIN_VK_LOADER;
 }
 
-/* The executable's own path, links resolved (the packaged layout keeps its libraries and manifests beside it) */
+/* The executable's own path, links resolved (the packaged layout keeps its libraries and manifests beside it):
+   darwin_process.c's, empty when it is not known */
 static void executable_path(char exe[PATH_MAX]) {
-    char resolved[PATH_MAX];
-    uint32_t size = PATH_MAX;
-    if (_NSGetExecutablePath(exe, &size) != 0) exe[0] = 0;
-    else if (realpath(exe, resolved)) memcpy(exe, resolved, strlen(resolved) + 1);
+    if (darwin_executable_path(exe, PATH_MAX) != 0) exe[0] = 0;
 }
 
 /* Before the loader is loaded, and so before it reads VK_DRIVER_FILES: the packaged driver's manifest, never a system one */

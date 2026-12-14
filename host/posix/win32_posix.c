@@ -295,11 +295,8 @@ static pthread_mutex_t threads_mu = PTHREAD_MUTEX_INITIALIZER;
 static HThread *host_threads;
 static int thread_attach(HThread *t) {
     t->th = pthread_self();
-    int e = pthread_threadid_np(t->th, &t->tid);
+    const int e = darwin_thread_attach(t->th, &t->tid, &t->port);
     if (e) return e;
-    const thread_t port = pthread_mach_thread_np(t->th);
-    if (!port || mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, 1) != KERN_SUCCESS) return ESRCH;
-    t->port = port;
     GetSystemTimeAsFileTime(&t->created);
     pthread_mutex_lock(&threads_mu);
     t->next = host_threads;
@@ -308,12 +305,7 @@ static int thread_attach(HThread *t) {
     return 0;
 }
 static int thread_cpu(HThread *t) {
-    thread_basic_info_data_t info;
-    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    if (thread_info(t->port, THREAD_BASIC_INFO, (thread_info_t)&info, &count) != KERN_SUCCESS) return ESRCH;
-    t->user_ns = (uint64_t)info.user_time.seconds * 1000000000ULL + (uint64_t)info.user_time.microseconds * 1000;
-    t->kernel_ns = (uint64_t)info.system_time.seconds * 1000000000ULL + (uint64_t)info.system_time.microseconds * 1000;
-    return 0;
+    return darwin_thread_cpu(t->port, &t->user_ns, &t->kernel_ns);
 }
 #endif
 static void thread_unref(HThread *t) {
@@ -327,7 +319,7 @@ static void thread_unref(HThread *t) {
     }
     pthread_mutex_unlock(&threads_mu);
     if (last) {
-        if (t->port) mach_port_deallocate(mach_task_self(), t->port);
+        darwin_thread_release(t->port);
 #else
     if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) {
 #endif
@@ -1402,67 +1394,15 @@ static const char *linux_name(const char *base) {
 }
 #endif
 static __thread char load_error[512];   /* (dlerror()'s text for the last failure: hos_load_error) */
-#if defined(__APPLE__)
-/* dlopen handles are opaque on Darwin: never reinterpret one as a Linux link_map. Keep the actual
-   successful load request for our handles; address-derived HMODULEs are Mach-O bases (dladdr). */
-typedef struct LoadedModule {
-    HMODULE handle;
-    unsigned refs;
-    char path[PATH_MAX];
-    struct LoadedModule *next;
-} LoadedModule;
-static pthread_mutex_t modules_mu = PTHREAD_MUTEX_INITIALIZER;
-static LoadedModule *loaded_modules;
-static HMODULE load_darwin_library(char *path) {
-    char local[PATH_MAX];
-    if (!strchr(path, '/') && !darwin_executable_path(local, sizeof local)) {
-        char *base = strrchr(local, '/');
-        const size_t prefix = (size_t)(base + 1 - local);
-        if (prefix + strlen(path) < sizeof local) {
-            strcpy(local + prefix, path);
-            /* A broken packaged library must fail visibly, not silently load an installed version. */
-            if (access(local, F_OK) == 0) strcpy(path, local);
-        }
-    }
-    HMODULE handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-        last_error = ERROR_FILE_NOT_FOUND;
-        const char *why = dlerror();
-        snprintf(load_error, sizeof load_error, "%s", why ? why : "");
-        return NULL;
-    }
-    pthread_mutex_lock(&modules_mu);
-    if (handle) {
-        LoadedModule *m = loaded_modules;
-        while (m && m->handle != handle) m = m->next;
-        if (!m) {
-            m = calloc(1, sizeof *m);
-            if (m) {
-                m->handle = handle;
-                if (!realpath(path, m->path)) snprintf(m->path, sizeof m->path, "%s", path);
-                m->next = loaded_modules;
-                loaded_modules = m;
-            }
-        }
-        if (m) m->refs++;
-        else {
-            pthread_mutex_unlock(&modules_mu);
-            dlclose(handle);         /* constructors/destructors may call the loader: never under modules_mu */
-            last_error = ERROR_NOT_ENOUGH_MEMORY;
-            return NULL;
-        }
-    }
-    pthread_mutex_unlock(&modules_mu);
-    return handle;
-}
-#endif
 HMODULE LoadLibraryA(LPCSTR name) {
     load_error[0] = 0;
     if (!name) return NULL;
     char path[PATH_MAX];
 #if defined(__APPLE__)
     if (!hos_darwin_library_path(name, path, sizeof path)) { last_error = ERROR_FILE_NOT_FOUND; return NULL; }
-    return load_darwin_library(path);
+    HMODULE handle = darwin_module_open(path, load_error, sizeof load_error);
+    if (!handle) last_error = load_error[0] ? ERROR_FILE_NOT_FOUND : ERROR_NOT_ENOUGH_MEMORY;
+    return handle;
 #else
     snprintf(path, sizeof path, "%s", name);
     for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
@@ -1490,13 +1430,7 @@ HMODULE LoadLibraryA(LPCSTR name) {
 const char *hos_load_error(void) { return load_error; }
 BOOL FreeLibrary(HMODULE m) {
 #if defined(__APPLE__)
-    pthread_mutex_lock(&modules_mu);
-    LoadedModule **at = &loaded_modules;
-    while (*at && (*at)->handle != m) at = &(*at)->next;
-    const int known = *at != NULL;
-    if (known && !--(*at)->refs) { LoadedModule *old = *at; *at = old->next; free(old); }
-    pthread_mutex_unlock(&modules_mu);
-    const int ok = known && dlclose(m) == 0;
+    const int ok = darwin_module_close(m);
     if (!ok) last_error = ERROR_INVALID_HANDLE;
     return ok;
 #else
@@ -1533,18 +1467,7 @@ DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
     if (!out || !cap) { last_error = ERROR_INVALID_PARAMETER; return 0; }
     char path[PATH_MAX] = "";
     if (!m || m == (HMODULE)_dyld_get_image_header(0)) exe_path(path, sizeof path);
-    else {
-        pthread_mutex_lock(&modules_mu);
-        for (LoadedModule *it = loaded_modules; it; it = it->next)
-            if (it->handle == m) { snprintf(path, sizeof path, "%s", it->path); break; }
-        pthread_mutex_unlock(&modules_mu);
-        if (!path[0]) {
-            Dl_info info;
-            if (dladdr(m, &info) && info.dli_fbase == m && info.dli_fname) {
-                if (!realpath(info.dli_fname, path)) snprintf(path, sizeof path, "%s", info.dli_fname);
-            }
-        }
-    }
+    else darwin_module_path(m, path, sizeof path);
     if (!path[0]) { out[0] = 0; last_error = ERROR_INVALID_HANDLE; return 0; }
     const size_t n = strlen(path);
     const size_t copy = n < cap - 1 ? n : cap - 1;

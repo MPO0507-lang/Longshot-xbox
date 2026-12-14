@@ -2400,13 +2400,16 @@ static void transport_wait(int ms) {
     for (int k = 0; k < n; k++) {
         Conn *c = &G.conns[idx[k]];
         if (fds[k].revents & POLLOUT) conn_write(c);
+        /* (a connection at its end with only replies left to send: on Linux gone when the poll says so; on macOS the
+           hos_darwin_control_closed check above decides instead) */
 #if defined(__APPLE__)
-        if (!c->eof && (fds[k].revents & (POLLIN | POLLHUP | POLLERR))) {
+        const int hung_up = 0;
 #else
-        if (c->eof) {   /* (only its replies left to send: gone altogether, they cannot be) */
-            if (fds[k].revents & (POLLHUP | POLLERR)) c->closing = 1;
-        } else if (fds[k].revents & (POLLIN | POLLHUP | POLLERR)) {
+        const int hung_up = (fds[k].revents & (POLLHUP | POLLERR)) != 0;
 #endif
+        if (c->eof) {
+            if (hung_up) c->closing = 1;
+        } else if (fds[k].revents & (POLLIN | POLLHUP | POLLERR)) {
             char buf[16384];
             const ssize_t r = recv(c->fd, buf, sizeof buf, MSG_DONTWAIT);
             if (r > 0) conn_feed(idx[k], buf, (size_t)r);
