@@ -2506,4 +2506,100 @@ mod tests {
         assert!(bundle_actors(&base_pack(), "Obj_A").is_empty(), "no PouchContent");
         assert_eq!(actor_param_string(&base_pack(), "Obj_A", "ActorNameRef"), None);
     }
+
+    /// A pack shaped like the game's files (#4048): `ActorNameRef` inside `Components`, a reference to an
+    /// `ActorSystem/ActorName/<name>` file (read along the `$parent` chain as `<name>`, the actor `read.item`
+    /// looks its `_Name` label and icon up under), and PouchContent `BundleActor`s holding `Work/Actor/...`
+    /// references: as a string, as a list, and one whose file is a member of the pack.
+    fn game_shaped_items_pack() -> Vec<u8> {
+        let boots = file(dict(&[(
+            "Components",
+            dict(&[(
+                "ActorNameRef",
+                Node::string("?ActorSystem/ActorName/Item_SampleBootsName.engine__actor__ActorName.bgyml"),
+            )]),
+        )]));
+        let child = file(dict(&[
+            ("$parent", Node::string("Work/Actor/Item_ChainBase.engine__actor__ActorParam.gyml")),
+            ("Components", dict(&[("PouchContentRef", Node::string("?Component/PouchContent/Chain.bgyml"))])),
+        ]));
+        let base = file(dict(&[(
+            "Components",
+            dict(&[(
+                "ActorNameRef",
+                Node::string("?ActorSystem/ActorName/Item_ChainBaseName.engine__actor__ActorName.bgyml"),
+            )]),
+        )]));
+        let single =
+            file(dict(&[("BundleActor", Node::string("?Work/Actor/Item_Bomb.engine__actor__ActorParam.gyml"))]));
+        let listed = file(dict(&[(
+            "BundleActor",
+            Node::Array(vec![
+                Node::string("Work/Actor/Item_Arrow.engine__actor__ActorParam.gyml"),
+                Node::string("?Work/Actor/Item_Boomerang.engine__actor__ActorParam.gyml"),
+                Node::string("Item_Bomb"),
+            ]),
+        )]));
+        let in_pack_bundle =
+            file(dict(&[("BundleActor", Node::string("Work/Actor/Item_InPack.engine__actor__ActorParam.gyml"))]));
+        sarc::build(&[
+            ("Actor/Item_SampleBoots.engine__actor__ActorParam.bgyml", &boots[..]),
+            ("Actor/Item_ChainChild.engine__actor__ActorParam.bgyml", &child[..]),
+            ("Actor/Item_ChainBase.engine__actor__ActorParam.bgyml", &base[..]),
+            ("Component/PouchContent/Chain.bgyml", &single[..]),
+            (
+                "Actor/Item_BundleList.engine__actor__ActorParam.bgyml",
+                &file(dict(&[(
+                    "Components",
+                    dict(&[("PouchContentRef", Node::string("?Component/PouchContent/List.bgyml"))]),
+                )]))[..],
+            ),
+            ("Component/PouchContent/List.bgyml", &listed[..]),
+            (
+                "Actor/Item_BundleInPack.engine__actor__ActorParam.bgyml",
+                &file(dict(&[(
+                    "Components",
+                    dict(&[("PouchContentRef", Node::string("?Component/PouchContent/InPack.bgyml"))]),
+                )]))[..],
+            ),
+            ("Component/PouchContent/InPack.bgyml", &in_pack_bundle[..]),
+            ("Actor/Item_InPack.engine__actor__ActorParam.bgyml", &file(dict(&[("Components", dict(&[]))]))[..]),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn a_components_actor_name_ref_reads_as_the_actor_it_names() {
+        let pack = game_shaped_items_pack();
+        assert_eq!(
+            actor_param_string(&pack, "Item_SampleBoots", "ActorNameRef").as_deref(),
+            Some("Item_SampleBootsName"),
+            "Components.ActorNameRef reads as the actor it names"
+        );
+        assert_eq!(
+            actor_param_string(&pack, "Item_ChainChild", "ActorNameRef").as_deref(),
+            Some("Item_ChainBaseName"),
+            "a parent's Components.ActorNameRef reads along the $parent chain"
+        );
+    }
+
+    #[test]
+    fn bundle_actor_references_read_as_actor_names() {
+        let pack = game_shaped_items_pack();
+        assert_eq!(bundle_actors(&pack, "Item_ChainChild"), ["Item_Bomb"], "a BundleActor reference as a string");
+        assert_eq!(
+            bundle_actors(&pack, "Item_BundleList"),
+            ["Item_Arrow", "Item_Boomerang", "Item_Bomb"],
+            "BundleActor references as a list, a plain name kept"
+        );
+    }
+
+    #[test]
+    fn a_bundle_actor_whose_file_is_in_the_pack_is_not_inlined_away() {
+        assert_eq!(
+            bundle_actors(&game_shaped_items_pack(), "Item_BundleInPack"),
+            ["Item_InPack"],
+            "a BundleActor reference whose file is in the pack reads as the actor it names, not inlined away"
+        );
+    }
 }
