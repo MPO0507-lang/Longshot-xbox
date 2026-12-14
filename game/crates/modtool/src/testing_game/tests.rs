@@ -3275,6 +3275,52 @@ update.on(async () => {
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
+/// A map page is the test's `mapParams`, with the maps file the game reads it from and no map screen's place, capture
+/// or dungeon unless the test gives them; a page not given is null; a page that is no map's name is ArgumentError.
+#[test]
+fn a_map_page_comes_from_the_tests_data_with_the_maps_file() {
+    let s = a_mod(
+        "map-param",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+let n = 0;
+update.on(async () => {
+  if (++n !== 2) return;
+  const cave = await read.mapParam("Cave");
+  log.info(`cave ${cave.file} ${cave.Floor[0].TBox[0].InstanceID} ${JSON.stringify(cave.dungeon)}`);
+  const field = await read.mapParam("Field");
+  log.info(`field ${field.page} ${field.file} ${field.TBox.length} ${field.menu}`);
+  log.info(`none ${await read.mapParam("Nowhere")}`);
+  try { await read.mapParam("Huge"); } catch (e) { log.info(`huge ${e.name}`); }
+  try { read.mapParam("Cave/../x"); } catch (e) { log.info(`bad ${e.name}`); }
+});"#,
+        r#"export default {
+  "map pages": async (game, assert) => {
+    const chest = { InstanceID: "00000000000000a1", Trans: [1, 2, 3] };
+    const dungeon = { param: "Cave", name: "Cave", field: false };
+    game.contentData({ mapParams: {
+      Cave: { MinFloor: 0, Floor: [{ name: "1F", TransY: 0, TBox: [chest] }], dungeon },
+      Field: { TBox: [chest, chest] },
+      Huge: { TBox: Array.from({ length: 6000 }, () => chest) },
+    } });
+    game.enterMap("test-field");
+    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("bad ")), 60);
+    const line = (w) => game.logs.find((l) => l.text.startsWith(w + " ")).text;
+    assert.equal(line("cave"), `cave Banc/BancBasedResource/MapParam.byml.zs 00000000000000a1 ${JSON.stringify(dungeon)}`);
+    assert.equal(line("field"), "field Field Banc/BancBasedResource/MapParam.byml.zs 2 null", "menu null unless given");
+    assert.equal(line("none"), "none null", "a page not given");
+    assert.equal(line("huge"), "huge LimitError", "a page past the game's cap, as the game answers it");
+    assert.equal(line("bad"), "bad ArgumentError");
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace("\"ui.hud\"", "\"ui.hud\", \"content.read\"")));
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "map pages");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 /// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
 #[test]
 fn the_library_and_its_dependent_pass_their_tests() {
@@ -3807,6 +3853,19 @@ changed.on("warn_at", () => {
   ]));
   if (value === 4) log.info(String(items.clearEquipment("accessory")));
   if (value === 5) log.info(String(items.selectNativeItem("Item_NayruLove")));
+  if (value === 8) log.info(JSON.stringify([
+    items.setEquipment("boots", "Armor_Adult_HeavyBoot"),
+    items.setEquipmentWorn("boots", true),
+  ]));
+  if (value === 9) log.info(JSON.stringify([
+    items.setEquipmentWorn("boots", false),
+    items.setEquipment("boots", "Armor_Adult_HoverBoot"),
+    items.equipmentWorn("boots"),
+    items.equipmentWorn("accessory"),
+  ]));
+  if (value === 10) log.info(JSON.stringify([
+    items.equipmentWorn("boots"), items.equipmentWorn("accessory"),
+  ]));
 });
 "#,
         r#"
@@ -3814,6 +3873,7 @@ const shield = "PlayerStatus.EquipShield";
 const mask = "PlayerStatus.EquipHeadArmor";
 const worn = "PlayerStatus.IsActiveHeadArmor";
 const mp = "PlayerStatus.MP";
+const boots = "PlayerStatus.EquipBoot";
 
 async function enter(game) {
   game.enterMap("test-field", { age: "child" })
@@ -3863,6 +3923,34 @@ export default {
     await game.frames(2);
     assert.equal(game.flag(mask), "Armor_Child_Mask_Keaton");
     assert.equal(game.flag(worn), 1);
+  },
+  "stopping restores the worn boots and leaves the worn mask alone": async (game, assert) => {
+    await enter(game);
+    game.setState({ age: "adult" });
+    game.setHeld("Armor_Adult_HeavyBoot", 1).setHeld("Armor_Adult_HoverBoot", 1);
+    game.setFlag(worn, true, { kind: "bool" });
+    game.setSetting("warn_at", 8);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [true, true]);
+    assert.equal(game.flag(boots), "Armor_Adult_HeavyBoot");
+    game.saveGame(0);
+    await game.frames(4);
+
+    game.setSetting("warn_at", 9);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [true, true, false, true]);
+    assert.equal(game.flag(boots), "Armor_Adult_HoverBoot");
+    assert.equal(game.flag(mask), "Armor_Child_Mask_Keaton");
+
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(boots), "Armor_Adult_HeavyBoot");
+    assert.equal(game.flag(mask), "Armor_Child_Mask_Keaton");
+    assert.equal(game.flag(worn), 1);
+    await game.turnOn();
+    game.setSetting("warn_at", 10);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [true, true]);
   },
   "a later magic spend and player gear pick take precedence": async (game, assert) => {
     await enter(game);
@@ -3962,5 +4050,5 @@ export default {
         .replace(r#"["state.read", "ui.hud"]"#, r#"["state.read", "state.write", "items.read", "ui.hud"]"#);
     s.write("mod.toml", crate::testing::toml_of(&manifest));
     let r = run_dir(&s, None);
-    assert_eq!(r.counts(), (9, 0, 0), "{r:#?}");
+    assert_eq!(r.counts(), (10, 0, 0), "{r:#?}");
 }
