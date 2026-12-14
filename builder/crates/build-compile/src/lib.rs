@@ -1136,7 +1136,7 @@ fn links(
             cmd.extend(tc.linker(&[
                 "-map".into(), format!("{}.map", exe.display()),
                 "-dead_strip".into(), "-undefined".into(), "error".into(), "-headerpad_max_install_names".into(),
-                "-exported_symbol".into(), "_hos_posix_*".into(), "-rpath".into(), "@executable_path".into(),
+                "-exported_symbol".into(), "_hos_posix_*".into(), "-exported_symbol".into(), "_hos_sdl_audio_*".into(), "-rpath".into(), "@executable_path".into(),
             ]));
             cmd.push(format!("@{}", rsp.display()));
             cmd.extend(rust_link.iter().cloned());
@@ -1466,6 +1466,9 @@ fn link_renderer(
             // (host/posix/win32_posix.c's weak references, which the renderer's own copy leaves unresolved where the host
             // has none: Mach-O resolves a weak one at load only when told it may be absent here)
             "-U".into(), "_game_builder_message_box".into(), "-U".into(), "_hos_log_close".into(),
+            // (waveOut's SDL audio, win32_posix.c: the executable's, which exports it; the renderer plays no sound)
+            "-U".into(), "_hos_sdl_audio_open".into(), "-U".into(), "_hos_sdl_audio_close".into(),
+            "-U".into(), "_hos_sdl_audio_alive".into(),
         ]));
         cmd.push(format!("@{}", vrsp.display()));
         // (the system's libc++, the same one the host links: one C++ runtime in the process)

@@ -1,7 +1,7 @@
-"""Link the real Darwin waveOut shim strictly, then resolve only the executable's SDL audio service.
+"""Link the real waveOut shim strictly as the renderer is linked (-U for the SDL audio), then resolve the executable's.
 
 No SDL library, audio device, window, Vulkan, or game is used. The executable's SDL endpoint is an authored spy;
-the shim, provider forwarding body, queue callback and MMRESULT paths are the actual changed source.
+the shim, queue callback and MMRESULT paths are the actual source.
 """
 import argparse
 import hashlib
@@ -15,9 +15,6 @@ import tempfile
 RUN_ALL_SKIP = {"windows": "Darwin RTLD_MAIN_ONLY and Mach-O strict-link contract", "linux": "Darwin RTLD_MAIN_ONLY and Mach-O strict-link contract"}
 ROOT = Path(__file__).resolve().parents[1]
 
-# (win32_posix.c darwin_audio_resolve: the one line a missing executable audio service gets)
-MISSING_LINE = "[win32] waveOutOpen: the executable provides no hos_posix_audio_open"
-
 MODULE = r'''
 #include <windows.h>
 #include <mmsystem.h>
@@ -28,17 +25,6 @@ MODULE = r'''
 #include <stdlib.h>
 #include <string.h>
 /* ACTUAL */
-/* Renderer-local lookalikes must NOT become the executable-owned service. */
-__attribute__((visibility("default")))
-void* hos_posix_audio_open(unsigned device, int freq, int channels, int s16, int frames,
-                           void (*pull)(void*, uint8_t*, int), void* user) {
-    (void)device; (void)freq; (void)channels; (void)s16; (void)frames; (void)pull; (void)user;
-    return (void*)1;
-}
-__attribute__((visibility("default")))
-void hos_posix_audio_close(void* audio) { (void)audio; }
-__attribute__((visibility("default")))
-int hos_posix_audio_alive(void* audio) { (void)audio; return 1; }
 __attribute__((visibility("default")))
 void fixture_release(HWAVEOUT hw) {
     WaveOut* w = (WaveOut*)hw;
@@ -58,8 +44,9 @@ HOST = r'''
 static int calls, provider_ok = 1;
 static void check(int yes, const char* what) { if (!yes) { fprintf(stderr, "FAIL: %s\n", what); exit(1); } }
 #ifdef PROVIDER
-/* The executable's SDL endpoint, as the provider forwarding body in host/hos_sdl.c calls it. */
-static void* hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames,
+/* The executable's SDL endpoint (host/hos_sdl.c), exported as the game's link exports it. */
+__attribute__((visibility("default")))
+void* hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames,
                                 void (*pull)(void*, uint8_t*, int), void* user) {
     ++calls;
     check(device == 0 && freq == 48000 && channels == 2 && s16 == 1 && frames == 0 && pull && user,
@@ -69,9 +56,10 @@ static void* hos_sdl_audio_open(unsigned device, int freq, int channels, int s16
     for (unsigned i = 0; i < sizeof data; ++i) check(data[i] == 0, "actual wave callback without queued frames");
     return provider_ok ? (void*)(uintptr_t)0x5678 : NULL;
 }
-static void hos_sdl_audio_close(void* audio) { (void)audio; }
-static int hos_sdl_audio_alive(void* audio) { (void)audio; return provider_ok; }
-/* PROVIDER BODY */
+__attribute__((visibility("default")))
+void hos_sdl_audio_close(void* audio) { (void)audio; }
+__attribute__((visibility("default")))
+int hos_sdl_audio_alive(void* audio) { (void)audio; return provider_ok; }
 #endif
 int main(int argc, char** argv) {
     check(argc == 3, "fixture args");
@@ -93,8 +81,7 @@ int main(int argc, char** argv) {
     } else check(result == MMSYSERR_ERROR && wave == (HWAVEOUT)(uintptr_t)0x1234, "failed audio service pretended success");
 #else
     check(result == MMSYSERR_ERROR && calls == 0 && wave == (HWAVEOUT)(uintptr_t)0x1234,
-          "missing executable provider used a renderer-local lookalike");
-    /* A second open fails the same way; the missing service is named once, on the first (run_checks counts the line) */
+          "missing executable provider did not fail the open");
     check(open_wave(&wave, 0, &format, 0, 0, 0) == MMSYSERR_ERROR && calls == 0, "second open without a provider");
 #endif
     check(dlclose(module) == 0, "fixture module close");
@@ -113,19 +100,22 @@ def run_checks(args, out):
     spec.loader.exec_module(helper)
     root = args.source.resolve()
     shim = root / "host/posix/win32_posix.c"
-    sdl = root / "host/hos_sdl.c"
     text = shim.read_text(encoding="utf-8")
-    start = text.index("typedef int (*WaveAudioOpenFn)")
+    start = text.index("/* ---- waveOut on SDL's audio")
     actual = text[start:text.index("MMRESULT waveOutPrepareHeader(", start)]
-    sdl_text = sdl.read_text(encoding="utf-8")
-    provider = "\n".join(helper.block(sdl_text, marker) for marker in (
-        '__attribute__((visibility("default")))\nvoid *hos_posix_audio_open(',
-        '__attribute__((visibility("default")))\nvoid hos_posix_audio_close(',
-        '__attribute__((visibility("default")))\nint hos_posix_audio_alive('))
+    # (the renderer's link leaves these to the executable: build-compile lib.rs)
+    lib = (root / "builder/crates/build-compile/src/lib.rs").read_text(encoding="utf-8")
+    for name in ("_hos_sdl_audio_open", "_hos_sdl_audio_close", "_hos_sdl_audio_alive"):
+        if '"-U".into(), "%s".into()' % name not in lib:
+            print("FAIL: the renderer link does not leave %s to the executable" % name, flush=True)
+            return 1
+    if '"-exported_symbol".into(), "_hos_sdl_audio_*".into()' not in lib:
+        print("FAIL: the game's link does not export _hos_sdl_audio_*", flush=True)
+        return 1
     module_source, host_source = out / "audio-shim.c", out / "audio-host.c"
     module_source.write_text(MODULE.replace("/* ACTUAL */", actual), encoding="utf-8")
-    host_source.write_text(HOST.replace("/* PROVIDER BODY */", provider), encoding="utf-8")
-    paths = [shim, sdl, root / "host/hos_sdl.h", root / "host/posix/windows.h", root / "host/posix/mmsystem.h", helper_path, Path(__file__)]
+    host_source.write_text(HOST, encoding="utf-8")
+    paths = [shim, root / "host/hos_sdl.h", root / "host/posix/windows.h", root / "host/posix/mmsystem.h", helper_path, Path(__file__)]
     receipt = {"inputs": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}, "commands": []}
     try:
         for arch in args.arch or [None]:
@@ -135,11 +125,10 @@ def run_checks(args, out):
                       "-I" + str(root / "host/posix")]
             if arch:
                 common += ["-arch", arch]
-            commands = [("link-shim", common + ["-dynamiclib", "-Wl,-undefined,error", str(module_source), "-o", str(module)]),
+            commands = [("link-shim", common + ["-dynamiclib", "-Wno-unused-function", "-Wl,-undefined,error", "-Wl,-U,_hos_sdl_audio_open",
+                                                "-Wl,-U,_hos_sdl_audio_close", "-Wl,-U,_hos_sdl_audio_alive", str(module_source), "-o", str(module)]),
                         ("link-host", common + ["-fvisibility=hidden", "-DPROVIDER",
-                                               "-Wl,-exported_symbol,_hos_posix_audio_open",
-                                               "-Wl,-exported_symbol,_hos_posix_audio_close",
-                                               "-Wl,-exported_symbol,_hos_posix_audio_alive",
+                                               "-Wl,-exported_symbol,_hos_sdl_audio_*",
                                                str(host_source), "-o", str(host)]),
                         ("link-missing", common + ["-fvisibility=hidden", str(host_source), "-o", str(missing)])]
             prefix = ["arch", "-" + arch] if arch else []
@@ -156,11 +145,6 @@ def run_checks(args, out):
                 print("EXIT:", result.returncode, flush=True)
                 if result.returncode:
                     return result.returncode
-                # (the missing service is named once per process, not at every open; and never when it is there)
-                named = result.stdout.count(MISSING_LINE)
-                if named != (1 if label == "run-missing" else 0):
-                    print("FAIL: %s named the missing audio service %d times" % (label, named), flush=True)
-                    return 1
         return 0
     finally:
         (out / "manifest.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

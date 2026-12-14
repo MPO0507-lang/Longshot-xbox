@@ -116,11 +116,6 @@ int hos_sdl_pad_audio_endpoint(void *pad); /* token for this pad's four-channel 
 int hos_sdl_pad_audio_guessed(void);       /* 1: that token may be another pad's (Linux with several cards) */
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames,
                          void (*pull)(void *user, uint8_t *out, int len), void *user);
-#if defined(__APPLE__)
-/* The executable's explicit service, resolved by the shared shim with RTLD_MAIN_ONLY. */
-void *hos_posix_audio_open(unsigned device, int freq, int channels, int s16, int frames,
-                           void (*pull)(void *user, uint8_t *out, int len), void *user);
-#endif
 void hos_sdl_audio_close(void *audio);   /* stops callbacks before freeing their state */
 int hos_sdl_audio_alive(void *audio);   /* bounded polling for a removed named endpoint/stopped SDL2 device */
 int hos_sdl_audio_channels(void);   /* selected/default output's channels; 2 when SDL cannot say */

@@ -2050,44 +2050,8 @@ int MessageBoxA(HWND w, LPCSTR text, LPCSTR caption, UINT type) {
 
 /* ---- waveOut on SDL's audio (host/hos_sdl.c): a callback takes the written blocks in order and marks them done ---- */
 /* (the executable's: this file is in the Vulkan back end too, which plays no sound and has no hos_sdl.c) */
-typedef void *(*WaveAudioOpenFn)(unsigned device, int freq, int channels, int s16, int frames,
-                                 void (*pull)(void *user, uint8_t *out, int len), void *user);
-typedef void (*WaveAudioCloseFn)(void *audio);
-typedef int (*WaveAudioAliveFn)(void *audio);
-#if defined(__APPLE__)
-/* Strict two-level dylib links have no unresolved weak SDL import: the executable alone owns SDL and its audio. */
-static WaveAudioOpenFn darwin_audio_open;
-static WaveAudioCloseFn darwin_audio_close;
-static WaveAudioAliveFn darwin_audio_alive;
-static pthread_once_t darwin_audio_once = PTHREAD_ONCE_INIT;
-static void darwin_audio_resolve(void) {
-    darwin_audio_open = (WaveAudioOpenFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_open");
-    /* (once, as the lookup: every waveOutOpen after it fails the same way, and says nothing more) */
-    if (!darwin_audio_open)
-        fprintf(stderr, "[win32] waveOutOpen: the executable provides no hos_posix_audio_open (host/hos_sdl.c, looked up "
-                        "with RTLD_MAIN_ONLY): no sound\n");
-    darwin_audio_close = (WaveAudioCloseFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_close");
-    darwin_audio_alive = (WaveAudioAliveFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_alive");
-}
-static void wave_audio_resolve(void) { pthread_once(&darwin_audio_once, darwin_audio_resolve); }
-static int wave_audio_ready(void) {
-    wave_audio_resolve();
-    return darwin_audio_open && darwin_audio_close && darwin_audio_alive;
-}
-static void *wave_audio_open(unsigned device, int freq, int channels, int s16, int frames,
-                             void (*pull)(void *user, uint8_t *out, int len), void *user) {
-    wave_audio_resolve();
-    return darwin_audio_open ? darwin_audio_open(device, freq, channels, s16, frames, pull, user) : NULL;
-}
-static void wave_audio_close(void *audio) {
-    wave_audio_resolve();
-    if (darwin_audio_close) darwin_audio_close(audio);
-}
-static int wave_audio_alive(void *audio) {
-    wave_audio_resolve();
-    return darwin_audio_alive ? darwin_audio_alive(audio) : 0;
-}
-#else
+/* (macOS: the renderer's link leaves these three to the executable at load, -U in build-compile lib.rs; the executable
+   exports them. Elsewhere a weak reference the executable's own definition fills) */
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames, void (*pull)(void *user, uint8_t *out, int len), void *user)
     __attribute__((weak));
 void hos_sdl_audio_close(void *audio) __attribute__((weak));
@@ -2099,7 +2063,6 @@ static void *wave_audio_open(unsigned device, int freq, int channels, int s16, i
 }
 static void wave_audio_close(void *audio) { if (hos_sdl_audio_close) hos_sdl_audio_close(audio); }
 static int wave_audio_alive(void *audio) { return hos_sdl_audio_alive ? hos_sdl_audio_alive(audio) : 0; }
-#endif
 typedef struct {
     pthread_mutex_t mu;
     WAVEHDR *q[64];
