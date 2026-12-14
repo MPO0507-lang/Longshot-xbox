@@ -1,6 +1,7 @@
 //! Stops the game's native fluid manager at acquire and controls the low ground mist through graphics program hooks.
 
 use api::error::ApiResult;
+use api::journal::LiveKey;
 use api::mods::{Mod, ModCx, ModError};
 use api::services::{LogLevel, ModApi};
 use api::value::Handle;
@@ -25,32 +26,32 @@ const GROUND_MIST_PROGRAMS: [u64; 12] = [
     0xee93_08df_9930_dabb,
 ];
 
-fn read_u64(api: &mut ModApi<'_>, address: u64) -> Option<u64> {
-    let mut bytes = [0; 8];
-    api.memory_read_now(address, &mut bytes).ok()?;
-    Some(u64::from_le_bytes(bytes))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Manager {
+    root: u64,
+    effects: u64,
+    flag: u64,
 }
 
-fn read_pointer(api: &mut ModApi<'_>, address: u64) -> Option<u64> {
-    read_u64(api, address).filter(|&pointer| pointer != 0)
-}
-
-fn manager_flag(api: &mut ModApi<'_>) -> Option<(u64, u8)> {
+fn current_manager(mut read: impl FnMut(u64, &mut [u8]) -> ApiResult<()>) -> Option<Manager> {
     let root_slot = Location::fluidEffects_root.addr();
     let manager_vtable = Location::fluidEffects_managerVtable.addr();
     if root_slot == 0 || manager_vtable == 0 {
         return None;
     }
-    let root = read_pointer(api, root_slot)?;
-    let effects = read_pointer(api, layout::EFFECTS.addr(root)?)?;
-    let manager = read_pointer(api, layout::MANAGER.addr(effects)?)?;
-    if read_u64(api, layout::VTABLE.addr(manager)?)? != manager_vtable {
+    let mut pointer = |address| {
+        let mut bytes = [0; 8];
+        read(address, &mut bytes).ok()?;
+        let value = u64::from_le_bytes(bytes);
+        (value != 0).then_some(value)
+    };
+    let root = pointer(root_slot)?;
+    let effects = pointer(layout::EFFECTS.addr(root)?)?;
+    let manager = pointer(layout::MANAGER.addr(effects)?)?;
+    if pointer(layout::VTABLE.addr(manager)?)? != manager_vtable {
         return None;
     }
-    let address = layout::ENABLED.addr(manager)?;
-    let mut enabled = [0];
-    api.memory_read_now(address, &mut enabled).ok()?;
-    Some((address, enabled[0]))
+    Some(Manager { root, effects, flag: layout::ENABLED.addr(manager)? })
 }
 
 /// The fluid manager's switch and the mist draws' live hooks.
@@ -58,6 +59,7 @@ fn manager_flag(api: &mut ModApi<'_>) -> Option<(u64, u8)> {
 pub struct FluidEffects {
     simulation_off: bool,
     resume_requested: bool,
+    stopped: Option<(Manager, LiveKey)>,
     mist_hidden: bool,
     mist_hooks: Vec<Handle>,
 }
@@ -88,18 +90,53 @@ impl FluidEffects {
         Ok(())
     }
 
+    fn forget_stop(&mut self, api: &mut ModApi<'_>) {
+        if let Some((_, key)) = self.stopped.take() {
+            api.journal().done(key);
+        }
+    }
+
     fn update(&mut self, api: &mut ModApi<'_>) {
         if !self.simulation_off && !self.resume_requested {
             return;
         }
-        let Some((address, enabled)) = manager_flag(api) else { return };
+        let current = current_manager(|addr, out| api.memory_read_now(addr, out));
+        if self.stopped.is_some_and(|(manager, _)| Some(manager) != current) {
+            self.forget_stop(api);
+        }
+        let Some(manager) = current else { return };
+        let mut flag = [0];
+        if api.memory_read_now(manager.flag, &mut flag).is_err() {
+            self.forget_stop(api);
+            return;
+        }
+        let enabled = flag[0];
+        if enabled != 0 {
+            // The game ended our override. Even a failed attempt to reapply it must leave the old undo retired.
+            self.forget_stop(api);
+        }
         if self.simulation_off {
             // The manager may already be stopped. Clearing the switch still needs to resume it.
             self.resume_requested = true;
-            if enabled != 0 {
-                let _ = api.memory_write_now(address, &[0]);
+            if enabled == 0 {
+                return;
             }
-        } else if enabled != 0 || api.memory_write_now(address, &[1]).is_ok() {
+        } else if enabled != 0 {
+            self.resume_requested = false;
+            return;
+        }
+        let value = u8::from(!self.simulation_off);
+        let Ok(key) = api.memory_override_byte(manager.flag, enabled, value, move |services| {
+            current_manager(|addr, out| services.memory_read_now(addr, out)) == Some(manager)
+        }) else {
+            return;
+        };
+        if self.simulation_off {
+            self.stopped = Some((manager, key));
+        } else {
+            // Resuming ends the override. No later undo should turn the manager back off.
+            self.forget_stop(api);
+            api.journal().done(key);
             self.resume_requested = false;
         }
     }
@@ -129,7 +166,8 @@ impl Mod for FluidEffects {
     }
 
     fn stop(&mut self, _cx: &mut ModCx<'_>) {
-        // The mod journal releases the hooks on unload.
+        // The journal releases the hooks and revalidates the live manager before restoring its flag.
+        self.stopped = None;
         self.mist_hooks.clear();
     }
 }
