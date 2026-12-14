@@ -79,14 +79,17 @@ const MAP_ICONS = ["Treasure_00", "Treasure_01", "CollectHeartPiece_00", "Collec
 /** Link in Gerudo Valley, its Cliff Chest closed; `texts`, the game's texts (content.read's); `floors`, its map's (made
  *  up: a dungeon's map has them), the waterfall's Piece of Heart then in room 2 */
 function valley(game: FakeGame, texts?: Parameters<FakeGame["contentData"]>[0]["texts"],
-  floors?: { name: string; back: string | null; main: string | null; y?: number; places?: string[]; rooms?: number[] }[]):
-  FakeGame {
+  floors?: { name: string; back: string | null; main: string | null; y?: number; places?: string[]; rooms?: number[] }[],
+  child = false): FakeGame {
   game.contentData({ ...(texts ? { texts } : {}), mapIcons: MAP_ICONS, placements: { [VALLEY]: [
     { id: FALL, actor: "Obj_GerudoValley_Heart_Piece", position: [0, 0, 10],
       ...(floors ? { params: { DefaultDungeonRoomIndex: 2 } } : {}) },
     { id: CHEST, actor: "Obj_TBox_A_02", position: [5, 0, 0] },
   ] }, mapFrames: { [VALLEY]: { location: "GerudoValley", picture: `${VALLEY}_00`, left: -20, right: 20, top: -10, bottom: 30,
-    ...(floors ? { floors } : {}) } } });
+    ...(floors ? { floors } : {}) },
+  // (child: the valley's child map too, its own picture)
+  ...(child ? { "GerudoValley_Child": { location: "GerudoValley", picture: "GerudoValley_Child_00", left: -20, right: 20,
+    top: -10, bottom: 30 } } : {}) } });
   // (the corner panel on entering an area and the labels on: off by default, a player turns them on)
   game.setSetting("progress_corner", 1);
   game.setSetting("progress_marks", true);
@@ -1031,5 +1034,26 @@ export default {
     }
     assert.equal(game.ui.image(`map:${VALLEY}_00`).state, "ready", "the area's picture");
     assert.ok(game.ui.query({ kind: "Pressable", label: "Cliff Chest" }), "its points on it");
+  },
+  "the Map tab open shows the other age's map once Link's age changes, no line changing with it": async (game, assert) => {
+    valley(game, undefined, undefined, true);
+    game.setState({ age: "adult" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await game.frames(1);
+    await pressKey(game);
+    await tab(game, "tabNext");
+    await untilText(game, "Mark on the spot");
+    // (a picture drawn now: its Image in the window, read)
+    const shows = (src: string): boolean => game.ui.findAll({ kind: "Image" }).some((n) => {
+      const i = game.ui.image(n);
+      return i.src === src && i.state === "ready";
+    });
+    assert.ok(shows(`map:${VALLEY}_00`), "the adult's map");
+    game.setState({ age: "child" });
+    for (let i = 0; i < 120 && !shows("map:GerudoValley_Child_00"); i++)
+      await game.frames(1);
+    assert.ok(shows("map:GerudoValley_Child_00"), "the child's map: " + JSON.stringify(game.ui.findAll({ kind: "Image" }).map((n) => game.ui.image(n).src)));
+    assert.ok(!shows(`map:${VALLEY}_00`), "the adult's no longer");
   },
 } satisfies Tests;

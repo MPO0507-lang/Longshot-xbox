@@ -23,6 +23,7 @@ import { state as gameState } from "longshot/game";
 import { state as playerState } from "longshot/player";
 import { state as cameraState } from "longshot/camera";
 import { global as store } from "longshot/storage";
+import { every } from "longshot/time";
 import { areaMap, areaMapNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow, closeWindow, follow, hereNow, isMarked,
   load, onChange, openWindow, placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
@@ -33,6 +34,8 @@ import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
 
 const ZONE_ROW = 44;
+/** How often the open window looks at Link's age, seconds */
+const AGE_EVERY = 0.5;
 const ROW = 44;
 const TEXT = 21;
 const SMALL = 17;
@@ -199,15 +202,28 @@ const s = styles({
   accent: { color: "$accent" },
 });
 
-/** The lines' states as the game read them last, and Link's area: read again when a line's state changed, which the
- *  window follows while it is open (Link does not move meanwhile: the window has the input) */
-function useGame(c: Catalogue): { states: State[] | null; here: string } {
-  const [now, setNow] = useState(() => ({ states: statesNow(), here: hereNow(c) }));
+/** The lines' states as the game read them last, Link's area and whether he is an adult: read again when a line's
+ *  state changed, which the window follows while it is open (Link does not move meanwhile: the window has the input),
+ *  or his age did */
+function useGame(c: Catalogue): { states: State[] | null; here: string; adult: boolean } {
+  const isAdult = (): boolean => gameState().age === "adult";
+  const [now, setNow] = useState(() => ({ states: statesNow(), here: hereNow(c), adult: isAdult() }));
   useEffect(() => {
     follow("window", true);
-    const change = onChange(() => setNow({ states: statesNow(), here: hereNow(c) }));
+    const read = (): void => setNow({ states: statesNow(), here: hereNow(c), adult: isAdult() });
+    const change = onChange(read);
+    // (his age can change with no line's state, while a popped-out window shows the map (a time travel, the Debug tab's
+    //  Switch age): looked at AGE_EVERY, game.state() alone)
+    let adult = isAdult();
+    const age = every(AGE_EVERY, () => {
+      if (isAdult() !== adult) {
+        adult = !adult;
+        read();
+      }
+    });
     return () => {
       change.off();
+      age.off();
       follow("window", false);
     };
   }, []);
@@ -306,7 +322,7 @@ type Row = { group: string; done: number; total: number } | { line: number; alt:
 const rowKey = (r: Row): string => ("line" in r ? `l${r.line}` : `g${r.group}`);
 
 function Atlas({ c }: { c: Catalogue }): UiNode {
-  const { states, here: link } = useGame(c);
+  const { states, here: link, adult } = useGame(c);
   const [kept, setKept] = useState(() => loadKept(c));
   const keep = (k: Kept): void => {
     setKept(k);
@@ -334,7 +350,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   useEffect(() => {
     if (states)
       Promise.all([areaMap(chosen), areaPlaces(c, chosen)]).catch(() => undefined);
-  }, [chosen, gameState().age === "adult", !!states]);
+  }, [chosen, adult, !!states]);
   const grouped = useMemo(() => states ? groups(c, states, chosen, kept.show, off) : [], [states, chosen, kept, off]);
   // (every other line shaded down the whole list, the kinds' headings left out of the count)
   const rows = useMemo(() => {
@@ -391,7 +407,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
               </>}
             </Box>
             <Box style={s.panel}>
-              {kept.map ? <MapTab c={c} states={states} chosen={chosen} rows={rows} pickRow={pickRow} arrive={arrive}
+              {kept.map ? <MapTab c={c} states={states} chosen={chosen} adult={adult} rows={rows} pickRow={pickRow} arrive={arrive}
                 arrived={arrived} onPick={(line) => setAt({ i: rows.findIndex((r) => "line" in r && r.line === line),
                   key: `l${line}` })} /> : null}
             </Box>
@@ -562,12 +578,13 @@ interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string
  *  rooms with its own places (floorOf: a place whose floor is not known shows on the whole dungeon alone) and Link when
  *  he is on it (floorAt, by his height). The D-pad and stick move from point to point
  *  (the engine's focus, onFocus choosing it); the card's button (A on it, or a click) marks the line chosen */
-function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
-  chosen: string; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void; onPick: (line: number) => void }): UiNode {
+function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
+  chosen: string; adult: boolean; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void;
+  onPick: (line: number) => void }): UiNode {
   const tx = textsNow();
   // (the map is Link's age's (shared.ts's areaMap): read, and shown, by the area and his age, which can change while a
   //  popped-out window shows the map)
-  const g = gameState(), adult = g.age === "adult", key = `${chosen}/${adult}`;
+  const g = gameState(), key = `${chosen}/${adult}`;
   // (a map read before shows at once)
   const known = (): MapRead | null => {
     const map = areaMapNow(chosen), places = areaPlacesNow(chosen);
