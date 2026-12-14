@@ -237,6 +237,42 @@ mod tests {
     }
 
     #[test]
+    fn a_long_pause_keeps_the_playthrough_until_the_title_screen() {
+        use crate::pause::PauseType;
+
+        fake::reset();
+        locations::reset();
+        fake::set_now(200 * IN_MAP_NS);
+        const SLOT: u64 = 0x8000_0000;
+        const MGR: u64 = SLOT + 0x100;
+        const ENTRY: u64 = SLOT + 0x200;
+        fake::map(SLOT, 0x1000);
+        fake::write_u64(SLOT, MGR);
+        fake::write_u32(MGR, 1);
+        fake::write_u64(MGR + 8, ENTRY);
+        fake::write_u32(ENTRY + 0x1c, 1);
+        locations::set(Location::pause_manager, SLOT);
+        for (loc, addr) in [(Location::pause_request, 0x8100_0000), (Location::pause_release, 0x8100_0010)] {
+            fake::add_function(addr, |_| host_sys::call::CallResult::default());
+            locations::set(loc, addr);
+        }
+        let stale = || mode_of(true, Some(IN_MAP_NS + 1), false, false, false);
+        for kind in [PauseType::PreGame, PauseType::Game, PauseType::PostGame] {
+            fake::write_u32(ENTRY + 8, crate::flags::hash(kind.name().as_bytes()));
+            assert_eq!(crate::pause::types(), Some(kind.bit()));
+            assert_eq!(stale(), Mode::Paused, "{kind:?} must preserve the current slot");
+            assert_eq!(mode_of(false, Some(IN_MAP_NS), false, false, false), Mode::Title);
+            assert_eq!(mode_of(true, None, false, false, false), Mode::Title);
+        }
+        fake::write_u32(ENTRY + 0x1c, 0);
+        assert_eq!(mode_of(true, Some(0), false, false, false), Mode::Play);
+        assert_eq!(stale(), Mode::Title);
+        fake::write_u32(ENTRY + 0x1c, 1);
+        crate::menus::note_screen(crate::layout::menus::TITLE_SCREEN_VTABLE);
+        assert_eq!(stale(), Mode::Title);
+    }
+
+    #[test]
     fn hours_are_the_seconds_modulo_a_day() {
         assert_eq!(hours_of(0), 0.0);
         assert_eq!(hours_of(43_200), 12.0);
