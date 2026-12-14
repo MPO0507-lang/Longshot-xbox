@@ -816,16 +816,17 @@ mod tests {
             assert_eq!((mem.get(HEARTS).x, mem.get(HEARTS).y), (-1700.0 - ex, 950.0 + ey), "the hearts by ex and ey");
             assert_eq!((mem.get(MAP).x, mem.get(MAP).y), (1600.0 + ex, -800.0 - ey), "the minimap by ex and ey");
             assert_eq!(mem.get(MIDDLE).x, 0.0, "the middle stays");
-            // (where each lands on the picture: -1 to 1 its edges)
-            let on = |p: u64| (mem.get(p).x / CANVAS_HALF * out.qx, mem.get(p).y / CANVAS_HALF_Y * out.qy);
-            ((out.qx, out.qy), on(HEARTS), on(MAP))
+            // (where each one's outer corner lands on the picture: -1 to 1 its edges)
+            let on = |x: f32, y: f32| (x / CANVAS_HALF * out.qx, y / CANVAS_HALF_Y * out.qy);
+            let ([hx0, _, _, hy1], [_, mx1, my0, _]) = (bounds(&mem, HEARTS), bounds(&mem, MAP));
+            ((out.qx, out.qy), on(hx0, hy1), on(mx1, my0))
         };
         let area = HudArea::new(0.6, 0.5);
         let (scales, hearts, map) = corners(area);
         let (whole_scales, whole_hearts, whole_map) = corners(HudArea::WHOLE);
         assert_eq!(scales, whole_scales, "the projection is the picture's");
         for (what, (x, y)) in [("hearts", hearts), ("minimap", map)] {
-            assert!(x.abs() < area.w && y.abs() < area.h, "{what} inside the area: {x} x {y}");
+            assert!(x.abs() <= area.w && y.abs() <= area.h, "{what}'s outer corner inside the area: {x} x {y}");
         }
         assert!(whole_hearts.0 < -area.w && whole_hearts.1 > area.h, "the whole eye: {whole_hearts:?}");
         assert!(whole_map.0 > area.w && whole_map.1 < -area.h, "the whole eye: {whole_map:?}");
@@ -868,9 +869,14 @@ mod tests {
         extra: &[u64],
     ) -> Ui {
         let mut ui = Ui::new();
-        let rest: Vec<(u64, f32, f32)> =
-            [HEARTS, MAP, MIDDLE].iter().chain(extra).map(|&p| (p, mem.get(p).x, mem.get(p).y)).collect();
-        let inp = TickIn {
+        let rest = at_rest(mem, extra);
+        presents(&mut ui, mem, &rest, &area_in(ratio, area, hud_layout, placements));
+        ui
+    }
+
+    /// A present's input: `ratio` the picture's, in `area`, the HUD layout and custom placements given.
+    fn area_in(ratio: f32, area: HudArea, hud_layout: i64, placements: [i32; 3]) -> TickIn {
+        TickIn {
             ratio,
             hud_layout,
             menus_extended: false,
@@ -878,23 +884,39 @@ mod tests {
             keep_forced: false,
             placements,
             hud_area: area,
-        };
+        }
+    }
+
+    /// The HUD's panes and `extra` ones, each where the game places it.
+    fn at_rest(mem: &FakeMem, extra: &[u64]) -> Vec<(u64, f32, f32)> {
+        [HEARTS, MAP, MIDDLE].iter().chain(extra).map(|&p| (p, mem.get(p).x, mem.get(p).y)).collect()
+    }
+
+    /// Three presents on a living planner, the game placing the panes `rest` names after each: those of a layout let
+    /// go (0) are gone. Whether any of them changed the shape.
+    fn presents(ui: &mut Ui, mem: &mut FakeMem, rest: &[(u64, f32, f32)], inp: &TickIn) -> bool {
+        let mut changed = false;
         for _ in 0..3 {
-            ui.tick(&inp, mem);
+            changed |= ui.tick(inp, mem).changed;
             // (each frame the game places its panes again, at their own size)
-            for &(p, x, y) in &rest {
+            for &(p, x, y) in rest {
+                if mem.get(p).layout == 0 {
+                    continue;
+                }
                 mem.set_x(p, x);
                 mem.set_y(p, y);
                 let q = mem.panes.get_mut(&p).unwrap();
                 (q.xx, q.yy) = (1.0, 1.0);
             }
             ui.placed(mem, ROOT, 0, Scope::default());
-            for p in [HEARTS, MAP, MIDDLE].iter().chain(extra) {
-                let parent = if mem.get(*p).layout == HUD { ROOT } else { mem.get(*p).layout };
-                ui.placed(mem, *p, parent, Scope::default());
+            for &(p, ..) in rest {
+                let layout = mem.get(p).layout;
+                if layout != 0 {
+                    ui.placed(mem, p, if layout == HUD { ROOT } else { layout }, Scope::default());
+                }
             }
         }
-        ui
+        changed
     }
 
     /// A pane's bounds across and up, its origin at its centre.
@@ -940,6 +962,95 @@ mod tests {
         let left = hearts_left(HudArea::new(0.85, 1.0));
         assert!(left >= -edge && left < -1562.0 + 1.0, "moved left, inside the area: {left}");
         assert!(hearts_left(HudArea::WHOLE) < -edge, "the whole picture lets them past");
+    }
+
+    #[test]
+    fn the_hud_area_follows_its_setting_and_the_panes_there_now() {
+        // (16:9 on a living planner: in 20% x 20% a pane 1000 wide at the right edge holds the area at 500 units each
+        // way; at 50% the area is as asked; back at 20% held again. The pane let go: the area shrinks back to 20% across
+        // (384 units), the minimap's frame still holding it at 360 up)
+        const WIDE: u64 = 0x1_0300;
+        let mut mem = hud();
+        mem.add(WIDE, HUD, ("PlayerStatus_00", "N_Wide_00"), [1420.0, 0.0, 1000.0, 200.0]);
+        let rest = at_rest(&mem, &[WIDE]);
+        let mut ui = Ui::new();
+        let moves = |ui: &Ui| (ui.shape().hud_ex + CANVAS_HALF, ui.shape().hud_ey + CANVAS_HALF_Y);
+        let none = [DEFAULT_PLACEMENT; 3];
+        let (small, half) = (HudArea::new(0.2, 0.2), HudArea::new(0.5, 0.5));
+        presents(&mut ui, &mut mem, &rest, &area_in(0.0, small, 0, none));
+        assert_eq!(moves(&ui), (500.0, 360.0), "held by the wide pane and the minimap");
+        presents(&mut ui, &mut mem, &rest, &area_in(0.0, half, 0, none));
+        assert_eq!(moves(&ui), (960.0, 540.0), "50%: as asked");
+        presents(&mut ui, &mut mem, &rest, &area_in(0.0, small, 0, none));
+        assert_eq!(moves(&ui), (500.0, 360.0), "20% again");
+        mem.panes.get_mut(&WIDE).unwrap().layout = 0;
+        presents(&mut ui, &mut mem, &rest, &area_in(0.0, small, 0, none));
+        assert_eq!(moves(&ui), (384.0, 360.0), "the wide pane gone: no longer held by it");
+    }
+
+    #[test]
+    fn a_placed_group_holds_the_area_at_its_size_until_it_goes() {
+        // (16:9 in 20% x 20%, Custom: the hearts and a magic gauge 900 wide at 125% hold the area at 1187 units across
+        // (950 x 1.25 / 0.99), 600 each way. The group gone, its size no longer counts: back to 384)
+        const MAGIC: u64 = 0x1_0310;
+        let mut mem = hud();
+        mem.add(MAGIC, HUD, ("PlayerStatus_00", "Pa_MpGauge_00"), [-1350.0, 850.0, 900.0, 60.0]);
+        let rest = at_rest(&mem, &[MAGIC]);
+        let mut ui = Ui::new();
+        let custom = crate::settings::HUD_LAYOUT_CUSTOM;
+        let enlarged = [crate::hud::pack_placement(0, 0, 125), DEFAULT_PLACEMENT, DEFAULT_PLACEMENT];
+        let inp = area_in(0.0, HudArea::new(0.2, 0.2), custom, enlarged);
+        presents(&mut ui, &mut mem, &rest, &inp);
+        let held = 950.0 * 1.25 / crate::hud::PLACE_MARGIN * 0.5;
+        assert!((ui.viewport.0 - held).abs() < 1e-3, "held by the group: {:?}", ui.viewport);
+        // (the gauge animated by a third of a unit: the group's size, and so the HUD's shape, kept)
+        let nudged: Vec<_> = rest.iter().map(|&(p, x, y)| (p, if p == MAGIC { x + 0.3 } else { x }, y)).collect();
+        assert!(!presents(&mut ui, &mut mem, &nudged, &inp), "a sub-unit move makes nothing again");
+        assert!(!presents(&mut ui, &mut mem, &rest, &inp), "... nor back");
+        for p in [HEARTS, MAGIC] {
+            mem.panes.get_mut(&p).unwrap().layout = 0;
+        }
+        presents(&mut ui, &mut mem, &rest, &inp);
+        assert_eq!(ui.viewport.0, 384.0, "the group gone: the area as asked across");
+        assert_eq!(ui.shape().hud_ex + CANVAS_HALF, 384.0, "... for the HUD's own panes too");
+    }
+
+    #[test]
+    fn a_minimap_placed_smaller_holds_the_area_at_its_size() {
+        // (16:9 in 20% x 20%, Custom: the minimap at 75% holds the area up at 680 x 0.75 / 0.99 / 2 = 258 units, not
+        // its frame's own 360. Placed back to its own size and place, its frame holds it at 360 again)
+        let mut mem = hud();
+        let rest = at_rest(&mem, &[]);
+        let mut ui = Ui::new();
+        let custom = crate::settings::HUD_LAYOUT_CUSTOM;
+        let smaller = [DEFAULT_PLACEMENT, DEFAULT_PLACEMENT, crate::hud::pack_placement(0, 0, 75)];
+        presents(&mut ui, &mut mem, &rest, &area_in(0.0, HudArea::new(0.2, 0.2), custom, smaller));
+        let held = 680.0 * 0.75 / crate::hud::PLACE_MARGIN * 0.5;
+        assert!((ui.viewport.1 - held).abs() < 1e-3, "{:?}", ui.viewport);
+        assert!((ui.shape().hud_ey + CANVAS_HALF_Y - held).abs() < 1e-3);
+        presents(&mut ui, &mut mem, &rest, &area_in(0.0, HudArea::new(0.2, 0.2), custom, [DEFAULT_PLACEMENT; 3]));
+        assert_eq!(ui.shape().hud_ey + CANVAS_HALF_Y, 360.0, "the minimap's own frame");
+    }
+
+    #[test]
+    fn the_title_cards_frame_is_the_pictures_whatever_the_hud_area() {
+        // (16:9 in an area 80% wide: the HUD's spanning panes are drawn 80% wide, the area title card's frame across the
+        // whole picture, as its strips are cut)
+        const TITLE: u64 = 0x5000;
+        const TITLE_ROOT: u64 = 0x5_0000;
+        const FRAME: u64 = 0x5_0010;
+        let mut mem = hud();
+        mem.add(TITLE_ROOT, TITLE, ("Location_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(FRAME, TITLE, ("Location_00", "P_DecoFrameLT_00"), [0.0, 300.0, 3840.0, 200.0]);
+        let mut ui = Ui::new();
+        let inp = area_in(0.0, HudArea::new(0.8, 1.0), 0, [DEFAULT_PLACEMENT; 3]);
+        for _ in 0..3 {
+            ui.tick(&inp, &mem);
+            ui.placed(&mut mem, TITLE_ROOT, 0, Scope::default());
+            ui.placed(&mut mem, FRAME, TITLE_ROOT, Scope::default());
+        }
+        assert!((ui.shape().wx - 0.8).abs() < 1e-6, "the HUD's spanning panes: {}", ui.shape().wx);
+        assert_eq!(ui.node(FRAME).map(|n| n.wide), Some(1.0), "the title card's frame: the picture's");
     }
 
     #[test]

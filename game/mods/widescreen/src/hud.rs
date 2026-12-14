@@ -121,6 +121,15 @@ mod tests {
     }
 
     #[test]
+    fn a_placements_scale_is_its_size_or_the_games() {
+        assert_eq!(placement_scale(pack_placement(15, -15, 125)), 1.25);
+        assert_eq!(placement_scale(pack_placement(0, 0, 75)), 0.75);
+        assert_eq!(placement_scale(DEFAULT_PLACEMENT), 1.0);
+        assert_eq!(placement_scale(pack_placement(0, 0, 130)), 1.0, "out of the rows' range");
+        assert_eq!(placement_scale(pack_placement(20, 0, 125)), 1.0, "out of the rows' range");
+    }
+
+    #[test]
     fn transforms_compose() {
         let a = HudTransform { scale: 2.0, x: 10.0, y: 0.0 };
         let b = HudTransform { scale: 0.5, x: 4.0, y: 2.0 };
