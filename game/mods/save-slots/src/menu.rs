@@ -825,8 +825,10 @@ pub fn on_list_anim_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
     1
 }
 
-fn closes_confirm(state: State, _pick: i32, screen: u32) -> bool {
-    state == State::Confirm && screen == l::H_CONFIRM
+// Save as New from the System tab reserves a slot without opening our list. The game
+// owns that confirmation, so the list stays idle until the screen closes.
+fn closes_confirm(state: State, pick: i32, screen: u32) -> bool {
+    screen == l::H_CONFIRM && (state == State::Confirm || (state == State::Idle && pick >= 0))
 }
 
 /// `save.listClose` (the close and unload's update, after its hash's load; x0 the node, w1 the hash): the list closed in
