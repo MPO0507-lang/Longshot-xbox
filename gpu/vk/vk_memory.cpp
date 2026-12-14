@@ -5489,10 +5489,12 @@ struct ImportPlan {
     uint64_t lo = 0, hi = 0;
     std::vector<uint64_t> overlapped;   // (the imports it takes in, by start: retired once it is made)
     bool escaped = false;               // (over kMergeMax: the chunks alone, the other imports it overlaps left as they are)
+    bool touches_neighbour = false;     // (spanned: only the span's padding past [want_lo, want_hi) reached a live import)
 };
 constexpr uint64_t kMergeMax = 1ull << 30;   // (no merge larger: then as before, the chunk's pool alone, overlaps logged)
-/// [pl.lo, pl.hi) grown over every import it overlaps until none reaches past it; those imports in pl.overlapped (pools_mu held)
-void grow_over_imports(ImportPlan& pl) {
+/// [pl.lo, pl.hi) grown over every import it overlaps until none reaches past it; those imports in pl.overlapped (pools_mu held).
+/// want_lo < want_hi: the chunks the binding needs, so that an import only the padding reaches sets pl.touches_neighbour
+void grow_over_imports(ImportPlan& pl, uint64_t want_lo = 0, uint64_t want_hi = 0) {
     for (bool grew = true; grew;) {
         grew = false;
         pl.overlapped.clear();
@@ -5503,6 +5505,9 @@ void grow_over_imports(ImportPlan& pl) {
                 if (import_reach::beyond(live_reach, it->second.lo, pl.lo)) break;   // (none further down reaches lo)
                 continue;
             }
+            // A larger span anticipates future bindings. If only that padding reaches a live import, the caller may keep the
+            // neighbour and plan just the chunks this binding needs (pool_lookup). A real crossing still merges the imports
+            if (want_lo < want_hi && (it->second.hi <= want_lo || it->second.lo >= want_hi)) pl.touches_neighbour = true;
             pl.overlapped.push_back(it->first);
             if (it->second.lo < pl.lo) pl.lo = it->second.lo, grew = true;
             if (it->second.hi > pl.hi) pl.hi = it->second.hi, grew = true;
@@ -5515,7 +5520,8 @@ ImportPlan plan_import(uint64_t want_lo, uint64_t want_hi, const Pool* keep, uin
     ImportPlan pl;
     pl.lo = want_lo, pl.hi = std::max(want_hi, keep ? keep->hi : 0);
     if (spanned && chunk) span_game_pools(pl.lo, pl.hi, chunk);
-    grow_over_imports(pl);
+    if (spanned) grow_over_imports(pl, want_lo, want_hi);
+    else grow_over_imports(pl);
     if (pl.hi - pl.lo > kMergeMax) {
         static int logged_big;
         if (logged_big++ < 8)
@@ -5660,41 +5666,10 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
         uint64_t lo = 0, hi = 0;
         std::vector<uint64_t> overlapped;
         bool escaped = false;   // (over kMergeMax: left overlapping, which the guard refuses outside an admission)
-        auto plan = [&](bool spanned) {   // (the range, the imported pools it takes in; spanned: span_game_pools's chunks too)
-            bool touches_neighbour = false;
-            escaped = false;
-            lo = want_lo, hi = std::max(want_hi, imp != imported.end() ? imp->second.hi : 0);
-            if (spanned && chunk) span_game_pools(lo, hi, chunk);
-            for (bool grew = true; grew;) {
-                grew = false;
-                overlapped.clear();
-                auto it = imported.lower_bound(hi);   // (the pools starting below hi, the last ones first)
-                while (it != imported.begin()) {
-                    --it;
-                    if (it->second.hi <= lo) {
-                        if (import_reach::beyond(live_reach, it->second.lo, lo)) break;   // (none further down reaches lo)
-                        continue;
-                    }
-                    // A larger span anticipates future bindings. If only that padding reaches a live
-                    // import, keep the neighbour and plan just the chunks this binding needs. A real
-                    // crossing still merges the imports and inherits their GPU-written contents.
-                    if (spanned && (it->second.hi <= want_lo || it->second.lo >= want_hi)) touches_neighbour = true;
-                    overlapped.push_back(it->first);
-                    if (it->second.lo < lo) lo = it->second.lo, grew = true;
-                    if (it->second.hi > hi) hi = it->second.hi, grew = true;
-                }
-            }
-            if (hi - lo > (1ull << 30)) {   // (no larger than 1 GB: then as before, the chunk's pool alone, overlaps logged)
-                static int logged_big;
-                if (logged_big++ < 8)
-                    logf("vk: pool %#llx..%#llx would take in %zu pools, %llu MB: left overlapping", (unsigned long long)lo,
-                         (unsigned long long)hi, overlapped.size(), (unsigned long long)((hi - lo) >> 20));
-                lo = want_lo, hi = std::max(want_hi, imp != imported.end() ? imp->second.hi : 0);
-                overlapped.clear();
-                if (imp != imported.end()) overlapped.push_back(imp->first);
-                escaped = true;
-            }
-            return touches_neighbour;
+        auto plan = [&](bool spanned) {   // (plan_import, as memory_admit plans; true: only the span's padding met a neighbour)
+            ImportPlan pl = plan_import(want_lo, want_hi, imp != imported.end() ? &imp->second : nullptr, chunk, spanned);
+            lo = pl.lo, hi = pl.hi, escaped = pl.escaped, overlapped = std::move(pl.overlapped);
+            return pl.touches_neighbour;
         };
         const bool prefer_narrow = plan(true);
         if (prefer_narrow) plan(false);

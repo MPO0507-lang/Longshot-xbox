@@ -155,6 +155,7 @@ parts = [{between = ["import_reach::Reach live_reach;", "\n"]}, {block = "std::m
 source = "gpu/vk/vk_memory.cpp"
 parts = [{block = "void retire_pool(std::map<uint64_t, Pool>::iterator it) {"}, {block = "void bg_drain("},
          {block = "void prefetch_chunks("}, {block = "void span_game_pools("}, {block = "std::map<uint64_t, Pool>::iterator import_for(uint64_t lo, uint64_t hi, uint64_t chunk, bool& covers) {"},
+         {between = ["struct ImportPlan {", "/// (alias isolation) An import pool_lookup"]},
          {block = "Pool* pool_lookup(uint64_t guest, uint64_t size) {"},
          {block = "Pool* pool_of(uint64_t guest, uint64_t size) {"}, {block = "bool import_in_background("},
          {block = "void memory_note_gpu_write("}, {block = "int memory_guest_imported("}]
