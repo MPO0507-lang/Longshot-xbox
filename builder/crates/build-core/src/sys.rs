@@ -752,10 +752,7 @@ mod imp {
     }
 
     /// `read` of the process's open handle, with when the process was made.
-    fn counted(
-        pid: u32,
-        read: impl Fn(windows_sys::Win32::Foundation::HANDLE) -> Option<usize>,
-    ) -> Option<(u64, u64)> {
+    fn counted(pid: u32, read: impl Fn(windows_sys::Win32::Foundation::HANDLE) -> Option<usize>) -> Option<(u64, u64)> {
         use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
         use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
         // SAFETY: a plain call; the handle is checked and closed below.
