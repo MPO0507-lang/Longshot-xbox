@@ -341,7 +341,9 @@ impl DocOptions {
                 if was.as_ref() != Some(&raw_text) && !launcher_keeps_aa {
                     let twelfth = host_sys::upscaler_legacy_codec::twelfth_from_legacy_resolution(raw);
                     doc.set(key, &twelfth.to_string());
-                    set.push(key.to_owned());
+                    if !set.iter().any(|k| k == key) {
+                        set.push(key.to_owned());
+                    }
                 }
                 read.push(format!("{key}={raw_text}"));
                 continue;

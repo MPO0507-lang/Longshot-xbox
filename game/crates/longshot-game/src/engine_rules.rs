@@ -99,6 +99,9 @@ pub fn running_upscaler(u: i64, has: impl Fn(&str) -> bool) -> i64 {
 
 /// The Quality preset's tiers' rows, Minimum to Ultra: Render resolution, Window scaling
 /// filter, Sharpness, Frame pacing, Game speed and Profile.
+/// Balanced, High, and Ultra ask for `12` (100%): because DLSS, FSR 4, and XeSS include `12` in `manual_twelfths`,
+/// picking those presets selects 100% Native AA / DLAA directly when one of those engines is chosen; `Auto (this PC)`
+/// overrides resolution with `auto.resolution` / `best_step` (67% on temporal engines).
 pub const PRESETS: [[i64; 6]; 5] = [
     [6, 2, 30, 1, 1, 1],  // Minimum (4GB VRAM / iGPU: 50%)
     [9, 2, 30, 1, 1, 0],  // Low (6GB VRAM: 75%)

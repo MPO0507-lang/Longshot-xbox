@@ -700,4 +700,23 @@ mod tests {
         });
         assert_eq!(out[&menu], [("vsync".to_owned(), json!(1))]);
     }
+
+    #[test]
+    fn running_upscaler_change_invalidates_picture_size_fact() {
+        let status_a = host_sys::settings_link::LsRendererStatus {
+            picture_size: [3840, 2160],
+            running_upscaler: 1,
+            ..Default::default()
+        };
+        let status_b = host_sys::settings_link::LsRendererStatus { running_upscaler: 2, ..status_a.clone() };
+        let mut facts_a = [0; FACTS];
+        let mut facts_b = [0; FACTS];
+        status_facts(Some(&status_a), &mut facts_a);
+        status_facts(Some(&status_b), &mut facts_b);
+        assert_ne!(
+            facts_a[Fact::PictureSize as usize],
+            facts_b[Fact::PictureSize as usize],
+            "running_upscaler is hashed into Fact::PictureSize for drsMin.* and render.* invalidation"
+        );
+    }
 }

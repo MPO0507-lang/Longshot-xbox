@@ -85,7 +85,9 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // (the Ray tracing preset by its rows, ray_tracing::CUSTOM for none)
     ("rayTracing.preset", &["rt_*"]),
     // (the 3D's width and height at Render resolution value `value` under the Upscaler now, at the picture shown:
-    // computed from LsRendererStatus.picture_size + running_upscaler, 0 at Auto or a value past the row)
+    // computed from LsRendererStatus.picture_size + running_upscaler, 0 at Auto or a value past the row.
+    // Note: settings_push.rs hashes LsRendererStatus.running_upscaler into Fact::PictureSize ("status.pictureSize"),
+    // so any running_upscaler change invalidates render.* and drsMin.* without a separate fact key.)
     ("render.w", &["value", "status.pictureSize", "dlss"]),
     ("render.h", &["value", "status.pictureSize", "dlss"]),
     // (the 3D's size at Dynamic res. min.'s choice `value`: its share (DRS_MIN_TWELFTHS) of the 100% size, as Dynamic

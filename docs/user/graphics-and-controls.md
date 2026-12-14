@@ -323,9 +323,9 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
 
 - **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
   Shadow resolution for a card with that much memory. It leaves Frame generation as you chose it, and the Upscaler
-  too, except that **Auto (this PC)** picks one. DLSS, FSR 4 and XeSS reach 100% only as DLAA or native AA, which a
-  preset does not choose, so one that asks for 100% gives them 92%. A DLAA or native AA already chosen stays at full size
-  on the presets other than **Auto (this PC)**, which picks the Upscaler itself.
+  too, except that **Auto (this PC)** picks one. Balanced, High and Ultra ask for 100%, which gives DLSS, FSR 4 and
+  XeSS their full-size anti-aliasing mode (DLAA or native AA); **Auto (this PC)** still picks an upscaled share (at
+  most 67% on DLSS, FSR 4 and XeSS).
   Changing most other rows yourself sets it to Custom.
 - **View Distance & Vegetation** opens the distance controls. Auto follows the graphics quality tier. Minimum uses
   Performance, Low and Balanced use Original, High uses High and Ultra uses Ultra. Extreme is manual only.

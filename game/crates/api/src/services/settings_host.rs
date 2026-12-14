@@ -1027,9 +1027,9 @@ fn service_state_json_in(
     // (an upscaler's choice this PC does not run: why, as the renderer says it)
     if let (Some(c), Some(need)) = (caps, usize::try_from(index).ok().and_then(|i| r.native.choice_needs.get(i))) {
         let vendor = match need.as_str() {
-            "dlss" | "dlaa" => Some(0),
-            "fsr3" | "fsr4" | "fsr4Aa" => Some(1),
-            "xess" | "xessAa" => Some(2),
+            "dlss" => Some(0),
+            "fsr3" | "fsr4" => Some(1),
+            "xess" => Some(2),
             _ => None,
         };
         if !need.is_empty()
@@ -2649,13 +2649,13 @@ mod tests {
 
     #[test]
     fn a_choice_this_pc_cannot_run_is_listed_only_while_it_is_the_value() {
-        let mut r = choice("dlss", &["Game's own", "NVIDIA DLSS", "NVIDIA DLAA", "AMD FSR 3.1"], None, 0);
-        r.native.choice_needs = vec![String::new(), "dlss".into(), "dlaa".into(), "fsr3".into()];
+        let mut r = choice("dlss", &["Game's own", "NVIDIA DLSS", "AMD FSR 4", "AMD FSR 3.1"], None, 0);
+        r.native.choice_needs = vec![String::new(), "dlss".into(), "fsr4".into(), "fsr3".into()];
         r.native.shown_order = vec![0, 3, 2, 1];
         let at = |c: &str| host_sys::settings_link::CAP_NAMES.iter().position(|n| *n == c).unwrap();
         let caps = LsCapabilities { has: 1 << at("fsr3"), ..LsCapabilities::default() };
         let d = service_decl_json(&r, Some(&caps));
-        assert_eq!(d["notPickable"], json!([1, 2]), "DLSS and DLAA do not run here: not offered");
+        assert_eq!(d["notPickable"], json!([1, 2]), "DLSS and FSR 4 do not run here: not offered");
         assert_eq!(d["choices"].as_array().map(Vec::len), Some(4), "the values keep their numbers");
         assert_eq!(d["shownOrder"], json!([0, 3, 2, 1]), "its list's order, by value");
         assert_eq!(service_decl_json(&r, None)["notPickable"], json!([]), "no capabilities yet: every one offered");
