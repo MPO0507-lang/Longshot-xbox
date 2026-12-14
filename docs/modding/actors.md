@@ -601,9 +601,9 @@ setMaterialVisible(link.actor, "Mt_Hairs", false);   // his hair, from his next 
 An actor's animations play in the **slots** of its animation controller, one layer each: the body's, its face's, its
 voice's, its mask's. Each slot holds one **state**, an animation the game's data names (the names are the game's own, so
 these docs list none: `animation(actor)` prints them). `animation(actor)` (the permission `actors.read`) lists each slot
-with the state playing in it; `animationNames(actor)` lists every state the actor's animation set has, the names `play`
-takes (sorted, read from the game's data when it is called; it may miss a state no record of the data names, and an
-actor's list differs from another kind's); `faceNames(actor)` lists the face animations among them (the states whose
+with the state playing in it; `animationNames(actor)` lists the states found in the actor's readable animation graphs, the names `play`
+takes (sorted, read from the game's data when it is called; the list may be incomplete: a graph that cannot be read
+is left out, and so is a state no record of the data names; an actor's list differs from another kind's); `faceNames(actor)` lists the face animations among them (the states whose
 names begin `Face`); the `animated` event tells each play the game asks. The permission **`actors.animate`** (medium:
 a game behaviour waits for its animations, so changing them changes what an actor does, not only its picture) plays,
 speeds, stops and changes animations.
@@ -616,7 +616,7 @@ const faces = faceNames(link.actor) ?? [];     // the face states his animation 
 if (faces.length > 0)
   expression(link.actor, faces[0]);            // an unknown name is an ArgumentError naming the ones he has
 setAnimRate(link.actor, animSlots.body, 0.5);  // his body at half speed until clearAnimRate
-const names = animationNames(link.actor) ?? []; // every state his set has: the names play takes
+const names = animationNames(link.actor) ?? []; // the states found in his readable graphs (maybe not all): names play takes
 const body = names.find((n) => !faces.includes(n));
 if (body)
   play(link.actor, animSlots.body, body);      // until his behaviour plays its own again (below)
