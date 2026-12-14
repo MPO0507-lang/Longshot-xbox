@@ -17500,10 +17500,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             // draws share one VkBuffer at their own offsets, so with the offset in the bind nearly every draw rebound it (0.97
             // binds a draw in the Market on an RX 7900 XTX, each a driver call), and with it in the draw only a new buffer
             // does. Where the offset is not a whole number of indices, or the first index would not fit, the bind takes it as
-            // before. RX_VK_INDEX_REBASE=0: always in the bind. 8-bit indices keep the offset and their own size (index8_size)
+            // before. RX_VK_INDEX_REBASE=0: always in the bind. With index8_size (MoltenVK) 8-bit indices keep the offset and
+            // their own size; every other device rebases them as the rest
             static const bool rebase = !(getenv("RX_VK_INDEX_REBASE") && !strcmp(getenv("RX_VK_INDEX_REBASE"), "0"));
             if (w8) bind_index(cmd, w8.buffer, w8.offset, VK_INDEX_TYPE_UINT16);
-            else if (rebase && itype != VK_INDEX_TYPE_UINT8_EXT && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) {
+            else if (rebase && !(dev.index8_size && itype == VK_INDEX_TYPE_UINT8_EXT) && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) {
                 first_index = (uint32_t)(ib.offset / unit);
                 bind_index(cmd, ib.buffer, 0, itype);
             } else {
