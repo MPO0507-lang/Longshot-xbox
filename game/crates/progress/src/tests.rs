@@ -237,6 +237,7 @@ fn a_lines_state_and_the_places_and_values_it_reads() {
     let l = line("bool IsTreasureBoxOpen.1234 0/gs 100", "bool IsGet.Weapon_Sword 0", "");
     assert_eq!(l.placements, [1234, 100, 102], "a chest's id, a Gold Skulltula's two");
     assert_eq!(line("not key 7", "", "").placements, Vec::<u64>::new(), "no place under not");
+    assert_eq!(line("bool IsPlantedMagicBean_SmallFarm.56 0", "", "").placements, [56], "a bean soil's id");
     let with = |flags: &[(u32, u32)], keys: &[u64]| Save::read(&save(flags, &[], keys)).unwrap();
     assert_eq!(l.state(&with(&[(sword, 0), (chest, 0)], &[])), State::Locked);
     assert_eq!(l.state(&with(&[(sword, 1), (chest, 0)], &[])), State::Available);
