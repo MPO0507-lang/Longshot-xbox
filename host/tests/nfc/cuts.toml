@@ -20,6 +20,22 @@ parts = [{block = "HLE(_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE)"}, {blo
 name = "the figure's type read as the series (#2489)"
 replace = [["m[3] = tag[0x5a];", "m[3] = tag[0x57];"]]
 
+[[nfc_tap.mutant]]
+name = "another tag held while the game reads one is swapped in under it"
+replace = [["dev_state = ST_REMOVED;   /* (its area closed by area_load below) */", "(void)0;"]]
+
+[[nfc_tap.mutant]]
+name = "the same figure's tag held again, other bytes and all, reloads its area"
+replace = [["} else if (reading && !memcmp(next, tag, 3) && !memcmp(next + 4, tag + 4, 4) && !memcmp(next + 0x54, tag + 0x54, 8)) {", "} else if (reading && !memcmp(next, tag, TAG_SIZE)) {"]]
+
+[[nfc_tap.mutant]]
+name = "a file that is no tag's read into the tag held, wiping it"
+replace = [["} else if (!load_tag(nfc_files[index].path, next)) {", "} else if (!load_tag(nfc_files[index].path, next) && (memset(tag, 0, TAG_SIZE), 1)) {"]]
+
+[[nfc_detection.mutant]]
+name = "the tag held after the game's was taken off is dropped when the game stops"
+replace = [["tag_held = dev_state == ST_REMOVED && tag_held;", "tag_held = 0;"]]
+
 [[nfc_add_file.mutant]]
 name = "the list stops at 256 in the folder's order"
 replace = [["static void add_file(const char *dir, const char *name) {", "static void add_file(const char *dir, const char *name) {\n    if (nfc_n >= NFC_MAX) return;"]]

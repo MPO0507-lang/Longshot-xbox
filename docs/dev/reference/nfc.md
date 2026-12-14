@@ -33,7 +33,9 @@ rest of a real tag is encrypted and not needed. A tag is never written back: the
 
 The game calls `StartDetection`, polls `GetDeviceState` until a tag is found, mounts and reads it, then stops. In the
 NFC tab, **NFC tag** picks a file, **Tap tag** holds it to the reader until the game has read it (so it can be tapped
-ahead of time), and **Remove tag** takes it away.
+ahead of time), and **Remove tag** takes it away. As on the console, a tag the game has found or is reading stays there
+until it is taken off: tapping another then takes the first off (the game is told it was removed) and holds the new one
+for the game's next look; the same figure's tag again changes nothing.
 
 ## Switch 2 Pro Controller reader (Windows, USB)
 
