@@ -195,7 +195,8 @@ TEST_CASE("the review's corrections in the chain and the draw recording (BeanBot
     }
     // (F4) the mesh patch is given the lanes a subgroup is known to hold: 32 where the stage is pinned, a fixed size, else 0
     const std::string lanes = src_block(draw, "static uint32_t mesh_capture_lanes() {");
-    CHECK(src_has(lanes, "if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT)) return 0;"));
+    CHECK(src_has(lanes, "if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT) || !(dev.subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT)) return 0;"));
+    CHECK(src_has(read_repo_file("gpu/vk/vk_main.cpp"), "dev.subgroup_ops = sg.supportedOperations;"));
     CHECK(src_has(lanes, "if (pins_32(VK_SHADER_STAGE_MESH_BIT_EXT)) return 32;"));
     CHECK(src_has(draw, "mesh_capture_spirv::patch_mesh(code, patched, &no, mesh_capture_lanes())"));
     // (F7) a program translated in this run keeps its stages for its copy; one whose code is not to be had yet is
@@ -206,6 +207,15 @@ TEST_CASE("the review's corrections in the chain and the draw recording (BeanBot
     CHECK(src_has(read_repo_file("gpu/vk/vk_rt_scene.cpp"),
                   "if (p.mesh && !p.fallback && spirv.size() == p.stages.size()) temporal_meshcap_translated(p.key, p.variant, spirv);"));
     CHECK(src_has(chain, "if (!temporal_meshcap_program(key)) return;"));
+    // (and one read from the program cache keeps them too: a compressed record without the shader store has no place to
+    // read them again (BeanBot F7, second review))
+    const std::string cache = read_repo_file("gpu/vk/vk_progcache.cpp");
+    const std::string read = src_block(cache, "void program_cache_read(");
+    CHECK(src_has(read, "const bool keep_code = temporal_meshcap_program(key);"));
+    CHECK(src_at(read, "if (keep_code) kept_code.push_back(spirv);") < src_at(read, "st.module = make_module(spirv, key, nullptr);"));
+    CHECK(src_has(read, "if (keep_code && kept_code.size() == p->stages.size()) temporal_meshcap_translated(key, p->variant, kept_code);"));
+    for (const char* stand_in : {"gpu/vk/tests/memory/model_progcache.h", "gpu/vk/tests/pipeline/state_list_give_back.cpp"})
+        CHECK(src_has(read_repo_file(stand_in), "temporal_meshcap_translated(uint64_t, uint64_t, const std::vector<std::vector<uint32_t>>&) {}"));
 }
 
 TEST_CASE("the guard's limit: RX_VK_DLSS_MESHCAP_LIMIT in render pixels, else 6") {

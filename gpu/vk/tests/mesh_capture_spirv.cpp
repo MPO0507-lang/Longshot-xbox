@@ -54,6 +54,7 @@ struct Shape {
     bool task = false;
     uint32_t version = 0x10400;   // (mesh shaders: SPIR-V 1.4 on)
     uint32_t lanes = 32;           // (LocalSize x)
+    uint32_t outputs = 96;         // (OutputVertices and OutputPrimitivesEXT)
     bool ballot = false;           // (it declares GroupNonUniformBallot already)
     bool names = true;             // (its constant buffers are named c4 and c5)
     bool store_memory = false;     // (it stores into a storage buffer of the game's)
@@ -87,8 +88,8 @@ std::vector<uint32_t> make(const Shape& m) {
     w[entry] = static_cast<uint32_t>(w.size() - entry) << 16 | OpEntryPoint;
     put(w, OpExecutionMode, {kMain, kLocalSize, m.lanes, 1, 1});
     if (!m.task) {
-        put(w, OpExecutionMode, {kMain, kOutputVertices, 96});
-        put(w, OpExecutionMode, {kMain, kOutputPrimitivesEXT, 96});
+        put(w, OpExecutionMode, {kMain, kOutputVertices, m.outputs});
+        put(w, OpExecutionMode, {kMain, kOutputPrimitivesEXT, m.outputs});
         put(w, OpExecutionMode, {kMain, kOutputTrianglesEXT});
     }
     if (!m.task && m.names) {
@@ -289,6 +290,12 @@ void made_modules(const char* dir) {
     check(!mc::patch_mesh(make(wide), out, &why, 32), "a workgroup of 64 lanes with subgroups of 32 is refused");
     check(mc::patch_mesh(make(wide), out, &why, 64), "a workgroup of 64 lanes with subgroups of 64 is patched");
     check(!mc::patch_mesh(make(Shape{}), out, &why, 0), "no lanes known: refused");
+    Shape big;   // (BeanBot F14: outputs past a slot's 96 corners and triangles would write past the slot)
+    big.outputs = 128;
+    check(!mc::patch_mesh(make(big), out, &why, 32), "a module that may output 128 corners is refused (a slot holds 96)");
+    Shape small;
+    small.outputs = 64;
+    check(mc::patch_mesh(make(small), out, &why, 32), "a module of 64 corners is patched");
     Shape old;
     old.version = 0x10200;
     check(!mc::patch_mesh(make(old), out, &why, 32), "SPIR-V 1.2 is refused");

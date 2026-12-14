@@ -61,7 +61,7 @@ constexpr uint32_t kMagic = 0x07230203, kMeshExt = 5365, kTaskExt = 5364, kBuilt
                    kBlock = 2, kArrayStride = 6, kOffset = 35, kPosition = 0, kWorkgroupId = 26, kLocalInvocationId = 27,
                    kTriangleIndices = 5296, kInput = 1, kUniform = 2, kStorageBuffer = 12, kPayload = 5402, kScopeDevice = 1,
                    kScopeSubgroup = 3, kPhysicalStorageBuffer = 5349, kImage = 11, kLocalSize = 17, kGroupNonUniformBallot = 64,
-                   kVersion13 = 0x10300;
+                   kVersion13 = 0x10300, kOutputVertices = 26, kOutputPrimitives = 5270;
 
 struct Out {
     std::vector<uint32_t>& w;
@@ -75,6 +75,7 @@ struct Out {
 struct Scan {
     uint32_t bound = 0, version = 0;
     uint32_t lanes = 0;     // (its workgroup's invocations, LocalSize x * y * z; 0: none given)
+    uint32_t max_vertices = 0, max_primitives = 0;   // (its OutputVertices and OutputPrimitivesEXT; 0: none given)
     bool ballot = false;    // (it declares GroupNonUniformBallot, which OpGroupNonUniformBroadcast needs)
     size_t entry_at = 0, first_function = 0, last_decorate_end = 0;
     uint32_t model = 0;
@@ -123,6 +124,8 @@ inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
             break;
         case OpExecutionMode:
             if (count == 6 && a[2] == kLocalSize) s.lanes = a[3] * a[4] * a[5];
+            if (count == 4 && a[2] == kOutputVertices) s.max_vertices = a[3];
+            if (count == 4 && a[2] == kOutputPrimitives) s.max_primitives = a[3];
             break;
         case OpEntryPoint:
             if (s.entry_at) return why = "more than one entry point", false;
@@ -326,6 +329,10 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
     if (s.model != kMeshExt) return reason = "not a mesh module", false;
     if (s.set_mesh_outputs.size() != 1) return reason = "not one OpSetMeshOutputsEXT", false;
     if (!s.lanes || s.lanes > subgroup_lanes) return reason = "its workgroup may be more than one subgroup", false;
+    // (a slot holds kCorners corners and kCorners triangles: a module that may write more would write past its slot,
+    // its copies indexed by the game's own vertex and primitive numbers)
+    if (!s.max_vertices || s.max_vertices > kCorners || !s.max_primitives || s.max_primitives > kCorners)
+        return reason = "its outputs are more than a slot holds", false;
     if (s.version < kVersion13) return reason = "SPIR-V before 1.3: no subgroup operations", false;
     if (!s.position || !s.indices || !s.workgroup_id || !s.local_id || !s.payload || !s.payload_u32 || !s.f32 || !s.boolean)
         return reason = "no Position, triangle indices, ids, payload, float or bool", false;

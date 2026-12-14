@@ -47,6 +47,11 @@ void main() {
     }
     for (uint k = 0u; k < kProbes; k++) {
         const uint s = ((slot + k) & mask) * 4u;
+        // (who a slot is: its place, slot + k of the root's hash's low bits (the table's 18 to 22), and the tag, 31 more
+        // bits of the hash. Two roots with the same hash (one place of the grid, or a hash alike) meet here and mark the
+        // slot shared: neither is paired. A root that only shares the tag must start its probes within kProbes of the
+        // slot: with 150,000 blades in reach in 2^22 slots, about one blade in 25,000 frames gets another's direction
+        // for one frame)
         const uint was = atomicCompSwap(now.w[s], 0u, tag);
         if (was == 0u) {   // (the slot is this blade's: it alone writes the direction)
             now.w[s + 1u] = lean.x, now.w[s + 2u] = lean.y, now.w[s + 3u] = lean.z;
