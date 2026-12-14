@@ -73,6 +73,7 @@ static Id SegmentedAtomic(EmitContext&, const IR::Value&, const IR::Value&, cons
                           std::string_view, Id, std::initializer_list<EmitContext::SegArg>,
                           std::function<Id(EmitContext&, Id, std::span<const Id>)>) { return {}; }
 static Id SegmentedCasLoop(EmitContext&, const IR::Value&, const IR::Value&, std::string_view, Id, Id, Id) { return {}; }   // (mma_layout.h: RX_VK_NAN_GUARD, off in this check)
+static Id IsNan(EmitContext& ctx, Id value, u32) { return ctx.OpIsNan(ctx.U1, value); }   // (the NaN guard's test: off in this check)
 #include "cut/fadd_atomic.inc"
 }
 static std::vector<u32> build(bool fragment, bool subgroup, bool read, bool mesh) {

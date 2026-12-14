@@ -4692,12 +4692,12 @@ void census_restart(const NvnState& s, const DrawArgs& d, VkPrimitiveTopology to
 fan_key::Census fan_tally;
 /// A whole graphics pipeline built (build_graphics, gpl_link), by its handle and static topology
 void census_fan_made(VkPipeline pl, VkPrimitiveTopology topo) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    if (!dev.policy.driver_census) return;
     fan_tally.made((uint64_t)pl, (int)topo);
 }
 /// A draw recorded (where st_draws counts it) with pl, the pipeline of entry e, in topology topo; prim: NVN's
 void census_fan_draw(PipeEntry& e, VkPipeline pl, VkPrimitiveTopology topo, int prim) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    if (!dev.policy.driver_census) return;
     fan_tally.draw((uint64_t)pl, e.fan_drawn, (int)topo, prim == NVN_DRAW_PRIMITIVE_POLYGON);
 }
 static_assert(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN == fan_key::kTriangleFan && fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) &&
@@ -7729,7 +7729,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (longshot, MoltenVK: no storage writes without a format, so a typeless image takes its texture's format, and a
                 // shader's integer stores into it (the game's tiled lighting packs RGB9E5 into its R11G11B10 scene) were converted, not
                 // kept as bits: the 3D a field of noise. An integer view keeps the bits, as the formatless store does elsewhere)
-                static const bool int_typeless = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+                static const bool int_typeless = dev.policy.typeless_int_view;
                 const VkFormat want_fmt = int_typeless && d.format == Shader::ImageFormat::Typeless && d.is_integer
                                               ? VK_FORMAT_R32_UINT : image_format(d.format);
                 VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, want_fmt, &tex, &level)
@@ -8032,7 +8032,7 @@ void index8_note(const DrawArgs& d) {
 }
 void widen8_report(const char* when);
 void draw_index8_report(const char* when) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    if (!dev.policy.driver_census) return;
     const Index8Tally& t = index8_tally;
     const int64_t direct = t.direct.load(), indirect = t.indirect.load(), known = t.rest_known.load();
     logf("vk: 8-bit indices (%s; MoltenVK widens them to 16 bits on the GPU, in its command pools' temporary buffers): %lld direct draws "
@@ -8046,7 +8046,7 @@ void draw_index8_report(const char* when) {
 }
 /// (FanKey) Only on MoltenVK: the census's line, totals so far. Log-only
 void draw_fan_census_report(const char* when) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    if (!dev.policy.driver_census) return;
     logf("%s", fan_tally.report(when).c_str());
 }
 void pipe_fast_close() { pipe_fast_log("close"); }
@@ -8931,7 +8931,7 @@ int mesh_batch_members() {
 /// the bench's B arm asking for it (RX_VK_BENCH_AB=mesh_batch), the replay recording its own command buffers in order (no recorder
 /// thread, no parallel replay), and none of the tools that record work around a pass (dumps, probes, draw statistics, a pass a draw)
 bool mesh_batch_on() {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return false;
+    if (!dev.policy.mesh_batch) return false;
     if (!mesh_batch_members() && !perf_lines::bench_b("mesh_batch")) return false;
     static const bool tools = probe_on() || getenv("RX_VK_DRAW_STATS") || env_on("RX_VK_BARRIER_EVERY_DRAW");
     return !tools && !dump_on() && !rec::on();
@@ -12710,7 +12710,7 @@ bool mesh_census_ready() {
 bool mesh_census_wanted() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_MESH_CENSUS");
-        const bool want = e && *e ? atoi(e) != 0 : dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+        const bool want = e && *e ? atoi(e) != 0 : dev.policy.mesh_census;
         logf("vk: mesh fallback census %s%s", want ? "on (the records area grows to what a draw needed)" : "off (a fixed records area)",
              e && *e ? " (RX_VK_MESH_CENSUS)" : "");
         return want;
@@ -12757,7 +12757,7 @@ uint64_t mesh_area_need() {
 } // namespace
 
 void draw_mesh_batch_report(const char* when, double frames) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK || !dev.mesh_fallback) return;
+    if (!dev.policy.mesh_batch || !dev.mesh_fallback) return;
     const MeshBatchTally& t = mesh_batch_tally;
     const int64_t batches = t.batches.load(), members = t.members.load(), splits = t.splits.load();
     if (!mesh_batch_members() && !batches) return;   // (off, and the bench's B arm never ran)
@@ -13815,7 +13815,7 @@ bool fallback_overlap_able() {
     static const bool able = [] {
         const bool all_fallback = !dev.mesh_shader && dev.mesh_fallback;
         const bool counters = Shader::Backend::SPIRV::MeshFallbackCounters() || Shader::Backend::SPIRV::mesh_fallback_global_attributes;
-        const bool moltenvk = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+        const bool moltenvk = dev.policy.mesh_batch;
         const bool ok = all_fallback && !counters && mesh_fallback_layout() != 2 && !moltenvk;
         const int asked = fallback_overlap_asked();
         if (ok && asked >= 2)
@@ -15208,7 +15208,7 @@ void drawid_kept(std::atomic<int64_t>& n, const Program& p, const char* why) {
 /// must record into the recording: rec_cmd, or the open mesh batch's segment, records_into_recording), and true. False: the caller
 /// records the direct draw from r's words, as every other driver does
 bool drawid_indirect(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const drawid_direct::Record& r) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return false;
+    if (!dev.policy.drawid_indirect) return false;
     using drawid_direct::Way;
     DrawIdTally& t = drawid_tally;
     switch (drawid_direct::choose(true, program_reads_draw_index(p), topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
@@ -15243,7 +15243,7 @@ static_assert(sizeof(VkDrawIndirectCommand) == 16 && sizeof(VkDrawIndexedIndirec
 /// (DrawIdDirect) Only on MoltenVK: the direct draws of programs that read the draw index since the last report, a frame over `frames`
 /// frames: drawn as one-record indirect draws (indexed among them), and kept direct by why; with the totals. Log-only
 void draw_drawid_report(const char* when, double frames) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    if (!dev.policy.driver_census) return;
     const DrawIdTally& t = drawid_tally;
     static int64_t l_ind, l_idx, l_tess, l_fan, l_fi, l_un;
     const int64_t ind = t.indirect.load(), idx = t.indexed.load(), tess = t.tess.load(), fan = t.fan.load(), fi = t.first_instance.load(),
@@ -15657,7 +15657,7 @@ struct FanIndirectTally {
 FanIndirectTally fan_indirect_tally;
 /// How draw() records d, of program p and topology topo (fan_indirect::choose); the program is asked only for a MoltenVK indirect fan
 fan_indirect::Way fan_indirect_way(const Program& p, VkPrimitiveTopology topo, const DrawArgs& d) {
-    const bool moltenvk = dev.driver_id == VK_DRIVER_ID_MOLTENVK, indirect = d.indirect != 0 && !d.mesh;
+    const bool moltenvk = dev.policy.fan_indirect, indirect = d.indirect != 0 && !d.mesh;
     const bool fan = fan_indirect::counted(moltenvk, indirect, (int)topo);
     return fan_indirect::choose(moltenvk, indirect, (int)topo, d.max, fan && program_reads_draw_index(p));
 }
@@ -15674,7 +15674,7 @@ void fan_indirect_split(VkCommandBuffer cmd, bool indexed, const BufferRef& reco
 /// An indirect draw draw() recorded (d, of program p, the way w), on MoltenVK: counted if it is a fan. rewrote: its count's records
 /// were rewritten above (count_rewrite)
 void fan_indirect_note(fan_indirect::Way w, const Program& p, const DrawArgs& d, bool rewrote) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    if (!dev.policy.fan_indirect) return;
     using fan_indirect::Way;
     if (w == Way::Driver || w == Way::NotFan) return;
     FanIndirectTally& t = fan_indirect_tally;
@@ -15700,7 +15700,7 @@ static_assert(fan_indirect::kTriangleFan == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, 
 /// of more than one record with their records and the most; drawn a call a record with their calls and the count draws rewritten
 /// for it; kept as one call for the draw index), and in all. Log-only
 void draw_fan_indirect_report(const char* when, double frames) {
-    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    if (!dev.policy.driver_census) return;
     const FanIndirectTally& t = fan_indirect_tally;
     static int64_t l_fans, l_idx, l_cnt, l_multi, l_split, l_rw, l_kept;
     static uint64_t l_rec, l_calls;
@@ -17448,7 +17448,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const VkIndexType itype = widen_u8 ? VK_INDEX_TYPE_UINT16
                             : d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     const bool restart_on = restart_in_use(s.restart, topo);   // (as the dynamic state's)
-    if (d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && dev.driver_id == VK_DRIVER_ID_MOLTENVK) index8_note(d);
+    if (d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && dev.policy.driver_census) index8_note(d);
     if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads as two triangles each: indices made in the stream)
         if (d.indirect) {   // (IndirectQuads: the records rewritten above, maxDrawCount indexed triangle-list records)
             if (!quad_records.records) {   // (a negative maxDrawCount or stride from the game: as every indirect draw, no draw)
@@ -22379,7 +22379,7 @@ std::atomic<int64_t> st_update_unstaged{0};
 /// with the same transfer write. Every other driver records vkCmdUpdateBuffer as before; so does MoltenVK when the stream has no
 /// room or cmd is another command buffer, logged and counted
 void cmd_update_buffer(VkCommandBuffer cmd, VkBuffer dst, uint64_t offset, uint64_t n, const void* data) {
-    if (dev.driver_id == VK_DRIVER_ID_MOLTENVK && n) {
+    if (dev.policy.update_via_stream && n) {
         const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(n, 16) : UINT64_MAX;
         if (at != UINT64_MAX) {
             std::memcpy(cur->mapped + at, data, n);

@@ -153,8 +153,8 @@ parts = [
   ] },
   { between = [
     "const bool depth_img = view && is_depth_texture(tex);",
-    "\n                out.present(real);\n            }\n            w.pImageInfo = &out.imgs[first];",
-  ], end_first = true },
+    "if (tm_mode == 2 && !is_table)",
+  ] },
 ]
 
 [dsv_stream]

@@ -43,8 +43,9 @@ struct Program { uint64_t key = 0; };
 struct Targets {};
 
 namespace stub {
-static struct { bool index_uint8 = false; uint32_t driver_id = 0; bool index8_size = false; } dev;   // (driver_id: not MoltenVK, no Index8 notes)
+static struct { bool index_uint8 = false; uint32_t driver_id = 0; bool index8_size = false; struct { bool driver_census = false; } policy; } dev;   // (driver_id: not MoltenVK, no Index8 notes)
 template <class D> static void index8_note(const D&) {}
+static uint32_t quad_draw_most() { return 1u << 30; }   // (vk_draw.cpp: the device's draw limit, none here)
 constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;
 
 // (guest memory, as submitted: the game's indices, records and counts. Addresses from 2^40 are the GPU's own, mapped a
@@ -292,8 +293,13 @@ int main(int argc, char** argv) {
     dev.index_uint8 = true;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true));
     CHECK(ib.buffer == kGame && ib.type == VK_INDEX_TYPE_UINT8_EXT && stream_allocs == 0);
-    CHECK(ib.offset == 0x100 && dc.first == 0);   // (8-bit indices keep their offset in the bind, rebased or not: index8_size)
+    if (rebase) CHECK(ib.offset == 0 && dc.first == 0x100);
+    else CHECK(ib.offset == 0x100 && dc.first == 0);
     for (uint32_t i = 0; i < 256; i++) CHECK(index_at(i) == i);
+    dev.index8_size = true;   // (MoltenVK: 8-bit indices keep their offset in the bind, rebased or not)
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true));
+    CHECK(ib.offset == 0x100 && dc.first == 0);
+    dev.index8_size = false;
     dev.index_uint8 = false;
 
     // (16M indices at most: the game's count once sized host vectors of up to 16 GB, as the quads' limit says)

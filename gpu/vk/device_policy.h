@@ -515,6 +515,25 @@ struct DevicePolicy {
     // library in the cache it was compiled with. MoltenVK's and KosmicKrisp's drivers: KosmicKrisp too compiles Metal
     // source in that service, at pipeline creation, and its compiles grow faster with size than MoltenVK's. RX_VK_COMPILER_SERVICE
     bool compiler_service = false;
+    // ---- Metal's own behaviour (MoltenVK and KosmicKrisp unless noted): each gate on one field, by the driver's ID, and on the
+    // policy line; the switch named with each still overrides it where it is read ----
+    // Metal reads a vector through a pointer as aligned to its size: 64/128-bit page-table loads as 32-bit words. RX_VK_GP_SPLIT
+    bool gp_split_loads = false;
+    // Metal lets a demoted fragment's colour writes through: its sample mask zeroed instead. RX_VK_DEMOTE_GUARD
+    bool demote_guard = false;
+    // Texel codecs on by default where a codec's format has no texel buffer view (else only by RX_VK_TEXEL_CODECS=1)
+    bool texel_codecs_auto = false;
+    // No nullDescriptor: real dummies bound and null reads emulated in the translation; TexelDesc stand-ins and piece views
+    bool null_emulation = false;
+    // The grid walk's culling answers "hidden" for models in view: the known program left unculled. RX_VK_MESH_NOCULL
+    bool mesh_nocull_list = false;
+    // MoltenVK only: a typeless storage image's integer stores through an integer view (bits kept)
+    bool typeless_int_view = false;
+    // MoltenVK only: mesh fallback draws batched (RX_VK_MESH_BATCH), the records census (RX_VK_MESH_CENSUS), draw-index draws as
+    // one-record indirect draws, indirect fans split, and vkCmdUpdateBuffer through the recording's stream
+    bool mesh_batch = false, mesh_census = false, drawid_indirect = false, fan_indirect = false, update_via_stream = false;
+    // MoltenVK only: the log-only censuses (fans, index8, draw index, indirect fans, mesh batches)
+    bool driver_census = false;
     // AMD's Windows driver: its compiler gets fragment-stage subgroup shuffles wrong, a basket in Link's house drew as a
     // white blob; broadcasts and selects there instead. RX_VK_FRAG_SHUFFLE_FALLBACK, read at the site. Read
     // (vk_shader.cpp make_profile; in the program cache's stamp)
@@ -853,6 +872,12 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.worker_caches = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.pcache_no_load = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK || f.driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP;
+    {
+        const bool metal = p.compiler_service, mvk = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+        p.gp_split_loads = p.demote_guard = p.texel_codecs_auto = p.null_emulation = p.mesh_nocull_list = metal;
+        p.typeless_int_view = p.mesh_batch = p.mesh_census = p.drawid_indirect = p.fan_indirect = p.update_via_stream = mvk;
+        p.driver_census = mvk;
+    }
     p.mesh_fallback_strict_fmul = p.nan_bits;
     p.bc_copy_per_layer = f.amd_win();
     p.a2c_in_pipeline = f.amd_win() && f.arch() == GpuArch::AmdGcn;
@@ -1203,6 +1228,21 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
               p.idle_import_high_pct);
         l.flag("allowance_at_count_rule", p.allowance_at_count_rule);
         line(l.text);
+    }
+    {
+        PolicyLine l("Metal (MoltenVK, KosmicKrisp):");
+        l.flag("gp_split_loads", p.gp_split_loads);
+        l.flag("demote_guard", p.demote_guard);
+        l.flag("texel_codecs_auto", p.texel_codecs_auto);
+        l.flag("null_emulation", p.null_emulation);
+        l.flag("mesh_nocull_list", p.mesh_nocull_list);
+        l.flag("typeless_int_view", p.typeless_int_view);
+        l.flag("mesh_batch", p.mesh_batch);
+        l.flag("mesh_census", p.mesh_census);
+        l.flag("drawid_indirect", p.drawid_indirect);
+        l.flag("fan_indirect", p.fan_indirect);
+        l.flag("update_via_stream", p.update_via_stream);
+        l.flag("driver_census", p.driver_census);
     }
     {
         PolicyLine l("can and measured:");

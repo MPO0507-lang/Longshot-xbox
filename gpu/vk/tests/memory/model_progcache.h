@@ -65,7 +65,9 @@ namespace mkwvk {
 
 struct Dev {
     uintptr_t device = 1;
+    struct { bool set_for_lengths = false; } policy;   // (device_policy.h: no array lengths here)
 } dev;
+inline uint32_t program_cache_format() { return 6; }   // (vk_progcache.cpp: MoltenVK's format, so every field is written and read)
 
 struct UseCounters {
     int64_t loads = 0, load_ns = 0;

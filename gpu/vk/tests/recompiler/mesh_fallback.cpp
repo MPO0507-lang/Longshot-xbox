@@ -143,7 +143,7 @@ TEST_CASE("the draw dispatches, shares and aligns the records") {
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
     // (#1477 CS-1: the records allocation demands 16 and every path reusing a records base checks the address, each pinned)
     const std::string fb = flat(must_block(draw, "bool fallback_buffers_of("));
-    CHECK(src_has(fb, "create_buffer(bytes, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, "
+    CHECK(src_has(fb, "create_buffer(bytes + 4096, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, "
                       "&mapped, false, 16)"));
     CHECK(src_has(fb, "!(it->records_address & 15)"));
     CHECK(src_has(fb, "!(sets.back().records_address & 15)"));

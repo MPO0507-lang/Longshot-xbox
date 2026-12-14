@@ -122,7 +122,7 @@ TEST_CASE("the cache's stamp: the translator's and the format, and the cache's r
     CHECK_FALSE(src_has(m[1].str(), "\"vk_progcache"));
     CHECK(src_has(src_block(shader, "uint64_t translator_stamp() {"), "LONGSHOT_SHADER_STAMP"));
     CHECK(std::regex_search(c, std::regex(R"(constexpr uint32_t kProgramCacheFormat = \d+;)")));
-    CHECK(src_has(src_block(c, "uint64_t program_cache_stamp() {"), "program_cache_stamp_of(kProgramCacheFormat)"));
+    CHECK(src_has(src_block(c, "uint64_t program_cache_stamp() {"), "program_cache_stamp_of(program_cache_format())"));
     CHECK(src_has(src_block(c, "uint64_t program_cache_stamp_of(uint32_t format) {"), "translator_stamp()"));
     const std::string ok = src_block(c, "bool pipelines_stamp_ok(uint64_t stamp) {");
     CHECK((src_has(ok, "program_cache_stamp_of(format)") && src_has(ok, "format < kProgramCacheFormat")));

@@ -230,7 +230,7 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 #endif
     size_t n = 0, cap = 4096;
     uint32_t *out = malloc(cap * sizeof *out);
-    if (!out) { hos_fatal(NULL, "mem: dirty-page collection allocation failed"); *pages = NULL; return -1; }
+    if (!out) { *pages = NULL; return -1; }
     for (int r = 0; r < nranges; r++) {
         const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
         if (lo >= hi) continue;   /* (an empty range consumes no mark) */
@@ -283,7 +283,7 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
             if (__atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&A64_DIRTY[p], 0, __ATOMIC_ACQUIRE)) {
                 if (n == cap) {
                     uint32_t *next = realloc(out, (cap * 2) * sizeof *out);
-                    if (!next) { hos_fatal(NULL, "mem: dirty-page collection growth failed"); free(out); *pages = NULL; return -1; }
+                    if (!next) { free(out); *pages = NULL; return -1; }
                     out = next;
                     cap *= 2;
                 }
@@ -424,7 +424,7 @@ static int64_t collect_sum(const uint64_t (*ranges)[2], int nranges, uint32_t **
 static int64_t host_collect(uint32_t **pages) {
     static uint64_t (*ranges)[2];
     if (!ranges) ranges = malloc(sizeof *ranges * 4096);
-    if (!ranges) { hos_fatal(NULL, "mem: GPU range collection allocation failed"); *pages = NULL; return -1; }
+    if (!ranges) { *pages = NULL; return -1; }
 #if defined(__APPLE__)
     hos_posix_guest_watch_mark();
 #endif

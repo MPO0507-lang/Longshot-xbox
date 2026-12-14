@@ -74,6 +74,7 @@ static Id SegmentedAtomic(EmitContext&, const IR::Value&, const IR::Value&, cons
                           std::string_view, Id, std::initializer_list<EmitContext::SegArg>,
                           std::function<Id(EmitContext&, Id, std::span<const Id>)>) { return {}; }
 static Id SegmentedCasLoop(EmitContext&, const IR::Value&, const IR::Value&, std::string_view, Id, Id, Id) { return {}; }   // (mma_layout.h: RX_VK_NAN_GUARD, off in this check)
+static Id IsNan(EmitContext& ctx, Id value, u32) { return ctx.OpIsNan(ctx.U1, value); }   // (the NaN guard's test: off in this check)
 #include "cut/fadd_atomic.inc"
 }
 
@@ -194,7 +195,7 @@ TEST_CASE("the decision, the global-address fallback, the device and the program
     CHECK(src_has(shader.substr(p0, must_at(shader, "Shader::HostTranslateInfo host_info()") - p0), "p.support_float32_atomic_add = dev.float_atomic_add;"));
     // (the program cache's stamp holds translator_stamp's, which says what the translator is told)
     const std::string progcache = read_repo_file("gpu/vk/vk_progcache.cpp");
-    CHECK(src_has(must_block(progcache, "uint64_t program_cache_stamp() {"), "program_cache_stamp_of(kProgramCacheFormat)"));
+    CHECK(src_has(must_block(progcache, "uint64_t program_cache_stamp() {"), "program_cache_stamp_of(program_cache_format())"));
     CHECK(src_has(must_block(progcache, "uint64_t program_cache_stamp_of(uint32_t format) {"), "translator_stamp()"));
     const std::string stamp = shader.substr(must_at(shader, "uint64_t translator_stamp() {"));
     CHECK_MESSAGE(src_has(stamp.substr(0, must_at(stamp, "return h;")), "profile().support_float32_atomic_add"),

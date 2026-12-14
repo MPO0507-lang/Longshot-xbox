@@ -8,7 +8,7 @@ using VkCommandBuffer = int;
 using VkBuffer = int;
 int skipped, draws, binds, bound_type = -1, drawn_count, drawn_instances;
 #define SKIP_HERE() { ++skipped; return; }
-struct Dev { bool index_uint8 = false; uint32_t driver_id = 0; } dev;   // (driver_id: not MoltenVK, no Index8 notes)
+struct Dev { bool index_uint8 = false; uint32_t driver_id = 0; struct { bool driver_census = false; } policy; } dev;   // (driver_id: not MoltenVK, no Index8 notes)
 template <class D> static void index8_note(const D&) {}
 constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;
 struct Occ { void issue() {} } occ;

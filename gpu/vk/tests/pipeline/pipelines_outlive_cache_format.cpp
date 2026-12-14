@@ -52,6 +52,7 @@ static const struct { uint32_t driver_id = 0; } dev;
     namespace ns {                                               \
     static uint64_t translator_stamp() { return translator; }    \
     constexpr uint32_t kProgramCacheFormat = format;             \
+    static uint32_t program_cache_format() { return format; }    \
     }
 LS_VARIANT(v_old, 0x1111, 1)
 LS_VARIANT(v_older, 0x1111, now::kProgramCacheFormat - 1)

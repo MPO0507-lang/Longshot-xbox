@@ -201,7 +201,7 @@ block = "bool upload_all_zero(Texture&"
 # (image_view_retry: the texture views' making and caching, and the unswizzle's view)
 [view_retry_texture]
 source = "gpu/vk/vk_texture.cpp"
-parts = [{block = "VkFormat widened("}, {block = "VkFormat storage_view_format("}, {block = "VkFormat view_format_of("},
+parts = [{block = "VkFormat widened("}, {block = "static bool four_byte_texel("}, {block = "VkFormat storage_view_format("}, {block = "VkFormat view_format_of("},
          {block = "VkComponentSwizzle component("}, {block = "VkImageView make_view("},
          {block = "template<class Make>\nVkImageView cached_image_view("}, {block = "VkImageView astc_target_view("},
          {block = "VkImageView astc_level_view("}, {block = "unsigned view_level("}, {block = "unsigned image_level("},
@@ -433,10 +433,10 @@ block = "struct SpanLayout {"
 [tbo_texel]
 source = "gpu/vk/vk_texture.cpp"
 parts = [{block = "bool texel_buffer_extent("},
-         {between = ["namespace {\n#if defined(__APPLE__)\nconstexpr bool kApple", "bool null_dummies_on() {"]},
+         {between = ["namespace {\n// (TexelDesc's stand-ins", "bool null_dummies_on() {"]},
          {block = "bool null_dummies_on() {"}, {block = "VkBufferView texel_zero_view("},
          {block = "uint32_t texel_view_pieces("}, {block = "bool texel_piece_views("}]
-replace = [["namespace {\n#if defined(__APPLE__)\nconstexpr bool kApple = true;   // (TexelDesc's stand-ins and piece views: Apple / MoltenVK only, by the parent's gate)\n#else\nconstexpr bool kApple = false;\n#endif\n", "namespace {\n"]]
+replace = [["namespace {\n// (TexelDesc's stand-ins and piece views: Metal's drivers alone, dev.policy.null_emulation)\nbool stand_ins_on() { return dev.policy.null_emulation; }\n", "namespace {\nbool stand_ins_on() { return kApple; }\n"]]
 
 [tbo_reapers]
 source = "gpu/vk/vk_memory.cpp"

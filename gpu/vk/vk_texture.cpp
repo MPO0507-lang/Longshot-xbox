@@ -7503,11 +7503,8 @@ bool texture_unswizzle_source(const nvn_tex* t, uint64_t* gpu, uint64_t* size) {
 }
 
 namespace {
-#if defined(__APPLE__)
-constexpr bool kApple = true;   // (TexelDesc's stand-ins and piece views: Apple / MoltenVK only, by the parent's gate)
-#else
-constexpr bool kApple = false;
-#endif
+// (TexelDesc's stand-ins and piece views: Metal's drivers alone, dev.policy.null_emulation)
+bool stand_ins_on() { return dev.policy.null_emulation; }
 /// (TexelDesc) The bytes of a declared or alias view format's texel (0: another format, whose texel is the bound format's own)
 uint32_t texel_format_bytes(VkFormat f) {
     switch (f) {
@@ -7589,7 +7586,7 @@ VmaAllocation texel_zero_alloc = nullptr;
 } // namespace
 
 bool null_dummies_on() {
-    return null_dummies::wanted(kApple, dev.null_descriptor);
+    return null_dummies::wanted(stand_ins_on(), dev.null_descriptor);
 }
 
 VkBufferView texel_zero_view(VkFormat f, bool storage) {
@@ -7635,7 +7632,7 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
 // ---- (longshot) Texel piece views (vk_texture.h: the contract; TexelDesc, L3) ----
 uint32_t texel_view_pieces(const nvn_tex* t, const nvn_view* v, bool storage, const texel_codec::Plan& plan) {
     (void)storage;   // (a written seam is texel_piece_views' refusal: the count is the same)
-    if (!kApple || plan.zero || plan.view == VK_FORMAT_UNDEFINED) return 1;   // (off Apple: no domain, and a long view stays clamped)
+    if (!stand_ins_on() || plan.zero || plan.view == VK_FORMAT_UNDEFINED) return 1;   // (off Apple: no domain, and a long view stays clamped)
     VkFormat f = VK_FORMAT_UNDEFINED;
     uint32_t bpb = 0;
     uint64_t size = 0;
@@ -7656,7 +7653,7 @@ uint32_t texel_view_pieces(const nvn_tex* t, const nvn_view* v, bool storage, co
 
 bool texel_piece_views(const nvn_tex* t, const nvn_view* v, bool storage, const texel_codec::Plan& plan, uint32_t pieces,
                        VkBufferView* out) {
-    if (!kApple) return texel_pieces_refused(t, pieces, "piece views are Apple's alone (the parent's gate)");
+    if (!stand_ins_on()) return texel_pieces_refused(t, pieces, "piece views are Apple's alone (the parent's gate)");
     if (plan.zero || plan.view == VK_FORMAT_UNDEFINED) return texel_pieces_refused(t, pieces, "nothing views these bytes");
     VkFormat f = VK_FORMAT_UNDEFINED;
     uint32_t bpb = 0;

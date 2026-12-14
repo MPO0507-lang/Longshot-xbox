@@ -518,11 +518,8 @@ bool texel_codecs_on() {
         for (const VkFormat f : texel_codec::kCodecFormats)
             if ((texel_buffer_features(f) & texel_codec::kViewFeatures) != texel_codec::kViewFeatures)
                 missing += std::string(missing.empty() ? "" : ", ") + Shader::TexelCodecName(texel_codec::carrier_codec(f));
-#if defined(__APPLE__)
-        const bool want = e ? e[0] == '1' : !missing.empty();
-#else
-        const bool want = e && e[0] == '1';   // (other systems: as before the codecs, unless asked)
-#endif
+        // (dev.policy.texel_codecs_auto: on where a format has no view; elsewhere as before the codecs, unless asked)
+        const bool want = e ? e[0] == '1' : dev.policy.texel_codecs_auto && !missing.empty();
         logf("vk: texel codecs: %s (formats with no texel buffer view on this GPU: %s)%s", want ? "on" : "off",
              missing.empty() ? "none" : missing.c_str(), e ? " (RX_VK_TEXEL_CODECS)" : "");
         return want;
@@ -843,7 +840,7 @@ Shader::Profile make_profile() {
     // (longshot, NullShader) MoltenVK has no nullDescriptor (reports/2026-11-14-null-descriptors-design.md): the renderer binds real
     // dummies there, and the translation keeps what a null descriptor gives (Profile::emulate_null_descriptors). Apple only, by the
     // parent's gate: another GPU without nullDescriptor keeps the translation it has
-    p.emulate_null_descriptors = !dev.null_descriptor;
+    p.emulate_null_descriptors = dev.policy.null_emulation && !dev.null_descriptor;
     // (longshot, TexOrder) SPIRV-Cross prints a storage image's or image buffer's read where its value is used, after the same
     // invocation's later writes and atomics on that image (reports/2026-11-14-tex-order.md): each read is stored in place on MoltenVK,
     // with an image barrier before each write and atomic (TO-02: Metal itself returned a texture_buffer read stored before a native
@@ -1759,13 +1756,10 @@ void dump_ir(const Program& p, const char* stage, const Shader::IR::Program& pro
 // Forest's cave entrance and part of a house went missing for runs of frames, with the GPU's occlusion queries
 // (RX_VK_OCC_QUERIES=0) and the host occlusion rasterizer (HOS_NATIVE_OCC_RASTER=0) ruled out. Culling off drew them in
 // every frame for about 1.5% of the frame rate, so Apple takes the Deck's list by default (RX_VK_MESH_NOCULL=0: culling on).
-#ifdef __APPLE__
-constexpr const char* mesh_nocull_default = "2c56dc1006942f74";
-#else
-constexpr const char* mesh_nocull_default = "";
-#endif
+constexpr const char* kMeshNocullList = "2c56dc1006942f74";   // (dev.policy.mesh_nocull_list's default list)
+const char* mesh_nocull_default() { return dev.policy.mesh_nocull_list ? kMeshNocullList : ""; }
 bool mesh_nocull_wanted(uint64_t code_key) {
-    static const std::string list = getenv("RX_VK_MESH_NOCULL") ? getenv("RX_VK_MESH_NOCULL") : mesh_nocull_default;
+    static const std::string list = getenv("RX_VK_MESH_NOCULL") ? getenv("RX_VK_MESH_NOCULL") : mesh_nocull_default();
     if (list.empty() || list == "0") return false;
     char hex[24];
     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)code_key);
@@ -1982,7 +1976,7 @@ uint64_t translator_stamp() {
             add(&dg, sizeof dg);
         }
         // (and the default meshlet culling list, when one applies and RX_VK_MESH_NOCULL is unset: the variable itself is hashed below)
-        if (!getenv("RX_VK_MESH_NOCULL") && *mesh_nocull_default) {
+        if (!getenv("RX_VK_MESH_NOCULL") && *mesh_nocull_default()) {
             const uint32_t nc = 0x6c75636eu;   // ("ncul")
             add(&nc, sizeof nc);
         }
