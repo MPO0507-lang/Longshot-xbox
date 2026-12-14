@@ -8809,6 +8809,7 @@ struct DescBound {
     uint64_t build_id = 0;
     uint64_t tex_gen[8]{}, ssbo_gen[8]{}, ubo_gen[8]{};
     uint8_t stage_mask = 0;
+    bool depth_sampled = false;   // (a depth texture pushed in its read-only layout: desc_carry pushes GENERAL, so none is carried)
     // (Descriptor reuse: the versions of the slots the last build resolved, the samplers' generation it saw, and whether it
     // sampled an unregistered slot; the same draw keeps its descriptors while none of those moved)
     std::vector<uint64_t> fp;
@@ -8844,7 +8845,7 @@ struct MeshBatchPass {
     mesh_batch::State st;
     VkCommandBuffer primary = VK_NULL_HANDLE;   // (the recording's command buffer: the members' dispatches, then the pass)
     std::vector<VkCommandBuffer> segs;          // (the segments in order; the last is being recorded)
-    VkRenderingAttachmentInfo ca[8]{}, da{};
+    VkRenderingAttachmentInfo ca[8]{}, da{}, sa{};   // (depth and stencil apart: a depth-only clear leaves stencil)
     VkRenderingInfo ri{};                       // (the pass's attachments as begin_pass made them: its rendering, begun at the emission)
     VkFormat cf[8]{};
     VkCommandBufferInheritanceRenderingInfo inh{};   // (what each segment continues: those attachments' formats and samples)
@@ -8962,12 +8963,13 @@ bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingIn
         b.ca[i] = i < (int)ri.colorAttachmentCount ? ri.pColorAttachments[i] : VkRenderingAttachmentInfo{};
         b.cf[i] = i < at.n && at.color_view[i] ? at.color_format[i] : VK_FORMAT_UNDEFINED;
     }
-    b.da = ri.pDepthAttachment ? *ri.pDepthAttachment : ri.pStencilAttachment ? *ri.pStencilAttachment : VkRenderingAttachmentInfo{};
+    b.da = ri.pDepthAttachment ? *ri.pDepthAttachment : VkRenderingAttachmentInfo{};
+    b.sa = ri.pStencilAttachment ? *ri.pStencilAttachment : VkRenderingAttachmentInfo{};
     b.ri = ri;
     b.ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
     b.ri.pColorAttachments = b.ca;
     b.ri.pDepthAttachment = ri.pDepthAttachment ? &b.da : nullptr;
-    b.ri.pStencilAttachment = ri.pStencilAttachment ? &b.da : nullptr;
+    b.ri.pStencilAttachment = ri.pStencilAttachment ? &b.sa : nullptr;
     b.inh = VkCommandBufferInheritanceRenderingInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
     b.inh.colorAttachmentCount = (uint32_t)at.n;
     b.inh.pColorAttachmentFormats = b.cf;
@@ -9004,9 +9006,13 @@ VkCommandBuffer mesh_batch_emit() {
             full_barrier(cmd, "barrier (pass start)");
             st_passes++;
         }
-        first = false;
         vkCmdBeginRendering(cmd, &b.ri);
         vkCmdExecuteCommands(cmd, (uint32_t)(to - from), b.segs.data() + from);
+        if (first) {   // (the pass's clears are the first run's: a later run loads what the earlier ones drew)
+            for (VkRenderingAttachmentInfo& a : b.ca) a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            b.da.loadOp = b.sa.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        }
+        first = false;
     });
     mesh_batch_tally.splits += b.st.splits();
     b.st.close(), b.segs.clear();
@@ -9488,6 +9494,8 @@ bool desc_carry(VkCommandBuffer to, bool record) {
         return true;
     }
     Pushed& g = pushed()[0];
+    // (the words keep no layout and the push below is GENERAL: a sampled depth texture's read-only layout would be lost)
+    if (cb.desc.depth_sampled) return false;
     if (g.layout != p.layout || !g.n || g.at.size() != g.n) return false;
     const auto span = [&](size_t i, const uint64_t*& b, const uint64_t*& e) {
         b = g.words.data() + g.at[i], e = g.words.data() + (i + 1 < g.n ? g.at[i + 1] : g.words.size());
@@ -17057,6 +17065,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (!(lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         }
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
+        if (!ubo_delta || pre_recorded) cb.desc.depth_sampled = !dw().depth_samples.empty();   // (a delta keeps the images)
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen, cb.desc.pgen = pgen;
         cb.desc.depth_feedback = depth_fb;
         cb.desc.fp_on = desc_fp_on;
