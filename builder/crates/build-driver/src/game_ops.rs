@@ -738,7 +738,11 @@ fn open_dir_nofollow(real: &Path, meta: &std::fs::Metadata) -> Option<std::os::f
         return None;
     }
     use std::os::unix::fs::MetadataExt;
-    let same = st.st_mode & libc::S_IFMT == libc::S_IFDIR && st.st_dev as u64 == meta.dev() && st.st_ino as u64 == meta.ino();
+    #[cfg(target_os = "macos")]   // (Darwin's st_dev is an i32: the u64 MetadataExt gives, as std converts it)
+    let (dev, ino) = (st.st_dev as u64, st.st_ino);
+    #[cfg(not(target_os = "macos"))]
+    let (dev, ino) = (st.st_dev, st.st_ino);
+    let same = st.st_mode & libc::S_IFMT == libc::S_IFDIR && dev == meta.dev() && ino == meta.ino();
     same.then_some(at)
 }
 
