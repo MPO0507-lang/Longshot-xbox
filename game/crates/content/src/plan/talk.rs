@@ -110,7 +110,10 @@ fn actor_named(c: &Content, v: Option<&Json>, what: &str) -> R {
     if let Some(own) = own_actor(c, name)
         && own.kind != Kind::Item
     {
-        bail!("{what} \"{}\" is an actor of this mod's, not an item(): a talk gives, takes and asks for items", cut(name, 63));
+        bail!(
+            "{what} \"{}\" is an actor of this mod's, not an item(): a talk gives, takes and asks for items",
+            cut(name, 63)
+        );
     }
     Ok(())
 }
@@ -342,7 +345,9 @@ pub(super) fn talk_ok(c: &Content, d: &Json, localized: &dyn Fn(Option<&Json>, &
         bail!("a talk's node \"{id}\" comes back to itself with no choice on the way: it would never end");
     }
     if let Some(id) = never_ends(d, start) {
-        bail!("a talk's node \"{id}\" has no way out: every way on from it comes back round (leave one \"next\", \"to\", \"then\" or \"else\" out, to end there)");
+        bail!(
+            "a talk's node \"{id}\" has no way out: every way on from it comes back round (leave one \"next\", \"to\", \"then\" or \"else\" out, to end there)"
+        );
     }
     let name = format!("{}_{id}", c.word);
     let file = format!("EventFlowMsg/{name}.msbt");
@@ -948,12 +953,7 @@ mod tests {
         let sub = |flow: &str, entry: &str| Flow {
             name: "Own".to_owned(),
             actors: Vec::new(),
-            events: vec![Event::SubFlow {
-                flow: flow.to_owned(),
-                entry: entry.to_owned(),
-                params: None,
-                next: NONE,
-            }],
+            events: vec![Event::SubFlow { flow: flow.to_owned(), entry: entry.to_owned(), params: None, next: NONE }],
             entries: vec![("Talk".to_owned(), 0)],
         };
         let theirs = crate::flow::write(&Flow {
