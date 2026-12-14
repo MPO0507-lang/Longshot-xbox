@@ -2331,6 +2331,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_own_flag_is_checked_whichever_way_it_is_spelled() {
+        let mut c = Content::new("a/b", "");
+        c.declare("flag", br#"{"id": "Count", "kind": "int"}"#).unwrap();
+        let state = |flag: &str| {
+            format!(
+                r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+                    "states": [{{"flag": "{flag}", "actions": [{{"go": [1, 0, 1]}}]}}]}}"#
+            )
+        };
+        // (an int flag, or one never declared: refused as ":Count" and as "a/b:Count", the mod's own id)
+        for flag in [":Count", "a/b:Count", ":Nope", "a/b:Nope"] {
+            let e = c.declare("schedule", state(flag).as_bytes()).unwrap_err().to_string();
+            assert!(e.contains("is no bool flag of this mod's"), "{flag}: {e}");
+        }
+        // (another mod's and the game's are not read here)
+        c.declare("schedule", state("other/mod:Count").as_bytes()).unwrap();
+    }
+
+    #[test]
     fn a_kit_names_each_component_once() {
         let mut c = Content::new("a/b", "");
         let e = c
