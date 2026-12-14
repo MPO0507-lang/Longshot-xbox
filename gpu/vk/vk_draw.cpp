@@ -12582,15 +12582,30 @@ const char* const kMeshLostNames[kMeshLostReasons] = {
     "count draws whose records or count were not bound", "count draws whose records were not rewritten",
     "descriptors built for another program", "no records or payload buffer", "compute pipelines compiling", "compute pipelines refused",
     "no arena room", "no converted arguments", "descriptors not bound", "a depth-only draw held behind its colour draw"};
+/// (MeshCountDraws, IndirectQuads) RX_VK_DRAW_REPORTS=1: the mesh and quad draws counted and reported every 120 presents
+/// (draw_mesh_report, draw_quad_report). Off (the default): no count is kept, and no line is written
+bool draw_reports_on() {
+    static const bool on = env_on("RX_VK_DRAW_REPORTS");
+    return on;
+}
+/// A diagnostic count: kept (relaxed) only with draw_reports_on, so the replay threads share no written cache line otherwise
+template <typename T> struct DiagCount {
+    std::atomic<T> v{0};
+    void operator++(int) { if (draw_reports_on()) v.fetch_add(1, std::memory_order_relaxed); }
+    void operator++() { if (draw_reports_on()) v.fetch_add(1, std::memory_order_relaxed); }
+    void operator+=(T n) { if (draw_reports_on()) v.fetch_add(n, std::memory_order_relaxed); }
+    T load(std::memory_order o = std::memory_order_relaxed) const { return v.load(o); }
+    bool compare_exchange_weak(T& expect, T want) { return !draw_reports_on() || v.compare_exchange_weak(expect, want, std::memory_order_relaxed); }
+};
 struct MeshTally {
-    std::atomic<int64_t> kind[3]{};               // (the game's mesh draws: direct, indirect, with a count)
-    std::atomic<int64_t> drawn[2]{};              // (drawn: native, through the fallback)
-    std::atomic<int64_t> batched{0}, batches{0};  // (direct task draws on the fallback split into batches, and the batches)
-    std::atomic<int64_t> past_ring{0};            // (native count draws whose maxDrawCount passes the 4096 records converted)
-    std::atomic<int64_t> groups_past{0};          // (direct mesh-only fallback draws with more workgroups than the capacity)
-    std::atomic<int64_t> count_dispatches{0};     // (the rewrite's dispatches for the fallback's count draws: fallback_record_count)
-    std::atomic<uint64_t> max_sum{0}, max_most{0};   // (count draws' maxDrawCount)
-    std::atomic<int64_t> lost[kMeshLostReasons]{};
+    DiagCount<int64_t> kind[3]{};               // (the game's mesh draws: direct, indirect, with a count)
+    DiagCount<int64_t> drawn[2]{};              // (drawn: native, through the fallback)
+    DiagCount<int64_t> batched, batches;        // (direct task draws on the fallback split into batches, and the batches)
+    DiagCount<int64_t> past_ring;               // (native count draws whose maxDrawCount passes the 4096 records converted)
+    DiagCount<int64_t> groups_past;             // (direct mesh-only fallback draws with more workgroups than the capacity)
+    std::atomic<int64_t> count_dispatches{0};   // (the rewrite's dispatches for the fallback's count draws: fallback_record_count)
+    DiagCount<uint64_t> max_sum, max_most;      // (count draws' maxDrawCount)
+    DiagCount<int64_t> lost[kMeshLostReasons]{};
 };
 MeshTally mesh_tally;
 thread_local bool mesh_in_batch = false;   // (in draw()'s batches of a direct task draw: the game's draw is counted once)
@@ -12710,6 +12725,7 @@ void draw_mesh_batch_report(const char* when, double frames) {
 }
 
 void draw_mesh_report(const char* when, double frames) {
+    if (!draw_reports_on()) return;
     using namespace Shader::Backend::SPIRV;
     const MeshTally& t = mesh_tally;
     const int64_t k[3] = {t.kind[0].load(), t.kind[1].load(), t.kind[2].load()}, drawn[2] = {t.drawn[0].load(), t.drawn[1].load()};
@@ -15206,8 +15222,9 @@ static void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d,
 // triangle, not one a quad), the indirect ones' count buffers, indices and maxDrawCount, the passes they broke, and those left out ----
 namespace {
 struct QuadTally {
-    std::atomic<int64_t> direct{0}, indirect{0}, flat{0}, prim_id{0}, counted{0}, indexed{0}, lost{0}, breaks{0}, dispatches{0};
-    std::atomic<uint64_t> max_sum{0}, max_most{0};
+    DiagCount<int64_t> direct, indirect, flat, prim_id, counted, indexed, breaks, dispatches;   // (draw_reports_on only)
+    std::atomic<int64_t> lost{0};   // (always: quad_lost's error lines are throttled by it)
+    DiagCount<uint64_t> max_sum, max_most;
 };
 QuadTally quad_tally;
 /// (quad_draws.h) Whether a quad's triangles are rotated so that the first vertex provokes what the last does elsewhere: on Apple,
@@ -15541,6 +15558,7 @@ bool quad_rewrite(VkCommandBuffer cmd, const NvnState& s, const Program& p, cons
 /// (IndirectQuads) The quad draws since the last report, a frame over `frames` frames, and in all; nothing until the first quad draw.
 /// Log-only
 void draw_quad_report(const char* when, double frames) {
+    if (!draw_reports_on()) return;
     const QuadTally& t = quad_tally;
     static int64_t l_direct, l_indirect, l_flat, l_prim_id, l_counted, l_indexed, l_breaks;
     static uint64_t l_sum;
