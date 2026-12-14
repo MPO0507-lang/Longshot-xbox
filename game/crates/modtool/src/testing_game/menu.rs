@@ -406,9 +406,10 @@ pub fn preview(a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
-/// `game.menu.caps({ sizes?: [[w, h, pictureW?, pictureH?, "native" | "custom"?], ...] })`: what this PC can run, as
-/// the renderer's capabilities say it: each output size, the picture it makes, and whether it is the monitor's own or
-/// Custom (`[0, 0, 0, 0, "custom"]`: Custom with no size yet).
+/// `game.menu.caps({ sizes?: [[w, h, pictureW?, pictureH?, "native" | "custom"?], ...], aspect?: "21:9" })`: what this
+/// PC can run, as the renderer's capabilities say it: each output size, the picture it makes, and whether it is the
+/// monitor's own or Custom (`[0, 0, 0, 0, "custom"]`: Custom with no size yet); the monitor's shape, the Aspect ratio's
+/// value past its own (`""` not known).
 pub fn caps(a: &J) -> Result<J, String> {
     bump();
     let mut c = host_sys::settings_link::LsCapabilities::default();
@@ -425,6 +426,11 @@ pub fn caps(a: &J) -> Result<J, String> {
             ..Default::default()
         };
         c.n_sizes = u16::try_from(i + 1).unwrap_or(u16::MAX);
+    }
+    if let Some(shape) = a.get("aspect").and_then(J::as_str) {
+        let at = shape.len().min(c.aspects[0].len() - 1);
+        c.aspects[0][..at].copy_from_slice(&shape.as_bytes()[..at]);
+        (c.n_aspects, c.aspect_monitors) = (1, 1);
     }
     host_sys::settings_link::fake_set(Some(c), host_sys::settings_link::status());
     Ok(J::Null)

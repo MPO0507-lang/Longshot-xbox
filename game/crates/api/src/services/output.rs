@@ -1,10 +1,11 @@
-//! The Output resolution's sizes and the Aspect ratio's shapes on this PC, put into the renderer link's capabilities
+//! The Output resolution's sizes and the Aspect ratio's monitor's shape on this PC, put into the renderer link's capabilities
 //! for the settings service and the menu mod: the game's own size (2048x1152), then the sizes the screen offers (its
 //! display modes and its own size, each side rounded down to 8, those the game takes, with the common sizes of their
 //! shapes), then the Custom entry: the player's own size when it is none of them (the one the run started with, or one
 //! typed since), else empty (no size: the menu asks for one). Each with the picture it makes (a size of a shape of its
 //! own takes that shape, a 16:9 one the screen's where the Aspect ratio follows it) and whether that is the screen's own
-//! size. The shapes are those of the sizes, and of the sizes met while running (another monitor's, a size previewed).
+//! size. The shapes are those of the sizes, and of the sizes met while running (another monitor's, a size previewed); the
+//! Aspect ratio offers the window's monitor's among them, its value 1 (`ultrawide=1`), after the game's 16:9.
 //!
 //! `HOS_DISPLAY_MODES=<w>x<h>,...` stands for the screen's modes for a run; `HOS_WIDE_MAX_PX` bounds a widened picture.
 //! The size arithmetic mirrors `host/hos_wide_size.h`, which the host starts the picture with.
@@ -159,8 +160,10 @@ fn shapes(sizes: &[Size]) -> Vec<String> {
     v.into_iter().map(|(n, _)| n).collect()
 }
 
-/// An output size of a shape of its own: more than 1 % off 16:9.
-fn own_shape(size: Size) -> bool {
+/// An output size of a shape of its own: more than 1 % off 16:9. The picture takes it whatever the Aspect ratio says
+/// (`host/hos_wide_size.h`).
+#[must_use]
+pub fn own_shape(size: Size) -> bool {
     let r = ratio(size);
     size.0 != 0 && size.1 != 0 && !(WIDE * 0.99..=WIDE * 1.01).contains(&r)
 }
@@ -501,21 +504,15 @@ impl Output {
         }
         c.n_sizes = u16::try_from(n).unwrap_or(0);
 
-        // (the Aspect ratio's values: the shapes, the monitor's marked; where it is not known or not offered, one more
-        // value after them, Monitor's shape)
-        let monitor = self.monitor_shape(&shapes);
-        let values = shapes.iter().map(String::as_str).chain(monitor.is_none().then_some(""));
-        c.n_aspects = 0;
-        c.aspect_monitors = 0;
-        for (i, (field, name)) in c.aspects.iter_mut().zip(values).enumerate() {
+        // (the Aspect ratio's value past its own Game's 16:9: the monitor's shape, `ultrawide=1`, the one other picture
+        // the host draws; "" where it is not known or not offered, Monitor's shape)
+        let monitor = self.monitor_shape(&shapes).unwrap_or_default();
+        for field in &mut c.aspects {
             field.fill(0);
-            let at = name.len().min(field.len() - 1);
-            field[..at].copy_from_slice(&name.as_bytes()[..at]);
-            if i < 16 && (name.is_empty() || monitor.as_deref() == Some(name)) {
-                c.aspect_monitors |= 1 << i;
-            }
-            c.n_aspects += 1;
         }
+        let at = monitor.len().min(c.aspects[0].len() - 1);
+        c.aspects[0][..at].copy_from_slice(&monitor.as_bytes()[..at]);
+        (c.n_aspects, c.aspect_monitors) = (1, 1);
         (c.boot_output_w, c.boot_output_h) = default_size(self.main());
 
         let mut h = std::collections::hash_map::DefaultHasher::new();

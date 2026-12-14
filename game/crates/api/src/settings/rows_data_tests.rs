@@ -482,14 +482,15 @@ fn a_list_choices_line_compares_it() {
             Some(Val::Int(if k == "value" { self.0 } else { self.1 }))
         }
     }
-    let shape = |s: &str, own: bool| Rule::first(&d["ultrawide"].hint_when, &V(2, aspect_compare(s, own)));
+    // (the monitor's shape, the row's value 1)
+    let shape = |s: &str| Rule::first(&d["ultrawide"].hint_when, &V(1, aspect_compare(s)));
     assert_eq!(
-        shape("21:9", false),
+        shape("21:9"),
         Some(t("Wider than 16:9: the camera sees more at the sides. The HUD and menus keep the middle 16:9."))
     );
-    assert!(shape("4:3", false).unwrap()["key"].as_str().unwrap().starts_with("Narrower than 16:9"));
-    assert!(shape("32:9", true).unwrap()["key"].as_str().unwrap().starts_with("Your monitor's own shape"));
-    assert_eq!(shape("", false), None);
+    assert!(shape("4:3").unwrap()["key"].as_str().unwrap().starts_with("Narrower than 16:9"));
+    assert_eq!(shape(""), None, "not known: Monitor's shape's own hint");
+    assert_eq!(Rule::first(&d["ultrawide"].hint_when, &V(0, aspect_compare("21:9"))), None, "the game's 16:9: its own");
     let size = |z: &LsSize, n: Option<&LsSize>| Rule::first(&d["output_res"].hint_when, &V(1, output_compare(z, n)));
     let native = LsSize { w: 2560, h: 1440, native: 1, ..LsSize::default() };
     assert!(size(&native, Some(&native)).unwrap()["key"].as_str().unwrap().starts_with("Your screen's own size"));
@@ -637,6 +638,7 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
 /// a key of the menu's strings, so a sentence moved into the data letter for letter keeps its translations.
 const UNTRANSLATED: &[&str] = &[
     "%dx%d", // (the Render resolution's 3D size: digits in every language)
+    "%s",    // (the Aspect ratio's shape the Output resolution draws, "4:3": digits in every language)
     "DLSS FG (Streamline)",
     "NGX", // (the DLSS FG through row's value under RX_VK_DLSSG=0: NVIDIA's name, as its option)
     "CNN (E)",

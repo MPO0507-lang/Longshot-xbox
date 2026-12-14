@@ -386,7 +386,10 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
             let text = crate::reshade::canonical(&options.line(&s.id)?);
             J::from(crate::reshade::installed().value_of(&text)?)
         }
-        Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
+        // (the Aspect ratio: 0 the game's 16:9, 1 the monitor's shape; a line past 1, a shape of the list #2822 offered,
+        // is the monitor's shape, as the host and the widescreen mod read it (`ultrawide != 0`))
+        Codec::Aspect if choice => J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?.min(1)),
+        Codec::Int | Codec::Mic | Codec::Gpu if choice => {
             J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
         }
         // (the game's language by its code, its place in the row's list: 0, Auto, none chosen or one no mod on adds)
@@ -1980,12 +1983,15 @@ mod tests {
     #[test]
     fn a_saved_aspect_ratio_past_the_monitors_shape_reads_as_the_monitors_shape() {
         let path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
-        let man = crate::manifest::parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("graphics");
+        let man =
+            crate::manifest::parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("graphics");
         let spec = man.settings.iter().find(|s| s.id == "ultrawide").expect("the Aspect ratio");
         for (line, value) in [("0", 0), ("1", 1), ("2", 1), ("4", 1), ("9", 1)] {
             let opts = MemOptions::with(&[("ultrawide", line)]);
             assert_eq!(options_value(&opts, spec), Some(J::from(value)), "ultrawide={line}");
         }
+        // (kept as the host's number in the settings file, as before, not by its two names)
+        assert_eq!(crate::settings::decl::decl_of(spec).choice_names(), None);
     }
 
     #[test]

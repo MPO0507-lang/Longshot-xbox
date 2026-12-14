@@ -127,7 +127,9 @@ pub enum Codec {
     Mic,
     /// `gpu_device=<n>` and `gpu_device_id=<card>`.
     Gpu,
-    /// The Aspect ratio: `ultrawide=1` for the monitor's own shape, else `0` (the shape itself is `output_res`'s).
+    /// The Aspect ratio: `ultrawide=1` for the monitor's own shape, `0` the game's 16:9 (a line past 1, saved by the
+    /// shapes list #2822 offered, reads as 1, as the host reads it). An `output_res` of a shape of its own draws that
+    /// shape whatever the line says.
     Aspect,
     /// Not kept: a view of another setting (Dynamic resolution of Resolution, the multiplier of Frame generation,
     /// Custom output size of Output resolution).
@@ -641,11 +643,13 @@ pub fn choice_name(label: &str) -> String {
 
 impl SettingDecl {
     /// A choice setting's names in the player's settings file ([`choice_name`]), `None` when it keeps a number (its
-    /// list from the PC, or names that are not each one's own: two alike, an empty one, one that reads as a number).
+    /// list from the PC, a number the host reads as it is (the Aspect ratio), or names that are not each one's own: two
+    /// alike, an empty one, one that reads as a number).
     #[must_use]
     pub fn choice_names(&self) -> Option<Vec<String>> {
         let SettingKind::Choice { choices, .. } = &self.kind else { return None };
-        if self.native.choices_from.is_some() {
+        // (the Aspect ratio's value is the host's number: a saved 2 or more, an older build's shape, reads as 1)
+        if self.native.choices_from.is_some() || matches!(self.native.codec, Codec::Aspect) {
             return None;
         }
         let names: Vec<String> = choices.iter().map(|c| choice_name(c)).collect();

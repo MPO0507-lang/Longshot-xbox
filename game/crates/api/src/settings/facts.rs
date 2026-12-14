@@ -53,8 +53,17 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     ("fg.running", &["status.fgBits", "status.fgRunning", "frame_generation"]),
     // (RX_VK_DLSS_PRESET's letter, a string)
     ("dlss.envPresetLetter", &["status.dlssEnvPreset"]),
-    // (the Aspect ratio's listed shape against 16:9: 1 the monitor's own, 2 wider, 3 narrower, 4 16:9, 0 none)
+    // (the Aspect ratio's monitor's shape (value 1) against 16:9: 2 wider, 3 narrower, 4 16:9, 0 not known or the
+    // game's 16:9)
     ("aspect.compare", &["value"]),
+    // (the saved Output resolution's shape when it is one of its own, more than 1 % off 16:9 ("4:3"), which the
+    // picture takes whatever the Aspect ratio says (host/hos_wide_size.h); "" a 16:9 one)
+    ("outputRes.shape", &["output_res", "custom_output_size"]),
+    // (that Output resolution's width and height, 0 not known)
+    ("outputRes.w", &["output_res", "custom_output_size"]),
+    ("outputRes.h", &["output_res", "custom_output_size"]),
+    // (the window's monitor's shape as the Aspect ratio names it ("21:9"), "" not known)
+    ("monitor.shape", &[]),
     // (the Output resolution's listed size: 1 Custom, 2 the screen's own, 3 the reduced one, 4 larger than the
     // screen, 5 smaller, 0 none)
     ("output.compare", &["value"]),
@@ -213,12 +222,10 @@ fn status_field(s: &LsRendererStatus, f: &str) -> Option<Val> {
     }
 }
 
-/// The Aspect ratio's shape `shape` (`"21:9"`, `own` the monitor's) against 16:9 ([`COMPUTED`]'s `aspect.compare`).
+/// The monitor's shape `shape` (`"21:9"`) against 16:9 ([`COMPUTED`]'s `aspect.compare`): 2 wider, 3 narrower, 4
+/// 16:9, 0 not known.
 #[must_use]
-pub fn aspect_compare(shape: &str, own: bool) -> i64 {
-    if own {
-        return 1;
-    }
+pub fn aspect_compare(shape: &str) -> i64 {
     let Some((w, h)) = shape.split_once(':') else { return 0 };
     let (Ok(w), Ok(h)) = (w.trim().parse::<f64>(), h.trim().parse::<f64>()) else { return 0 };
     if h <= 0.0 {
@@ -252,6 +259,28 @@ pub fn output_compare(z: &host_sys::settings_link::LsSize, native: Option<&host_
 }
 
 impl Ctx<'_> {
+    /// The window's monitor's shape, the Aspect ratio's value 1 (the capabilities' `aspects`, `output.rs`): `""` not
+    /// known.
+    fn monitor_shape(&self) -> String {
+        self.caps.and_then(|c| c.aspects().into_iter().find(|(_, own)| *own)).map(|(s, _)| s).unwrap_or_default()
+    }
+
+    /// The Output resolution saved (`output_res`, the value its place among this PC's sizes, 0 the game's own): its
+    /// size, a Custom with no size in the list yet by Custom output size's text; `None` not known.
+    fn saved_output(&self) -> Option<(u32, u32)> {
+        let value = (self.setting)("output_res")?;
+        if value <= 0 {
+            return Some(crate::services::output::GAME);
+        }
+        let z = self.caps?.sizes().get(usize::try_from(value - 1).ok()?).copied()?;
+        if z.w != 0 {
+            return Some((u32::from(z.w), u32::from(z.h)));
+        }
+        let text = (self.setting_text)("custom_output_size")?;
+        let (w, h) = text.split_once(['x', 'X'])?;
+        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    }
+
     fn computed(&self, name: &str) -> Option<Val> {
         let get = |k: &str| (self.setting)(k);
         Some(match name {
@@ -266,11 +295,17 @@ impl Ctx<'_> {
             "dlss.envPresetLetter" => {
                 Val::Str(self.status.map(|s| char::from(s.dlss_env_preset).to_string()).unwrap_or_default())
             }
-            "aspect.compare" => {
-                let shape = self
-                    .caps
-                    .and_then(|c| usize::try_from(self.value - 2).ok().and_then(|i| c.aspects().get(i).cloned()));
-                Val::Int(shape.map_or(0, |(s, own)| aspect_compare(&s, own)))
+            "aspect.compare" => Val::Int(if self.value == 1 { aspect_compare(&self.monitor_shape()) } else { 0 }),
+            "monitor.shape" => Val::Str(self.monitor_shape()),
+            "outputRes.shape" => Val::Str(
+                self.saved_output()
+                    .filter(|&z| crate::services::output::own_shape(z))
+                    .map(crate::services::output::shape)
+                    .unwrap_or_default(),
+            ),
+            "outputRes.w" | "outputRes.h" => {
+                let z = self.saved_output().unwrap_or_default();
+                Val::Int(i64::from(if name == "outputRes.h" { z.1 } else { z.0 }))
             }
             "output.compare" => Val::Int(self.caps.map_or(0, |c| {
                 let sizes = c.sizes();

@@ -357,20 +357,24 @@ fn name_json(name: &str) -> J {
 }
 
 /// An output size's choice: Custom for the player's own (Custom output size says which), else the picture it makes
-/// (the Aspect ratio's widening), `(Native)` the monitor's own, `(reduced)` the game's reduced one.
+/// (the Aspect ratio's widening) and its shape, `Native` the monitor's own size, `Game's` the game's own 2560x1440,
+/// `Game's reduced` its reduced 2048x1152.
 fn size_json(z: &host_sys::settings_link::LsSize) -> J {
     if z.custom != 0 {
         return text_json("Custom");
     }
     let (w, h) = if z.picture_w != 0 { (z.picture_w, z.picture_h) } else { (z.w, z.h) };
+    let shape = super::output::shape((u32::from(w), u32::from(h)));
     let key = if z.native != 0 {
-        "%ux%u (Native)"
+        "%ux%u (%s, Native)"
     } else if z.reduced != 0 {
-        "%ux%u (reduced)"
+        "%ux%u (%s, Game's reduced)"
+    } else if (w, h) == (2560, 1440) {
+        "%ux%u (%s, Game's)"
     } else {
-        "%ux%u"
+        "%ux%u (%s)"
     };
-    json!({ "key": key, "vars": [w, h] })
+    json!({ "key": key, "vars": [w, h, shape] })
 }
 
 /// The choices a row's own go on with (`choicesFrom`), from this PC's capabilities; none for a list they do not carry.
@@ -399,15 +403,11 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
                 })
                 .collect()
         }
-        // (a shape, "21:9"; the monitor's own named so, as the Aspect ratio row named it; "" its shape not known)
+        // (the monitor's shape, as the Aspect ratio row names it; "" its shape not known: Monitor's shape)
         "aspects" => c
             .aspects()
             .into_iter()
-            .map(|(shape, own)| match (shape.is_empty(), own) {
-                (true, _) => text_json("Monitor's shape"),
-                (false, true) => json!({ "key": "%s (monitor's)", "vars": [shape] }),
-                (false, false) => name_json(&shape),
-            })
+            .map(|(shape, _)| if shape.is_empty() { text_json("Monitor's shape") } else { monitor_choice(&shape) })
             .collect(),
         // (each language by its own name: never translated)
         "menuLanguages" => c.menu_langs().iter().map(|n| name_json(n)).collect(),
@@ -425,6 +425,16 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
         "nfcTags" => c.nfc_tags().iter().map(|n| name_json(n)).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The monitor's shape as the Aspect ratio names its value 1, `"21:9 (monitor's)"`.
+fn monitor_choice(shape: &str) -> J {
+    json!({ "key": "%s (monitor's)", "vars": [shape] })
+}
+
+/// The Aspect ratio's Monitor's shape by the shape of the monitor (the capabilities' `aspects`), `None` not known.
+fn monitor_shape_choice(c: &LsCapabilities) -> Option<J> {
+    c.aspects().into_iter().find(|(shape, own)| *own && !shape.is_empty()).map(|(shape, _)| monitor_choice(&shape))
 }
 
 /// The choices `list` (a row's `choicesFrom`) goes on with now, each as its English text (`"%ux%u"` with its numbers):
@@ -474,6 +484,12 @@ fn plain_text(t: &J) -> String {
     out
 }
 
+/// Whether a row's choices are this PC's: a list's (`choicesFrom`), or an own choice named by the PC (Display Hz,
+/// the monitor's shape), so [`choices_of_in`] and the capabilities build them.
+fn this_pcs_choices(r: &MenuRow) -> bool {
+    r.native.choices_from.is_some() || matches!(r.key.as_str(), "frame_generation_target" | "ultrawide")
+}
+
 /// A row's choices, its own then its list's, then the chosen device while it is not connected (its last entry).
 fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
     let status = r.native.choices_from.as_ref().and_then(|_| link::status());
@@ -489,6 +505,13 @@ fn choices_of_in(r: &MenuRow, caps: Option<&LsCapabilities>, status: Option<&lin
         && let Some(first) = out.first_mut()
     {
         *first = label;
+    }
+    // (the Aspect ratio's Monitor's shape by the monitor's shape where it is known: "21:9 (monitor's)")
+    if r.key == "ultrawide"
+        && let Some(label) = caps.and_then(monitor_shape_choice)
+        && let Some(own) = out.get_mut(1)
+    {
+        *own = label;
     }
     if let Some(list) = &r.native.choices_from {
         out.extend(list_choices(list, caps));
@@ -732,9 +755,7 @@ fn service_decl_said(
     say_j: &impl Fn(&J) -> String,
 ) -> J {
     let choices: Vec<J> = match &r.kind {
-        SettingKind::Choice { choices, .. }
-            if r.native.choices_from.is_none() && r.key != "frame_generation_target" =>
-        {
+        SettingKind::Choice { choices, .. } if !this_pcs_choices(r) => {
             choices.iter().map(|c| J::String(say_lit(c))).collect()
         }
         SettingKind::Choice { .. } => choices_of_in(r, caps, status).iter().map(|t| J::String(say_j(t))).collect(),
@@ -1050,7 +1071,7 @@ fn service_state_json_in(
         usize::try_from(index)
             .ok()
             .and_then(|i| {
-                if r.native.choices_from.is_none() && r.key != "frame_generation_target" {
+                if !this_pcs_choices(r) {
                     choices.get(i).map(|c| text_json(c))
                 } else {
                     choices_of_in(r, caps, status).get(i).cloned()
@@ -1902,8 +1923,7 @@ impl SettingsHostApi for Services {
         };
         let has_rules = !r.native.text_when.is_empty();
         let is_choice = matches!(r.kind, SettingKind::Choice { .. });
-        let needs_caps =
-            has_rules || (is_choice && (r.native.choices_from.is_some() || r.key == "frame_generation_target"));
+        let needs_caps = has_rules || (is_choice && this_pcs_choices(r));
         let caps = needs_caps.then(caps).flatten();
         let status = (has_rules || (is_choice && r.native.choices_from.is_some())).then(link::status).flatten();
         let choices = is_choice.then(|| choices_of_in(r, caps.as_deref(), status.as_ref()));
@@ -2445,11 +2465,15 @@ mod tests {
         caps.sizes[1] = host_sys::settings_link::LsSize { w: 3840, h: 2160, native: 1, ..Default::default() };
         caps.locked[0].key[..10].copy_from_slice(b"output_res");
         caps.locked[0].why[..4].copy_from_slice(b"Busy");
-        let r = choice("output_res", &["2048x1152 (Original)"], Some("outputSizes"), 2);
+        let r = choice("output_res", &["2048x1152 (16:9, Game's reduced)"], Some("outputSizes"), 2);
         let d = service_decl_json(&r, Some(&caps));
         assert_eq!((d["lo"].clone(), d["hi"].clone()), (json!(0), json!(2)), "its own, then the PC's two");
-        assert_eq!(d["choices"][1], json!({ "key": "%ux%u", "vars": [3440, 1440] }), "the picture it makes");
-        assert_eq!(d["choices"][2], json!({ "key": "%ux%u (Native)", "vars": [3840, 2160] }));
+        assert_eq!(
+            d["choices"][1],
+            json!({ "key": "%ux%u (%s)", "vars": [3440, 1440, "21:9"] }),
+            "the picture it makes"
+        );
+        assert_eq!(d["choices"][2], json!({ "key": "%ux%u (%s, Native)", "vars": [3840, 2160, "16:9"] }));
         assert_eq!(d["shownOrder"], json!([2, 1, 0]), "the most pixels first, the game's own among them");
         assert_eq!(d["notPickable"], json!([]));
         let st = service_state_json(&r, Some(&caps), true);
@@ -2501,11 +2525,11 @@ mod tests {
         caps.sizes[1] = wide(5120, 2880);
         caps.sizes[2] = LsSize { native: 1, ..wide(5120, 2160) };
         caps.sizes[3] = LsSize { custom: 1, ..Default::default() };
-        let r = choice("output_res", &["2048x1152 (Original)"], Some("outputSizes"), 3);
+        let r = choice("output_res", &["2048x1152 (16:9, Game's reduced)"], Some("outputSizes"), 3);
         let d = service_decl_json(&r, Some(&caps));
         assert_eq!(d["shownOrder"], json!([4, 3, 1, 2, 0]), "Custom, 5120x2160's three, the game's own");
         assert_eq!(d["notPickable"], json!([4]), "the empty Custom alone");
-        assert_eq!(d["choices"][3], json!({ "key": "%ux%u (Native)", "vars": [5120, 2160] }));
+        assert_eq!(d["choices"][3], json!({ "key": "%ux%u (%s, Native)", "vars": [5120, 2160, "21:9"] }));
         assert_eq!(d["choices"][4], text_json("Custom"));
         assert!(pickable_in(&r, &caps, 1) && pickable_in(&r, &caps, 3), "each size settable, 5120x2160's too");
         assert!(!pickable_in(&r, &caps, 4), "not an empty Custom");
@@ -2973,9 +2997,9 @@ mod tests {
             .expect("value");
         let asked_res = link::fake_capabilities_asked();
         let list = out.as_array().expect("array");
-        assert_eq!(list[1], "1280x720");
-        assert_eq!(list[2], "1920x1080 (Native)");
-        assert_eq!(list[3], "2560x1440");
+        assert_eq!(list[1], "1280x720 (16:9)");
+        assert_eq!(list[2], "1920x1080 (16:9, Native)");
+        assert_eq!(list[3], "2560x1440 (16:9, Game's)");
         assert!(asked_res <= 1, "expected <= 1 capabilities() call for 4 choicesFrom values, got {asked_res}");
 
         // decls() caches per (mod_id, generation, keys, pages) and invalidates when generation moves on.
