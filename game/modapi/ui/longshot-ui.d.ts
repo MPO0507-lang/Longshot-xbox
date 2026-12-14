@@ -522,12 +522,13 @@ declare module "longshot/ui" {
     /** A map root's map screen: the pause menu's map (the default), the HUD's minimap, or both (the pause map while it
      *  is up, else the minimap). It shows only while that map is up, faded with it. */
     map?: "pause" | "minimap" | "both";
-    /** A HUD root's cell of the screen (the player may move it to another, or hide it: the Mods tab's HUD layout). */
+    /** A stacked HUD root's cell. Players can move or hide it in the Mods tab's HUD layout. */
     region?: "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom" | "bottom-right";
-    /** A HUD root's name among the mod's (the player's place for it is kept by it), and what the HUD layout calls it. */
+    /** HUD layout saves the player's choice by id. Fallback numbers (#1, #2, ...) count only stacked roots. */
     id?: string;
+    /** The label for this stacked root in HUD layout. */
     title?: string;
-    /** A HUD root's place across its cell (default its column's), and its virtual px from the screen's edges (32). */
+    /** A stacked HUD root's place across its cell (default its column's) and distance from the screen edges (32 virtual px). */
     anchor?: "start" | "center" | "end";
     margin?: number;
     /** Pass false for a fixed screen origin (0, 0). Ignores region, anchor and margin and skips HUD Layout. */

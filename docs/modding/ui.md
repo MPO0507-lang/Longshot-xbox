@@ -45,11 +45,12 @@ const tools = mount(
 For a [pause page](#pause-page-bodies), use `createPausePage()` and pass the body to `page.mount(element)`.
 A HUD root, a settings page, a slot and a map root specify their surface in `mount()`'s options
 (`surface: "hud"`, `"settings"`, `"slot"` or `"map"`). A `Window` is a window unless it says `"debug"` (a
-[debug page](#a-debug-page)), and a `World` goes on the world. A HUD root's options: `region`, `id` and `title`
-(its name and label in the Mods tab's HUD layout, where the player may move it to another region or hide it), `anchor`
-and `margin`, `hideWithGame` and `stack`. HUD roots stack by region by default. Pass `stack: false` for a root
-fixed to the top left of the screen (0, 0). It ignores `region`, `anchor` and `margin`, takes no stack space
-and does not appear in HUD Layout.
+[debug page](#a-debug-page)), and a `World` goes on the world.
+
+HUD roots stack by region by default. Use `region`, `anchor` and `margin` to position a stacked root, and `id`
+and `title` to identify it in [HUD layout](#the-players-hud-layout). Pass `stack: false` for a root fixed to
+the top left of the screen (0, 0). It ignores `region`, `anchor` and `margin`, takes no stack space and stays
+out of HUD layout. `hideWithGame` applies to both stacked and fixed roots.
 
 A slot uses `mod` and `name` for the slot's owner and name. A map root uses `map` to choose
 [which game map to draw on](#the-map-surface). `longshot/ui` uses `ui.hud` for HUD and map roots,
@@ -945,9 +946,15 @@ tests, the fake game's `game.actionPrompt` is the prompt shown (`{ button, comma
 
 ### The player's HUD layout
 
-The player can move each HUD root to another region, or hide it, on the Mods tab's **HUD layout** page. The place is kept
-with the mod by the root's `id` (else its place among the mod's HUD roots, `#1` the first mounted), and applied as the UI
-is drawn; the mod's tree is not told. Give each root an `id` and a `title` so the page names it:
+On the Mods tab's **HUD layout** page, players can move stacked HUD roots to another region or hide them.
+Longshot applies these choices when drawing the UI without changing the mod's tree.
+
+Longshot saves each choice under the root's `id`. If you omit `id`, Longshot numbers only the mod's stacked
+HUD roots in mount order (`#1`, `#2`, …). Fixed roots (`stack: false`) stay off the page and do not count
+toward that numbering. If you mount a fixed root first, the first stacked root still gets `#1` when it has no `id`.
+
+Give each stacked root a stable `id` so its saved position survives changes to the mount order. Use `title`
+for the label players see.
 
 ```tsx
 mount(<Tracker />, { surface: "hud", id: "tracker", title: "Item tracker", region: "top-right" });

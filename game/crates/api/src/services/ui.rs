@@ -593,8 +593,8 @@ impl Services {
         self.ui.borrow().mods.get(id).map_or((0, 0), |u| (u.shadow.len(), u.ops))
     }
 
-    /// A mod's HUD roots as the Mods tab's HUD layout lists them: each one's key (its mount's `id`, else `#` and its
-    /// place among the mod's HUD roots, `#1` the first mounted), its title, and its own region.
+    /// Each stacked HUD root's key, title and region for the Mods tab's HUD layout.
+    /// A missing `id` falls back to the root's position among this mod's stacked roots, starting at `#1`.
     pub(crate) fn ui_hud_roots(&self, id: &ModId) -> Vec<(String, Option<String>, u8)> {
         let g = self.ui.borrow();
         let Some(u) = g.mods.get(id) else { return Vec::new() };
