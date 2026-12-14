@@ -140,15 +140,30 @@ fn game_name_ok(name: &str) -> bool {
         && !name.ends_with('.')
 }
 
+/// An actor's name as its pack's file spells it (`Pack/Actor/<actor>.pack.zs`, found by a name in any case): the
+/// spelling its members are named in. `asked` when the path is not one of a pack.
+fn actor_in(pack_path: &str, asked: &str) -> String {
+    pack_path
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|f| f.strip_suffix(".pack.zs"))
+        .filter(|a| a.eq_ignore_ascii_case(asked))
+        .unwrap_or(asked)
+        .to_owned()
+}
+
 /// The game's model file of a name, as `content.modelOf` resolves it: an actor's (its ModelInfo, through its
 /// ActorParam's `$parent` chain), else `<project>` (`<project>.<project>`) or `<project>.<fmdb>`.
 fn game_model_file(name: &str) -> Result<String, ApiError> {
     let read = |rel: &str| host_sys::romfs::case(rel).and_then(|s| host_sys::romfs::read_zs(&s, GAME_FILE_BYTES));
     let exists = |rel: &str| host_sys::romfs::case(rel).is_some();
-    let (project, fmdb) = if !name.contains('.')
-        && let Some(pack) = read(&format!("Pack/Actor/{name}.pack.zs"))
-    {
-        let (doc, _) = content::pack::component(&pack, name, "ModelInfo")
+    // (the pack's own file name gives the actor's spelling in the game, which a differently cased name is found by: its
+    //  members are named in that spelling)
+    let pack_file =
+        (!name.contains('.')).then(|| host_sys::romfs::case(&format!("Pack/Actor/{name}.pack.zs"))).flatten();
+    let actor = pack_file.as_deref().map_or_else(|| name.to_owned(), |p| actor_in(p, name));
+    let (project, fmdb) = if let Some(pack) = pack_file.and_then(|s| host_sys::romfs::read_zs(&s, GAME_FILE_BYTES)) {
+        let (doc, _) = content::pack::component(&pack, &actor, "ModelInfo")
             .map_err(|e| ApiError::argument(format!("the game's {name} has no model ({e})")))?;
         let get = |k: &str| {
             doc.root.as_ref().and_then(|r| r.get(k)).and_then(content::byml::Node::text).filter(|s| !s.is_empty())
@@ -506,6 +521,15 @@ mod tests {
         host_sys::fake::remove_romfs("Model/Octorok.Octorok.bfres.zs");
         host_sys::fake::remove_romfs("Model/Big.Part.bfres.zs");
         host_sys::fake::remove_romfs("Model/Packed.Packed.bfres.mc");
+    }
+
+    #[test]
+    fn an_actor_is_looked_up_in_its_pack_under_the_spelling_the_game_has() {
+        assert_eq!(actor_in("Pack/Actor/Npc_Saria.pack.zs", "npc_saria"), "Npc_Saria");
+        assert_eq!(actor_in("romfs/Pack/Actor/Npc_Saria.pack.zs", "Npc_Saria"), "Npc_Saria");
+        // (a path that is not a pack of that actor leaves the name as asked)
+        assert_eq!(actor_in("Pack/Actor/Other.pack.zs", "npc_saria"), "npc_saria");
+        assert_eq!(actor_in("nothing", "npc_saria"), "npc_saria");
     }
 
     #[test]

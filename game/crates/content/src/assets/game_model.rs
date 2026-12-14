@@ -476,8 +476,15 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
     }
     // (the finest level of detail within the triangles' limit)
     let most = shapes.iter().map(|s| s.lods.len()).max().unwrap_or(1);
-    let tris_at =
-        |l: usize| -> usize { shapes.iter().map(|s| s.lods[l.min(s.lods.len() - 1)].count as usize / 3).sum() };
+    // (only the triangle lists count: a line or a strip at a level is left out, not drawn)
+    let tris_at = |l: usize| -> usize {
+        shapes
+            .iter()
+            .map(|s| s.lods[l.min(s.lods.len() - 1)])
+            .filter(|l| l.primitive == 3)
+            .map(|l| l.count as usize / 3)
+            .sum()
+    };
     let lod = (0..most).find(|&l| tris_at(l) <= limits.triangles).ok_or_else(|| {
         GameModelError(format!(
             "{} triangles even at its coarsest level of detail: over {}",
@@ -490,6 +497,8 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
     let mut vbs: HashMap<u32, Option<Vb>> = HashMap::new();
     let mut tex_of: HashMap<String, Option<u32>> = HashMap::new();
     let mut tex_bytes = 0usize;
+    // (whether each texture of the model has alpha to cut at, found once as it is decoded)
+    let mut tex_cut: Vec<bool> = Vec::new();
     let m = &mut out.model;
     for s in &shapes {
         let l = s.lods[lod.min(s.lods.len() - 1)];
@@ -507,6 +516,9 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
         if !vb.attrs.iter().any(|a| a.0 == "_p0") {
             m.skipped += 1;
             continue;
+        }
+        if l.count % 3 != 0 {
+            return err(format!("a triangle list of {} indices: not a whole number of triangles", l.count));
         }
         let isz: u64 = match l.format {
             0 => 1,
@@ -546,11 +558,11 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
             }
             .unwrap_or(IDENTITY);
             let position = point(&mtx, [p[0], p[1], p[2]]);
-            if !position.iter().all(|c| c.is_finite()) {
-                return err("a vertex that is not a number");
+            let normal = direction(&normal_matrix(&mtx), [n[0], n[1], n[2]]);
+            if !position.iter().chain(&normal).chain(&u[..2]).all(|c| c.is_finite()) {
+                return err("a vertex that is not a number (its position, normal or texture coordinates)");
             }
             let id = m.vertices.len() as u32;
-            let normal = direction(&normal_matrix(&mtx), [n[0], n[1], n[2]]);
             m.vertices.push(gltf::Vertex { position, normal, uv: [u[0], u[1]] });
             if det(&mtx) < 0.0 {
                 mirrored.insert(id);
@@ -593,6 +605,7 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
                         Ok(Some(bytes)) => match decode::texture_fit(&bytes, limits.texture_side) {
                             Ok((rgba, width, height)) if tex_bytes + rgba.len() <= limits.bytes / 2 => {
                                 tex_bytes += rgba.len();
+                                tex_cut.push(rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 250));
                                 m.textures.push(png::Image { width, height, rgba });
                                 Some(m.textures.len() as u32 - 1)
                             }
@@ -612,9 +625,7 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
             }
         };
         // (alpha cut at a half where its texture has any: leaves, hair, fringes)
-        let cut = texture
-            .and_then(|t| m.textures.get(t as usize))
-            .is_some_and(|img| img.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 250));
+        let cut = texture.is_some_and(|t| tex_cut.get(t as usize).copied().unwrap_or(false));
         m.parts.push(gltf::Part {
             first,
             count: m.indices.len() as u32 - first,
@@ -780,6 +791,11 @@ mod tests {
     ///   one on `Mirror`; 3 lines; 4 smooth (two bones a vertex: in the model's space), on bone `Arm`, which does not
     ///   move it.
     fn made() -> Vec<u8> {
+        made_with(&[0, 1], &[0, 1, 2])
+    }
+
+    /// [`made`] with the indices of its lines (shape 3) and of its smooth shape's triangle (shape 4) as given.
+    fn made_with(lines: &[u32], smooth: &[u32]) -> Vec<u8> {
         let mut b = bfres::make::bfres("Thing", "Thing.Thing", &[], &["Root", "Arm", "Mirror"], 0);
         for (i, parent, scale, t) in [
             (0usize, 0xFFFFu16, [1.0f32, 1.0, 1.0], [0.0f32, 10.0, 0.0]),
@@ -854,8 +870,8 @@ mod tests {
             ),
             fshp(&mut b, 0x10, &[mesh(&mut g, 3, 1, &[0, 1, 2], 0)], 0, 0, 0, 0),
             fshp(&mut b, 0, &[mesh(&mut g, 3, 2, &[0, 1, 2, 3, 4, 5], 0)], 1, 0, 1, 1),
-            fshp(&mut b, 0, &[mesh(&mut g, 1, 1, &[0, 1], 0)], 0, 0, 2, 0),
-            fshp(&mut b, 0, &[mesh(&mut g, 3, 1, &[0, 1, 2], 0)], 0, 1, 2, 2),
+            fshp(&mut b, 0, &[mesh(&mut g, 1, 1, lines, 0)], 0, 0, 2, 0),
+            fshp(&mut b, 0, &[mesh(&mut g, 3, 1, smooth, 0)], 0, 1, 2, 2),
         ];
         let shapes = put(&mut b, &shapes.concat());
         put_u64(&mut b, fmdl + 0x28, shapes);
@@ -980,6 +996,38 @@ mod tests {
         }
     }
 
+    /// Only the triangle lists count toward the limit: lines of six indices at a level are left out, not drawn, and
+    /// do not push the model to a coarser level.
+    #[test]
+    fn lines_do_not_count_toward_the_triangle_limit() {
+        let file = made_with(&[0, 1, 0, 1, 0, 1], &[0, 1, 2]);
+        let mut none = |_: &str| None;
+        let r = read(&file, &mut none, &Limits { triangles: 5, ..Limits::default() }).unwrap();
+        assert_eq!((r.lod, r.model.triangles()), (0, 5));
+    }
+
+    /// A triangle list whose indices are not a whole number of triangles would make the renderer drop the whole mesh:
+    /// refused here, saying so.
+    #[test]
+    fn a_triangle_list_that_is_not_whole_triangles_is_refused() {
+        let file = made_with(&[0, 1], &[0, 1, 2, 0]);
+        let mut none = |_: &str| None;
+        let e = read(&file, &mut none, &Limits::default()).unwrap_err();
+        assert!(e.0.contains("not a whole number of triangles"), "{e}");
+    }
+
+    /// A texture coordinate that is infinite (half 0x7C00) or not a number would make the renderer drop the mesh.
+    #[test]
+    fn a_texture_coordinate_that_is_not_a_number_is_refused() {
+        let mut file = made();
+        // (the first vertex's `_u0`: halves 0.5 and 1.0, the first made infinite)
+        let at = file.windows(4).position(|w| w == [0x00, 0x38, 0x00, 0x3C]).unwrap();
+        file[at + 1] = 0x7C;
+        let mut none = |_: &str| None;
+        let e = read(&file, &mut none, &Limits::default()).unwrap_err();
+        assert!(e.0.contains("not a number"), "{e}");
+    }
+
     #[test]
     fn normals_turn_by_the_inverse_transpose_and_a_mirror_is_known() {
         // (a bone twice as wide: a face at 45 degrees leans its normal toward y, as the face itself is flatter)
@@ -1069,7 +1117,7 @@ mod tests {
             return;
         };
         let dir = std::path::PathBuf::from(dir);
-        let mut read_any = false;
+        let (mut read_any, mut refused, mut failed) = (false, 0, Vec::<String>::new());
         for e in std::fs::read_dir(dir.join("Model")).expect("its Model folder") {
             let p = e.expect("an entry").path();
             if p.extension().and_then(|x| x.to_str()) != Some("bfres") {
@@ -1077,11 +1125,25 @@ mod tests {
             }
             let b = std::fs::read(&p).expect("the file");
             let mut tex = |name: &str| std::fs::read(dir.join("Tex").join(format!("{name}.bntx"))).ok();
-            let r = read(&b, &mut tex, &Limits::default()).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let r = match read(&b, &mut tex, &Limits::default()) {
+                Ok(r) => r,
+                // (a model of only packed meshlets, or past the triangles' limit at its coarsest level, is refused by
+                //  design: counted, not a failure)
+                Err(e) if e.0.contains("packed meshlets") || e.0.contains("even at its coarsest") => {
+                    eprintln!("{name}: refused as designed: {e}");
+                    refused += 1;
+                    continue;
+                }
+                Err(e) => {
+                    failed.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
             let m = &r.model;
             eprintln!(
                 "{}: {} triangles, {} vertices, {} parts, {} textures ({} bytes), lod {}, {:?}..{:?}; {:?}",
-                p.file_name().unwrap().to_string_lossy(),
+                name,
                 m.triangles(),
                 m.vertices.len(),
                 m.parts.len(),
@@ -1092,9 +1154,11 @@ mod tests {
                 m.max,
                 r.notes
             );
-            assert!(m.triangles() > 0);
+            assert!(m.triangles() > 0, "{name}: no triangles");
             read_any = true;
         }
+        eprintln!("{refused} models refused as designed, {} failed", failed.len());
+        assert!(failed.is_empty(), "{} models not read:\n{}", failed.len(), failed.join("\n"));
         assert!(read_any, "no model in {}", dir.display());
     }
 }

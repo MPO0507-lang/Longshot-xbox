@@ -594,6 +594,8 @@ pub struct Info {
     pub comp: [u8; 4],
     /// Its first level's bytes, from the file's start.
     pub data: u64,
+    /// Where its table of levels' offsets is (a u64 for each level, from the file's start).
+    pub mips: u64,
     /// All levels' bytes.
     pub size: u64,
 }
@@ -645,6 +647,7 @@ pub fn header(b: &[u8]) -> Option<Info> {
         view: b[(p + 0x5C) as usize],
         comp,
         data: r64(b, mips),
+        mips,
         size: u64::from(r32(b, p + 0x50)),
     };
     Some(o)

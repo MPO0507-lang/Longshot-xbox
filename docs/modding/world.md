@@ -130,9 +130,11 @@ What is drawn:
 - Each shape's triangles **at rest**, its skeleton's bind pose: a character stands as it was modelled (often arms out).
   Its animations are not read.
 - The finest **level of detail** within 200,000 triangles; a shape of packed meshlets is left out (the log says how
-  many), and a model of only those is refused with `ArgumentError`, as is one the game keeps as `.bfres.mc`.
+  many), and a model of only those is refused with `ArgumentError`, as is one the game keeps as `.bfres.mc`, or with a triangle list that is not whole triangles or a vertex that is not a
+  number.
 - Each part in its material's **base colour** texture, at the first of its mips no side of which is over 512 pixels,
-  cut at half alpha where it has any; at most 64 textures a model (the rest untextured, grey). The game's own shading,
+  cut at half alpha where it has any; at most 64 textures a model and 32 MB of decoded textures, half of the 64 MB (a texture past either is left out: its
+  part is untextured, grey). The game's own shading,
   normal maps and other textures are not drawn: it is lit as a mod's model is, by one light from above.
 - The same limits as a mod's models, shared with them: 64 MB a mod once read, 4 being read at once (`LimitError`).
   A name the game has no actor or model of is a `NotFoundError`. The glTF rules above (16 textures of 2048 pixels,

@@ -163,9 +163,10 @@ textures of at most 2048 pixels a side a model, its files 64 MB.
 digits, `_` and `-`, with one `.` at most, 128 bytes at most: another, or none, is ArgumentError. What is drawn is each \
 shape's triangles at rest (its skeleton's bind pose: a character stands as it was modelled, its arms out), at the \
 finest level of detail within 200,000 triangles, each in its material's base colour texture at the first of its mips \
-no side of which is over 512 pixels (alpha cut at a half where it has any), at most 64 textures a model (the rest \
-grey), lit as a mod's model is. The game's own shading, its animations and packed-meshlet shapes are not drawn: a \
-model of only those, or one the game keeps as `.bfres.mc`, is refused with ArgumentError. A name the game has no actor \
+no side of which is over 512 pixels (alpha cut at a half where it has any), at most 64 textures a model and 32 MB of \
+decoded textures, half of the 64 MB (a texture past either is left out: its part grey), lit as a mod's model is. The game's own shading, its animations and packed-meshlet shapes are not drawn: a \
+model of only those, one the game keeps as `.bfres.mc`, or one with a triangle list that is not whole triangles or a \
+vertex that is not a number, is refused with ArgumentError. A name the game has no actor \
 or model of is NotFoundError. Nothing of it is written anywhere: it is held for the mod while a handle or a shape \
 holds it."""
 params = [{ name = "path", type = "string", doc = "The mod's model, relative to its folder with `/` between folders (`models/hat.glb`); or `game:` and the name of one of the game's (`game:Enemy_Octorok`, `game:Npc_Kokiri_001_Shop_Child`)." }]

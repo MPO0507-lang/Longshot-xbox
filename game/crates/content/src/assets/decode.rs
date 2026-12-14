@@ -57,20 +57,24 @@ pub fn texture(b: &[u8], max_side: u32) -> Result<(bntx::Info, Vec<u8>), DecodeE
     }
     // (the level's own block height: lowered to its rows where the header's is taller, as NVN and the GPU lower every
     // level's, the first's too, and as the writer lays it out)
+    block_of(i.format)?;
     let level = bntx::layout(i.format, i.width, i.height, 1, i.bh_log2).ok_or(DecodeError::NotPlain)?.levels[0];
-    let out = pixels(b, &i, level, i.width, i.height)?;
+    let out = pixels(b, &i, level, i.data, i.width, i.height)?;
     Ok((i, out))
 }
 
 /// The BNTX's first texture at the first of its levels with no side over `max_side` (one of its own mips, the size it
-/// was made, not a shrunk copy): its pixels (RGBA8, rows top first), pixels across and down. `Side` when even its last
-/// level is over.
+/// was made, not a shrunk copy): its pixels (RGBA8, rows top first), pixels across and down, **as the texture is
+/// sampled**: each channel from the source its BRTI selects (a stored channel, zero or one), where [`texture`] gives the
+/// stored channels. The level starts where the BRTI's table of levels says (checked against the data it declares and the
+/// file). `Side` when even its last level is over.
 pub fn texture_fit(b: &[u8], max_side: u32) -> Result<(Vec<u8>, u32, u32), DecodeError> {
     // (as `texture`: a view of 1 alone is plain 2D)
     let i = bntx::header(b).filter(|i| i.view == 1 && i.depth <= 1 && i.layers <= 1).ok_or(DecodeError::NotPlain)?;
     if i.width == 0 || i.height == 0 {
         return Err(DecodeError::NotPlain);
     }
+    block_of(i.format)?;
     let levels = i.levels.clamp(1, bntx::MAX_LEVELS as u32);
     let layout = bntx::layout(i.format, i.width, i.height, levels, i.bh_log2).ok_or(DecodeError::NotPlain)?;
     // (the levels one after another from the first, each as its own block height lays it out: the file's own size
@@ -79,22 +83,59 @@ pub fn texture_fit(b: &[u8], max_side: u32) -> Result<(Vec<u8>, u32, u32), Decod
     for l in 0..levels {
         let (w, h) = ((i.width >> l).max(1), (i.height >> l).max(1));
         if w <= max_side && h <= max_side {
-            let out = pixels(b, &i, layout.levels[l as usize], w, h)?;
+            // (the table's own entry for the level, not where the writer's layout would put it: a file may pad between)
+            let at =
+                i.mips.checked_add(8 * u64::from(l)).filter(|a| a.checked_add(8).is_some_and(|e| e <= b.len() as u64));
+            let start = at.map_or(Err(DecodeError::PastEnd), |a| Ok(super::bfres::r64(b, a)))?;
+            let mut out = pixels(b, &i, layout.levels[l as usize], start, w, h)?;
+            select(&mut out, i.comp);
             return Ok((out, w, h));
         }
     }
     Err(DecodeError::Side { width: i.width, height: i.height, max: max_side })
 }
 
-/// One level's pixels, `width` x `height`, decoded from where the layout puts it.
-fn pixels(b: &[u8], i: &bntx::Info, level: bntx::Level, width: u32, height: u32) -> Result<Vec<u8>, DecodeError> {
+/// The block of a format this reads (`bw`, `bh` pixels, `bytes`), else `Format`.
+fn block_of(format: u32) -> Result<(u32, u32, u32), DecodeError> {
+    let channels = format >> 8;
+    let known = matches!(channels, 0x0B | 0x1A | 0x1C | 0x20 | 0x2D..=0x3A) && matches!(format & 0xFF, 1 | 6);
+    bntx::format_block(format).filter(|_| known).ok_or(DecodeError::Format { format })
+}
+
+/// Each channel of `rgba` from the source its BRTI selects (`comp`: 2 red to 5 alpha of the stored, 0 zero, 1 one). A
+/// source outside those leaves its channel as it is.
+fn select(rgba: &mut [u8], comp: [u8; 4]) {
+    if comp == [2, 3, 4, 5] {
+        return;
+    }
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let stored = *px;
+        for (j, c) in comp.iter().enumerate() {
+            match *c {
+                0 => px[j] = 0,
+                1 => px[j] = 255,
+                2..=5 => px[j] = stored[usize::from(*c - 2)],
+                _ => {}
+            }
+        }
+    }
+}
+
+/// One level's pixels, `width` x `height`, decoded from `start` (from the file's start), where the layout says its bytes
+/// are.
+fn pixels(
+    b: &[u8],
+    i: &bntx::Info,
+    level: bntx::Level,
+    start: u64,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, DecodeError> {
     let channels = i.format >> 8;
-    let known = matches!(channels, 0x0B | 0x1A | 0x1C | 0x20 | 0x2D..=0x3A) && matches!(i.format & 0xFF, 1 | 6);
-    let block = bntx::format_block(i.format).filter(|_| known);
-    let (bw, bh, bytes) = block.ok_or(DecodeError::Format { format: i.format })?;
+    let (bw, bh, bytes) = block_of(i.format)?;
     // (the level within the data the BRTI declares, so nothing after it is read as pixels, and that within the file)
-    let start = i.data.checked_add(level.offset).ok_or(DecodeError::PastEnd)?;
-    let within = level.offset.checked_add(level.size).is_some_and(|n| n <= i.size);
+    let rel = start.checked_sub(i.data).ok_or(DecodeError::PastEnd)?;
+    let within = rel.checked_add(level.size).is_some_and(|n| n <= i.size);
     let end = start.checked_add(level.size).filter(|e| within && *e <= b.len() as u64).ok_or(DecodeError::PastEnd)?;
     let tiled = &b[start as usize..end as usize];
     let (cols, rows) = (width.div_ceil(bw), height.div_ceil(bh));
@@ -369,6 +410,55 @@ mod tests {
         assert_eq!(back, px);
         assert_eq!(texture(&file, 16).unwrap_err().code(), "decode.side");
         assert_eq!(texture(b"nope", 16).unwrap_err().code(), "decode.not_plain");
+    }
+
+    #[test]
+    fn texture_fit_applies_the_channel_selectors_and_texture_keeps_the_stored_channels() {
+        let px: Vec<u8> = (0..8 * 8).flat_map(|k| [10 + k as u8, 100, 200, 30]).collect();
+        // (alpha selects one; red and blue are swapped; green selects zero)
+        let file = bntx::from_rgba("T", bntx::format::RGBA8_UNORM, [4, 0, 2, 1], &px, 8, 8).unwrap();
+        let (got, w, h) = texture_fit(&file, 8).unwrap();
+        assert_eq!((w, h), (8, 8));
+        for (g, p) in got.chunks_exact(4).zip(px.chunks_exact(4)) {
+            assert_eq!(g, [p[2], 0, p[0], 255]);
+        }
+        assert_eq!(texture(&file, 8).unwrap().1, px, "the stored channels as they are");
+    }
+
+    #[test]
+    fn texture_fit_reads_a_level_where_the_table_says_it_is() {
+        let px: Vec<u8> = (0..16 * 16 * 4).map(|i| (i * 13 % 251) as u8).collect();
+        let file = bntx::from_rgba("T", bntx::format::RGBA8_UNORM, [2, 3, 4, 5], &px, 16, 16).unwrap();
+        let want = texture_fit(&file, 8).unwrap();
+        assert_eq!((want.1, want.2), (8, 8));
+        // (levels 1 and 2 swap places in the data and in the table: the writer's layout would read the wrong one)
+        let i = bntx::header(&file).unwrap();
+        let lay = bntx::layout(i.format, i.width, i.height, i.levels, i.bh_log2).unwrap();
+        let (a, b) = (lay.levels[1], lay.levels[2]);
+        assert_eq!(a.size, b.size);
+        let mut moved = file.clone();
+        let (pa, pb) = ((i.data + a.offset) as usize, (i.data + b.offset) as usize);
+        let n = a.size as usize;
+        let (first, second) = (file[pa..pa + n].to_vec(), file[pb..pb + n].to_vec());
+        moved[pa..pa + n].copy_from_slice(&second);
+        moved[pb..pb + n].copy_from_slice(&first);
+        let t = i.mips as usize;
+        moved[t + 8..t + 16].copy_from_slice(&(pb as u64).to_le_bytes());
+        moved[t + 16..t + 24].copy_from_slice(&(pa as u64).to_le_bytes());
+        assert_eq!(texture_fit(&moved, 8).unwrap(), want);
+        // (a table entry past the file's end is refused, not read)
+        moved[t + 8..t + 16].copy_from_slice(&(moved.len() as u64 + 4096).to_le_bytes());
+        assert_eq!(texture_fit(&moved, 8).unwrap_err(), DecodeError::PastEnd);
+    }
+
+    #[test]
+    fn a_format_the_decoder_does_not_read_is_a_format_error_whatever_its_layout() {
+        let mut file = bntx::from_rgba("T", bntx::format::RGBA8_UNORM, [2, 3, 4, 5], &[0; 4 * 4 * 4], 4, 4).unwrap();
+        // (the BRTI's format, 0x1D01: BC4, a format with a layout but none this reads)
+        let brti = file.windows(4).position(|w| w == b"BRTI").unwrap();
+        file[brti + 0x1C..brti + 0x20].copy_from_slice(&0x1D01u32.to_le_bytes());
+        assert_eq!(texture(&file, 8).unwrap_err().code(), "decode.format");
+        assert_eq!(texture_fit(&file, 8).unwrap_err().code(), "decode.format");
     }
 
     #[test]
