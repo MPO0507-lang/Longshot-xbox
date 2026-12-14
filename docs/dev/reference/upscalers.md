@@ -17,9 +17,10 @@ In memory and across the host–renderer boundary (`MKWVK_API_VERSION = 105`, `L
 represented in monotonic twelfths (`0` = Dynamic/Auto, `4..=12` = `33%..=100%`; see `gpu/vk/scale_twelfth.h` and
 `game/crates/host-sys/src/scale_twelfth.rs`). `LsSettings.resolution` and `LsCapabilities.auto_resolution` carry twelfths,
 `LsRendererStatus.render_size[0]` carries the output picture size, and `LsRendererStatus.running_upscaler` carries the exact
-active upscaler (`upscaler() + 1`, `0` when unknown) so menu size notes match renderer snapping and fallback. On disk
-(`settings.toml`, `longshot_options.ini`, `launcher.ini`), [`upscaler_legacy_codec.rs`](../../../game/crates/host-sys/src/upscaler_legacy_codec.rs)
-translates twelfths back to legacy `0..=9` integers for downgrade compatibility.
+active upscaler (`upscaler() + 1`, `0` when unknown) so menu size notes match renderer snapping and fallback. On disk,
+[`upscaler_legacy_codec.rs`](../../../game/crates/host-sys/src/upscaler_legacy_codec.rs) keeps legacy `0..=9` integers: the
+migration reads them from `longshot_options.ini` and `launcher.ini` into twelfths, and the settings writer encodes twelfths back
+to them in `settings.toml`, so a downgrade still reads the file.
 
 | Value | Upscaler | Code | Needs |
 |---|---|---|---|
