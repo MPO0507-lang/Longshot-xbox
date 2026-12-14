@@ -9,8 +9,8 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, FIXED_RESOLUTION_DEFAULT, MENU_OWN, UPSCALER, optionTexts, askingOf, fitHelp, helpOf, hintLeads,
-  laidOut, leadOf, pageLines, percentOfTwelfth, resolutionChoices, snapRenderResolution, swapOf, tabShown,
+import { BIND, FIXED_RESOLUTION_DEFAULT, MENU_OWN, UPSCALER, optionTexts, askingOf, drsMinChoices, fitHelp, helpOf,
+  hintLeads, laidOut, leadOf, pageLines, percentOfTwelfth, resolutionChoices, snapRenderResolution, swapOf, tabShown,
   upscalerEngines, upscalerLabels, valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
 import { PAGES, TABS } from "../src/layout.ts";
@@ -3661,5 +3661,33 @@ export default {
     await reread(game);
     assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeReset), ["set drs_min_scale 2"],
       "Reset on DLSS sets option 2 (50% default)");
+
+    // Strictly ascending numerical resolution order for Dynamic res. min. across EVERY upscaler.
+    for (const [name, upscaler, wantPercents] of [
+      ["Game's own", UPSCALER.GAME, [50, 58, 67, 75]],
+      ["DLSS", UPSCALER.DLSS, [33, 50, 58, 67, 75]],
+      ["FSR 3.1", UPSCALER.FSR3, [33, 42, 50, 58, 67, 75]],
+      ["FSR 4", UPSCALER.FSR4, [33, 42, 50, 58, 67, 75]],
+      ["XeSS", UPSCALER.XESS, [33, 42, 50, 58, 67, 75]],
+      ["GSR 2", UPSCALER.SGSR2, [33, 42, 50, 58, 67, 75]],
+      ["MAKO", UPSCALER.MAKO, [33, 42, 50, 58, 67, 75]],
+      ["Off", UPSCALER.OFF, [33, 42, 50, 58, 67, 75]],
+    ] as const) {
+      const built = drsMinChoices(drsMinDecl, upscaler, 2);
+      const percents = built.options.map((label) => Number.parseInt(label, 10));
+      assert.deepEqual(percents, wantPercents, `${name}: filtered Dynamic res. min. percents`);
+      for (let i = 1; i < percents.length; i++) {
+        assert.ok(
+          percents[i]! > percents[i - 1]!,
+          `${name}: Dynamic res. min. choices must be strictly ascending: ${built.options.join(", ")}`,
+        );
+      }
+      for (let i = 1; i < built.values.length; i++) {
+        assert.ok(
+          built.values[i]! > built.values[i - 1]!,
+          `${name}: Dynamic res. min. option indices must be strictly ascending: ${built.values.join(", ")}`,
+        );
+      }
+    }
   },
 };

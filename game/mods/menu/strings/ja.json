@@ -373,6 +373,7 @@
  "Local structure": "局所構造",
  "Local tone": "局所トーン",
  "Looks blurry in heavy scenes. Use only when 42% still cannot hold your target FPS.": "重い場面で映像がぼやけます。42%でも目標FPSを維持できない場合にのみ使用してください。",
+ "Looks blurry in heavy scenes. Use only when 50% still cannot hold your target FPS.": "重い場面で映像がぼやけます。50%でも目標FPSを維持できない場合にのみ使用してください。",
  "Low": "低",
  "Low (6GB)": "低 (6GB)",
  "Disable low health warning": "体力低下の警告を無効にする",

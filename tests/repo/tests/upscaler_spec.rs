@@ -354,8 +354,8 @@ fn snap_twelfth_matches_main_percent_distance_and_toml_names_match_labels() {
         let want: [i64; 9] = match id {
             // Game's own manual stops [6, 8, 9, 12]: 7 (58%) -> 6 (50%, dist 8 vs 9), matching main.
             "game" => [6, 6, 6, 6, 8, 9, 9, 12, 12],
-            // DLSS / FSR 4 / XeSS manual stops [4, 6, 7, 8, 9, 10, 11]: 5 (42%) -> 6 (50%), 12 (100%) -> 11 (92%).
-            "dlss" | "fsr4" | "xess" => [4, 6, 6, 7, 8, 9, 10, 11, 11],
+            // DLSS / FSR 4 / XeSS manual stops [4, 6, 7, 8, 9, 10, 11, 12]: 5 (42%) -> 6 (50%), 12 (100%) stays 12 (Native AA).
+            "dlss" | "fsr4" | "xess" => [4, 6, 6, 7, 8, 9, 10, 11, 12],
             // FSR 3.1 / GSR 2 / MAKO / Off manual stops [4, 6, 7, 8, 9, 10, 11, 12]: 5 (42%) -> 6 (50%).
             "fsr3" | "sgsr2" | "mako" | "off" => [4, 6, 6, 7, 8, 9, 10, 11, 12],
             other => panic!("unexpected upscaler id {other}"),

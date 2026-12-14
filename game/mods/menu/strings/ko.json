@@ -374,6 +374,7 @@
  "Local structure": "국소 구조",
  "Local tone": "국소 톤",
  "Looks blurry in heavy scenes. Use only when 42% still cannot hold your target FPS.": "부하가 큰 장면에서 화면이 흐려집니다. 42%에서도 목표 FPS를 유지할 수 없을 때만 사용하세요.",
+ "Looks blurry in heavy scenes. Use only when 50% still cannot hold your target FPS.": "부하가 큰 장면에서 화면이 흐려집니다. 50%에서도 목표 FPS를 유지할 수 없을 때만 사용하세요.",
  "Low": "낮음",
  "Low (6GB)": "낮음 (6GB)",
  "Disable low health warning": "체력 부족 경고 끄기",

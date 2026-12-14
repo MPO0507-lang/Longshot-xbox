@@ -354,6 +354,10 @@ fn resolution_legacy_value(r: &MenuRow) -> i32 {
 }
 
 /// A row's value as the C/control-bridge int reads it, translating `Codec::Resolution` to legacy `0..=9`.
+///
+/// Saved settings that the menu/renderer clamp per running upscaler (such as `drs_min_scale` saved at `42%` while
+/// DLSS runs at `50%`) intentionally report their saved preference here so disk state and bridge round-trips stay
+/// lossless; the Insert menu (`DrsMinRow`) and renderer (`effective_drs_min_twelfth`) apply per-engine clamping.
 fn row_int(r: &MenuRow) -> i32 {
     if r.native.codec == api::settings::Codec::Resolution { resolution_legacy_value(r) } else { int_of(&r.value) }
 }

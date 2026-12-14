@@ -748,8 +748,13 @@ fn drs_min_clamped_hint_explains_saved_to_effective_floor() {
     let mut a = At::new();
 
     // DLSS skips 42% (option 1 -> effective 50%); 33% (option 0) and 50..75% are supported.
+    // Because 42% is not offered on DLSS, 33% uses the 50%-referencing hint rather than mentioning 42%.
     a.settings.insert("dlss", 1);
-    assert_eq!(a.hint(&d, "drs_min_scale", 0), None, "DLSS supports 33%");
+    assert_eq!(
+        a.hint(&d, "drs_min_scale", 0),
+        Some(t("Looks blurry in heavy scenes. Use only when 50% still cannot hold your target FPS.")),
+        "DLSS 33% hint references 50% (not unsupported 42%)"
+    );
     assert_eq!(
         a.hint(&d, "drs_min_scale", 1),
         Some(with(super::facts::DRS_MIN_CLAMPED_HINT, vec![json!(42), json!(50), t("NVIDIA DLSS"), json!(42)])),
@@ -809,16 +814,14 @@ fn drs_min_clamped_hint_translated_in_all_13_locales() {
     for path in locales {
         let table: serde_json::Map<String, J> =
             serde_json::from_slice(&std::fs::read(&path).expect("locale json")).expect("json");
-        let val = table
-            .get(super::facts::DRS_MIN_CLAMPED_HINT)
-            .and_then(J::as_str)
-            .unwrap_or_else(|| panic!("{} missing DRS_MIN_CLAMPED_HINT", path.display()));
-        assert!(!val.is_empty(), "{} has empty DRS_MIN_CLAMPED_HINT", path.display());
-        assert_ne!(
-            val,
+        for key in [
             super::facts::DRS_MIN_CLAMPED_HINT,
-            "{} left DRS_MIN_CLAMPED_HINT untranslated",
-            path.display()
-        );
+            "Looks blurry in heavy scenes. Use only when 50% still cannot hold your target FPS.",
+        ] {
+            let val =
+                table.get(key).and_then(J::as_str).unwrap_or_else(|| panic!("{} missing {key:?}", path.display()));
+            assert!(!val.is_empty(), "{} has empty {key:?}", path.display());
+            assert_ne!(val, key, "{} left {key:?} untranslated", path.display());
+        }
     }
 }

@@ -21,6 +21,9 @@ represented in monotonic twelfths (`0` = Dynamic/Auto, `4..=12` = `33%..=100%`; 
 `LsRendererStatus.picture_size` (`uint16_t picture_size[2]`, replacing the removed `render_size` array) carries the output
 picture size, and `LsRendererStatus.running_upscaler` carries the exact active upscaler (`upscaler() + 1`, `0` when unknown)
 so Rust `facts.rs` derives fixed and `drs_min_scale` sizes and menu size notes matching renderer snapping and fallback.
+The control bridge (`option_get drs_min_scale`) intentionally reports the saved preference (`0..=5`, e.g. `"42%"`) so
+switching upscalers and scripted save/restore stay lossless, while `DrsMinRow` and `effective_drs_min_twelfth` display
+and run the clamped floor (`50%`) with the clamp hint.
 On disk, [`upscaler_legacy_codec.rs`](../../../game/crates/host-sys/src/upscaler_legacy_codec.rs) keeps legacy `0..=9` resolution
 integers and legacy `0..=10` upscaler IDs (writing `"game-s-own"` and accepting `"games-own"` as an alias): the migration
 reads them from `longshot_options.ini` and `launcher.ini` into twelfths + dense engine, and the settings writer encodes them

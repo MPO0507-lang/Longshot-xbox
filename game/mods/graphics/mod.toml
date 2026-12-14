@@ -689,6 +689,7 @@ place = { tab = "graphics", section = "resolution", order = 35 }
 id = "drs_min_scale"
 hintWhen = [
   { when = "drsMin.clamped != 0", from = "drsMin.clampedHint" },
+  { when = "value == 0 && !drsMin.has42", text = "Looks blurry in heavy scenes. Use only when 50% still cannot hold your target FPS." },
 ]
 type = "choice"
 options = [

@@ -373,6 +373,7 @@
  "Local structure": "局部结构",
  "Local tone": "局部色调",
  "Looks blurry in heavy scenes. Use only when 42% still cannot hold your target FPS.": "在复杂场景中画面会变糊。仅在 42% 仍无法维持目标 FPS 时使用。",
+ "Looks blurry in heavy scenes. Use only when 50% still cannot hold your target FPS.": "在复杂场景中画面会变糊。仅在 50% 仍无法维持目标 FPS 时使用。",
  "Low": "低",
  "Low (6GB)": "低 (6GB)",
  "Disable low health warning": "关闭低体力警告",
