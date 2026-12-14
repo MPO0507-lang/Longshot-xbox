@@ -267,7 +267,7 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
   const fs::path c = root / "save" / UID, w = root / "save-work" / UID;
   const fs::path j = root / "save-work" / (std::string(UID) + ".journal"), lock = root / "save-work" / (std::string(UID) + ".lock");
   const fs::path failed = j.string() + ".failed";
-  fs::create_directories(c / "slot");
+  fs::create_directories(c / "slot_00");
   wr(c / "slot_00/progress.sav", "old");
   const std::string busy = "fs: save: another running copy of the game has this save; refusing mount";
   auto recovery = [&] {
@@ -278,7 +278,7 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
   };
   enum { MOUNT, RMTREE, OWNER, ZERO, COMMIT, DELETES, RETRY, FAIL, UNFAIL, UNMOUNT, ALIAS, CRASH };
   Worker a(root, {[](Fs& f) { return (long)f.call(H_mount, {64, 128}); },
-                  [](Fs& f) { return (long)f.call(H_rmtree, {f.path("slot")}); },
+                  [](Fs& f) { return (long)f.call(H_rmtree, {f.path("slot_00")}); },
                   [](Fs& f) { return f.replace("slot_00/progress.sav", "owner"), 0l; },
                   [](Fs&) { return test_committed_deletes = 0, 0l; }, [](Fs& f) { return (long)f.commit(); },
                   [](Fs&) { return (long)test_committed_deletes; },
@@ -361,6 +361,7 @@ TEST_CASE("two processes: one owner of a save at a time, its pending recovery le
 
 TEST_CASE("(a) a real partial overwrite fails; C stays old and CloseFile restores W") {
   Fs f = fresh("a");
+  fs::create_directories(f.c / "slot_00");
   std::string old;
   for (int i = 0; i < 256; i++) old += "old saved bytes!";
   wr(f.c / "slot_00/progress.sav", old);
