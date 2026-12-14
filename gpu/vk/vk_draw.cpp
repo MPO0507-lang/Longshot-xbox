@@ -12661,9 +12661,22 @@ bool mesh_census_ready() {
     }();
     return ok;
 }
+/// Whether the mesh fallback's census is kept: what its stages cut counted per program (a row each, found under a lock at a program
+/// change), and the records area grown to what a draw needed (mesh_area.h). On MoltenVK by default; elsewhere RX_VK_MESH_CENSUS=1
+/// (0 turns it off on MoltenVK too). Off: no row, the stages count nothing, and the area is the fixed MESH_FALLBACK_RECORD_WORDS
+bool mesh_census_wanted() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_MESH_CENSUS");
+        const bool want = e && *e ? atoi(e) != 0 : dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+        logf("vk: mesh fallback census %s%s", want ? "on (the records area grows to what a draw needed)" : "off (a fixed records area)",
+             e && *e ? " (RX_VK_MESH_CENSUS)" : "");
+        return want;
+    }();
+    return on;
+}
 /// The device address of p's census row (0: no census)
 uint64_t mesh_census_row(const Program& p) {
-    if (!mesh_census_ready()) return 0;
+    if (!mesh_census_wanted() || !mesh_census_ready()) return 0;
     thread_local const Program* last = nullptr;
     thread_local uint64_t last_key = 0, last_address = 0;
     if (&p == last && p.key == last_key) return last_address;
