@@ -1,9 +1,11 @@
 /* host/pad_sdl.c motion_poll's loop over the pads: a gyroscope that will not turn on rolls the accelerometer back, retries
    every two seconds, and an accelerometer that will not turn off is tried again. */
 #include <stdint.h>
+#include <string.h>
 #include "c_check.h"
 #define MAX_PADS 1
-static struct { void *gc; int motion, motion_on, motion_enabled; int64_t motion_retry_ns, used_ns; } pads[1];
+static struct { void *gc; int motion, motion_on, motion_enabled, motion_live;
+                int64_t motion_retry_ns, motion_on_ns, motion_rearm_ns, used_ns; } pads[1];
 static int enabled, fail_gyro, fail_accel_off;
 static int hos_sdl_pad_sensor_enable(void *gc, int t, int on) {
     (void)gc;
@@ -13,6 +15,18 @@ static int hos_sdl_pad_sensor_enable(void *gc, int t, int on) {
 }
 static const char *hos_sdl_pad_name(void *gc) { (void)gc; return "pad"; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
+static int64_t fake_now;
+static int64_t hos_now_ns(void) { return fake_now; }
+static void watchdog_step(int64_t now, float v) {
+    fake_now = now;
+    const int pick = 0, read = 1;
+    float a[3] = {0.0f, v, -3.5f}, g[3] = {v, 0.0f, 0.0f};
+    (void)a; (void)g;
+#include "cut/input_gyro_rearm.inc"
+            same_since = 0;
+        }
+    }
+}
 static void policy(int64_t now, int want) {
     int pick = -1, any = 0;
     for (int i = 0; i < MAX_PADS; i++) {
@@ -33,6 +47,39 @@ int main(void) {
     CHECK(!enabled && !pads[0].motion_enabled && !pads[0].motion_on);
     fail_gyro = 0;
     policy(4000000400LL, 1);
-    CHECK(enabled == 3 && pads[0].motion_enabled == 3 && pads[0].motion_on);
+    CHECK(enabled == 3 && pads[0].motion_enabled == 3 && pads[0].motion_on &&
+          pads[0].motion_on_ns >= 4000000400LL && pads[0].motion_live == 0);
+    /* a watchdog-style disable starts a cooldown, but Motion off is not made to wait for it */
+    enabled = 3;
+    pads[0].motion_enabled = 3;
+    pads[0].motion_on = 0;
+    pads[0].motion_rearm_ns = 7000000000LL;
+    policy(6000000000LL, 0);
+    CHECK(enabled == 0 && pads[0].motion_enabled == 0 && pads[0].motion_on == 0);
+    /* while Motion controls stays on, the next enable waits for the pad's cooldown */
+    enabled = 3;
+    pads[0].motion_enabled = 3;
+    pads[0].motion_on = 0;
+    pads[0].motion_rearm_ns = 10000000000LL;
+    policy(9000000000LL, 1);
+    CHECK(enabled == 3 && pads[0].motion_on == 0);
+    /* the watchdog's own deadline feeds the next-enable path */
+    enabled = 3;
+    pads[0].motion_enabled = 3;
+    pads[0].motion_on = 1;
+    pads[0].motion_retry_ns = 0;
+    pads[0].motion_on_ns = 20000000000LL;
+    pads[0].motion_rearm_ns = 0;
+    pads[0].motion_live = 0;
+    fail_gyro = fail_accel_off = 0;
+    for (int n = 0; n < 310; n++) watchdog_step(20000000000LL + (int64_t)n * 4000000LL, 3.0f);
+    CHECK(enabled == 0 && pads[0].motion_enabled == 0 && pads[0].motion_on == 0 &&
+          pads[0].motion_rearm_ns > 20000000000LL);
+    int64_t deadline = pads[0].motion_rearm_ns;
+    policy(deadline - 10000000LL, 1);
+    CHECK(enabled == 0 && pads[0].motion_on == 0);
+    policy(deadline, 1);
+    CHECK(enabled == 3 && pads[0].motion_enabled == 3 && pads[0].motion_on &&
+          pads[0].motion_on_ns >= deadline && pads[0].motion_live == 0);
     return LS_DONE();
 }
