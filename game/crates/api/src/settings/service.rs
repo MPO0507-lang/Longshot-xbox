@@ -975,7 +975,19 @@ impl Settings {
     /// The value this run: a system mod's setting switch when it is set to one of its values, else [`Self::value_of`].
     fn run_value(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, kept: Kept) -> J {
         if let Some(sw) = (self.setting_switch)(id, &s.id) {
-            if let Some(v) = line_value(s, &sw) {
+            if s.native.codec == Codec::Resolution {
+                if let Ok(twelfth) = host_sys::upscaler_legacy_codec::parse_resolution_override(&sw) {
+                    if twelfth == 0 {
+                        return s.default.clone();
+                    }
+                    if let Some(idx) = i64::from(twelfth).checked_sub(s.native.first) {
+                        let v = J::from(idx);
+                        if setting::value_ok(s, &v).is_ok() {
+                            return v;
+                        }
+                    }
+                }
+            } else if let Some(v) = line_value(s, &sw) {
                 return v;
             }
             host_sys::log::warn(&format!(
@@ -2405,8 +2417,11 @@ mod tests {
         assert_eq!(get(&s, &st), SettingValue::Int(0));
     }
 
+    static RESOLUTION_OPTIONS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn resolution_mod_api_translates_between_canonical_twelfths_and_legacy_ids() {
+        let _guard = RESOLUTION_OPTIONS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         host_sys::fake::reset();
         let main = MainThread::for_tests();
         let mut st = storage();
@@ -2477,5 +2492,41 @@ mod tests {
             }),
             "reset to Dynamic must notify readers with legacy 0: {evs:?}"
         );
+    }
+
+    #[test]
+    fn run_value_decodes_resolution_overrides_via_codec() {
+        let _guard = RESOLUTION_OPTIONS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let st = storage();
+        let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods/graphics/mod.toml"))
+            .expect("the graphics mod");
+        let m = crate::manifest::native::parse(&toml).expect("its manifest").manifest;
+
+        for (raw, want_idx) in [("1", 8), ("3", 4), ("0", 4), ("67%", 4), ("auto", 4), ("9", 7)] {
+            // Seed options with 50% (twelfth 6 -> index 2) so Dynamic overrides prove they do not fall back to the file.
+            let opts = Arc::new(MemOptions::with(&[("resolution", "6")]));
+            let raw_owned = raw.to_owned();
+            let mut s = Settings::new(
+                Arc::clone(&opts) as Arc<dyn OptionsFile>,
+                Box::new(move |id, key| (id == "system/graphics" && key == "resolution").then(|| raw_owned.clone())),
+            );
+            s.declare_native("system/graphics", Version::new(1, 0, 0), &m.settings);
+            assert_eq!(
+                s.native_get(&main, &st, "system/graphics", "resolution").unwrap(),
+                SettingValue::Int(want_idx),
+                "resolution override {raw:?} -> choice index {want_idx}"
+            );
+        }
+
+        // Invalid override falls back to the stored file value (50% -> index 2).
+        let opts = Arc::new(MemOptions::with(&[("resolution", "6")]));
+        let mut s = Settings::new(
+            Arc::clone(&opts) as Arc<dyn OptionsFile>,
+            Box::new(|id, key| (id == "system/graphics" && key == "resolution").then(|| "99".to_owned())),
+        );
+        s.declare_native("system/graphics", Version::new(1, 0, 0), &m.settings);
+        assert_eq!(s.native_get(&main, &st, "system/graphics", "resolution").unwrap(), SettingValue::Int(2));
     }
 }

@@ -338,10 +338,19 @@ pub fn value_of(k: &SettingKind, v: i32) -> Option<SettingValue> {
     }
 }
 
+/// Current legacy resolution ID (`0..=9`) for a `Codec::Resolution` row, using `twelfth_now` when available and
+/// falling back to the published `MenuRow` choice index (`idx + native.first`) before `OPTIONS_NOW` is initialized.
+fn resolution_legacy_from(twelfth_now: Option<i64>, r: &MenuRow) -> i32 {
+    let twelfth = twelfth_now.unwrap_or_else(|| {
+        let idx = i64::from(int_of(&r.value));
+        if idx >= 0 { idx.saturating_add(r.native.first) } else { 0 }
+    });
+    i32::try_from(host_sys::upscaler_legacy_codec::legacy_resolution_from_twelfth(twelfth)).unwrap_or(0)
+}
+
 /// Current legacy resolution ID (`0..=9`) for a `Codec::Resolution` row.
 fn resolution_legacy_value(r: &MenuRow) -> i32 {
-    let twelfth = api::settings::service::resolution_twelfth_now(&r.key).unwrap_or_else(|| i64::from(int_of(&r.value)));
-    i32::try_from(host_sys::upscaler_legacy_codec::legacy_resolution_from_twelfth(twelfth)).unwrap_or(0)
+    resolution_legacy_from(api::settings::service::resolution_twelfth_now(&r.key), r)
 }
 
 /// A row's value as the C/control-bridge int reads it, translating `Codec::Resolution` to legacy `0..=9`.
@@ -705,6 +714,17 @@ mod tests {
         assert_eq!(text_of(&r, 0), "Auto (dynamic)");
         assert_eq!(text_of(&r, 5), "58%");
         assert_eq!(text_of(&r, 10), "");
+
+        // Before OPTIONS_NOW is initialized, fallback translates the MenuRow choice index via native.first.
+        for (choice_idx, want_legacy) in [(0, 6), (3, 5), (4, 3), (8, 1)] {
+            let mut row_fallback = r.clone();
+            row_fallback.value = SettingValue::Int(choice_idx);
+            assert_eq!(
+                resolution_legacy_from(None, &row_fallback),
+                want_legacy,
+                "fallback choice index {choice_idx} -> legacy {want_legacy}"
+            );
+        }
 
         // With live options set via Settings::new, row_int and changed_text reflect Dynamic (0) vs fixed scales.
         let opts = Arc::new(api::settings::options::MemOptions::default());
