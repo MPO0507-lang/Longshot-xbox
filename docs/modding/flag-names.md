@@ -29,15 +29,20 @@ One flag a line, tab-separated, sorted by name; lines starting with `#` are note
 | `enum` | `flags.enumValue` (the value's name), `flags.enumValues` (their order); `flags.get`, `has` and `flagChanged` give the value's hash | a step, such as `"Complete"` |
 | `boolexp` | `flags.evaluate` | a rule over other flags that the game works out when asked; `get` and `has` do not find it |
 | `string` | `flags.text` | a text, such as an equipped item's name |
+| `float` | `flags.getFloat` | a floating-point number in the game's own units |
 | `struct` | — | a group: its members are the names below it (`DungeonInfo.<dungeon>.IsGetMap`) |
-| the others (`float`, the arrays, `vector3`...) | — | kept by the game, not read by the API yet |
+| the others (arrays, `vector3`...) | — | kept by the game, not read by the API yet |
 
 A name the player's game does not have (another build, or a line that is wrong) is refused with `UnknownNameError`.
-`flags.has(name)` tells first, for the kinds `get` reads (bool, int, uint, enum) only: it is false for a boolexp or a
-string the game has, so ask `evaluate` (null when it cannot answer) or `text` for those. `flags.exists(name)` tells for
+`flags.has(name)` checks the kinds `get` reads (bool, int, uint, enum). It returns false for floats, strings and
+BoolExps. `flags.exists(name)` tells for
 any kind, and `flags.kind(name)` says which the game keeps, so which call reads it: `boolean`, `integer`, `natural`
 (uint), `enumeration`, `floatingPoint`, `text` (string) or `boolExp`; null for a name the game does not have, or
 before its flags are made (before the title screen; a boolexp is known once the game's list is read).
+
+Dream World rematch records (`DreamWorld_TimeTrial.<foe>.BestTimeFrame`) and boss rush best times use 120 units
+per second. Check the corresponding `HaveRecordedTime` switch before displaying a record. See
+[reading a flag](scripting.md#reading-a-flag) for an example.
 
 `flagsChanged`'s `prefix` ([the game's moments](game-events.md#flagschanged)) watches the names of this list beginning
 with it (`"IsGet."`), the bool, int, uint and enum ones the game has.
