@@ -4,17 +4,18 @@
 //! the game aborts (exit 0xC0000409 on Windows), with no crash window and no out-of-memory notice. The host's C
 //! allocations (`host/mkw_glue.c`'s `hos_alloc_failed`) and the renderer's C++ (`gpu/vk/vk_main.cpp`'s `new_refused`,
 //! issue 1280) instead try again for up to 5 s while the renderer's textures give commit back, then show the notice
-//! that says what to do and stop with a FATAL line. [`Waiting`](crate::alloc::Waiting), the game's global allocator (longshot-rs), does the
-//! same for the Rust. On Linux its end shows no notice: there the notice is the builder's box, shown through the game's
-//! own Rust, which would wait on the refused allocation's thread or lock; the crash window says out of memory instead.
+//! that says what to do and stop with a FATAL line. [`Waiting`](crate::alloc::Waiting), the game's global allocator
+//! (longshot-rs), does the same for the Rust. On Linux its end shows no notice: there the notice is the builder's box,
+//! shown through the game's own Rust, which would wait on the refused allocation's thread or lock; the crash window
+//! says out of memory instead.
 //!
 //! The common path is the system allocator's call and one null test; everything else is out of line, so an allocation
 //! that succeeds costs what it did.
 //!
 //! Every refusal waits, a fallible one too (`try_reserve`, and std's readers that reserve through it, as `fs::read`):
-//! still refused after 5 s, the game stops rather than hand back the `Err`, as the host's and the renderer's do. A caller
-//! whose fallback is meant for this asks with [`no_wait`](crate::alloc::no_wait): the Guide prompts' textures, and a
-//! mod's own file read whole (the memory service's loads, the title-skip graph, a cheats file).
+//! still refused after 5 s, the game stops rather than hand back the `Err`, as the host's and the renderer's do. A
+//! caller whose fallback is meant for this asks with [`no_wait`](crate::alloc::no_wait): the Guide prompts' textures,
+//! and a mod's own file read whole (the memory service's loads, the title-skip graph, a cheats file).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::CStr;
