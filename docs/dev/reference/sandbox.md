@@ -846,12 +846,13 @@ unconfined (move the game to an NTFS drive, or leave `HOS_SANDBOX` unset).
 on a drive with no permissions left unprotected. Nothing when the game is confined whole, or when the sandbox is off (the
 default: the log's `sandbox: off` line says so).
 
-**A headset is not given on Windows yet.** The OpenXR loader (`openxr_loader.dll`, shipped beside the game) and a runtime
-installed in Program Files are readable, and the active runtime is named under `HKLM`. But a runtime in a Steam library
-is not granted, and the runtimes' services (SteamVR's, Meta's, Virtual Desktop's) are reached through their own named
-objects (pipes, shared memory, events; not read in their sources here), which an AppContainer with no capability cannot
-open unless the runtime lets `ALL APPLICATION PACKAGES` in. Not run; until it is, a headset on Windows needs
-`HOS_SANDBOX=0`.
+**A headset is not given on Windows yet.** The OpenXR loader (`openxr_loader.dll`:
+[the player's](../../user/advanced.md#headset), never shipped) is readable beside the executable, as one of the
+program's files (not in a game folder above `bin\`); a runtime installed in Program Files is readable, and the active
+runtime is named under `HKLM`. But a runtime in a Steam library is not granted, and the runtimes' services (SteamVR's,
+Meta's, Virtual Desktop's) are reached through their own named objects (pipes, shared memory, events; not read in their
+sources here), which an AppContainer with no capability cannot open unless the runtime lets `ALL APPLICATION PACKAGES`
+in. Not run; until it is, a headset on Windows needs `HOS_SANDBOX=0`.
 
 Windows has no session bus: the game's own SDL keeps the display on there (`SetThreadExecutionState`, in-process).
 
