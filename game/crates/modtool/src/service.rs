@@ -247,7 +247,12 @@ pub(crate) fn refresh_one(s: &mut Source, env: &Env<'_, '_>) -> Result<Option<St
                 (Some(a), Some(b)) if a != b => Some(format!("{}: its content changed (a new release)", s.spec())),
                 _ => None,
             };
-            place.write_listing(s, &found.listing)?;
+            // (a listing that can't be written is this source's failure, as a fetch's: kept in its error, the listing
+            // before it kept, and a search that fetched it in passing goes on with what is cached)
+            if let Err(e) = place.write_listing(s, &found.listing) {
+                s.error = Some(format!("{}: {}", e.code, e.text));
+                return Ok(None);
+            }
             s.name = found.name;
             s.fetched = Some(sources::now());
             s.error = None;

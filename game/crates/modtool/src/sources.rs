@@ -915,13 +915,25 @@ impl Place {
     }
 
     /// A source's listing written; and, when the source has none for the older builders (one this builder added),
-    /// one they read: its releases without what they need, never over one they wrote.
+    /// one they read first: its releases without what they need, never over one they wrote. When that one can't be
+    /// made, the error, and neither file changed (the listing before stays with the source's record).
     pub fn write_listing(&self, s: &Source, l: &Listing) -> Result<(), OpError> {
+        self.write_listing_with(s, l, |a, b| std::fs::hard_link(a, b), crate::cmd::asset::rename_noreplace)
+    }
+
+    /// [`Place::write_listing`], the older builders' listing put in place by `link`, else by `rename` (a drive
+    /// without hard links: FAT, exFAT), each refusing a name taken.
+    fn write_listing_with(
+        &self,
+        s: &Source,
+        l: &Listing,
+        link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+        rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<(), OpError> {
         let dir = self.dir_of(s);
         let failed = |e: String| OpError::new("failed", e);
-        let text = serde_json::to_vec(l).map_err(|e| failed(e.to_string()))?;
-        build_core::fsx::write_atomic(&dir.join(LISTING), &text).map_err(|e| failed(e.to_string()))?;
-        if !dir.join(LEGACY_LISTING).exists() {
+        let to = dir.join(LEGACY_LISTING);
+        if !to.exists() {
             let mut older = serde_json::to_value(l).map_err(|e| failed(e.to_string()))?;
             let mut releases: Vec<&mut serde_json::Value> = Vec::new();
             if let Some(o) = older.as_object_mut() {
@@ -938,37 +950,31 @@ impl Place {
                 r.remove("requires");
                 r.remove("game_builds");
             }
-            // (written under a temporary name, then linked in: one an older builder wrote meanwhile stays; on a drive
-            // without hard links, made only where there is none, then written)
-            let to = dir.join(LEGACY_LISTING);
-            let tmp = build_core::fsx::temporary(&to);
             let older = serde_json::to_vec(&older).map_err(|e| failed(e.to_string()))?;
-            let linked = std::fs::write(&tmp, &older).and_then(|()| std::fs::hard_link(&tmp, &to));
+            std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+            // (whole under a temporary name first, so its name never shows a part: then linked in, else moved in,
+            // neither over one an older builder wrote meanwhile)
+            let tmp = build_core::fsx::temporary(&to);
+            let put = std::fs::File::create(&tmp)
+                .and_then(|mut f| {
+                    use std::io::Write as _;
+                    f.write_all(&older).and_then(|()| f.sync_all())
+                })
+                .and_then(|()| match link(&tmp, &to) {
+                    Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => rename(&tmp, &to),
+                    other => other,
+                });
             let _ = std::fs::remove_file(&tmp);
-            match linked {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => write_new(&to, &older).map_err(|e| {
-                    // (the source is not marked fetched: an older builder sharing the cache would find it empty)
-                    failed(format!("{}: {e}", to.display()))
-                })?,
+            match put {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(failed(format!("{}: {e}", to.display())));
+                }
                 _ => (),
             }
         }
-        Ok(())
+        let text = serde_json::to_vec(l).map_err(|e| failed(e.to_string()))?;
+        build_core::fsx::write_atomic(&dir.join(LISTING), &text).map_err(|e| failed(e.to_string()))
     }
-}
-
-/// `bytes` written to a file made at `to`, when none is there (one there already is kept: Ok); a part written is
-/// removed, never left for a listing.
-fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(to) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    f.write_all(bytes).and_then(|()| f.sync_all()).inspect_err(|_| {
-        let _ = std::fs::remove_file(to);
-    })
 }
 
 /// Now, as RFC 3339 in UTC (`2026-11-24T10:00:00Z`).
@@ -1082,14 +1088,39 @@ mod tests {
         assert!(place.listing(&s).mods.is_empty(), "this builder's own, once written");
     }
 
+    fn a_source(url: &str) -> Source {
+        Source {
+            url: url.into(),
+            path: None,
+            kind: Kind::Mod,
+            name: "s".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        }
+    }
+
     #[test]
-    fn the_older_builders_listing_made_without_a_hard_link_never_replaces_one() {
-        let dir = crate::testing::Scratch::new("sources-write-new");
-        let to = dir.path().join(LEGACY_LISTING);
-        write_new(&to, b"first").unwrap();
-        write_new(&to, b"second").unwrap();
-        assert_eq!(std::fs::read(&to).unwrap(), b"first");
-        assert!(write_new(&dir.path().join("missing/listing.json"), b"x").is_err(), "a failure is said");
+    fn where_the_older_builders_listing_cant_be_made_neither_listing_changes() {
+        let dir = crate::testing::Scratch::new("sources-older-fails");
+        let place = Place { root: dir.path().to_path_buf() };
+        let s = a_source("https://h/o/fails");
+        let at = place.dir_of(&s);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(LISTING), b"{\"mods\":[]}").unwrap();
+        let l = Listing { mods: vec![RepoMod { id: "a/b".into(), ..RepoMod::default() }], ..Listing::default() };
+        let no = |_: &Path, _: &Path| Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no"));
+        let full = |_: &Path, _: &Path| Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "full"));
+        assert!(place.write_listing_with(&s, &l, no, full).is_err(), "the failure is said");
+        assert_eq!(std::fs::read(at.join(LISTING)).unwrap(), b"{\"mods\":[]}", "the listing before stays");
+        let left: Vec<_> = std::fs::read_dir(&at).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from(LISTING)], "no older listing, no part of one");
+        // (no hard links, the move refusing a name taken: the older builders' listing whole, then this one)
+        place.write_listing_with(&s, &l, no, crate::cmd::asset::rename_noreplace).unwrap();
+        let older: Listing = serde_json::from_slice(&std::fs::read(at.join(LEGACY_LISTING)).unwrap()).unwrap();
+        assert_eq!(older.mods.len(), 1);
+        assert_eq!(place.listing(&s), l);
     }
 
     #[test]

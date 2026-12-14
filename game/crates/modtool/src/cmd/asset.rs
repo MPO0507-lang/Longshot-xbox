@@ -620,7 +620,7 @@ fn move_back(at: &Path, from: &Path) -> std::io::Result<()> {
 /// `MOVEFILE_REPLACE_EXISTING`. Elsewhere, or where the file system refuses the flag (some FUSE drivers), an error
 /// and `from` left as it was.
 #[allow(unsafe_code)]
-fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))]
     {
         use std::os::unix::ffi::OsStrExt as _;
