@@ -20,6 +20,9 @@ namespace Shader::Backend::SPIRV {
 /// 1: SPIRV-Cross prints a switch's cases and some loops with a scope more, and the rest after a break in an `else`), half of
 /// Metal's 256 braces, which leaves the function's own brace and the scope of a break's own `if` to spare
 inline constexpr u32 MSL_SCOPE_LEVELS = 128;
+/// The bound for a SPIRV-Cross other than the one modeled (6c09849f, MoltenVK 1.4.2), which may print more scopes a construct:
+/// a quarter of Metal's 256, so up to four braces a level stay within it
+inline constexpr u32 MSL_SCOPE_LEVELS_CONSERVATIVE = 64;
 
 /// What BoundScopeNesting did on this thread since it was last cleared (vk_shader.cpp clears it before a translation and logs it
 /// after one that moved a construct): the deepest function before and after, constructs moved, and whether every module came out

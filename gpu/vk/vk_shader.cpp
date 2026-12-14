@@ -2056,7 +2056,7 @@ uint64_t translator_stamp() {
         const uint32_t msl_depth = 0x6d736c32u;   // ("msl2")
         add(&msl_depth, sizeof msl_depth);
         if (profile().bound_forwarded_conservative) {
-            const uint32_t conservative = 0x6d736c63u;   // ("mslc": a MoltenVK other than the modeled 1.4.2)
+            const uint32_t conservative = 0x6d736c63u;   // ("mslc": a MoltenVK other than the modeled 1.4.2; msl_scope.h's bound too)
             add(&conservative, sizeof conservative);
         }
     }
