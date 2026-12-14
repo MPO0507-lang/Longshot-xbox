@@ -635,19 +635,29 @@ schedule({
 });
 ```
 
-- **`home`** is where the character goes with `{ home: true }`: it walks there and is gone until its next action, as the
-  game's villagers do at night. `door` is a door of the map it opens on its way (its placement's id, in the same static
-  file; yours by `place()`); without one it walks to the spot and is gone there. The game puts the spot a few steps
-  behind the door.
+- **`home`** is where the character goes with `{ home: true }`: it walks there until its next action, as the game's
+  villagers do at night, and the game's own homes make it disappear on arrival. `door` is a door of the map it opens on
+  its way (its placement's id, in the same static file; yours by `place()`); without one it walks to the spot. The game
+  puts the spot a few steps behind the door. A game run saw a character reach its home spot and stay in view there: that
+  it disappears, and that it comes out for its next action, is not confirmed.
 - **`bed`** is where it sleeps with `{ sleep: true }`. `inBed` for a bed with covers; `animation` how it sleeps (a name of the
   actor's own: the game's sleepers have `Rest_Sleep`, `Act_SitChair_Sleep`, `Sleep`). It is not woken.
 - **`states`** are other days, each while a flag is set (`not`: while it is clear): the game's flag by its name, yours by
   its id. Of the states whose flag holds **the last is the day**, after the game's own states of that character. In a state
-  the character's talk is that of its default schedule. Only your own flags are checked when the mod is made: a flag the
-  game (or the other mod) does not have is never set, so its state is never the day.
-- A schedule with `states` and **no `actions`** leaves the character its own days, and gives it yours only while a flag holds.
+  the character's talk is that of its default schedule. Only your own flags are checked when the mod is made (`":Id"`, or
+  your own id before the colon: a bool flag declared before it). A flag of the game's or another mod's is not checked:
+  what the game does with a name it has no flag of is not confirmed, and with `not` a flag that is never set would make
+  the state the day.
+- A schedule with `states` and **no `actions`** leaves the character its own days, and gives it yours only while a flag
+  holds. So the placement of a game character must not already be linked to an anchor of a kind a state goes to
+  (`AnchorAction<n>`, `AnchorGoBackHome`, `AnchorSleep`), nor follow a rail a state walks: the content is refused with
+  the reason, and `actions` (which replace the day) or another placement avoids it.
+- **`warp: true`** on an action of a place, a home or a bed puts the character there at once, not walking. On a change
+  of state it is not confirmed that the game warps (a run saw the character not come back with it, and with a walk it did).
 
-Read from the game's schedules; a game run has yet to confirm the three.
+Read from the game's schedules. A game run has confirmed a bed (the character goes to it and sleeps), a state that holds
+while its flag is clear (`not`), and that of two states that hold the last is the day; a home through a door and `warp`
+on a change of state are not confirmed yet.
 
 ### Your own actors and placements
 

@@ -255,27 +255,32 @@ export type ContentScheduleAction = {
   readonly gait?: "walk" | "run";
   /** What it holds meanwhile is in its hands (`true`) or out of sight (`false`), as a patrol's. */
   readonly holds?: boolean;
-  /** It is at the place at once, not walking there (not with `walk`). */
-  readonly warp?: true;
 } & (
   | { /** The path walked: `path()`'s result, of the schedule's map and age. A schedule walks one path. */
-      readonly walk: string }
+      readonly walk: string; readonly warp?: never }
   | { /** The place it goes to and stays at: [x, y, z]. At most 9 places a schedule. */
       readonly go: readonly [number, number, number];
+      /** It is at the place at once, not walking there. */
+      readonly warp?: true;
       /** It stands there turned this way: degrees about y. Left out: as it arrives. */
       readonly face?: number;
       /** What it does there: the actor's own name for an animation (`Act_Think_Wait`). */
       readonly animation?: string }
-  | { /** It goes to the schedule's `home`, and is gone until its next action. */
-      readonly home: true }
+  | { /** It goes to the schedule's `home`, until its next action (the game's homes make it disappear on arrival: not confirmed here). */
+      readonly home: true;
+      /** It is at the home at once, not walking there. */
+      readonly warp?: true }
   | { /** It goes to the schedule's `bed` and sleeps. */
       readonly sleep: true;
+      /** It is at the bed at once, not walking there. */
+      readonly warp?: true;
       /** How it sleeps: the actor's own name for an animation (`Rest_Sleep`). */
       readonly animation?: string });
 /** A day a schedule has in place of its own while a flag is set. */
 export type ContentScheduleState = {
   /** The flag, a bool: the game's by its name, this mod's by its id (`":Busy"`), or another mod's (`"owner/name:Busy"`).
-   *  Only this mod's are checked: a flag the game or that mod does not have is never set. */
+   *  Only this mod's are checked (`":Busy"`, or its own id before the colon): the game's and another mod's are not,
+   *  and what the game does with a name it has no flag of is not confirmed. */
   readonly flag: string;
   /** While the flag is clear. */
   readonly not?: boolean;
@@ -397,7 +402,8 @@ export type ContentPatchRelative = { readonly $add: number } | { readonly $mul: 
 export type ContentPatchKeyOp = {
   readonly op: "set" | "add" | "remove"; readonly path: string; readonly value?: Value | ContentPatchRelative;
   readonly type?: "bool" | "int" | "uint" | "float" | "int64" | "uint64" | "double" | "string" | "null";
-  /** On an `add`, in place of `value`: the path in the file of what is copied there. */
+  /** On an `add`, in place of `value` and `type`: the path in the same file of what is copied there (the value at it
+   *  as it is when the op runs, with its BYML type; not with `value` or `type`). */
   readonly from?: string;
 };
 /** Which rows a set or remove changes, in place of `key`, found as the patch is applied: each one given matches. */
@@ -745,10 +751,12 @@ at every hour. It is the actor's schedule, as `patrol` writes one walk: the game
 of the actor's other actions, in every state of the story the game schedules it for; its talk stays, each state's own. A place gone to is made a \
 placement of the game's own kind for it in the map's static file (an anchor), which the character's placement is linked \
 to; the character walks there by itself when the hour comes. A schedule walks one path and goes to at most 9 places. \
-It may go `home` (by a door of the map, gone until its next action) and `sleep`, and have other days while flags are \
+It may go `home` (by a door of the map) and `sleep`, and have other days while flags are \
 set (`states`, `content.schedule.states`). \
 The actor and the placement are the game's or the mod's own, as `patrol`'s (docs/modding/content.md#a-schedule). \
-**Preview**: read from the game's schedules; a game run has yet to confirm it."""
+**Preview**: read from the game's schedules; a game run has confirmed a bed, a state's `not` and that the last state \
+that holds is the day; a home through a door (that the character disappears there) and `warp` on a change of state are \
+not confirmed yet."""
 params = [
   { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions?, states?, home?, bed? }` (docs/modding/content.md#a-schedule)" },
 ]

@@ -1421,7 +1421,12 @@ pub(super) fn flag_ref_ok(f: &str) -> bool {
 
 /// A flag of this mod's own (`":Id"`) is a bool declared before it.
 pub(super) fn own_flag_ok(c: &Content, flag: &str, what: &str) -> R {
-    let Some(id) = flag.strip_prefix(':') else { return Ok(()) };
+    // (`":Id"`, or the mod's own id before the colon: the same flag, so the same check; another mod's or the game's is
+    // not read here)
+    let Some((owner, id)) = flag.split_once(':') else { return Ok(()) };
+    if !owner.is_empty() && crate::plan::word(owner) != c.word {
+        return Ok(());
+    }
     if !c.decls.iter().any(|e| e.kind == Kind::Flag && e.id == id && str_field(&e.json, "kind") == Some("bool")) {
         bail!("{what}: \"{flag}\" is no bool flag of this mod's, declared before it");
     }
@@ -1481,7 +1486,9 @@ fn actions_ok<'c>(c: &'c Content, d: &Json, file: &str, days: &mut Days<'c>, who
         days.home |= is(a, "home");
         days.sleep |= is(a, "sleep");
         if a.get("go").is_none() && (a.get("face").is_some() || (a.get("animation").is_some() && !is(a, "sleep"))) {
-            bail!("{what}: \"face\" and \"animation\" go with \"go\" (a path's points have their own)");
+            bail!(
+                "{what}: \"face\" goes with \"go\" (a path's points have their own; a home's and a bed's are \"face\" in the schedule's \"home\" and \"bed\"), and \"animation\" with \"go\" or \"sleep\""
+            );
         }
         if a.get("warp").is_some() && a.get("walk").is_some() {
             bail!("{what}: \"warp\" goes with a place, not with a path");
@@ -2198,7 +2205,7 @@ mod tests {
         );
         assert_eq!(
             bad(&mut c, &format!(r#"{{"at": 6, "walk": "{rail}", "face": 90}}, {{"at": 7, "go": [1, 0, 1]}}"#)),
-            "a schedule's action 1: \"face\" and \"animation\" go with \"go\" (a path's points have their own)"
+            "a schedule's action 1: \"face\" goes with \"go\" (a path's points have their own; a home's and a bed's are \"face\" in the schedule's \"home\" and \"bed\"), and \"animation\" with \"go\" or \"sleep\""
         );
         let id = c
             .declare(

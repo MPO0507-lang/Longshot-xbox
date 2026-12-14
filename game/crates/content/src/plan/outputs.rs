@@ -1072,6 +1072,9 @@ impl Content {
             let Some(files) = g.files else { return Err(fail("this build reads no game files".to_owned())) };
             let own = own_actor(self, r.actor);
             let place = own_place(self, &r.decl.name);
+            // (the anchors the game's placement is linked to already, and whether it follows a rail: what its own day
+            // goes by, which a schedule with states alone must leave as it is)
+            let mut linked: Option<(Vec<String>, bool)> = None;
             let original = if let Some(place) = place {
                 str_field(&place.json, "actor")
             } else if files.reads_files() {
@@ -1095,10 +1098,44 @@ impl Content {
                 let Some(placed) = placed else {
                     return Err(fail(format!("{} has no placement of that id", r.file)));
                 };
+                let kind_at = |h: u64| {
+                    let found = actors.iter().find(|a| match a.get("Hash") {
+                        Some(&Node::UInt64(x)) => x == h,
+                        Some(&Node::Int64(x)) => x as u64 == h,
+                        _ => false,
+                    });
+                    found.and_then(|a| a.get("Gyaml").and_then(Node::text)).map(str::to_owned)
+                };
+                let to = |l: &Node| match l.get("Dst") {
+                    Some(&Node::UInt64(h)) => Some(h),
+                    Some(&Node::Int64(h)) => Some(h as u64),
+                    _ => None,
+                };
+                let links = placed.get("Links").and_then(Node::as_array).unwrap_or(&Vec::new()).iter().filter_map(to);
+                let on_rail = placed.get("Rails").and_then(Node::as_array).is_some_and(|v| !v.is_empty());
+                linked = Some((links.filter_map(kind_at).collect(), on_rail));
                 Some(placed.get("Gyaml").and_then(Node::text).unwrap_or_default())
             } else {
                 None
             };
+            // (a schedule of states alone leaves the actor's own day: what its day goes to or walks, a state does not
+            // take over, since the actor then goes there while no state holds)
+            if let (true, Some((kinds, on_rail))) = (r.actions.is_empty(), &linked) {
+                let shared = r.anchors().into_iter().map(|(name, ..)| name).find(|name| kinds.contains(name));
+                let why = match shared {
+                    Some(name) => Some(format!(
+                        "the placement is linked to its {name} already, which its own day goes to: a state would send it there while no state holds; give \"actions\" too (they replace its day), or a placement with no such link"
+                    )),
+                    None if r.rail.is_some() && *on_rail => Some(
+                        "the placement follows a rail already, which its own day walks: a state's walk would take it over while no state holds; give \"actions\" too, or a placement with no rail"
+                            .to_owned(),
+                    ),
+                    None => None,
+                };
+                if let Some(why) = why {
+                    return Err(fail(why));
+                }
+            }
             if let Some(original) = original {
                 // Changes apply after placements, in declaration order; parameter-only changes leave the actor alone.
                 let is = self
@@ -1356,11 +1393,13 @@ impl Content {
             let not = if state.not { ", \"IsReverseCondition\": true" } else { "" };
             let value =
                 format!("{{\"ActionSchedule\": [{slots}], \"ConditionFlag\": {}{not}}}", json_str(flag.as_bytes()));
-            // (the list made where the file has none; an empty one is added to, as one with the story's)
+            // (the list made where the file has none; else the state put in at its own index, not at the end: the
+            // typed keys that follow name that index, so a list another patch has grown since this was planned still
+            // has them in this state, and the entry that patch added is left as it is, after it)
             ops.push(if n == 0 && !s.story_list {
                 format!("{{\"op\": \"add\", \"path\": \"ConditionalSchedule\", \"value\": [{value}]}}")
             } else {
-                format!("{{\"op\": \"add\", \"path\": \"ConditionalSchedule/-\", \"value\": {value}}}")
+                format!("{{\"op\": \"add\", \"path\": \"ConditionalSchedule/{n}\", \"value\": {value}}}")
             });
             ops.append(&mut later);
             typed_ops(&mut ops, &at, &typed);
@@ -1905,15 +1944,17 @@ fn action_keys(
             keys.push(("WaitMovePostTalkTime", "0".to_owned(), "int", true));
             SCHEDULE_WANDER.to_owned()
         };
+        // (what it holds: both states are the action's own keys, so they replace the game's own of the schedule it
+        // starts from: a soldier's walk that already says `Hold` is not given the key twice)
+        if let Some(holds) = a.holds {
+            let state = crate::patch::flag_hash(if holds { HELD } else { PUT_AWAY }).to_string();
+            keys.push(("EquipmentStateWhenWait", state.clone(), "uint", false));
+            keys.push(("EquipmentStateWhenWalk", state, "uint", false));
+        }
         own.push((walk, keys, item));
         let division = if many { SCHEDULE_FREE } else { SCHEDULE_ALWAYS };
         typed.push((i, "ActionTimeDivision", crate::patch::flag_hash(division.as_bytes())));
         typed.push((i, "ActionType", crate::patch::flag_hash(kind.as_bytes())));
-        if let Some(holds) = a.holds {
-            let state = crate::patch::flag_hash(if holds { HELD } else { PUT_AWAY });
-            typed.push((i, "Setting/EquipmentStateWhenWait", state));
-            typed.push((i, "Setting/EquipmentStateWhenWalk", state));
-        }
         if let Some((hour, minute)) = a.at.filter(|_| many) {
             typed.push((i, "StartTime", hour));
             typed.push((i, "StartTime_Minutes", minute));
@@ -2729,16 +2770,99 @@ mod tests {
         let ops = text_of(&out, "patches/schedule-0.json");
         assert!(!ops.contains("\"path\": \"DefaultSchedule"), "{ops}");
         assert!(ops.contains("{\"op\": \"add\", \"path\": \"ConditionalSchedule\", \"value\": [{"), "{ops}");
-        // a file whose list is there but empty: the state goes at its end, and the list stays the file's
+        // a file whose list is there but empty: the state goes in at its own index, and the list stays the file's
         game.schedule.story_list = true;
         let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
         let ops = text_of(&out, "patches/schedule-0.json");
-        assert!(ops.contains("{\"op\": \"add\", \"path\": \"ConditionalSchedule/-\", \"value\": {"), "{ops}");
+        assert!(ops.contains("{\"op\": \"add\", \"path\": \"ConditionalSchedule/0\", \"value\": {"), "{ops}");
         let mut schedule =
             byml(dict(vec![("ConditionalSchedule", Node::Array(Vec::new())), ("DefaultSchedule", dict(vec![]))]));
         applied(&mut schedule, output(&out, "patches/schedule-0.json"));
         let root = schedule.root.unwrap();
         assert_eq!(root.get("ConditionalSchedule").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    fn state_alone() -> (Content, Village) {
+        let mut c = Content::new("a/b", "");
+        let def = r#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "states": [{"flag": "Game_Flag", "holds": false, "actions": [{"go": [5, 0, 5], "holds": false}]}]}"#;
+        c.declare("schedule", def.as_bytes()).unwrap();
+        (c, village())
+    }
+
+    /// The state's follow-up keys name its own entry: another patch that grew the list before it did leaves its entry
+    /// as it was, after the state's.
+    #[test]
+    fn a_states_keys_land_in_its_own_entry_when_another_patch_grew_the_list() {
+        let (c, game) = state_alone();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let mut schedule = village_schedule();
+        // (a patch of another mod that came first: one more entry at the end of the story's list)
+        let other = dict(vec![("ConditionFlag", Node::string("Other_Flag"))]);
+        schedule.root.as_mut().unwrap().get_mut("ConditionalSchedule").unwrap().as_array_mut().unwrap().push(other);
+        applied(&mut schedule, output(&out, "patches/schedule-0.json"));
+        let root = schedule.root.unwrap();
+        let list = root.get("ConditionalSchedule").unwrap().as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        let state = list.iter().find(|e| e.get("ConditionFlag") != Some(&Node::string("Other_Flag"))).unwrap();
+        let action = &state.get("ActionSchedule").unwrap().as_array().unwrap()[0];
+        assert!(action.get("ActionType").is_some() && action.get("ActionTimeDivision").is_some(), "{action:?}");
+        let other = list.iter().find(|e| e.get("ConditionFlag") == Some(&Node::string("Other_Flag"))).unwrap();
+        assert!(other.get("ActionSchedule").is_none(), "the other patch's entry is as it was: {other:?}");
+    }
+
+    /// An explicit `holds` replaces what the game's own action it starts from already says (a soldier's spear).
+    #[test]
+    fn a_states_holds_replaces_what_the_games_action_already_says() {
+        let (c, mut game) = state_alone();
+        let hold = crate::patch::flag_hash(HELD);
+        game.schedule.game_actions = vec![vec![GameAction {
+            kind: 0,
+            setting: vec![("EquipmentStateWhenWalk".to_owned(), Node::UInt(hold))],
+        }]];
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let mut schedule = village_schedule();
+        applied(&mut schedule, output(&out, "patches/schedule-0.json"));
+        let root = schedule.root.unwrap();
+        let state = &root.get("ConditionalSchedule").unwrap().as_array().unwrap()[1];
+        let setting = state.get("ActionSchedule").unwrap().as_array().unwrap()[0].get("Setting").unwrap();
+        let away = Node::UInt(crate::patch::flag_hash(PUT_AWAY));
+        assert_eq!(setting.get("EquipmentStateWhenWalk"), Some(&away));
+        assert_eq!(setting.get("EquipmentStateWhenWait"), Some(&away));
+    }
+
+    /// A schedule of states alone leaves the placement's own day: a placement the game already links to an anchor of
+    /// the kind a state goes to, or that follows a rail a state walks, is refused rather than sent there always.
+    #[test]
+    fn a_state_alone_does_not_take_over_what_the_placements_own_day_goes_to() {
+        let (c, mut game) = state_alone();
+        let with = |links: Vec<Node>, rails: Vec<Node>| {
+            let mut villager = village_map().root.unwrap().get("Actors").unwrap().as_array().unwrap()[0].clone();
+            let d = villager.as_dict_mut().unwrap();
+            d.insert("Links", Node::Array(links));
+            d.insert("Rails", Node::Array(rails));
+            let anchor = dict(vec![
+                ("Gyaml", Node::string("AnchorAction1")),
+                ("Hash", Node::UInt64(0x55)),
+                ("Translate", Node::Array(vec![Node::Float(0.0); 3])),
+            ]);
+            byml(dict(vec![("Actors", Node::Array(vec![villager, anchor]))])).write().unwrap()
+        };
+        let link = dict(vec![("Dst", Node::UInt64(0x55)), ("Gyaml", Node::string("Reference"))]);
+        game.map = with(vec![link], vec![]);
+        let e = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(e.to_string().contains("linked to its AnchorAction1 already"), "{e}");
+        // (a link to nothing the state uses, and no rail: fine)
+        game.map = with(vec![], vec![]);
+        c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        // (with actions of its own, the day is replaced, and the links are the routine's to take)
+        let mut c = Content::new("a/b", "");
+        let def = r#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "actions": [{"go": [1, 0, 1]}], "states": [{"flag": "Game_Flag", "actions": [{"go": [5, 0, 5]}]}]}"#;
+        c.declare("schedule", def.as_bytes()).unwrap();
+        game.map = with(vec![dict(vec![("Dst", Node::UInt64(0x55)), ("Gyaml", Node::string("Reference"))])], vec![]);
+        c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
     }
 
     #[test]

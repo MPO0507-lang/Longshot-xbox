@@ -19,6 +19,8 @@ const WRONG: Why = "the value is not of the node's type (or the one \"type\" nam
 const NO_ROW: Why = "the table has no row of that key";
 const NO_PLACEMENT: Why = "the file has no placement of that hash";
 const NO_RAIL: Why = "the file has no rail of that hash";
+const TOO_BIG: Why = "the copies of the file are more nodes than a patch may make in all";
+const TOO_DEEP: Why = "the copy would go deeper than a patch's containers may";
 
 /// The ops of `uses` applied to `doc`, in order. An op that does not apply (its path is not there, a value that does
 /// not fit) is left out, and said in [`Applied::failures`]. A `"where"` op is resolved on the document as the ops before
@@ -27,11 +29,13 @@ const NO_RAIL: Why = "the file has no rail of that hash";
 /// or its value written to them past [`WRITES`] bytes, is a failure, none of it applied.
 pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
     let mut out = Applied::default();
+    // (the nodes the `from` copies of all the uses have made so far: bounded in all, see [`COPIES`])
+    let mut copied = 0usize;
     for (u, used) in uses.iter().enumerate() {
         let p = used.patch;
         if p.ops.iter().all(|o| o.select.is_none()) {
             for (k, op) in p.ops.iter().enumerate() {
-                match apply_op(doc, p, op) {
+                match apply_op(doc, p, op, &mut copied) {
                     Ok(()) => out.applied += 1,
                     Err(why) => out.failures.push(OpFailure { patch: u, op: k, why: why.to_owned() }),
                 }
@@ -45,7 +49,7 @@ pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
         let mut ops = Vec::with_capacity(p.ops.len());
         for (k, op) in p.ops.iter().enumerate() {
             if op.select.is_none() {
-                match apply_op(doc, p, op) {
+                match apply_op(doc, p, op, &mut copied) {
                     Ok(()) => out.applied += 1,
                     Err(why) => out.failures.push(OpFailure { patch: u, op: k, why: why.to_owned() }),
                 }
@@ -96,7 +100,7 @@ pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
                 one.parts[0].clone_from(&key);
                 one.key = Some(key);
                 one.hash = hash;
-                match apply_op(doc, p, &one) {
+                match apply_op(doc, p, &one, &mut copied) {
                     Ok(()) => {
                         out.applied += 1;
                         ops.push(one.clone());
@@ -288,7 +292,7 @@ fn relative_at(n: &mut Node, parts: &[String], rel: Relative) -> Result<(), Why>
     rel.change(n)
 }
 
-fn apply_op(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
+fn apply_op(doc: &mut Document, p: &Patch, op: &PatchOp, copied: &mut usize) -> Result<(), Why> {
     match p.kind {
         PatchKind::Rows => apply_row(doc, p, op),
         PatchKind::Placements => apply_place(doc, op),
@@ -299,7 +303,7 @@ fn apply_op(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
         PatchKind::Keys => {
             let root = doc.root.as_mut().ok_or("the document is empty")?;
             if let Some(from) = &op.from {
-                return copy_at(root, from, &op.parts);
+                return copy_at(root, from, &op.parts, copied);
             }
             match op.relative {
                 Some(rel) => relative_at(root, &op.parts, rel),
@@ -434,14 +438,44 @@ fn convert(v: &Value, ty: u8) -> Result<Node, Why> {
     })
 }
 
+/// Nodes the `from` copies of the uses applied to one document may make in all, at most: a copy is made of the
+/// document as the ops before it left it, so a small patch could copy a subtree into itself again and again and grow
+/// the document without bound before the writer's own limit is reached.
+pub const COPIES: usize = 1 << 20;
+
+/// The nodes under `n` (itself included) and the depth of its containers, counting at most `room` nodes: `None` once
+/// there are more.
+fn measure(n: &Node, room: usize, depth: usize) -> Option<(usize, usize)> {
+    if depth > crate::patch::DEPTH {
+        return None;
+    }
+    let (mut nodes, mut deepest) = (1usize, depth);
+    for i in 0..n.len() {
+        let Some(c) = n.child(i) else { continue };
+        let (k, d) = measure(c, room.checked_sub(nodes)?, depth + 1)?;
+        nodes += k;
+        deepest = deepest.max(d);
+        if nodes > room {
+            return None;
+        }
+    }
+    Some((nodes, deepest))
+}
+
 /// What `root` has at `from`, copied to the new place `parts`: a null is added there, for the types and the places an
-/// add is held to, and takes the copy.
-fn copy_at(root: &mut Node, from: &str, parts: &[String]) -> Result<(), Why> {
+/// add is held to, and takes the copy. The copy's nodes count toward `copied` ([`COPIES`]), and what it would make the
+/// document's depth is checked ([`crate::patch::DEPTH`]) before it is made.
+fn copy_at(root: &mut Node, from: &str, parts: &[String], copied: &mut usize) -> Result<(), Why> {
     let mut at = &*root;
     for part in split_path(from).map_err(|_| "\"from\" is not a path")? {
         let i = child_at(at, &part).ok_or("the path it copies is not in the document")?;
         at = at.child(i).ok_or(NOT_IN)?;
     }
+    let (nodes, depth) = measure(at, COPIES.saturating_sub(*copied), 0).ok_or(TOO_BIG)?;
+    if depth + parts.len() > crate::patch::DEPTH {
+        return Err(TOO_DEEP);
+    }
+    *copied += nodes;
     let copy = at.clone();
     apply_at(root, OpKind::Add, parts, Some(&Value::Null), None)?;
     let (last, through) = parts.split_last().ok_or(NOT_IN)?;
@@ -1190,6 +1224,28 @@ mod tests {
     const NOT_A_NUMBER_WHY: &str = "the value there is not a number ($add and $mul change numbers)";
     fn whys(a: &Applied) -> Vec<&str> {
         a.failures.iter().map(|f| f.why.as_str()).collect()
+    }
+
+    #[test]
+    fn copies_of_a_file_into_itself_are_bounded_in_all_and_in_depth() {
+        let mut d = doc(dict(vec![("A", Node::Array(vec![Node::Int(1), Node::Int(2)]))]));
+        // (each copy doubles the list it copies into itself: the ones past the bound are refused, none is made)
+        let ops: Vec<String> =
+            (0..40).map(|_| r#"{"op": "add", "path": "A/-", "from": "A"}"#.to_owned()).collect();
+        let a = run(&mut d, &format!(r#"{{"target": "t", "ops": [{}]}}"#, ops.join(",")));
+        assert!(a.applied > 0 && a.failures.len() > 0, "{} applied, {} failed", a.applied, a.failures.len());
+        assert!(whys(&a).iter().all(|w| w.starts_with("the copies of the file are more nodes")), "{:?}", whys(&a));
+        let (nodes, _) = measure(d.root.as_ref().unwrap(), usize::MAX, 0).unwrap();
+        assert!(nodes < 3 * COPIES, "the document stays within the bound: {nodes} nodes");
+        // (a copy that would go deeper than a patch's containers may is refused)
+        let mut deep = Node::Int(0);
+        for _ in 0..crate::patch::DEPTH - 2 {
+            deep = Node::Array(vec![deep]);
+        }
+        let mut d = doc(dict(vec![("A", deep), ("B", Node::Array(vec![]))]));
+        let a = run(&mut d, r#"{"target": "t", "ops": [{"op": "add", "path": "B/-", "from": "A"}]}"#);
+        assert_eq!(a.applied, 0);
+        assert!(whys(&a)[0].contains("deeper"), "{:?}", whys(&a));
     }
 
     #[test]

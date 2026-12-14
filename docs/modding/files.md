@@ -174,6 +174,10 @@ them as left out.)
     `null`).
   - `add` puts a new value in: a new key of a dictionary or hash map, or into an array before the index (`-`: at its
     end). Without `type`, a whole number is an int, another number a float, an object a dictionary, an array an array.
+  - An `add` may copy instead: `"from"` is the path, in the same file, of a value copied to the new place, in place of
+    `value` and `type` (not with either): it is read as the file is when the op runs (after the ops before it), its
+    BYML type kept. A path that is not in the file, or a copy that would make the file's containers deeper than 64 or
+    all the copies of the patch more than 1,048,576 nodes, leaves the op out.
   - `remove` takes the value at `path` out.
   - A `set`'s value `{ "$add": n }` or `{ "$mul": n }` changes the number there instead: plus or times `n`
     ([relative values](#deferred-ops-where-and-relative-values)).
