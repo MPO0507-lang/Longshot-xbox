@@ -184,6 +184,26 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
             not_game("write a save")?;
             crate::progress_ops::save_progress_mark(&env.profile_dir()?, &crate::progress_ops::catalogue(env.cx)?, &a)
         }
+        Op::Gamebanana(a) => {
+            not_game("turn GameBanana on or off")?;
+            gamebanana::switch(&a, env)
+        }
+        Op::GamebananaSearch(a) => {
+            not_game("browse GameBanana")?;
+            gamebanana::search(&a, env)
+        }
+        Op::GamebananaDetails(a) => {
+            not_game("browse GameBanana")?;
+            gamebanana::details(&a, env)
+        }
+        Op::GamebananaInstall(a) => {
+            not_game("install from GameBanana")?;
+            gamebanana::install(&a, env)
+        }
+        Op::GamebananaUpdates(_) => {
+            not_game("look for GameBanana's updates")?;
+            gamebanana::updates(env)
+        }
         Op::SetMods(_) | Op::RequestTrust(_) | Op::Resolve(_) => {
             Err(OpError::new("mod_tooling_missing", "the profile layer's op"))
         }
@@ -1026,7 +1046,7 @@ fn installed_list(env: &Env<'_, '_>, dir: &Path) -> Result<Vec<Value>, OpError> 
             }
             Some(Pin::Manual { path }) => out.push(json!({
                 "id": id, "name": id, "version": null, "sha256": null, "on": on, "source": null, "path": path,
-                "update": null,
+                "update": null, "gamebanana": crate::gamebanana::Origin::of_entry(e),
             })),
             None => out.push(json!({
                 "id": id, "name": id, "version": null, "sha256": null, "on": on, "source": null, "update": null,
@@ -1652,7 +1672,7 @@ pub(crate) fn writable(p: &Path) {
 }
 
 /// The name a mod's id has as a folder or file of the profile's `mods/`: `owner~name`.
-fn folder_name(id: &str) -> String {
+pub(crate) fn folder_name(id: &str) -> String {
     id.replace('/', "~")
 }
 
@@ -1661,7 +1681,7 @@ fn folder_name(id: &str) -> String {
 /// open, or reads as other files, is refused, `to` left as it was), which then takes `to`'s place ([`swap_in`]: what
 /// was there kept until the new folder is in, and put back if it fails). A mod added again from its own folder in the
 /// profile is read whole before that folder moves. Nothing is left of the new folder on an error.
-fn write_files(files: &[(String, mod_store::Data)], to: &Path, sha256: &str) -> Result<(), OpError> {
+pub(crate) fn write_files(files: &[(String, mod_store::Data)], to: &Path, sha256: &str) -> Result<(), OpError> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
     let tmp = build_core::fsx::temporary(to);
     let filled = (|| -> Result<(), OpError> {
@@ -1757,8 +1777,13 @@ fn add_manual(dir: &Path, id: &str, rel: &str) -> Result<(), OpError> {
         // (one only written down as copied in: installing it is asking for it)
         let copied = e.copied();
         p.move_pin(id, &pin)?;
-        if let Some(e) = p.entry_mut(id).filter(|_| copied) {
-            e.set_on(true);
+        if let Some(e) = p.entry_mut(id) {
+            // (a mod added from the player's own disk is no longer the one GameBanana gave: an install from GameBanana
+            // writes its origin again after this)
+            e.set_value(crate::gamebanana::KEY, None);
+            if copied {
+                e.set_on(true);
+            }
         }
         Ok(())
     })?)
@@ -1788,7 +1813,21 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     // unpacked); one past them is unpacked into a folder of the profile, as a .zip is. The scratch folder goes when
     // the add is done)
     let scratch = ScratchDir::new(env.place().scratch())?;
-    let (m, keep) = if path.is_dir() {
+    // (a RAR or a 7z: unpacked into the scratch folder, and its mod's folder (its root, or its one top folder) added as
+    // a folder is)
+    let other = path.is_file()
+        && matches!(crate::unpack::Format::of(path), Some(crate::unpack::Format::Rar | crate::unpack::Format::SevenZ));
+    let unpacked = if other {
+        let dir = crate::unpack::unpack(path, &scratch.path().join("unpacked"), env.cancelled)?;
+        Some(mod_root(&dir).ok_or_else(|| {
+            OpError::new("not_found", format!("{}: no mod.toml at its root or in its one top folder", path.display()))
+        })?)
+    } else {
+        None
+    };
+    let (m, keep) = if let Some(dir) = &unpacked {
+        (sources::read_folder(dir, None, env.cancelled)?, None)
+    } else if path.is_dir() {
         (sources::read_folder(path, None, env.cancelled)?, None)
     } else {
         let staged = scratch.path().join("package");
@@ -1849,6 +1888,19 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
               "code": m.code, "restart": m.code}))
 }
 
+/// The folder of the mod an unpacked archive holds: the archive's root when it has `mod.toml`, else its one top folder
+/// when that has it (files beside it that a file manager adds are left out of the archive already).
+pub(crate) fn mod_root(dir: &Path) -> Option<PathBuf> {
+    let manifest = api::manifest::file::NAME;
+    if dir.join(manifest).is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let mut it = std::fs::read_dir(dir).ok()?.flatten();
+    let (Some(one), None) = (it.next(), it.next()) else { return None };
+    let p = one.path();
+    (one.file_type().is_ok_and(|t| t.is_dir()) && p.join(manifest).is_file()).then_some(p)
+}
+
 /// What the player's own package given to `mod add` may hold: as [`import_zip_limits`] (any number of bytes its disk
 /// has room for, each file at most `mod_store::FILE_MAX`, the ratio and the names checked).
 fn own_package_limits() -> content::archive::Limits {
@@ -1903,48 +1955,16 @@ fn forget_grants(dir: &Path, id: &str) -> Result<(), OpError> {
     Ok(())
 }
 
-/// What the player's own `.zip` given to `mod import` may hold: as many files as an imported mod
-/// ([`crate::files::FILES_MAX`]), each at most `mod_store::FILE_MAX`, any number of bytes the disk has room for
-/// (`sources`' limits); the ratio, names and the rest are the archive's defaults. A package keeps the defaults.
+/// What the player's own `.zip` given to `mod add` or `mod import` may hold ([`crate::unpack::zip_limits`]).
 fn import_zip_limits() -> content::archive::Limits {
-    content::archive::Limits {
-        max_entries: u32::try_from(crate::files::FILES_MAX).unwrap_or(u32::MAX),
-        max_total: u64::MAX,
-        max_entry: mod_store::FILE_MAX,
-        ..content::archive::Limits::default()
-    }
-}
-
-/// The player's `.zip` read and checked whole by the archive reader with [`import_zip_limits`]: what
-/// [`unpack_zip`] unpacks.
-fn open_import_zip(path: &Path) -> Result<content::archive::Archive, OpError> {
-    content::archive::Archive::open(path, Some(&import_zip_limits()))
-        .map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))
-}
-
-/// A `.zip` unpacked with the game's archive reader and its rules (no path out of its folder, no link, each entry's
-/// compression ratio and declared size, [`import_zip_limits`]) into a scratch folder of the cache: the folder. Import
-/// takes a folder or a zip; a 7z or a RAR is extracted first (the launcher stages them into a folder).
-fn unpack_zip(env: &Env<'_, '_>, path: &Path) -> Result<PathBuf, OpError> {
-    let bad = |e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", path.display()));
-    let archive = open_import_zip(path)?;
-    let scratch = env.place().scratch();
-    std::fs::create_dir_all(&scratch).map_err(|e| bad(&e))?;
-    // (room for the unpacked files on the cache's disk; the copy into the profile checks its own disk then,
-    // `import::Converted::write`, which sees this unpack when the two share one)
-    let size = (0..archive.count()).fold(0u64, |sum, i| sum.saturating_add(archive.size(i)));
-    if let Some(free) = game_files::disk::free_bytes(&scratch).filter(|&f| f < size) {
-        return Err(OpError::new(
-            "no_space",
-            format!("{}: unpacks to {size} bytes, {free} free on the cache's disk", path.display()),
-        ));
-    }
-    archive.unpack(&scratch).map_err(|e| bad(&e))
+    crate::unpack::zip_limits()
 }
 
 fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let given = Path::new(&a.path);
-    let unpacked = if given.is_file() { Some(unpack_zip(env, given)?) } else { None };
+    // (a .zip, a RAR or a 7z unpacked into a scratch folder of the cache with the archive rules, crate::unpack)
+    let unpacked =
+        if given.is_file() { Some(crate::unpack::unpack(given, &env.place().scratch(), env.cancelled)?) } else { None };
     let root = unpacked.as_deref().unwrap_or(given);
     // (a zip's own folder has no name of the player's: the zip's)
     let stem = given.file_stem().map(|s| s.to_string_lossy().into_owned());
@@ -2050,6 +2070,8 @@ fn store_gc(a: &GcArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let removed: Vec<&str> = report.removed.iter().map(|r| r.hash.as_str()).collect();
     Ok(json!({"removed": removed, "freed": report.freed, "dry_run": a.dry_run}))
 }
+
+pub(crate) mod gamebanana;
 
 #[cfg(test)]
 mod tests;

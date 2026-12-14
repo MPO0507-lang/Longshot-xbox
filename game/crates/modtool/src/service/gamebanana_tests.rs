@@ -1,0 +1,222 @@
+//! The `gamebanana*` ops on the fake network: off until turned on, a file of each kind installed (a ZIP of a Longshot
+//! mod's folder, a RAR of `.lsmod`s, a 7z of a mod in the emulators' layout) with its origin, a plan, a replace, the
+//! updates, and a pack's pinned files checked by their content hash.
+
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use super::super::{Env, perform};
+use crate::gamebanana::tests::{profile_page, serve_page};
+use crate::net::FakeNet;
+use crate::ops::{
+    Caller, GamebananaInstall, GamebananaMod, GamebananaSearch, GamebananaSwitch, GamebananaUpdates, InstalledArgs, Op,
+    OpError, PathArgs,
+};
+use crate::profile::Profile;
+use crate::testing::{FakeBuilder, Scratch};
+use crate::unpack::tests::{RarEntry, rar4, sevenz};
+
+struct World {
+    b: FakeBuilder,
+    net: Rc<FakeNet>,
+    _profiles: Scratch,
+}
+
+impl World {
+    fn new(name: &str) -> Self {
+        let mut b = FakeBuilder::new(name);
+        let profiles = Scratch::new(&format!("{name}-profiles"));
+        let dir = profiles.path().join("profiles").join("one");
+        std::fs::create_dir_all(&dir).unwrap();
+        b.profile_dir = Some(dir);
+        let w = Self { b, net: Rc::new(FakeNet::default()), _profiles: profiles };
+        w.cli(Op::Gamebanana(GamebananaSwitch { on: Some(true) }));
+        w
+    }
+
+    fn op(&self, caller: Caller, op: Op) -> Result<Value, OpError> {
+        let net: Rc<dyn crate::net::Net> = self.net.clone();
+        self.b.with(|cx| {
+            let env = Env { cx, net, id: 7, events: &|_| {}, cancelled: &|| false };
+            perform(caller, op, &env)
+        })
+    }
+
+    fn cli(&self, op: Op) -> Value {
+        self.op(Caller::Cli, op).unwrap_or_else(|e| panic!("{}: {}", e.code, e.text))
+    }
+
+    fn profile(&self) -> Profile {
+        Profile::read(self.b.profile_dir.as_ref().unwrap()).unwrap()
+    }
+
+    /// The GameBanana mod `id` offering `files` (each `(id, name, bytes)`), all current.
+    fn offer(&self, id: u64, name: &str, files: &[(u64, &str, Vec<u8>)]) {
+        let listed: Vec<(u64, &str, bool)> = files.iter().map(|(f, n, _)| (*f, *n, false)).collect();
+        serve_page(&self.net, &profile_page(id, name, &listed));
+        for (f, _, bytes) in files {
+            self.net.serve(&format!("https://gamebanana.com/dl/{f}"), bytes.clone());
+        }
+    }
+
+    fn install(&self, m: u64, file: u64, id: Option<&str>, plan: bool, replace: bool) -> Result<Value, OpError> {
+        self.op(
+            Caller::Cli,
+            Op::GamebananaInstall(GamebananaInstall { mod_id: m, file, id: id.map(str::to_owned), plan, replace }),
+        )
+    }
+}
+
+fn manifest(id: &str, version: &str) -> Vec<u8> {
+    format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\n").into_bytes()
+}
+
+fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    crate::zip::make(files.iter().copied()).expect("a zip")
+}
+
+#[test]
+fn gamebanana_is_off_until_turned_on_and_never_the_games() {
+    let w = World::new("gb-off");
+    w.cli(Op::Gamebanana(GamebananaSwitch { on: Some(false) }));
+    assert_eq!(w.cli(Op::Gamebanana(GamebananaSwitch::default())), json!({"on": false}));
+    for op in [
+        Op::GamebananaSearch(GamebananaSearch::default()),
+        Op::GamebananaDetails(GamebananaMod { mod_id: 1 }),
+        Op::GamebananaUpdates(GamebananaUpdates {}),
+    ] {
+        assert_eq!(w.op(Caller::Cli, op).map_err(|e| e.code), Err("refused".into()));
+    }
+    assert!(w.net.log.lock().unwrap().is_empty(), "nothing asked of GameBanana while it is off");
+    assert_eq!(
+        w.op(Caller::Game, Op::Gamebanana(GamebananaSwitch { on: Some(true) })).map_err(|e| e.code),
+        Err("refused".into())
+    );
+    assert_eq!(
+        w.op(Caller::Game, Op::GamebananaUpdates(GamebananaUpdates {})).map_err(|e| e.code),
+        Err("refused".into())
+    );
+}
+
+#[test]
+fn a_zip_of_a_mods_folder_is_installed_with_its_origin() {
+    let w = World::new("gb-zip");
+    let m = manifest("mooki/hud", "1.2.0");
+    w.offer(5, "Hud", &[(7, "hud.zip", zip(&[("Hud/mod.toml", &m), ("Hud/README.md", b"# hud\n")]))]);
+    let plan = w.install(5, 7, None, true, false).expect("a plan");
+    assert_eq!(plan["mods"][0]["id"], "mooki/hud", "{plan}");
+    assert_eq!(plan["mods"][0]["kind"], "folder");
+    assert!(w.profile().entry("mooki/hud").is_none(), "a plan installs nothing");
+    let r = w.install(5, 7, None, false, false).expect("installed");
+    assert_eq!(r["mods"][0]["id"], "mooki/hud", "{r}");
+    let e = w.profile().entry("mooki/hud").cloned().expect("in the profile");
+    let origin = crate::gamebanana::Origin::of_entry(&e).expect("its origin");
+    assert_eq!((origin.mod_id, origin.file, origin.file_name.as_str(), origin.name.as_str()), (5, 7, "hud.zip", "Hud"));
+    let inst = w.cli(Op::Installed(InstalledArgs::default()));
+    let row = inst["mods"].as_array().unwrap().iter().find(|m| m["id"] == "mooki/hud").expect("listed").clone();
+    assert_eq!(row["gamebanana"]["mod"], 5, "{row}");
+    let details = w.cli(Op::GamebananaDetails(GamebananaMod { mod_id: 5 }));
+    assert_eq!(details["installed"], json!([{"id": "mooki/hud", "file": 7}]));
+    // (again: refused without replace)
+    assert_eq!(w.install(5, 7, None, false, false).map_err(|e| e.code), Err("refused".into()));
+    w.install(5, 7, None, false, true).expect("replaced");
+    // (the same mod added from the player's own disk is no longer GameBanana's)
+    let own = Scratch::new("gb-zip-own");
+    own.write("Hud/mod.toml", manifest("mooki/hud", "1.3.0"));
+    let path = own.path().join("Hud").to_string_lossy().into_owned();
+    w.cli(Op::AddFile(PathArgs { path, plan: false, replace: true, name: None }));
+    let e = w.profile().entry("mooki/hud").cloned().unwrap();
+    assert!(crate::gamebanana::Origin::of_entry(&e).is_none());
+}
+
+#[test]
+fn a_rar_of_packages_installs_each_or_the_one_asked_for() {
+    let w = World::new("gb-rar");
+    let a = zip(&[("mod.toml", &manifest("mooki/a", "1.0.0"))]);
+    let b = zip(&[("mod.toml", &manifest("mooki/b", "1.0.0"))]);
+    let rar = rar4(&[RarEntry::file("pack/a.lsmod", &a), RarEntry::file("pack/b.LSMOD", &b)]);
+    w.offer(6, "Two", &[(8, "two.rar", rar)]);
+    let one = w.install(6, 8, Some("mooki/b"), false, false).expect("one");
+    assert_eq!(one["mods"].as_array().unwrap().len(), 1);
+    assert!(w.profile().entry("mooki/a").is_none() && w.profile().entry("mooki/b").is_some());
+    let none = w.install(6, 8, Some("mooki/c"), false, false);
+    assert_eq!(none.map_err(|e| e.code), Err("not_found".into()));
+    let both = w.install(6, 8, None, false, true).expect("both");
+    assert_eq!(both["mods"].as_array().unwrap().len(), 2, "{both}");
+    assert!(w.profile().entry("mooki/a").is_some());
+}
+
+#[test]
+fn a_7z_of_an_emulator_mod_is_named_after_its_gamebanana_mod() {
+    let w = World::new("gb-7z");
+    let archive = sevenz(&[("romfs/UI/a.bin", b"data")], |_| {});
+    w.offer(9, "Better Sprint", &[(11, "sprint.7z", archive)]);
+    let r = w.install(9, 11, None, false, false).expect("imported");
+    assert_eq!(r["mods"][0]["id"], "local/better-sprint", "{r}");
+    assert_eq!(r["mods"][0]["kind"], "import");
+    let e = w.profile().entry("local/better-sprint").cloned().expect("in the profile");
+    assert_eq!(crate::gamebanana::Origin::of_entry(&e).unwrap().named.as_deref(), Some("Better Sprint"));
+}
+
+#[test]
+fn a_file_of_no_mod_an_archived_one_or_another_kind_is_refused() {
+    let w = World::new("gb-refused");
+    w.offer(12, "Bad", &[(13, "notes.zip", zip(&[("readme.txt", b"hi")])), (14, "tool.exe", b"MZ".to_vec())]);
+    assert_eq!(w.install(12, 13, None, false, false).map_err(|e| e.code), Err("not_found".into()));
+    assert_eq!(w.install(12, 14, None, false, false).map_err(|e| e.code), Err("refused".into()));
+    assert_eq!(w.install(12, 99, None, false, false).map_err(|e| e.code), Err("not_found".into()));
+    let mut page = profile_page(15, "Old", &[(16, "old.zip", true)]);
+    page["_aFiles"][0]["_bIsArchived"] = true.into();
+    serve_page(&w.net, &page);
+    assert_eq!(w.install(15, 16, None, false, false).map_err(|e| e.code), Err("not_found".into()));
+}
+
+#[test]
+fn updates_name_newer_files_and_files_gone() {
+    let w = World::new("gb-updates");
+    let m = manifest("mooki/hud", "1.0.0");
+    w.offer(5, "Hud", &[(7, "hud.zip", zip(&[("mod.toml", &m)]))]);
+    w.install(5, 7, None, false, false).expect("installed");
+    assert_eq!(w.cli(Op::GamebananaUpdates(GamebananaUpdates {})), json!([]));
+    serve_page(
+        &w.net,
+        &profile_page(5, "Hud", &[(7, "hud.zip", false), (20, "hud2.zip", false), (3, "old.zip", false)]),
+    );
+    let u = w.cli(Op::GamebananaUpdates(GamebananaUpdates {}));
+    assert_eq!(u[0]["id"], "mooki/hud", "{u}");
+    assert_eq!(u[0]["files"].as_array().unwrap().len(), 1);
+    assert_eq!(u[0]["files"][0]["file"], 20);
+    assert_eq!(u[0]["gone"], false);
+    serve_page(&w.net, &profile_page(5, "Hud", &[(7, "hud.zip", true)]));
+    let u = w.cli(Op::GamebananaUpdates(GamebananaUpdates {}));
+    assert_eq!(u[0]["gone"], true, "{u}");
+}
+
+#[test]
+fn a_pins_files_are_kept_only_with_their_content_hash() {
+    let w = World::new("gb-pin");
+    let files = [("mod.toml".to_owned(), manifest("mooki/hud", "1.0.0"))];
+    let hash = crate::hash::of_files(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
+    w.offer(5, "Hud", &[(7, "hud.zip", zip(&[("Hud/mod.toml", &files[0].1)]))]);
+    let got = w.b.with(|cx| {
+        let net: Rc<dyn crate::net::Net> = w.net.clone();
+        let env = Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false };
+        let ok = super::pinned_files(&env, "mooki/hud", &hash, (5, 7, None));
+        let wrong = super::pinned_files(&env, "mooki/hud", &"0".repeat(64), (5, 7, None));
+        let other = super::pinned_files(&env, "mooki/other", &hash, (5, 7, None));
+        (ok, wrong, other)
+    });
+    let dir = got.0.unwrap_or_else(|e| panic!("{}: {}", e.code, e.text));
+    assert!(dir.join("mod.toml").is_file());
+    assert_eq!(got.1.map_err(|e| e.code), Err("hash_mismatch".into()));
+    assert_eq!(got.2.map_err(|e| e.code), Err("not_found".into()));
+    // (kept: asked again, nothing downloaded)
+    let before = w.net.downloads.lock().unwrap().len();
+    w.b.with(|cx| {
+        let net: Rc<dyn crate::net::Net> = w.net.clone();
+        let env = Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false };
+        super::pinned_files(&env, "mooki/hud", &hash, (5, 7, None)).expect("kept");
+    });
+    assert_eq!(w.net.downloads.lock().unwrap().len(), before);
+}

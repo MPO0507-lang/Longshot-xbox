@@ -1,0 +1,273 @@
+//! RAR and 7z archives made here, byte by byte (RAR 4, stored) or with the 7z writer, and ZIPs: what a hostile mod
+//! download could hold is refused, and nothing is written outside the folder it is unpacked into.
+
+use std::path::{Path, PathBuf};
+
+use super::{ENTRIES, FREE, Format, unpack};
+use crate::ops::OpError;
+use crate::testing::Scratch;
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// A RAR 4 block: its header's CRC (the low half of a CRC-32 over the rest of the header) put in front.
+fn block(header: &[u8]) -> Vec<u8> {
+    let mut out = ((crc32(header) & 0xffff) as u16).to_le_bytes().to_vec();
+    out.extend_from_slice(header);
+    out
+}
+
+pub(crate) struct RarEntry<'a> {
+    pub name: &'a str,
+    pub data: &'a [u8],
+    /// 3: Unix, 2: Windows.
+    pub host: u8,
+    pub attributes: u32,
+    pub directory: bool,
+    /// The size the header claims (the data's own when `None`).
+    pub declared: Option<u32>,
+}
+
+impl<'a> RarEntry<'a> {
+    pub(crate) fn file(name: &'a str, data: &'a [u8]) -> Self {
+        Self { name, data, host: 3, attributes: 0o100_644, directory: false, declared: None }
+    }
+}
+
+/// A RAR 4 archive of stored entries.
+pub(crate) fn rar4(entries: &[RarEntry<'_>]) -> Vec<u8> {
+    let small = |n: usize| u32::try_from(n).expect("small");
+    let mut out = b"Rar!\x1a\x07\x00".to_vec();
+    out.extend(block(&[0x73, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0]));
+    for e in entries {
+        let flags: u16 = 0x8000 | if e.directory { 0x00E0 } else { 0 };
+        let name = e.name.as_bytes();
+        let mut header = vec![0x74];
+        header.extend(flags.to_le_bytes());
+        header.extend(u16::try_from(32 + name.len()).expect("short").to_le_bytes());
+        header.extend(small(e.data.len()).to_le_bytes());
+        header.extend(e.declared.unwrap_or(small(e.data.len())).to_le_bytes());
+        header.push(e.host);
+        header.extend(crc32(e.data).to_le_bytes());
+        header.extend(0x5A21_0000u32.to_le_bytes());
+        header.push(20);
+        header.push(0x30);
+        header.extend(u16::try_from(name.len()).expect("short").to_le_bytes());
+        header.extend(e.attributes.to_le_bytes());
+        header.extend(name);
+        out.extend(block(&header));
+        out.extend(e.data);
+    }
+    out.extend(block(&[0x7B, 0x00, 0x40, 7, 0]));
+    out
+}
+
+/// A 7z archive of `(name, data)` entries, each changed by `edit` before it is written.
+pub(crate) fn sevenz(entries: &[(&str, &[u8])], edit: impl Fn(&mut sevenz_rust2::ArchiveEntry)) -> Vec<u8> {
+    let mut w = sevenz_rust2::ArchiveWriter::new(std::io::Cursor::new(Vec::new())).expect("a writer");
+    for (name, data) in entries {
+        let mut e = sevenz_rust2::ArchiveEntry::new_file(name);
+        edit(&mut e);
+        w.push_archive_entry(e, Some(*data)).expect("an entry");
+    }
+    w.finish().expect("written").into_inner()
+}
+
+/// The archive `bytes` saved as `name` in a scratch folder and unpacked into its `unpacked/`.
+fn stage(s: &Scratch, name: &str, bytes: &[u8]) -> Result<PathBuf, OpError> {
+    let path = s.write(name, bytes);
+    unpack(&path, &s.path().join("unpacked"), &|| false)
+}
+
+/// Every file under `dir`, by its path from it with `/`, sorted.
+fn files(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = build_core::fsx::files_under(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Nothing was written in the scratch folder but the archive and the unpack's own folder.
+fn contained(s: &Scratch, archive: &str) {
+    for e in std::fs::read_dir(s.path()).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        assert!(name == archive || name == "unpacked", "{name} written outside");
+    }
+    assert!(files(&s.path().join("unpacked")).is_empty(), "a refused archive left files");
+}
+
+fn failed(r: &Result<PathBuf, OpError>) -> bool {
+    matches!(r, Err(e) if e.code == "failed")
+}
+
+#[test]
+fn an_archive_is_known_by_its_bytes_not_its_name() {
+    assert_eq!(Format::of_bytes(b"PK\x03\x04rest"), Some(Format::Zip));
+    assert_eq!(Format::of_bytes(&rar4(&[])), Some(Format::Rar));
+    assert_eq!(Format::of_bytes(&sevenz(&[], |_| {})), Some(Format::SevenZ));
+    assert_eq!(Format::of_bytes(b"MZ\x90\x00"), None);
+    let s = Scratch::new("unpack-kind");
+    // (a RAR named .zip is a RAR; a text file named .7z is no archive)
+    let r = stage(&s, "mod.zip", &rar4(&[RarEntry::file("Sprint/romfs/a.bin", b"data")]));
+    assert_eq!(files(&r.expect("unpacked")), ["Sprint/romfs/a.bin"]);
+    let r = stage(&s, "mod.7z", b"not an archive");
+    assert!(failed(&r), "{r:?}");
+}
+
+#[test]
+fn a_rar_and_a_7z_unpack_their_files_and_leave_out_a_file_managers() {
+    for (name, bytes) in [
+        (
+            "mod.rar",
+            rar4(&[
+                RarEntry::file("Sprint/romfs/a.bin", b"data"),
+                RarEntry::file("__MACOSX/Sprint/._a.bin", b"junk"),
+                RarEntry::file("Sprint/Thumbs.db", b"junk"),
+            ]),
+        ),
+        (
+            "mod.7z",
+            sevenz(
+                &[("Sprint/romfs/a.bin", b"data"), ("__MACOSX/Sprint/._a.bin", b"junk"), ("Sprint/.DS_Store", b"j")],
+                |_| {},
+            ),
+        ),
+    ] {
+        let s = Scratch::new("unpack-good");
+        let dir = stage(&s, name, &bytes).unwrap_or_else(|e| panic!("{name}: {}", e.text));
+        assert_eq!(files(&dir), ["Sprint/romfs/a.bin"], "{name}");
+        assert_eq!(std::fs::read(dir.join("Sprint/romfs/a.bin")).unwrap(), b"data");
+    }
+}
+
+#[test]
+fn a_rar_that_escapes_links_or_repeats_a_name_is_refused() {
+    for name in ["../escape/romfs/a.bin", "/abs/romfs/a.bin", "C:/romfs/a.bin", "a/../../b"] {
+        let s = Scratch::new("unpack-rar-escape");
+        let r = stage(&s, "mod.rar", &rar4(&[RarEntry::file(name, b"data")]));
+        assert!(failed(&r), "{name}: {r:?}");
+        contained(&s, "mod.rar");
+    }
+    // (a Unix link, and a device)
+    for kind in [0o120_777, 0o020_644] {
+        let s = Scratch::new("unpack-rar-link");
+        let e = RarEntry { attributes: kind, ..RarEntry::file("Sprint/romfs/link", b"/etc/passwd") };
+        let r = stage(&s, "mod.rar", &rar4(&[e]));
+        assert!(failed(&r), "{kind:o}: {r:?}");
+        contained(&s, "mod.rar");
+    }
+    // (two names that are one file on Windows or macOS)
+    let s = Scratch::new("unpack-rar-case");
+    let r = stage(
+        &s,
+        "mod.rar",
+        &rar4(&[RarEntry::file("Sprint/romfs/A.bin", b"one"), RarEntry::file("Sprint/romfs/a.bin", b"two")]),
+    );
+    assert!(failed(&r), "{r:?}");
+    contained(&s, "mod.rar");
+    // (a Windows-made archive keeps its own attributes; a folder's entry is a folder)
+    let s = Scratch::new("unpack-rar-windows");
+    let win = RarEntry { host: 2, attributes: 0x20, ..RarEntry::file("Sprint/romfs/a.bin", b"data") };
+    assert!(stage(&s, "mod.rar", &rar4(&[win])).is_ok());
+    let s = Scratch::new("unpack-rar-folder");
+    let folder = RarEntry { directory: true, attributes: 0o040_755, ..RarEntry::file("Sprint/romfs", b"") };
+    let r = stage(&s, "mod.rar", &rar4(&[folder, RarEntry::file("Sprint/romfs/a.bin", b"data")]));
+    assert_eq!(files(&r.expect("unpacked")), ["Sprint/romfs/a.bin"]);
+}
+
+#[test]
+fn a_rar_larger_than_the_disk_or_its_declared_sizes_is_refused() {
+    // (five entries each declaring 4 GiB, holding 4 bytes)
+    let names: Vec<String> = (0..5).map(|n| format!("Sprint/romfs/{n}.bin")).collect();
+    let entries: Vec<RarEntry> =
+        names.iter().map(|n| RarEntry { declared: Some(u32::MAX - 1), ..RarEntry::file(n, b"data") }).collect();
+    // (a disk with a few bytes free: refused for want of room, before any file is made)
+    let s = Scratch::new("unpack-rar-room");
+    FREE.with(|f| f.set(Some(1024)));
+    let r = stage(&s, "mod.rar", &rar4(&entries));
+    FREE.with(|f| f.set(None));
+    assert!(matches!(&r, Err(e) if e.code == "no_space"), "{r:?}");
+    contained(&s, "mod.rar");
+    // (room enough: refused when an entry is not its declared size)
+    let s = Scratch::new("unpack-rar-size");
+    FREE.with(|f| f.set(Some(u64::MAX)));
+    let r = stage(&s, "mod.rar", &rar4(&entries));
+    FREE.with(|f| f.set(None));
+    assert!(failed(&r), "{r:?}");
+    contained(&s, "mod.rar");
+}
+
+#[test]
+fn a_7z_that_escapes_links_or_repeats_a_name_is_refused() {
+    for name in ["../escape/romfs/a.bin", "/abs/romfs/a.bin", "C:/romfs/a.bin"] {
+        let s = Scratch::new("unpack-7z-escape");
+        let r = stage(&s, "mod.7z", &sevenz(&[(name, b"data")], |_| {}));
+        assert!(failed(&r), "{name}: {r:?}");
+        contained(&s, "mod.7z");
+    }
+    // (a Unix link in the high bits, and a Windows reparse point)
+    for attributes in [0x8000 | (0o120_777 << 16), 0x400] {
+        let s = Scratch::new("unpack-7z-link");
+        let archive = sevenz(&[("Sprint/romfs/link", b"/etc/passwd")], |e| {
+            e.has_windows_attributes = true;
+            e.windows_attributes = attributes;
+        });
+        let r = stage(&s, "mod.7z", &archive);
+        assert!(failed(&r), "{attributes:x}: {r:?}");
+        contained(&s, "mod.7z");
+    }
+    let s = Scratch::new("unpack-7z-case");
+    let r = stage(&s, "mod.7z", &sevenz(&[("Sprint/romfs/A.bin", b"one"), ("Sprint/romfs/a.bin", b"two")], |_| {}));
+    assert!(failed(&r), "{r:?}");
+    contained(&s, "mod.7z");
+}
+
+#[test]
+fn an_archive_of_more_entries_than_a_mod_may_have_is_refused() {
+    let names: Vec<String> = (0..=ENTRIES).map(|n| format!("Sprint/romfs/{n}")).collect();
+    let s = Scratch::new("unpack-7z-many");
+    let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+    let r = stage(&s, "mod.7z", &sevenz(&entries, |_| {}));
+    assert!(failed(&r), "{r:?}");
+    contained(&s, "mod.7z");
+    let s = Scratch::new("unpack-rar-many");
+    let entries: Vec<RarEntry> = names.iter().map(|n| RarEntry::file(n, b"")).collect();
+    let r = stage(&s, "mod.rar", &rar4(&entries));
+    assert!(failed(&r), "{r:?}");
+    contained(&s, "mod.rar");
+}
+
+#[test]
+fn a_zip_that_escapes_is_refused_by_the_games_reader() {
+    let s = Scratch::new("unpack-zip");
+    let good = crate::zip::make([("Sprint/romfs/a.bin", &b"data"[..])].into_iter()).expect("a zip");
+    let dir = stage(&s, "mod.zip", &good).expect("unpacked");
+    assert_eq!(files(&dir), ["Sprint/romfs/a.bin"]);
+    let s = Scratch::new("unpack-zip-escape");
+    let evil = crate::zip::make([("../escape.bin", &b"data"[..])].into_iter());
+    if let Ok(evil) = evil {
+        let r = stage(&s, "mod.zip", &evil);
+        assert!(failed(&r), "{r:?}");
+        assert!(!s.path().join("escape.bin").exists());
+    }
+}
+
+#[test]
+fn a_cancel_stops_an_unpack_and_leaves_nothing() {
+    let s = Scratch::new("unpack-cancel");
+    let path = s.write("mod.7z", sevenz(&[("Sprint/romfs/a.bin", b"data")], |_| {}));
+    let r = unpack(&path, &s.path().join("unpacked"), &|| true);
+    assert!(matches!(&r, Err(e) if e.code == "cancelled"), "{r:?}");
+    contained(&s, "mod.7z");
+}

@@ -110,12 +110,52 @@ local paths. The game draws them as opaque images and never fetches anything its
 | `remove` | `id` (or a folder of `mods/` no entry names), *`all_profiles`* (bool; not from the game), *`keep_files`* (bool) | `{id, profiles, deleted}`: a mod of the profile's own folder has its files deleted unless `keep_files`; a folder: `{id: null, path, profiles: [], deleted}` | yes |
 | `set_mods` | `mods`: `[{id, on}]`, the profile's mods in their new order | the profile's mods | yes |
 | `request_trust` | `id`, *`permissions`* (names to grant), *`confirmed`* (bool: the asker's own prompt was accepted; never the game's), *`sha256`* (the content hash shown; needed with `confirmed`) | `{accepted}`; `content_changed` when the files are not `sha256` | yes |
-| `add_file` | `path`: a local `.lsmod`, `.zip` or mod folder, *`plan`*, *`replace`* (bool) | `{id, version, sha256, replaced, grants_dropped, code, restart}`: copied into the profile's `mods/`; over a mod of the same id `refused` without `replace`, and a replace with other content drops its grants (`profile.json`'s `granted`, `trust.json`'s entry). With `plan`, only `{id, version, sha256, replaces, same_content, code, permissions}` | no |
-| `import` | `path`: a folder (emulator mods up to four folders deep) or a `.zip`, *`name`* (the one mod's name) | `[{id, sha256, left_out, code, restart, replaced}]`: each converted once into a manifest mod `local/<name>` in the profile's `mods/`. Two of one id are `refused` before anything is written; over the profile's mod of the same id it takes its place (`replaced`), and one with other content drops its grants | no |
+| `add_file` | `path`: a local `.lsmod`, `.zip`, RAR, 7z or mod folder (a RAR or 7z with `mod.toml` at its root or in its one top folder), *`plan`*, *`replace`* (bool) | `{id, version, sha256, replaced, grants_dropped, code, restart}`: copied into the profile's `mods/`; over a mod of the same id `refused` without `replace`, and a replace with other content drops its grants (`profile.json`'s `granted`, `trust.json`'s entry). With `plan`, only `{id, version, sha256, replaces, same_content, code, permissions}` | no |
+| `import` | `path`: a folder (emulator mods up to four folders deep) or a `.zip`, RAR or 7z, *`name`* (the one mod's name) | `[{id, sha256, left_out, code, restart, replaced}]`: each converted once into a manifest mod `local/<name>` in the profile's `mods/`. Two of one id are `refused` before anything is written; over the profile's mod of the same id it takes its place (`replaced`), and one with other content drops its grants | no |
 | `store_gc` | *`dry_run`* (bool) | `{removed: [{id, version, hash}], in_grace: [{id, version, hash}], blobs: [sha256], freed}`: versions no profile pins and the blobs only they named ([the collection's rules](mod-store.md#the-collection-store_gc)); `freed` in bytes | no |
 
 `mod show <id>[@version]` (the command line) lists a stored version's files, its source, hash and dates: the store's
 blobs have no names.
+
+An archive given to `add_file` or `import` (or downloaded from GameBanana, below) is known by its first bytes, not its
+name, and unpacked into a scratch folder of the cache under one set of rules (`modtool::unpack`): a ZIP by the game's
+archive reader, a RAR and a 7z checked as strictly (no name that leads out of the folder or that is another's in
+another case, no link or special file, no password, no RAR in volumes or self-extracting, at most as many entries as a
+mod has files, the sizes they declare refused first when the cache's disk has no room, each written to exactly its
+declared size); `__MACOSX/`, `.DS_Store`, `Thumbs.db` and `desktop.ini` are left out.
+
+### GameBanana
+
+GameBanana's mods for the game, searched and installed by the builder (`modtool::gamebanana` reads the site,
+`service::gamebanana` installs). It is off until the player turns it on, for the PC (`<cache>/mods/gamebanana.json`,
+as the sources are per PC); every op but `gamebanana` is `refused` while it is off, and none is the game's. Only
+GameBanana's own addresses are asked for: its API (`https://gamebanana.com/apiv11/...`,
+`https://api.gamebanana.com/Core/Item/Data`) and a file's download (`https://gamebanana.com/dl/<file>`, followed over
+HTTPS to wherever GameBanana serves it, at most 8 GiB, tried again after a dropped connection or a busy server, and
+stopped by `cancel`). Texts are plain text (GameBanana's HTML made into paragraphs); a picture is given by its address
+on `https://images.gamebanana.com/img/...` alone, for the launcher to fetch.
+
+| Op | Args | Result | Game |
+|---|---|---|---|
+| `gamebanana` | *`on`* (bool: turned on or off first) | `{on}` | no |
+| `gamebanana_search` | *`text`* (empty: the browse list), *`sort`* (`default`, `most_downloaded`, `most_liked`, `popular`, `newest`, `updated`; a search takes `default`, `popular`, `newest`, `updated`, the browse list `default`, `most_downloaded`, `most_liked`, `newest`, `updated`, and another is moved to its nearest), *`page`* (from 1) | `{mods: [{mod, name, author, version, page, preview, install, mature}], page, has_next}`, 15 a page. `mod`: the mod's number on GameBanana; `page`: its page's address; `preview`: its first picture's address or null; `install`: `single` (one current file, of a kind a mod is shared as), `multiple`, `none`, `unsupported` or `unknown` (the files could not be read: its page has them); `mature`: GameBanana flags it so. The browse list leaves mature mods out; a search finds them | no |
+| `gamebanana_details` | `mod` | `{mod, name, author, version, category, description, licence, page, pictures, mature, files: [{file, name, size, description, version, archived, installable, url}], installed: [{id, file}]}`: archived files left out; `size` 0 when GameBanana doesn't say; `installable`: a `.zip`, `.rar`, `.7z` or `.lsmod`; `installed`: the profile's mods from this GameBanana mod, and from which file. `not_found` for a mod of another game | no |
+| `gamebanana_install` | `mod`, `file`, *`id`* (only that mod of the file), *`plan`*, *`replace`* (bool) | `{mod, name, file: {...as details'}, plan, mods: [...]}`: the file downloaded and each mod in it added to the profile's own `mods/`, each row `add_file`'s result (`kind` `package` or `folder`) or `import`'s (`kind` `import`), with `name` and `gamebanana` (its origin, below). With `plan`, nothing written: each row is `add_file`'s plan, or `{id, replaces, code}` for an import. Refused (`refused`) over a mod of the profile's same id without `replace`, for a file of another kind, or a file that holds one id twice; `not_found` for a file GameBanana no longer offers (archived or gone), one that holds no mod Longshot reads, or no mod `id` | no |
+| `gamebanana_updates` | | `[{id, gamebanana, files, gone, error}]`: each of the profile's mods from GameBanana whose mod has newer current files there than the one it came from (`files`, newest first, as details'), or no longer offers it (`gone`); `error` when its page could not be read | no |
+
+What a file holds is found as `add_file` and `import` find it on the player's disk: an `.lsmod` is one mod; an archive
+(a ZIP, RAR or 7z) is unpacked, and in it, four folders deep, each folder with `mod.toml` and each `.lsmod` is a
+Longshot mod; when it has none, its mods in the emulators' layout are, each converted as `import` converts one, the one
+at the archive's root named after the GameBanana mod (its id `local/<slug>`).
+
+A mod installed from GameBanana is a manual mod of the profile (`"path": "mods/<name>"`), its entry carrying where it
+came from: `"gamebanana": {"mod": 1234, "file": 5678, "file_name": "hud.zip", "version": "1.2", "name": "Hud",
+"named": "Hud"}` (`named`: only for a mod in the emulators' layout at the file's root, the name its `mod.toml` was made
+with). `installed` shows it as the row's `gamebanana` (null for every other mod). Adding the same id again from the
+player's own disk (`add_file`, `import`) takes it out; a `gamebanana_install` with `replace` writes it again. Its
+trust and grants are a manual mod's: a replace with other files drops them.
+
+`longshot-builder info` lists `gamebanana` among the builder's capabilities.
 
 ### Where mods live
 

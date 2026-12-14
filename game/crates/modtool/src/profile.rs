@@ -396,6 +396,14 @@ impl Entry {
         }
     }
 
+    /// The key `key` set to `value` in its place (after the others when new), or taken out (`None`).
+    pub fn set_value(&mut self, key: &str, value: Option<&serde_json::Value>) {
+        match value {
+            Some(v) => put(&mut self.members, key, raw(serde_json::to_string(v).unwrap_or_else(|_| "null".into()))),
+            None => self.members.retain(|(k, _)| k != key),
+        }
+    }
+
     /// `"granted"` as the file has it (the safe tier's grants the game's prompt keeps).
     #[must_use]
     pub fn granted(&self) -> Vec<String> {

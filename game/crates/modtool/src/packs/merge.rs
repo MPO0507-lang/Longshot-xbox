@@ -22,7 +22,7 @@ fn merged(old: &[Member], new: &[Member], local: &Profile, keep: &[&str], confli
             if mine.on() != base.on {
                 entry.set_on(mine.on());
             }
-            if entry.pin() == mine.pin() && (row.bundled.is_none() || row.sha256 == base.sha256) {
+            if entry.pin() == mine.pin() && (row.manual().is_none() || row.sha256 == base.sha256) {
                 entry.set_granted(&mine.granted());
                 entry.set_pinned(mine.pinned());
             }
@@ -147,9 +147,36 @@ fn unmet(rows: &[Entry], deps: &BTreeMap<String, Vec<Dep>>) -> Vec<String> {
         .collect()
 }
 
+/// The content hash of a mod's folder as the profile reads it (`None`: not one).
+fn folder_hash(dir: &Path) -> Option<String> {
+    mod_store::FolderFiles::open_with(dir, crate::files::ships).ok().map(|f| mod_store::ModFiles::hash(&f).to_owned())
+}
+
 fn has_code(files: &profile::Files, man: &ModManifest) -> bool {
     let exefs = man.lists(api::bindings::Permission::Exefs) && !matches!(files, profile::Files::Package(_));
     man.sites > 0 || files.files().files().iter().any(|file| api::loader::is_code_file(&file.path, exefs))
+}
+
+/// A mod pinned from GameBanana: its files in the builder's cache, fetched and checked by the pin's content hash
+/// (`service::gamebanana::pinned_files`): the folder, its manifest and whether it changes code. Why not, when it can't
+/// be had (GameBanana off, the file gone, other files): the mod is then missing from the pack, as one its source no
+/// longer has.
+fn obtain_gamebanana(
+    cx: &BuilderCx<'_>,
+    m: &Member,
+    g: &format::GamebananaPin,
+) -> std::result::Result<(PathBuf, ModManifest, bool), String> {
+    let env = service::Env { cx, net: net::system(cx), id: 0, events: &|_| {}, cancelled: &|| false };
+    let dir = service::gamebanana::pinned_files(&env, &m.id, &m.sha256, (g.mod_id, g.file, g.name.as_deref()))
+        .map_err(|e| e.text)?;
+    let files = mod_store::FolderFiles::open_with(&dir, crate::files::ships).map_err(|e| e.to_string())?;
+    let files = profile::Files::Folder(files);
+    let man = profile::manifest_of(&files).map_err(|e| e.to_string())?;
+    if man.id != m.id || man.version.to_string() != m.version {
+        return Err(format!("{}: GameBanana's file holds {} {}", m.id, man.id, man.version));
+    }
+    let code = has_code(&files, &man);
+    Ok((dir, man, code))
 }
 
 fn obtain_member(cx: &BuilderCx<'_>, m: &Member, plan: bool) -> Result<Option<(ModManifest, bool)>> {
@@ -235,6 +262,8 @@ pub(super) fn apply(
     let mut rebuild = false;
     let mut kept_paths = BTreeSet::new();
     let mut replaced = BTreeSet::new();
+    // (the GameBanana pins' files fetched into the cache, by id: copied into the pack's mods/ below)
+    let mut fetched = BTreeMap::<String, PathBuf>::new();
     for pin in &m.mods {
         let mut v = json!(pin);
         let prior = local.entry(&pin.id);
@@ -243,7 +272,7 @@ pub(super) fn apply(
         // A manual pin records only a filename. Two independently added packages can use
         // that same name. Compare the contents before choosing which file to stage.
         if !reset
-            && let Some(path) = &pin.bundled
+            && let Some(path) = pin.manual()
             && let Some(mine) = prior.filter(|e| e.pin() == Some(pin.pin()))
             && let Some(files) = &previous_files
             && files.files().hash() != pin.sha256
@@ -264,9 +293,20 @@ pub(super) fn apply(
         }
         let selected = rows.iter().find(|e| e.id() == pin.id);
         let kept = selected.is_some_and(|e| e.pin() != Some(pin.pin()))
-            || pin.bundled.as_ref().is_some_and(|path| kept_paths.contains(path));
+            || pin.manual().is_some_and(|path| kept_paths.contains(&path));
         let found = if let Some(b) = p.bundled.get(&pin.id) {
             Some((b.clone(), p.code.contains(&pin.id)))
+        } else if let (Some(g), false) = (&pin.gamebanana, kept) {
+            match obtain_gamebanana(cx, pin, g) {
+                Ok((dir, man, code)) => {
+                    fetched.insert(pin.id.clone(), dir);
+                    Some((man, code))
+                }
+                Err(why) => {
+                    v["unavailable"] = json!(why);
+                    None
+                }
+            }
         } else if kept {
             // A local pin is used instead. Its own files are checked below. Never fetch
             // a replacement the player declined, even when both pins name the same version.
@@ -276,7 +316,7 @@ pub(super) fn apply(
         };
         let mut permissions = Vec::new();
         let mut code = false;
-        let release = if pin.bundled.is_none() {
+        let release = if pin.manual().is_none() {
             if let Some(s) = catalog::source(cx, pin)? {
                 let cached = catalog::release(cx, &s, pin);
                 if plan && !kept && cached.is_none() && found.is_none() {
@@ -341,13 +381,31 @@ pub(super) fn apply(
         review.push(v);
     }
     rows.retain(|e| !missing.contains(&e.id()));
+    // (a mod the pack pins from GameBanana carries its origin, as one installed from there does: an export of the pack
+    // pins it again, and its updates are looked for; the player's richer one kept when it names the same file)
+    for pin in &m.mods {
+        let Some(g) = &pin.gamebanana else { continue };
+        let Some(row) = rows.iter_mut().find(|e| e.id() == pin.id && e.pin() == Some(pin.pin())) else { continue };
+        let same = crate::gamebanana::Origin::of_entry(row).is_some_and(|o| o.mod_id == g.mod_id && o.file == g.file);
+        if !same {
+            let o = crate::gamebanana::Origin {
+                mod_id: g.mod_id,
+                file: g.file,
+                file_name: String::new(),
+                version: String::new(),
+                name: String::new(),
+                named: g.name.clone(),
+            };
+            row.set_value(crate::gamebanana::KEY, serde_json::to_value(&o).ok().as_ref());
+        }
+    }
     let mut versions: BTreeMap<_, _> =
         m.mods.iter().filter_map(|p| Some((p.id.clone(), versions::number(&p.version)?))).collect();
     for e in &rows {
         if !m.mods.iter().any(|pin| {
             pin.id == e.id()
                 && e.pin() == Some(pin.pin())
-                && !pin.bundled.as_ref().is_some_and(|path| kept_paths.contains(path))
+                && !pin.manual().is_some_and(|path| kept_paths.contains(&path))
         }) && let Ok(files) = profile::files_of(cx, folder, e)
             && let Ok(man) = profile::manifest_of(&files)
         {
@@ -487,6 +545,19 @@ pub(super) fn apply(
         }
         if let Some(old) = &old {
             for m in &old.mods {
+                // (a GameBanana mod the release no longer pins: its folder goes, unless the player changed it)
+                if m.gamebanana.is_some()
+                    && let Some(path) = m.manual()
+                    && !rows.iter().any(|e| e.pin() == Some(m.pin()))
+                    && stage.join(&path).is_dir()
+                {
+                    if folder_hash(&stage.join(&path)).as_deref() != Some(m.sha256.as_str()) {
+                        return Err(failed(format!(
+                            "{path} was modified. Back it up and move it out of the pack before updating."
+                        )));
+                    }
+                    fsx::remove_tree(&stage.join(&path)).map_err(failed)?;
+                }
                 if let Some(path) = &m.bundled
                     && !rows.iter().any(|e| e.pin() == Some(m.pin()))
                     && stage.join(path).is_file()
@@ -518,6 +589,29 @@ pub(super) fn apply(
                 fsx::write_atomic(&dest, bytes).map_err(failed)?;
             }
         }
+        for pin in &m.mods {
+            let (Some(from), Some(path)) = (fetched.get(&pin.id), pin.manual()) else { continue };
+            if kept_paths.contains(&path) || !rows.iter().any(|e| e.pin() == Some(pin.pin())) {
+                continue;
+            }
+            let dest = stage.join(&path);
+            let now = folder_hash(&dest);
+            if now.as_deref() == Some(pin.sha256.as_str()) {
+                continue;
+            }
+            // (over a folder of that name only when it is the release before's, as it was: never the player's own)
+            let base = old.as_ref().and_then(|o| o.mods.iter().find(|r| r.id == pin.id && r.gamebanana.is_some()));
+            if dest.exists() && (now.is_none() || base.is_none_or(|b| now.as_deref() != Some(b.sha256.as_str()))) {
+                return Err(failed(format!("{path} already exists")));
+            }
+            if dest.exists() {
+                fsx::remove_tree(&dest).map_err(failed)?;
+            }
+            disk::copy(from, &dest)?;
+            if folder_hash(&dest).as_deref() != Some(pin.sha256.as_str()) {
+                return Err(failed(format!("{path}: copied as other files than its pin's")));
+            }
+        }
         let mut list = Profile::parse(stage, r#"{"v":1,"mods":[]}"#)?;
         for e in &rows {
             let id = e.id();
@@ -533,6 +627,10 @@ pub(super) fn apply(
         list.write()?;
         write_json(stage, &data)
     })?;
+    // (the fetched copies are in the pack: the cache's go)
+    for dir in fetched.values() {
+        let _ = fsx::remove_tree(dir);
+    }
     let mut result = installed(folder)?;
     if let Some(path) = backup {
         result["backup"] = json!(folder.join(path));
@@ -553,6 +651,7 @@ mod tests {
             repo: None,
             key: None,
             bundled: None,
+            gamebanana: None,
         }
     }
     #[test]

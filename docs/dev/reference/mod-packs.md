@@ -63,6 +63,28 @@ pair `repo` (HTTPS URL) with `key` (accepted Ed25519 public key) for another ind
 direct `mods/*.lsmod` file. Only a local file may use the last two forms. A pack grants no trust. A client
 must ask before adding a source or granting any permissions. Declined sources can leave the install incomplete.
 
+A mod from GameBanana is pinned there, in a published pack as in a local one:
+
+```toml
+[[mods]]
+id = "mooki/hud"
+version = "1.2.0"
+sha256 = "<the mod's content hash>"
+gamebanana = { mod = 1234, file = 5678 }
+```
+
+`mod` and `file` are GameBanana's numbers of the mod and of its file that holds the mod `id` (a file of several mods
+holds more). A mod in the emulators' layout at the file's root also needs `name`, the name its `mod.toml` was made
+with (`gamebanana = { mod = 1234, file = 5678, name = "Better Sprint" }`): its content hash depends on it. `modpack
+export` writes the pin for a mod installed from GameBanana (its origin in `profile.json`, [the mod
+ops](mod-ops.md#gamebanana)). An install or update downloads the file, finds the mod `id` in it as `mod gamebanana
+install` does, and keeps it only when its content hash is `sha256`: it is written into the pack's own
+`mods/<owner>~<name>/`, a manual mod of the pack whose entry carries its origin (`"gamebanana"`, its `file_name`
+and `name` empty), so an export pins it again and `mod gamebanana updates` sees it. GameBanana must be on (`mod gamebanana on`: a client asks first,
+as for a source). A file GameBanana no longer offers, one whose mod is other files, or GameBanana off leaves that mod
+missing (the plan's row says why in `unavailable`); the rest of the pack installs, as for a release its source no
+longer has. A later release that drops the pin removes the folder, unless the player changed its files.
+
 Optional entries are `README.md`, `settings.toml`, `icon.png` and PNG or JPEG files in `media/`.
 The release's long description comes from `README.md` (UTF-8 Markdown, up to 64 KiB). The builder returns
 its text as `long_description` with the checked package. The short description is a single line up to 1024

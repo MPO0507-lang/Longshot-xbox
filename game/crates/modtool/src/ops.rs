@@ -86,6 +86,18 @@ pub enum Op {
     SaveProgress(SaveProgressArgs),
     /// A line of the Progress catalogue marked done in a save slot, the game closed (not from the game).
     SaveProgressMark(SaveProgressMarkArgs),
+    /// Whether GameBanana is on for this PC, turned on or off first when `on` is given (not from the game).
+    Gamebanana(GamebananaSwitch),
+    /// A page of the game's mods on GameBanana: its browse list, or a search (not from the game).
+    GamebananaSearch(GamebananaSearch),
+    /// One mod's page on GameBanana: its texts, pictures and files (not from the game).
+    GamebananaDetails(GamebananaMod),
+    /// A file of a mod on GameBanana downloaded, and the mods in it installed into the profile's own `mods/`, each
+    /// with where it came from (not from the game).
+    GamebananaInstall(GamebananaInstall),
+    /// The profile's mods from GameBanana whose mod has newer files there, or no longer offers theirs (not from the
+    /// game).
+    GamebananaUpdates(GamebananaUpdates),
 }
 
 /// `save_progress`' arguments.
@@ -288,6 +300,64 @@ pub struct GcArgs {
     #[serde(default)]
     pub dry_run: bool,
 }
+
+/// `gamebanana`'s arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamebananaSwitch {
+    /// Turned on (`true`) or off (`false`) first; none: only said.
+    #[serde(default)]
+    pub on: Option<bool>,
+}
+
+/// `gamebanana_search`'s arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamebananaSearch {
+    /// Words to search for (empty: the browse list).
+    #[serde(default)]
+    pub text: String,
+    /// The order.
+    #[serde(default)]
+    pub sort: crate::gamebanana::Sort,
+    /// The page, from 1 (0: 1).
+    #[serde(default)]
+    pub page: u32,
+}
+
+/// One mod on GameBanana: `gamebanana_details`' arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamebananaMod {
+    /// Its id on GameBanana.
+    #[serde(rename = "mod")]
+    pub mod_id: u64,
+}
+
+/// `gamebanana_install`'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamebananaInstall {
+    /// The mod's id on GameBanana.
+    #[serde(rename = "mod")]
+    pub mod_id: u64,
+    /// The file's id on GameBanana (one the mod offers, not archived).
+    pub file: u64,
+    /// Only this mod of the file (by its Longshot id), when it holds several.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Only say what it holds and what each would do (nothing installed).
+    #[serde(default)]
+    pub plan: bool,
+    /// Replace mods of the same ids the profile has (refused without it).
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// `gamebanana_updates`' arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamebananaUpdates {}
 
 /// A release picked from a configured source: what `install` and `update` take.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

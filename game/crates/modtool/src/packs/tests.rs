@@ -568,3 +568,115 @@ fn removed_packs_cannot_be_recreated_by_stale_edits() {
     assert!(disk::saves_lock(&dir).is_err());
     assert!(!dir.exists());
 }
+
+/// A GameBanana mod `id` (`page`) offering the file `file`, a zip of a mod's folder `mooki/hud` 1.0.0, on `net`.
+fn offer_hud(net: &crate::net::FakeNet, file: u64, archived: bool) -> Vec<u8> {
+    let manifest = b"id = \"mooki/hud\"\nname = \"Hud\"\nversion = \"1.0.0\"\n".to_vec();
+    let zip = crate::zip::make([("Hud/mod.toml", manifest.as_slice())].into_iter()).unwrap();
+    let page = crate::gamebanana::tests::profile_page(5, "Hud", &[(file, "hud.zip", archived)]);
+    crate::gamebanana::tests::serve_page(net, &page);
+    net.serve(&format!("https://gamebanana.com/dl/{file}"), zip);
+    manifest
+}
+
+#[test]
+fn a_gamebanana_mod_travels_as_a_pin_its_hash_checked_and_a_file_gone_is_missing() {
+    let (s, b) = setup("pack-gamebanana");
+    let dir = s.path().join("profile");
+    let net = std::rc::Rc::new(crate::net::FakeNet::default());
+    let manifest = offer_hud(&net, 7, false);
+    let hash = crate::hash::of_files([("mod.toml", manifest.as_slice())]);
+    crate::net::with_test(net.clone(), || {
+        run(&b, &["gamebanana", "on"]);
+        run(&b, &["modpack", "new", "--name", "Hud Pack"]);
+        let mut author = FakeBuilder::new("pack-gamebanana-author");
+        author.profile_dir = Some(resolve(&dir, "local.hud-pack").unwrap());
+        author.output = OutputMode::Json;
+        run(&author, &["gamebanana", "on"]);
+        let got = run(&author, &["gamebanana", "install", "5", "7"]);
+        assert_eq!(got["mods"][0]["id"], "mooki/hud", "{got}");
+        let file = s.path().join("hud.lsmodpack");
+        let out = file.to_str().unwrap();
+        let sent = run(
+            &b,
+            &[
+                "modpack",
+                "export",
+                "local.hud-pack",
+                "--id",
+                "me/hud",
+                "--version",
+                "1.0.0",
+                "--out",
+                out,
+                "--check-index",
+            ],
+        );
+        assert_eq!(sent["publishable"], true, "{sent}");
+        let a = content::archive::Archive::open(&file, Some(&format::limits(true))).unwrap();
+        let toml = (0..a.count()).find(|&i| a.name(i) == Some("modpack.toml")).map(|i| a.read(i, 1 << 20).unwrap());
+        let m = Manifest::parse(&toml.unwrap(), true).unwrap();
+        assert_eq!(m.mods[0].gamebanana, Some(format::GamebananaPin { mod_id: 5, file: 7, name: None }));
+        assert_eq!(m.mods[0].sha256, hash);
+        assert!(m.mods[0].bundled.is_none());
+        // (installed: downloaded, checked, written into the pack's own mods/; the cache's copy gone)
+        let plan = run(&b, &["modpack", "plan", out]);
+        assert_eq!(plan["missing"], json!([]), "{plan}");
+        let first = run(&b, &["modpack", "install", out]);
+        assert_eq!(first["missing"], json!([]), "{first}");
+        let pack = resolve(&dir, "me.hud").unwrap();
+        assert_eq!(fs::read(pack.join("mods/mooki~hud/mod.toml")).unwrap(), manifest);
+        let entry = Profile::read(&pack).unwrap().entry("mooki/hud").cloned().unwrap();
+        assert_eq!(entry.pin(), Some(Pin::Manual { path: "mods/mooki~hud".into() }));
+        let o = crate::gamebanana::Origin::of_entry(&entry).expect("its origin");
+        assert_eq!((o.mod_id, o.file), (5, 7));
+        assert!(!b.cache.path().join("mods/gamebanana").join(&hash).exists());
+        // (the file gone from GameBanana: the mod is missing, the rest installs)
+        offer_hud(&net, 7, true);
+        let plan = run(&b, &["modpack", "plan", out, "--copy"]);
+        assert_eq!(plan["missing"], json!(["mooki/hud"]), "{plan}");
+        assert!(plan["mods"][0]["unavailable"].as_str().unwrap().contains("no longer offers"), "{plan}");
+        let copy = run(&b, &["modpack", "install", out, "--copy"]);
+        assert_eq!(copy["missing"], json!(["mooki/hud"]));
+        // (other files at that file now: refused by the pin's hash)
+        net.serve(
+            "https://gamebanana.com/dl/7",
+            crate::zip::make(
+                [("mod.toml", &b"id = \"mooki/hud\"\nname = \"Hud\"\nversion = \"1.0.0\"\n# changed\n"[..])]
+                    .into_iter(),
+            )
+            .unwrap(),
+        );
+        crate::gamebanana::tests::serve_page(
+            &net,
+            &crate::gamebanana::tests::profile_page(5, "Hud", &[(7, "hud.zip", false)]),
+        );
+        let plan = run(&b, &["modpack", "plan", out, "--copy"]);
+        assert_eq!(plan["missing"], json!(["mooki/hud"]), "{plan}");
+        assert!(plan["mods"][0]["unavailable"].as_str().unwrap().contains("content hash"), "{plan}");
+        // (GameBanana off: missing too)
+        offer_hud(&net, 7, false);
+        run(&b, &["gamebanana", "off"]);
+        let plan = run(&b, &["modpack", "plan", out, "--copy"]);
+        assert_eq!(plan["missing"], json!(["mooki/hud"]), "{plan}");
+    });
+}
+
+#[test]
+fn a_gamebanana_pin_stands_alone() {
+    let manifest = "v=1\nid='me/a'\nname='A'\nversion='1.0.0'\nlongshot='>= 4'\nsummary=''\ndescription=''\n";
+    let pin = format!("[[mods]]\nid='me/timer'\nversion='1.0.0'\nsha256='{}'\n", "a".repeat(64));
+    let ok = format!("{manifest}{pin}gamebanana={{mod=5, file=7}}\n");
+    assert!(Manifest::parse(ok.as_bytes(), true).is_ok(), "published packs may pin GameBanana's mods");
+    let named = format!("{manifest}{pin}gamebanana={{mod=5, file=7, name='Better Sprint'}}\n");
+    assert!(Manifest::parse(named.as_bytes(), false).is_ok());
+    for bad in [
+        "gamebanana={mod=5, file=7}\nbundled='mods/a.lsmod'\n",
+        "gamebanana={mod=5, file=7}\nrepo='https://example.org/longshot-repo.json'\nkey='k'\n",
+        "gamebanana={mod=0, file=7}\n",
+        "gamebanana={mod=5, file=7, name=''}\n",
+        "gamebanana={mod=5, file=7, url='https://x'}\n",
+    ] {
+        assert!(Manifest::parse(format!("{manifest}{pin}{bad}").as_bytes(), false).is_err(), "{bad}");
+    }
+}

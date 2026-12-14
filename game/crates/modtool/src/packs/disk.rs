@@ -378,16 +378,22 @@ pub(super) fn export(cx: &BuilderCx<'_>, dir: &Path, a: &Args, out: &mut Out) ->
             bundled: None,
             repo: None,
             key: None,
+            gamebanana: None,
         };
-        match e.pin() {
-            Some(Pin::Manual { path }) => {
+        let origin = crate::gamebanana::Origin::of_entry(e);
+        match (e.pin(), origin) {
+            // (a mod from GameBanana is pinned there, by its file and content hash, not bundled)
+            (Some(Pin::Manual { .. }), Some(o)) => {
+                row.gamebanana = Some(format::GamebananaPin { mod_id: o.mod_id, file: o.file, name: o.named });
+            }
+            (Some(Pin::Manual { path }), None) => {
                 let from = dir.join(path);
                 let name = format!("mods/{}_{}.lsmod", m.id.replace('/', "."), m.version);
                 let bytes = if from.is_dir() { crate::cmd::pack::make(&from, out)?.bytes } else { read(&from)? };
                 files.insert(name.clone(), bytes);
                 row.bundled = Some(name);
             }
-            Some(Pin::Source { version, hash }) => {
+            (Some(Pin::Source { version, hash }), _) => {
                 if version != row.version || hash != row.sha256 {
                     return Err(failed("mod does not match pin"));
                 }
@@ -397,7 +403,7 @@ pub(super) fn export(cx: &BuilderCx<'_>, dir: &Path, a: &Args, out: &mut Out) ->
                     row.key = sources.sources.iter().find(|s| s.url == url).and_then(|s| s.key.clone());
                 }
             }
-            None => return Err(failed("entry has no pin")),
+            (None, _) => return Err(failed("entry has no pin")),
         }
         mods.push(row);
         manifests.push(m);
