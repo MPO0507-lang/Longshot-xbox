@@ -713,6 +713,8 @@ pub(crate) fn listing_paths(manifest: &Value, file: impl Fn(&str, u64) -> Option
 }
 
 fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    // (a source with no listing yet, one from before this builder's format: fetched, as search and install do)
+    fetch_new(env)?;
     let o = find(env, &a.id, a.source.as_deref())?;
     let store = env.store();
     // (what is known of its files: the copy the profile pins, else the newest release the store holds, each by its
@@ -1252,6 +1254,12 @@ struct Step {
     needed_by: Option<String>,
 }
 
+/// The manifest's version a listed or pinned version stands for: a followed commit's release is listed as
+/// `1.2.0-<commit>` when a tag has `1.2.0` already, and a range is checked against `1.2.0`.
+fn manifest_version(listed: &str) -> Option<api::manifest::Version> {
+    api::manifest::Version::parse(listed.split('-').next().unwrap_or(listed), false)
+}
+
 /// The mods an install of `first` fetches: it, then every required dependency (and theirs) that the profile does
 /// not have, each the newest release its source lists that the dependency takes and that loads here
 /// ([`compat::Here::check`]; never a beta), in the order they are installed (each after what it needs). What cannot be
@@ -1264,7 +1272,7 @@ fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
     let entries: Vec<_> = entries_or_none(env).into_iter().filter(|e| !e.copied()).collect();
     let has = |id: &str, d: &Dep| {
         entries.iter().find(|e| e.id() == id).is_some_and(|e| match e.pin() {
-            Some(Pin::Source { version, .. }) => Version::parse(&version, false).is_some_and(|v| d.takes(v)),
+            Some(Pin::Source { version, .. }) => manifest_version(&version).is_some_and(|v| d.takes(v)),
             // (a mod of the profile's own folder: its version is the player's business)
             _ => true,
         })
@@ -1292,8 +1300,8 @@ fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
                             // branch, as an update or a pin to its version takes it)
                             .filter(|r| !r.withdrawn && (!r.prerelease || (advice && o.source.follow_branch)))
                             .filter(|r| here.check(r).is_ok())
-                            .filter(|r| Version::parse(&r.version, false).is_some_and(|v| d.takes(v)))
-                            .max_by_key(|r| Version::parse(&r.version, false))
+                            .filter(|r| manifest_version(&r.version).is_some_and(|v| d.takes(v)))
+                            .max_by_key(|r| manifest_version(&r.version))
                             .cloned()?;
                     Some((o.source, release))
                 })
@@ -1319,7 +1327,7 @@ fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
                 continue;
             }
             if let Some(s) = order.iter().chain(&todo).find(|s| s.id == d.id) {
-                if !Version::parse(&s.release.version, false).is_some_and(|v| d.takes(v)) {
+                if !manifest_version(&s.release.version).is_some_and(|v| d.takes(v)) {
                     missing.push(json!({"id": d.id, "needs": step.id, "range": text,
                                         "why": format!("{} {} is planned already", s.id, s.release.version)}));
                 }

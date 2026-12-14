@@ -897,6 +897,30 @@ fn a_git_tag_named_as_another_version_than_its_manifest_is_no_release() {
     assert_eq!(versions, ["1.0.0"], "{d}");
 }
 
+/// A source whose listing is not there (a cache from before this builder's format) is fetched by `details` too, not
+/// answered as a mod no source offers; and a followed commit's listed version (`1.2.0-<commit>`) stands for its
+/// manifest's version in a dependency's range.
+#[test]
+fn details_fetches_a_source_with_no_listing_and_a_suffixed_version_is_its_manifest_s() {
+    let w = World::new("details-old-cache");
+    let url = "https://forge.example/o/hud.git";
+    let mut repo = FakeRepo { branch: "main".into(), ..FakeRepo::default() };
+    repo.commit(&borrowed(&mod_files("o/hud", "1.0.0", "")));
+    repo.tag("v1.0.0");
+    w.net.serve_git(url, repo);
+    w.add(url);
+    let sources = w.b.cache.path().join("mods").join("sources");
+    let file = std::fs::read_dir(&sources).unwrap().next().unwrap().unwrap().path().join("listing-2.json");
+    std::fs::remove_file(&file).unwrap();
+    let d = w.cli(Op::Details(DetailsArgs { id: "o/hud".into(), source: None }));
+    assert_eq!(d["versions"][0]["version"], "1.0.0", "{d}");
+    assert!(file.is_file(), "the listing is written again");
+    let v = super::manifest_version;
+    assert_eq!(v("1.2.0-0123456789ab"), api::manifest::Version::parse("1.2.0", false));
+    assert_eq!(v("1.2.0"), api::manifest::Version::parse("1.2.0", false));
+    assert_eq!(v("x"), None);
+}
+
 /// An installed mod's own listing (icon, images, long description) comes as absolute paths of its stored files, in
 /// `details`, `search` (the icon, when the index has none) and `installed`; a picture that is not one is left out, as
 /// one the mod lacks.
