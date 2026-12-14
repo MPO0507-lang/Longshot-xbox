@@ -325,9 +325,11 @@ def loaded_slot(log, slot):
     """The title menu logs a quest-relative record. Skip title logs the save folder."""
     number = int(slot[5:])
     logical = number % 6 if number < 12 else number // 2
-    return f"skip title: {slot} is picked: the game loads it" in log and any(
-        line.endswith(f"title menu: loading save slot {logical}") for line in log.splitlines()
-    )
+    # The patched title graph skips Continue. Only the Continue route logs the logical record.
+    prefix = "title menu: loading save slot "
+    records = (line.rpartition(prefix)[2] for line in log.splitlines() if prefix in line)
+    return f"skip title: {slot} is picked: the game loads it" in log and all(n == str(logical) for n in records)
+
 
 
 def run_case(game, action, timeout, pause_address, hold, *, expanded=False):
