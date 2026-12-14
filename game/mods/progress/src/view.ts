@@ -661,10 +661,13 @@ export function fullName(c: Catalogue, tx: Texts, l: Line, form: (kind: string, 
 /** The most bytes (UTF-8) of a mark's label the game's marker layer takes: a mark with a longer one is not drawn */
 export const MARK_LABEL_BYTES = 64;
 
-/** A mark's label (its line's fullName) as the marker layer takes it: as it is when it fits MARK_LABEL_BYTES, else cut
- *  at the end of a character, "…" after it, the whole within them */
-export function markLabel(label: string): string {
-  // (its bytes counted character by character: `kept` the length of those that fit with "…", 3 bytes, after them)
+/** A mark's label (its line's fullName) as the marker layer takes it: the letters its font lacks (it has ASCII and
+ *  Latin-1 only) written with those it has, "œ" as "oe" and a full-width "：" as ":"; as it is when it fits
+ *  MARK_LABEL_BYTES, else cut at the end of a character, "..." after it, the whole within them */
+export function markLabel(text: string): string {
+  const label = text.replace(/[œŒ]/g, (c) => (c === "œ" ? "oe" : "OE"))
+    .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  // (its bytes counted character by character: `kept` the length of those that fit with "...", 3 bytes, after them)
   let n = 0, kept = 0;
   for (const ch of label) {
     const cp = ch.codePointAt(0) ?? 0;
@@ -672,7 +675,7 @@ export function markLabel(label: string): string {
     if (n <= MARK_LABEL_BYTES - 3)
       kept += ch.length;
     else if (n > MARK_LABEL_BYTES)
-      return label.slice(0, kept).trimEnd() + "…";
+      return label.slice(0, kept).trimEnd() + "...";
   }
   return label;
 }

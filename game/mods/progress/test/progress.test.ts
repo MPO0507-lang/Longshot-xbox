@@ -347,11 +347,14 @@ export default {
     assert.equal(markLabel("Piece of Heart: Cliff Chest"), "Piece of Heart: Cliff Chest", "short: as it is");
     const exact = "x".repeat(64);
     assert.equal(markLabel(exact), exact, "64 bytes: as it is");
+    // (the marker layer's font has ASCII and Latin-1 only: drawn, "œ" and "：" were "?")
+    assert.equal(markLabel("Fragment de cœur : Œuf"), "Fragment de coeur : OEuf", "œ and Œ in letters it has");
+    assert.equal(markLabel("宝箱：宝箱"), "宝箱:宝箱", "a full-width colon as ASCII's");
     for (const long of ["Chest: Red Rupee Chest Away From the Pillar on the Far Side of the Room",
       "Coffre : " + "é".repeat(40), "€".repeat(30), "Box: " + "\u{1F600}".repeat(20)]) {
       const cut = markLabel(long);
       assert.ok(bytes(cut) <= MARK_LABEL_BYTES, `${bytes(cut)} bytes: ${cut}`);
-      assert.ok(cut.endsWith("…") && long.startsWith(cut.slice(0, -1)), `cut, "…" after: ${cut}`);
+      assert.ok(cut.endsWith("...") && long.startsWith(cut.slice(0, -3)), `cut, "..." after: ${cut}`);
       assert.ok(bytes(cut) >= MARK_LABEL_BYTES - 4, `as much kept as fits: ${bytes(cut)} bytes`);
     }
   },
@@ -638,7 +641,7 @@ export default {
     await drawn(game);
     await markIt(game);
     const label = markLabel(`Chest: ${NAME}`);
-    assert.ok(label.endsWith("…"), `cut: ${label}`);
+    assert.ok(label.endsWith("..."), `cut: ${label}`);
     assert.deepEqual(game.markers, [{ x: 10, y: 0, z: 10, map: F, label }], "the game's marker reader takes the mark, its label cut");
   },
 
