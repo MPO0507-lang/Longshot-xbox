@@ -41,7 +41,8 @@ void hos_vcore_back(void) { if (!held) held = 1, takes++; }
 /* host_path: the mount's path (here, the build of a prompt file would run in it); -1 = not called */
 static int path_ok, path_writable, held_in_path, held_in_create, create_ok, blank;
 static int lock_touches, locked, locked_in_path, locked_in_create, checked_locked, held_at_lock;
-static int host_path(const char *g, char *out, size_t cap, int *writable) {
+static int resolve_path(const char *g, char *out, size_t cap, int *writable, int32_t *slot) {
+    (void)slot;
     held_in_path = held, locked_in_path = locked;
     snprintf(out, cap, "%s", g);
     if (writable) *writable = path_writable;
@@ -87,7 +88,10 @@ static void hos_romfs_file_close(HosRomfsFile *f) { (void)f; }
 typedef struct { HANDLE h; HosRomfsFile *rom; int writable; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; } Handle;
 static uint64_t new_handle(Handle *h) { free(h); return 7; }
 /* (which files are a save slot's: host/tests/fs/save_commit.cpp's) */
-static void slot_opened(Handle *h, const char *path) { (void)h; (void)path; }
+static void slot_opened(Handle *h, const char *path, int32_t slot) { (void)h; (void)path; (void)slot; }
+static uint32_t open_failures;
+static int32_t open_failed_slot;
+static void slot_error(uint32_t *count, int32_t *last, int32_t slot) { (void)count; (void)last; (void)slot; }
 static int writes_open;
 
 #include "cut/vc_fs_open.inc"
