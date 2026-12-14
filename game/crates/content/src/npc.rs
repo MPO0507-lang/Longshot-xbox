@@ -627,9 +627,17 @@ mod tests {
                 "Points",
                 Node::Array(vec![
                     // (three unsigned coordinates are numbers; a number that is a schedule's hash stays a number)
-                    point(1, Node::Array(vec![Node::UInt(1), Node::UInt(2), Node::UInt(3)]), vec![("Kind", Node::UInt(act))]),
+                    point(
+                        1,
+                        Node::Array(vec![Node::UInt(1), Node::UInt(2), Node::UInt(3)]),
+                        vec![("Kind", Node::UInt(act))],
+                    ),
                     // (four elements, or one that is no number, is no position)
-                    point(2, Node::Array(vec![Node::Float(1.0), Node::Float(2.0), Node::Float(3.0), Node::Float(4.0)]), vec![]),
+                    point(
+                        2,
+                        Node::Array(vec![Node::Float(1.0), Node::Float(2.0), Node::Float(3.0), Node::Float(4.0)]),
+                        vec![],
+                    ),
                     point(3, Node::Array(vec![Node::Float(1.0), Node::string("x"), Node::Float(3.0)]), vec![]),
                 ]),
             ),
@@ -641,7 +649,10 @@ mod tests {
                 ("Rails", Node::Array(vec![dict(vec![("Dst", Node::UInt64(to))])])),
             ])
         };
-        let st = bytes(dict(vec![("Actors", Node::Array(vec![walker(0x10, 7), walker(0x11, 99)])), ("Rails", Node::Array(vec![rail]))]));
+        let st = bytes(dict(vec![
+            ("Actors", Node::Array(vec![walker(0x10, 7), walker(0x11, 99)])),
+            ("Rails", Node::Array(vec![rail])),
+        ]));
         let j = json(&rails_json(&[("static", &st)]).unwrap());
         let r = &j[0];
         assert_eq!(r["points"][0]["position"], serde_json::json!([1.0, 2.0, 3.0]));
