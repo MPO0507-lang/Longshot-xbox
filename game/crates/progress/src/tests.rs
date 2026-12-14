@@ -603,7 +603,8 @@ fn goron_citys_grotto_is_one_line_done_by_either_chest() {
     let c = shipped();
     assert!(c.line("chest.goron_city.goron_city_grotto_chest_1").is_none(), "one line for the two chests");
     let (_, grotto) = c.line("chest.goron_city.goron_city_grotto_chest_2").unwrap();
-    let chest = |rank| hash(format!("IsTreasureBoxOpen.{}", placed("GoronCity_Adult:Obj_TBox_A_01_NoBake", rank)).as_bytes());
+    let chest =
+        |rank| hash(format!("IsTreasureBoxOpen.{}", placed("GoronCity_Adult:Obj_TBox_A_01_NoBake", rank)).as_bytes());
     let (master, hook, long) =
         (hash(b"IsGet.Weapon_Sword_Master"), hash(b"IsGet.Item_Hookshot"), hash(b"IsGet.Item_Longshot"));
     let state = |flags: &[(u32, u32)]| grotto.state(&Save::read(&save(flags, &[], &[])).unwrap());
@@ -659,10 +660,32 @@ fn the_marsh_grottos_skulltula_needs_the_stone_of_agony() {
 fn the_right_bean_soil_opens_the_lost_woods_skulltula() {
     let c = shipped();
     let (_, gs) = c.line("skulltula.lost_wood.bean_platform_near_the_theater").unwrap();
-    let planted =
-        |rank| hash(format!("IsPlantedMagicBean_SmallFarm.{}", placed("LostWood_Adult:Obj_SmallFarm_A_01", rank)).as_bytes());
+    let planted = |rank| {
+        hash(format!("IsPlantedMagicBean_SmallFarm.{}", placed("LostWood_Adult:Obj_SmallFarm_A_01", rank)).as_bytes())
+    };
     let master = hash(b"IsGet.Weapon_Sword_Master");
     let state = |flags: &[(u32, u32)]| gs.state(&Save::read(&save(flags, &[], &[])).unwrap());
     assert_eq!(state(&[(master, 1), (planted(2), 1)]), State::Locked, "the bridge's soil");
     assert_eq!(state(&[(master, 1), (planted(1), 1)]), State::Available, "its own soil");
+}
+
+/// The lab roof's Piece of Heart: with no bean planted, the Scarecrow Song's way takes the Longshot (the Hookshot does
+/// not reach the scarecrow up there, seen in play); the bean planted by the lab is a way on its own.
+#[test]
+fn the_lab_roofs_scarecrow_way_takes_the_longshot() {
+    let c = shipped();
+    let (_, heart) = c.line("heart.lake_hylia.on_the_lab_roof").unwrap();
+    let planted =
+        hash(format!("IsPlantedMagicBean_SmallFarm.{}", placed("HyruleField_Adult:Obj_SmallFarm_A_01", 1)).as_bytes());
+    let (master, song, hook, long) = (
+        hash(b"IsGet.Weapon_Sword_Master"),
+        hash(b"IsGet.Item_Melody_ScarecrowSong"),
+        hash(b"IsGet.Item_Hookshot"),
+        hash(b"IsGet.Item_Longshot"),
+    );
+    let state = |flags: &[(u32, u32)]| heart.state(&Save::read(&save(flags, &[], &[])).unwrap());
+    assert_eq!(state(&[(master, 1), (song, 1), (hook, 1)]), State::Locked, "the song and the Hookshot");
+    assert_eq!(state(&[(master, 1), (song, 1), (long, 1)]), State::Available, "the song and the Longshot");
+    assert_eq!(state(&[(master, 1), (long, 1)]), State::Locked, "the Longshot without the song");
+    assert_eq!(state(&[(master, 1), (planted, 1)]), State::Available, "the bean planted");
 }
