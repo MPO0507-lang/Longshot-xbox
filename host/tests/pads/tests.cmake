@@ -19,6 +19,8 @@ foreach(mode off modes menu ride ride_other wrap reject bluetooth play legacy)
 endforeach()
 ls_test(pads_ocarina SOURCES ocarina.c NO_DOCTEST CUTS pads_ocarina INCLUDES "${REPO}/gpu/vk" "${REPO}/host" "${REPO}/gpu" "${REPO}/host/tests"
         FLAGS -std=gnu11 -Wall -Wno-unused-function)
+# (the pads' R2 pull and state for the Hookshot's assist, host/pad_sdl.c hos_pad_r2)
+ls_test(pads_r2 SOURCES pad_r2.c NO_DOCTEST CUTS pad_r2 FLAGS -std=c11 -Wall -Wextra -Wno-unused-function)
 # (the headset's controllers as a pad, host/headset_pad.h)
 ls_test(pads_headset SOURCES headset_pad.c NO_DOCTEST CUTS headset_pad INCLUDES "${REPO}/host" LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m>
         FLAGS -std=c11 -Wall -Wextra -Wno-unused-function)

@@ -50,26 +50,35 @@ int hos_headset_pads(uint64_t *raw, int32_t stick[4]) {
     return 1;
 }
 
-/* (nn_hid.c npad_states) the Hookshot's assist at this read: its pull, the deeper of a pad's R2 (pad: -1 none, or its poll
-   stale) and the right VR controller's, taken with the controllers' buttons (hos_headset_pads: pads_read's reading, its
-   2 ms cache keeping both), where the player's pads reach the game (source: HS_SOURCE_FRONT or _BEHIND, read_input having
-   read them); otherwise none of theirs (0, or -1 for a stale pad). *fell 1 when the game's ZR (zr_held: the word's, every
-   source's) fell as what could hold it changed (hs_zr_fell_with_source): the assist forgets what was under way, no
-   let-go. Its reader's thread only (npad_states, under its lock) */
-int hos_headset_hookshot(int pad, int source, int zr_held, int *fell) {
+/* (nn_hid.c npad_states) the Hookshot's assist at this read: its pull, the deeper of the pads' R2 (pad: pad_sdl.c
+   hos_pad_r2_pull, as their buttons are given) and the right VR controller's, taken with the controllers' buttons
+   (hos_headset_pads: pads_read's reading, its 2 ms cache keeping both), where the player's devices reach the game (source:
+   HS_SOURCE_FRONT or _BEHIND, read_input having read them); otherwise none (0). pads: the other pads open at that reading.
+   *fell 1 when the game's ZR (zr_held: the word's, every source's) fell as what could hold it changed
+   (hs_zr_fell_with_source): the assist forgets what was under way, no let-go. No poll's age decides here: each source's
+   input is as its own reader gives it. Its reader's thread only (npad_states, under its lock) */
+int hos_headset_hookshot(int pad, int pads, int source, int zr_held, int *fell) {
     static HsZrSeen was;
     const int counted = source == HS_SOURCE_FRONT || source == HS_SOURCE_BEHIND;
-    *fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0);
-    if (pad < 0) return -1;   /* (a pad's poll stale: its ZR gone then is no let-go, whatever the VR controller pulls) */
+    *fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0, counted ? pads : 0);
     if (!counted) return 0;
     return r2_seen > pad ? r2_seen : pad;
 }
 
 /* (nn_hid.c) whether the controllers are there now: while the headset shows the game the player is in it, so the pads
-   count with the game's window behind another one */
+   count with the game's window behind another one. Kept a second after they were last seen: a headset frame late past
+   the renderer's 200 ms (their input stale) is no reason to let every pad's held input go */
 int hos_headset_live(void) {
+    static int64_t seen_ns;   /* (when they were last there; any thread: atomic) */
     MkwVkHeadsetPad p;
-    return headset_on() && hos_headset_read(&p) && (p.hand[0].active || p.hand[1].active);
+    if (!headset_on()) return 0;
+    const int64_t now = hos_now_ns();
+    if (hos_headset_read(&p) && (p.hand[0].active || p.hand[1].active)) {
+        __atomic_store_n(&seen_ns, now, __ATOMIC_RELAXED);
+        return 1;
+    }
+    const int64_t seen = __atomic_load_n(&seen_ns, __ATOMIC_RELAXED);
+    return seen && now - seen < 1000000000LL;
 }
 
 /* (pad_sdl.c motion_poll, its thread only) The Aim hand's controller as a pad's motion sensors: -1 none now (the row Off, no

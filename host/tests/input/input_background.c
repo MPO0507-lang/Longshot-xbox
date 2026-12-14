@@ -256,8 +256,12 @@ void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggl
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 int hos_pad_touch_presses(void) { return 0; }
 int hos_pad_r2_pull(void) { return 0; }
+static int pads_open_seen;   /* (nn_hid.c pads_read's: the pads open at its reading; none here) */
 static int hook_source = -1;   /* (the source npad_states gave the Hookshot's assist at the last read) */
-int hos_headset_hookshot(int pad, int source, int zr_held, int *fell) { hook_source = source, (void)zr_held, *fell = 0; return pad; }
+int hos_headset_hookshot(int pad, int pads, int source, int zr_held, int *fell) {
+    hook_source = source, (void)pads, (void)zr_held, *fell = 0;
+    return pad;
+}
 static int32_t pad_aim[2];
 static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);
 static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }

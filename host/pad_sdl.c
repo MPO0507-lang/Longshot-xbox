@@ -124,7 +124,12 @@ static int sample_stale(void) {
     ReleaseSRWLockShared(&state_lock);
     return at && hos_now_ns() - at > 100000000LL;
 }
-int hos_pad_r2_pull(void) { return sample_stale() ? -1 : (int)InterlockedCompareExchange(&r2_pull, 0, 0); }
+/* (nn_hid.c, the Hookshot's assist) R2's pull, the deepest of the pads' (0 to 1000), as their buttons are given now
+   (hos_sdl_pads): with the poll stale, the builder's pads give none (0), and SDL's own keep their last read, the pull too.
+   Only the pads': a VR controller's input is the headset's (host/headset_pad.c), whatever this poll does */
+int hos_pad_r2_pull(void) {
+    return sample_stale() && game_builder_pads_remote() ? 0 : (int)InterlockedCompareExchange(&r2_pull, 0, 0);
+}
 int hos_pad_touch_presses(void) { return sample_stale() ? 0 : (int)InterlockedCompareExchange(&touch_presses, 0, 0); }
 static volatile LONG rumble_low, rumble_high;   /* 0..65535, set by the vibration HLE */
 /* (the Insert menu's Rumble strength row, changed: a short rumble at the new strength, so the player feels what the row
@@ -240,6 +245,7 @@ static void motion_keep_hid_bias(void) {
     memcpy(motion_hid_bias[i].bias, motion.bias, sizeof motion.bias), motion_hid_bias[i].t = motion.learned_t;
 }
 static int motion_head, motion_count, motion_live;
+static int motion_headset;   /* (longshot) the readings are a VR controller's (motion_poll's Aim hand), under state_lock */
 static volatile LONG gyro_status;   /* 0 no controller, 1 controllers but none with a gyro, 2 one with a gyro */
 
 void hos_stick_range(int percent, int32_t v[4]);                         /* nn_hid.c */
@@ -562,6 +568,7 @@ static void motion_poll(int64_t now, int count) {
     if (fresh) motion_count = 0;
     if (motion_count < HOS_MOTION_HISTORY) motion_count++;
     motion_live = 1;
+    motion_headset = vr_read;
     motion_sample_ns = now;
     ReleaseSRWLockExclusive(&state_lock);
 }
@@ -1337,7 +1344,10 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
 int hos_sdl_motion_history(HosMotionSample *out, int max) {
     AcquireSRWLockShared(&state_lock);
     int fresh = 1;
-    if (game_builder_pads_remote()) fresh = motion_sample_ns && hos_now_ns() - motion_sample_ns <= 100000000LL;
+    /* (the builder's pads' readings drop with their stalled exchange; a VR controller's are the headset's, not the
+       builder's, so they hold as the last ones until the poll reads again) */
+    if (game_builder_pads_remote() && !motion_headset)
+        fresh = motion_sample_ns && hos_now_ns() - motion_sample_ns <= 100000000LL;
     const int n = !motion_live || !fresh ? 0 : motion_count < max ? motion_count : max;
     for (int i = 0; i < n; i++) out[i] = motion_hist[(motion_head - i + HOS_MOTION_HISTORY) % HOS_MOTION_HISTORY];
     ReleaseSRWLockShared(&state_lock);

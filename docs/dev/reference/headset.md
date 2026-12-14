@@ -74,7 +74,12 @@ to the other: the control bridge's and `HOS_INPUT_EXCLUSIVE`'s script are two so
 VR hand gone. With ZR still held (a pad's trigger past its press point, `host/pad_trigger.h`, a key, a Toggle), or let go with
 the same source and every hand there, the Hookshot is the player's as before; a release in the very read a hand goes is
 taken for that hand's, and an exclusive bridge press's end, which ends its exclusive input at the same read
-(`host/control.c`), is never a let-go. A replay's frames go by the assist, which starts again after; a recording's don't.
+(`host/control.c`), is never a let-go. No poll's age decides for another
+source: the pads' pull is as their buttons are given (`pad_sdl.c hos_pad_r2_pull`: a stalled builder's none, SDL's own
+their last), a pad gone from the reading (unplugged, or the builder's stalled) is one fewer source, and the VR
+controller's pull is the headset's. The pads' background counting holds the controllers a second past a late headset
+frame (`hos_headset_live`), though their input goes stale at 200 ms; and with the builder's pads stalled a VR
+controller's aim holds as its last readings (`hos_sdl_motion_history`). A replay's frames go by the assist, which starts again after; a recording's don't.
 
 **Aim hand** (Controls > Motion, key `headset_aim_hand`: Off, Left, Right) makes that controller's aim a pad's motion sensors
 (`host/pad_sdl.c motion_poll`, `host/headset_pad.h`): the turn between two of its poses as the gyroscope, the room's up in its

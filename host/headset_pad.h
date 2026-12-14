@@ -60,19 +60,24 @@ static inline int hs_r2_pull(const MkwVkHeadsetPad *p) {
    change of source */
 enum { HS_SOURCE_NONE, HS_SOURCE_FRONT, HS_SOURCE_BEHIND, HS_SOURCE_BRIDGE, HS_SOURCE_SCRIPT };
 /* What could hold the game's ZR at a read: zr, the game's ZR in the word; source, where the input came from (HS_SOURCE_*);
-   hands, the VR controllers' hands there (bit 0 left, 1 right) */
+   hands, the VR controllers' hands there (bit 0 left, 1 right); pads, the other pads open by their reader: SDL's in bits 0
+   to 15, XInput's from bit 16 (nn_hid.c pads_read), kept apart so one reader's pad going is seen when the other's count
+   takes its place */
 typedef struct {
     int zr, source;
     unsigned hands;
+    int pads;
 } HsZrSeen;
 /* Whether ZR's fall at this read is no let-go: it was held at the read before and isn't now, while what could hold it
    changed since (the input's source, as the keys stop counting when the window goes behind and the pads when they don't
-   count there, or an exclusive source begins or ends; or a VR hand gone). The assist then forgets what was under way rather
-   than cancel. A fall with the same source and every hand still there is the player's own release. *was: the read before */
-static inline int hs_zr_fell_with_source(HsZrSeen *was, int zr, int source, unsigned hands) {
+   count there, or an exclusive source begins or ends; a VR hand gone; fewer pads, one unplugged or the builder's stalled).
+   The assist then forgets what was under way rather than cancel. A fall with the same source and every hand and pad still
+   there is the player's own release. *was: the read before */
+static inline int hs_zr_fell_with_source(HsZrSeen *was, int zr, int source, unsigned hands, int pads) {
     const int fell = was->zr && !zr;
-    const int lost = was->source != source || (was->hands & ~hands) != 0;
-    was->zr = zr, was->source = source, was->hands = hands;
+    const int lost = was->source != source || (was->hands & ~hands) != 0 || (pads & 0xffff) < (was->pads & 0xffff) ||
+                     pads >> 16 < was->pads >> 16;
+    was->zr = zr, was->source = source, was->hands = hands, was->pads = pads;
     return fell && lost;
 }
 

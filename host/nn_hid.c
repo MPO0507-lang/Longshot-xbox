@@ -976,6 +976,9 @@ static uint64_t pad_left_stick_way(int32_t x, int32_t y, uint64_t held) {
 }
 
 static void ff_pad_poll(uint64_t raw);   /* (Fast-forward toggle's pad presses, below hos_fast_forward_held's latch) */
+/* (longshot) the pads open (SDL's or XInput's, the VR controllers apart) at pads_read's reading, as it gave their buttons:
+   what could hold ZR, for the Hookshot's assist (a pad gone, or the builder's stalled, drops its ZR with it) */
+static int pads_open_seen;
 
 static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     static int64_t next_read;
@@ -1016,6 +1019,7 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     int xinput_pads = 0;
     if (!sdl_pads || poll_xinput_env || xbox_mode_on(now)) xinput_read(now, &raw, s, &xinput_pads);
     if (!sdl_pads && xinput_pads > 0) controlled = xinput_pads;   /* (XInput-only: no SDL pad to count it) */
+    pads_open_seen = sdl_pads | xinput_pads << 16;   /* (each reader's apart: headset_pad.h HsZrSeen) */
     {   /* (longshot) the headset's controllers, one more pad (host/headset_pad.c; the Headset row off: one test) */
         int hos_headset_pads(uint64_t *raw, int32_t stick[4]);
         controlled += hos_headset_pads(&raw, s);
@@ -1795,9 +1799,9 @@ static void npad_states(Ctx *c) {
            frame given, and the first live read after them starts it again rather than read a held ZR's end as a let-go.
            Not at a frame's later reads (MOVIE_REPEAT_PAD), which a recording's are too: the assist goes on there */
         if (played == MOVIE_PLAY_PAD) {
-            int hos_headset_hookshot(int pad, int source, int zr_held, int *fell);   /* (headset_pad.c) */
+            int hos_headset_hookshot(int pad, int pads, int source, int zr_held, int *fell);   /* (headset_pad.c) */
             int fell;
-            (void)hos_headset_hookshot(-1, HS_SOURCE_NONE, 0, &fell);
+            (void)hos_headset_hookshot(0, 0, HS_SOURCE_NONE, 0, &fell);
             (void)game_hookshot_input(0, -1, 0, 0, 1);
         }
     }
@@ -1870,16 +1874,17 @@ static void npad_states(Ctx *c) {
         __atomic_store_n(&free_camera_height, height, __ATOMIC_RELAXED);
         /* (longshot) the Hookshot's squeeze to fire and let go to cancel (game-core's triggers; both off by default) */
         _Static_assert(B_ZR == 9 && B_B == 1, "longshot-game's triggers.rs ZR and B");
-        int hos_pad_r2_pull(void);   /* (pad_sdl.c; -1 while its last poll is old: ZR gone then is no let-go to cancel on) */
-        int hos_headset_hookshot(int pad, int source, int zr_held, int *fell);   /* (headset_pad.c) */
+        int hos_pad_r2_pull(void);   /* (pad_sdl.c: the pads' R2 pull, as their buttons are given) */
+        int hos_headset_hookshot(int pad, int pads, int source, int zr_held, int *fell);   /* (headset_pad.c) */
         /* (longshot) the pull: the deeper of a pad's R2 and the right VR controller's, where the player's pads reach the
            game (read_input read them: none of theirs with an exclusive source's word, or behind with them not counting);
            ZR falling as what could hold it changed (the input's source, a VR hand gone) is no let-go. The source as this
            read took it: read_input's own record (input_source), not the background rows asked again */
         int fell;
-        const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), input_source, (int)(buttons >> B_ZR & 1), &fell);
+        const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), pads_open_seen, input_source, (int)(buttons >> B_ZR & 1),
+                                            &fell);
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
-                                      HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0 || fell);
+                                      HOS_SETTING(hookshot_cancel, 0), menu_open || fell);
     }
     uint64_t hos_title_input(uint64_t buttons);   /* totk_title.c: the title menu's credits entries */
     if (connected && !played) buttons = hos_title_input(buttons);

@@ -59,6 +59,26 @@ replace = [["    if (sprint_excluded) return buttons;\n", ""]]
 name = "the keyboard's notes behind other windows"
 replace = [["const uint64_t notes = front ? hos_oc_note_bits : hos_oc_note_pad_bits;", "const uint64_t notes = hos_oc_note_bits;"]]
 
+[pad_r2]
+source = "host/pad_sdl.c"
+parts = [{block = "static int sample_stale(void) {"}, {block = "int hos_pad_r2_pull(void) {"}]
+
+[[pad_r2.mutant]]
+name = "a stale poll gives -1 (07922432e: a VR pull dropped, the read blocked)"
+replace = [["return sample_stale() && game_builder_pads_remote() ? 0 :", "return sample_stale() ? -1 :"]]
+
+[[pad_r2.mutant]]
+name = "an SDL pad's frozen pull dropped while its buttons are kept"
+replace = [["return sample_stale() && game_builder_pads_remote() ? 0 :", "return sample_stale() ? 0 :"]]
+
+[[pad_r2.mutant]]
+name = "a builder's stale pull kept while its buttons are dropped"
+replace = [["return sample_stale() && game_builder_pads_remote() ? 0 :", "return 0 ? 0 :"]]
+
+[[pad_r2.mutant]]
+name = "stale only past 200 ms"
+replace = [["return at && hos_now_ns() - at > 100000000LL;", "return at && hos_now_ns() - at > 200000000LL;"]]
+
 [headset_pad]
 source = "host/headset_pad.h"
 whole = true
@@ -94,7 +114,7 @@ replace = [["    if (!p->hand[1].active) return -1;\n    const float t = p->hand
 
 [[headset_pad.mutant]]
 name = "a hand going away not seen as a source gone"
-replace = [["|| (was->hands & ~hands) != 0;", "|| 0;"]]
+replace = [["|| (was->hands & ~hands) != 0 ||", "|| 0 ||"]]
 
 [[headset_pad.mutant]]
 name = "a change of the input's source not seen"
@@ -107,6 +127,22 @@ replace = [["    return fell && lost;", "    return fell;"]]
 [[headset_pad.mutant]]
 name = "the exclusive bridge and script one source"
 replace = [["HS_SOURCE_BRIDGE, HS_SOURCE_SCRIPT };", "HS_SOURCE_BRIDGE, HS_SOURCE_SCRIPT = HS_SOURCE_BRIDGE };"]]
+
+[[headset_pad.mutant]]
+name = "fewer pads not seen as a source gone"
+replace = [[" || (pads & 0xffff) < (was->pads & 0xffff) ||\n                     pads >> 16 < was->pads >> 16;", ";"]]
+
+[[headset_pad.mutant]]
+name = "the readers' pads summed (one's going hidden by the other's)"
+replace = [["(pads & 0xffff) < (was->pads & 0xffff) ||\n                     pads >> 16 < was->pads >> 16;", "(pads & 0xffff) + (pads >> 16) < (was->pads & 0xffff) + (was->pads >> 16);"]]
+
+[[headset_pad.mutant]]
+name = "XInput's pad going not seen"
+replace = [[" ||\n                     pads >> 16 < was->pads >> 16;", ";"]]
+
+[[headset_pad.mutant]]
+name = "more pads taken for fewer"
+replace = [["(pads & 0xffff) < (was->pads & 0xffff)", "(pads & 0xffff) != (was->pads & 0xffff)"]]
 
 [[headset_pad.mutant]]
 name = "a hand coming taken for one going"
@@ -159,19 +195,15 @@ replace = [["(a[0] + a[1] <= 0 || now - sent_ns < 50000000)", "1"]]
 
 [[headset_pad_glue.mutant]]
 name = "ZR falling with a controller gone read as a let-go"
-replace = [["*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0);", "*fell = 0;"]]
+replace = [["*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0, counted ? pads : 0);", "*fell = 0;"]]
 
 [[headset_pad_glue.mutant]]
 name = "the controllers' hands counted where the pads aren't read"
-replace = [["counted ? hands_seen : 0);", "hands_seen);"]]
+replace = [["counted ? hands_seen : 0, counted", "hands_seen, counted"]]
 
 [[headset_pad_glue.mutant]]
 name = "a pad's pull given where the pads aren't read"
 replace = [["    if (!counted) return 0;\n", ""]]
-
-[[headset_pad_glue.mutant]]
-name = "a stale pad's poll hidden by the VR controller's pull"
-replace = [["    if (pad < 0) return -1;", ""]]
 
 [[headset_pad_glue.mutant]]
 name = "the pull not taken with the controllers' buttons"
@@ -187,8 +219,28 @@ replace = [["pulled = 0, r2_seen = -1, hands_seen = 0;", "pulled = 0;"]]
 
 [[headset_pad_glue.mutant]]
 name = "d310c9073's scaled cutoff (a pad at 8000 or 8001 alike)"
-replace = [["*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0);", "*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0) && pad < 244;"]]
+replace = [["*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0, counted ? pads : 0);", "*fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0, counted ? pads : 0) && pad < 244;"]]
 
 [[headset_pad_glue.mutant]]
 name = "the pads behind other windows given no pull"
 replace = [["const int counted = source == HS_SOURCE_FRONT || source == HS_SOURCE_BEHIND;", "const int counted = source == HS_SOURCE_FRONT;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the pads' count where they aren't read"
+replace = [["counted ? hands_seen : 0, counted ? pads : 0);", "counted ? hands_seen : 0, pads);"]]
+
+[[headset_pad_glue.mutant]]
+name = "the controllers' liveness not kept through a late frame"
+replace = [["    return seen && now - seen < 1000000000LL;", "    return 0;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the controllers' liveness kept for good"
+replace = [["    return seen && now - seen < 1000000000LL;", "    return seen != 0;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the controllers' liveness kept five seconds"
+replace = [["    return seen && now - seen < 1000000000LL;", "    return seen && now - seen < 5000000000LL;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the controllers' liveness kept with the Headset row off"
+replace = [["    if (!headset_on()) return 0;\n    const int64_t now = hos_now_ns();", "    const int64_t now = hos_now_ns();"]]
