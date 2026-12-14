@@ -599,13 +599,13 @@ HLE(_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE) {
     hos_log("nfp: the game waits for an NFC tag%s", held ? ": one is at the reader" : " (the Insert menu's NFC tab holds one to the reader)");
     RET(0);
 }
-/* (the game is done with the reader: the tag is taken off it too, so the next time it asks one is tapped again. Not a tag
-   held after the game's was taken off (hos_nfc_tap): that one is on the reader still, found when the game looks again, as
-   a game does when its tag is removed) */
+/* (the game is done with the reader: the tag it found or read is taken off it too, so the next time it asks one is tapped
+   again. A tag the game has not found stays, however many times it stops: one tapped before it asks, or one held after
+   its own was taken off (hos_nfc_tap): on the reader still, found when the game looks again) */
 HLE(_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE) {
     AcquireSRWLockExclusive(&nfc_lk);
     if (dev_state != ST_INIT) hos_log("nfp: the game stopped waiting for an NFC tag");
-    tag_held = dev_state == ST_REMOVED && tag_held;
+    tag_held = tag_held && dev_state != ST_FOUND && dev_state != ST_MOUNTED;
     dev_state = ST_INIT, area_open = 0;
     ReleaseSRWLockExclusive(&nfc_lk);
     RET(0);
