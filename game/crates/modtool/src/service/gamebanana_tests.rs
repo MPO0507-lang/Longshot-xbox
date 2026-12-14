@@ -517,3 +517,42 @@ fn a_plan_is_whole_or_an_error_whenever_it_stops() {
     assert_eq!(ids, ["mooki/a", "mooki/b"], "{plan}");
     assert!(plan.get("failed").is_none(), "{plan}");
 }
+
+#[test]
+fn an_update_of_a_root_emulator_mod_keeps_the_name_it_was_installed_under() {
+    let w = World::new("gb-root-name");
+    let src = crate::testing::Scratch::new("gb-root-name-src");
+    // (an old launcher's install: the file imported under its zip's name, then adopted)
+    let old = zip(&[("romfs/UI/a.bin", b"one")]);
+    std::fs::write(src.path().join("l3-sprint-9a1b2.zip"), &old).unwrap();
+    let r = w.cli(Op::Import(PathArgs {
+        path: src.path().join("l3-sprint-9a1b2.zip").to_string_lossy().into_owned(),
+        ..PathArgs::default()
+    }));
+    assert_eq!(r[0]["id"], "local/l3-sprint-9a1b2", "{r}");
+    w.offer(9, "L3 Sprint Toggle", &[(11, "l3_sprint_9a1b2.zip", old)]);
+    w.cli(Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: "local/l3-sprint-9a1b2".into(), mod_id: 9, file: 11 }));
+    // (a new upload of the same file, and the GameBanana mod renamed: the update replaces the installed mod)
+    let new = zip(&[("romfs/UI/a.bin", b"two")]);
+    w.offer(9, "L3 Sprint (renamed)", &[(12, "l3_sprint_c0ffe.zip", new)]);
+    let plan = w.install(9, 12, None, true, &[]).expect("a plan");
+    assert_eq!(
+        (&plan["mods"][0]["id"], &plan["mods"][0]["replaces"]),
+        (&json!("local/l3-sprint-9a1b2"), &json!(true)),
+        "{plan}"
+    );
+    w.install(9, 12, None, false, &["local/l3-sprint-9a1b2"]).expect("updated");
+    let p = w.profile();
+    let ids: Vec<String> = p.mods().iter().map(|e| e.id()).collect();
+    assert_eq!(ids, ["local/l3-sprint-9a1b2"], "no second copy");
+    let o = crate::gamebanana::Origin::of_entry(p.entry("local/l3-sprint-9a1b2").unwrap()).unwrap();
+    assert_eq!((o.file, o.named.as_deref()), (12, Some("l3-sprint-9a1b2")));
+    // (another upload of a different file of the mod is a mod of its own: named after the GameBanana mod)
+    w.offer(9, "L3 Sprint (renamed)", &[(13, "l3_sprint_hold_aaaaa.zip", zip(&[("romfs/UI/b.bin", b"b")]))]);
+    let other = w.install(9, 13, None, true, &[]).expect("a plan");
+    assert_eq!(
+        (&other["mods"][0]["id"], &other["mods"][0]["replaces"]),
+        (&json!("local/l3-sprint-renamed"), &json!(false)),
+        "{other}"
+    );
+}

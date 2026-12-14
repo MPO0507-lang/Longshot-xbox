@@ -322,6 +322,20 @@ fn fetch(
     Ok((all, got))
 }
 
+/// The name the profile's mod in the emulators' layout from the root of an upload of `file` (of the GameBanana mod
+/// `d`) was installed under: its origin's `named`, when its origin is that GameBanana mod and that file, or another
+/// upload of it (the same name once GameBanana's suffix is taken off, [`gb::upload_name`]). It may be a name of the
+/// player's (an old launcher imported it under its zip's name, then adopted it) or the mod's name before GameBanana's
+/// was changed: an update then replaces it, rather than install a second copy beside it.
+fn installed_root_name(p: &Profile, d: &Details, file: &gb::File) -> Option<String> {
+    let upload = gb::upload_name(&file.name);
+    p.mods().iter().filter_map(Origin::of_entry).find_map(|o| {
+        let same = o.mod_id == d.id
+            && (o.file == file.id || (!o.file_name.is_empty() && gb::upload_name(&o.file_name) == upload));
+        same.then_some(o.named).flatten()
+    })
+}
+
 /// `gamebanana_install`: the file downloaded and its mods installed, each with its origin; with `plan`, what it holds
 /// and what each would do.
 pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value, OpError> {
@@ -329,9 +343,12 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
     let d = page(env, a.mod_id)?;
     let file = d.file(a.file)?.clone();
     let scratch = ScratchDir::new(env.place().scratch())?;
-    // (a plan's download kept for the install that follows it, which takes it and then removes it)
-    let (items, got) = fetch(env, &d, &file, &d.name, scratch.path(), a.id.as_deref(), a.plan)?;
     let dir = env.profile_dir()?;
+    // (the name a mod in the emulators' layout at the file's root gets: the one the profile's copy of it has, so an
+    // update replaces it, else the GameBanana mod's)
+    let root_name = installed_root_name(&Profile::read(&dir)?, &d, &file).unwrap_or_else(|| d.name.clone());
+    // (a plan's download kept for the install that follows it, which takes it and then removes it)
+    let (items, got) = fetch(env, &d, &file, &root_name, scratch.path(), a.id.as_deref(), a.plan)?;
     // (a real install holds the profile's edit lock from the check of every mod to the last one's entry: one that would
     // replace a mod of the profile that `replace` does not name refuses the whole file, and what is replaced is what
     // was checked. Each mod's entry and its origin are one write of the profile)
