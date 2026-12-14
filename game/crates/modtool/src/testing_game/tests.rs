@@ -901,6 +901,159 @@ update.on(() => {
     assert_eq!(status_of(&r, "the mod's own flag by \":Seen\"").status, Status::Passed, "{r:#?}");
 }
 
+/// `player.set({ maxLife })`: Link's heart containers, whole hearts from 1 to 20. A `life` given with it is bounded by
+/// the new value, and a lower value takes his life down with it.
+#[test]
+fn a_mod_sets_link_s_heart_containers() {
+    let s = a_mod(
+        "heart-containers",
+        r#"import { flags, update } from "longshot/game";
+import player from "longshot/player";
+import log from "longshot/log";
+// (a test asks by flags: Test.Go counts the asks, Test.Max and Test.Life are what it asks for, 0 for left out)
+let done = 0;
+update.on(() => {
+  const go = flags.get("Test.Go");
+  if (go === done) return;
+  done = go;
+  if (flags.get("Test.Kill")) {
+    // (Test.Kill: a life of 0, his defeat)
+    try { player.set({ life: 0 }); } catch (e) { log.info(`${e.name}: ${e.message}`); }
+    return;
+  }
+  const changes = {};
+  if (flags.get("Test.Max")) changes.maxLife = flags.get("Test.Max");
+  if (flags.get("Test.Life")) changes.life = flags.get("Test.Life");
+  try {
+    // (Test.Via: the hearts by their flag, which takes his life down with them as player.set does)
+    // (with Test.Life too: his life by its flag after, in the same frame, bounded by the hearts queued before it)
+    if (flags.get("Test.Via")) {
+      flags.set("PlayerStatus.MaxLife", changes.maxLife);
+      if (changes.life) flags.set("PlayerStatus.Life", changes.life);
+    } else player.set(changes);
+  } catch (e) { log.info(`${e.name}: ${e.message}`); }
+});"#,
+        r#"const ask = (game, max, life = 0) =>
+  game.setFlag("Test.Max", max).setFlag("Test.Life", life).setFlag("Test.Go", game.flag("Test.Go") + 1);
+const start = (game, hearts) =>
+  game.enterMap("test-field").setPlayer({ life: hearts, maxLife: hearts }).setFlag("Test.Go", 0).setFlag("Test.Via", 0).setFlag("Test.Kill", 0);
+export default {
+  "more hearts, filled in the same call": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 40, 40);
+    await game.frames(30);
+    assert.equal(game.flag("PlayerStatus.MaxLife"), 40);
+    assert.equal(game.flag("PlayerStatus.Life"), 40);
+  },
+  "one heart is the least": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 4, 4);
+    await game.frames(10);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [4, 4]);
+  },
+  "fewer hearts take his life down with them": async (game, assert) => {
+    start(game, 40);
+    await game.frames(1);
+    ask(game, 16);
+    await game.frames(30);
+    assert.equal(game.flag("PlayerStatus.MaxLife"), 16);
+    assert.equal(game.flag("PlayerStatus.Life"), 16);
+  },
+  "the hearts by their flag take his life down with them too": async (game, assert) => {
+    start(game, 40);
+    game.setFlag("Test.Via", 1);
+    await game.frames(1);
+    ask(game, 16);
+    await game.frames(30);
+    assert.equal(game.flag("PlayerStatus.MaxLife"), 16);
+    assert.equal(game.flag("PlayerStatus.Life"), 16);
+  },
+  "more hearts by their flag, then filled by the life's in the same frame": async (game, assert) => {
+    start(game, 12);
+    game.setFlag("Test.Via", 1);
+    await game.frames(1);
+    ask(game, 80, 80);
+    await game.frames(1);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [80, 80], JSON.stringify(game.logs));
+  },
+  "a life of 0 is his defeat, through his life component, and is not undone": async (game, assert) => {
+    start(game, 12);
+    game.setFlag("Test.Kill", 1);
+    await game.frames(1);
+    ask(game, 0);
+    await game.frames(10);
+    assert.deepEqual(game.logs, [], "nothing thrown");
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [12, 0]);
+    await game.turnOff();
+    await game.frames(4);
+    assert.equal(game.flag("PlayerStatus.Life"), 0, "a defeat stays");
+  },
+  "a life written alone is kept by the game's copy of his life component, and undone with the mod": async (game, assert) => {
+    start(game, 40);
+    await game.frames(1);
+    ask(game, 0, 8);
+    await game.frames(30);
+    // (the fake game copies his life component into the flag each frame, as the game does: a flag written alone would
+    //  be put back, so 8 held for 30 frames is the component's)
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 8]);
+    await game.turnOff();
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 40], "his life as it was");
+  },
+  "the mod off after it lowered the hearts: the hearts back first, his life never above them": async (game, assert) => {
+    start(game, 40);
+    await game.frames(1);
+    ask(game, 16);
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [16, 16]);
+    await game.turnOff();
+    const seen = [[game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]];
+    for (let i = 0; i < 6; i++) {
+      await game.frames(1);
+      seen.push([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]);
+    }
+    assert.ok(seen.every(([max, life]) => life <= max), JSON.stringify(seen));
+    assert.deepEqual(seen.at(-1), [40, 40], "both as they were");
+  },
+  "the mod off after the game lowered the hearts it raised: his life put back no higher than them": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 40, 40);
+    await game.frames(4);
+    game.setPlayer({ maxLife: 8 });
+    await game.frames(1);
+    await game.turnOff();
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [8, 8],
+      "the game's hearts kept; his life back down to 12, held to them");
+  },
+  "refused, not clamped: part of a heart, below 1, too many, a life over the new hearts": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    for (const [max, life] of [[14, 0], [-4, 0], [84, 0], [16, 20]]) {
+      ask(game, max, life);
+      await game.frames(2);
+    }
+    assert.equal(game.flag("PlayerStatus.MaxLife"), 12);
+    assert.equal(game.logs.length, 4, JSON.stringify(game.logs));
+    assert.match(game.logs[0].text, /ArgumentError.*whole number of hearts/);
+    assert.deepEqual(game.writes.map((w) => w.result), ["ArgumentError", "ArgumentError", "ArgumentError", "ArgumentError"]);
+  },
+};"#,
+    );
+    let manifest = MANIFEST
+        .replace(r#"["state.read","#, r#"["state.read", "state.write","#)
+        .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    let r = run_dir(&s, None);
+    for t in r.tests.iter() {
+        assert_eq!(t.status, Status::Passed, "{r:#?}");
+    }
+    assert_eq!(r.tests.len(), 10, "{r:#?}");
+}
+
 /// A counter (an Int flag other than Link's life and magic) written with `flags.set` goes through the game's Int adder
 /// (#3766), so the fake game has one: each write is taken, and the test reads the value back, up, down and by a
 /// difference past the adder's 32 bits (given in parts, in order).
