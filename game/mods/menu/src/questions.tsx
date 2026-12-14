@@ -2,7 +2,7 @@
 // changes? and its countdown, from its status), and the menu's asking (a row's `confirm`, a binding another control
 // uses: Rebind or Cancel); and the power menu's dialog (Save, Restart, Quit).
 
-import { Text, styles, useEffect } from "longshot/ui";
+import { Text, styles, useEffect, useRef, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Button, Column, Note, Page, PageBody, Row, Section } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
@@ -74,18 +74,79 @@ export function Asked({ a, go }: { a: Asking; go: Go }) {
   );
 }
 
-/** A save asked of the game: its request, which `status().save` answers (each press is a new one). */
-export function askSave(): number {
-  const before = host.status().save;
-  settle("save", host.press("save"));
-  return before.run + 1;
-}
+type SaveStatus = SettingsHostStatus["save"];
 
-/** A save requested as part of Quit or Restart: the host owns its power request until it commits or is cancelled. */
-function askPowerSave(): number {
-  const before = host.status().save;
-  settle("save_power", host.press("save_power"));
-  return before.run + 1;
+export function usePowerSave(power: Power | null | undefined, open: boolean, status: SettingsHostStatus, go: Go) {
+  const lastRun = useRef<number | null>(null);
+  const pending = useRef<Power | null>(null);
+  const [result, setResult] = useState<SaveStatus | null>(null);
+  const cancel = () => {
+    const p = pending.current;
+    pending.current = null;
+    if (p?.then && p.run !== null) {
+      const key = `cancel_save_power/${p.run}`;
+      settle("cancel_save_power", host.press(key));
+    }
+  };
+  const dismiss = () => {
+    cancel();
+    go({ kind: "power", power: null });
+  };
+  const submit = (p: Power) => {
+    if (pending.current)
+      return;
+    const key = p.then ? "save_power" : "save";
+    const before = host.status().save?.run;
+    const pressed = host.press(key);
+    const after = host.status().save?.run;
+    const last = lastRun.current;
+    // The status may still show an earlier request. Order request numbers across the unsigned wrap.
+    const base = last !== null && (before === undefined || ((before - last) >>> 0) >= 0x80000000)
+      ? last : before ?? 0;
+    const run = after !== undefined && after !== before ? after : (base + 1) >>> 0;
+    const requested = { ...p, run };
+    lastRun.current = run;
+    pending.current = requested;
+    setResult(null);
+    go({ kind: "power", power: requested });
+    const refused = () => {
+      if (pending.current !== requested)
+        return;
+      pending.current = null;
+      lastRun.current = last;
+      setResult({ run, state: "failed", why: "" });
+    };
+    settle(key, pressed);
+    void pressed.then((ok) => {
+      if (!ok)
+        refused();
+    }, refused);
+  };
+  const save = status.save;
+  useEffect(() => {
+    if (!power) {
+      cancel();
+      return;
+    }
+    if (!open) {
+      dismiss();
+      return;
+    }
+    if (pending.current !== power || !save || save.run !== power.run)
+      return;
+    if (save.state === "failed")
+      cancel();
+    else if (save.state === "saved" && !status.question)
+      pending.current = null;
+    else
+      return;
+    setResult(save);
+    if (save.state === "saved" && power.then) {
+      dismiss();
+      settle(power.then, host.press(power.then));
+    }
+  }, [power, open, status.question, save?.run, save?.state, save?.why]);
+  return { submit, dismiss, result };
 }
 
 function failure(why: SettingsHostStatus["save"]["why"]): string {
@@ -103,31 +164,21 @@ function failure(why: SettingsHostStatus["save"]["why"]): string {
   }
 }
 
-/** The power menu's dialog. Restart and Quit ask first: Cancel, save then act, or act without a save. Then, and for
- *  Save alone, how the save goes: what follows it is pressed only once the game's save is written. */
-export function PowerQuestion({ p, save, go }: { p: Power; save: SettingsHostStatus["save"]; go: Go }) {
-  const state = p.run === null ? null : save.run === p.run ? save.state : "saving";
-  const done = () => {
-    if (p.then && p.run !== null && state !== "saved")
-      settle("cancel_save_power", host.press("cancel_save_power"));
-    go({ kind: "power", power: null });
-  };
+export function PowerQuestion({ p, result, submit, dismiss }: { p: Power; result: SaveStatus | null;
+  submit: (p: Power) => void; dismiss: () => void }) {
+  const state = p.run === null ? null : result?.state ?? "saving";
   const act = () => {
-    done();
+    dismiss();
     if (p.then)
       settle(p.then, host.press(p.then));
   };
-  useEffect(() => {
-    if (state === "saved" && p.then)
-      act();
-  }, [state]);
   const title = t(p.then === "restart" ? "Restart" : p.then === "quit" ? "Quit" : "Save");
   if (state === null) {
     const restart = p.then === "restart";
     return (
       <Question title={title} text={p.question} stacked>
-        <Button focusKey="@no" autoFocus onPress={done}>{t("Cancel")}</Button>
-        <Button focusKey="@save" onPress={() => go({ kind: "power", power: { ...p, run: askPowerSave() } })}>
+        <Button focusKey="@no" autoFocus onPress={dismiss}>{t("Cancel")}</Button>
+        <Button focusKey="@save" onPress={() => submit(p)}>
           {t(restart ? "Save and Restart" : "Save and Quit")}
         </Button>
         <Button focusKey="@yes" onPress={act}>
@@ -137,10 +188,10 @@ export function PowerQuestion({ p, save, go }: { p: Power; save: SettingsHostSta
     );
   }
   const text = state === "saved" ? t("Game saved.")
-    : state === "failed" ? failure(save.why) : t("Saving…");
+    : state === "failed" ? failure(result?.why ?? "") : t("Saving…");
   return (
     <Question title={title} text={text}>
-      <Button focusKey="@no" autoFocus onPress={done}>{t(state === "saving" && p.then ? "Cancel" : "OK")}</Button>
+      <Button focusKey="@no" autoFocus onPress={dismiss}>{t(state === "saving" && p.then ? "Cancel" : "OK")}</Button>
     </Question>
   );
 }

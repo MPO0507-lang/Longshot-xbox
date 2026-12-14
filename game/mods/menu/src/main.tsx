@@ -24,13 +24,13 @@ import { showing, useDecls, warm, useMenu, useRows, useStatus, useStatusOf } fro
 import { t } from "longshot/i18n";
 import log from "longshot/log";
 import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, sourceOf, tabShown } from "./view.ts";
-import type { View } from "./view.ts";
+import type { Power, View } from "./view.ts";
 import type { ModsPlace } from "./mods.ts";
 import { TABS } from "./layout.ts";
-import { lay, settle, st } from "./shared.ts";
+import { lay, st } from "./shared.ts";
 import type { Act, Go } from "./shared.ts";
 import { ChecklistRows, POWER_KEYS, PageRows, PickRows } from "./rows.tsx";
-import { Asked, PowerQuestion, askSave, gameQuestion } from "./questions.tsx";
+import { Asked, PowerQuestion, gameQuestion, usePowerSave } from "./questions.tsx";
 import { ABOUT, AboutPage } from "./about.tsx";
 import { TabSearch, searchQuery, setSearch, useSearching } from "./search.tsx";
 
@@ -84,7 +84,7 @@ const own = styles({
 
 /** The banner's power menu: its word Exit, then Save, Restart and Quit; its declaration read when picked. Save saves at
  *  once; Restart and Quit ask first, with or without a save (questions.tsx PowerQuestion). */
-function PowerMenu({ go }: { go: Go }) {
+function PowerMenu({ go, submit }: { go: Go; submit: (p: Power) => void }) {
   // (drawn again at a new generation: the menu's language changed, its word and its list's with it)
   useMenu();
   const pick = (i: number) => {
@@ -97,7 +97,7 @@ function PowerMenu({ go }: { go: Go }) {
     if (key === "restart" || key === "quit")
       go({ kind: "power", power: { then: key, question: d.confirm, run: null } });
     else
-      go({ kind: "power", power: { then: null, question: "", run: askSave() } });
+      submit({ then: null, question: "", run: null });
   };
   const options = [t("Save"), t("Restart"), t("Quit")];
   return (
@@ -229,6 +229,7 @@ function Menu() {
   const searching = useSearching();
   const { menuOpen } = useMenu();
   const status = useStatus();
+  const save = usePowerSave(view.power, menuOpen, status, go);
   // (the tabs drawn whole so far, which stay drawn; the one chosen is shown once it is, the one before staying till
   //  then; the others are made ready one at a time after it, out of sight, so that they are there when they are chosen)
   const [whole, setWhole] = useState<readonly string[]>([]);
@@ -241,17 +242,8 @@ function Menu() {
     last.current = chosen;
   const next = menuOpen && whole.includes(chosen) ? TABS.find((tab) => !whole.includes(tab.key))?.key : undefined;
   const q = gameQuestion(status)
-    // (never while the menu is closed: its effect, which quits or restarts, must not run then)
-    ?? (view.power && menuOpen ? <PowerQuestion p={view.power} save={status.save} go={go} /> : null)
+    ?? (view.power && menuOpen ? <PowerQuestion p={view.power} {...save} /> : null)
     ?? (view.asking ? <Asked a={view.asking} go={go} /> : null);
-  // (the menu closed: the power menu's dialog is over, and nothing follows its save)
-  useEffect(() => {
-    if (!menuOpen && view.power) {
-      if (view.power.then && view.power.run !== null)
-        settle("cancel_save_power", host.press("cancel_save_power"));
-      go({ kind: "power", power: null });
-    }
-  }, [menuOpen]);
   // (the menu closed: the search and where it led are over)
   useEffect(() => {
     if (!menuOpen && (searchQuery() || view.target))
@@ -275,7 +267,7 @@ function Menu() {
             </Box>
           ))}
         </Tabs>
-        <PowerMenu go={go} />
+        <PowerMenu go={go} submit={save.submit} />
       </Box>
       {q}
     </Page>

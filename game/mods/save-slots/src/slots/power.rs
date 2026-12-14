@@ -8,6 +8,23 @@ use std::io::Read;
 
 type Check<T> = Result<T, &'static str>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum SaveKind {
+    Manual = 0,
+    Automatic = 1,
+}
+
+impl SaveKind {
+    fn read(record: u64) -> Option<Self> {
+        match mem::read::<u8>(record, l::REC_AUTOSAVE)? {
+            0 => Some(Self::Manual),
+            1 => Some(Self::Automatic),
+            _ => None,
+        }
+    }
+}
+
 /// Choose a slot using the active quest and the configured rotation policy.
 pub fn choose_target(caller: &mut OwnThread) -> Check<Target> {
     let mgr = caption_manager();
@@ -30,8 +47,14 @@ pub fn choose_target(caller: &mut OwnThread) -> Check<Target> {
 
 /// Check the live record and the mounted files again when the native chooser runs.
 pub(super) fn validate(mgr: u64, slot: i32) -> Check<Target> {
+    let (target, existing) = destination(mgr, slot)?;
     let root = host_sys::files::save_root().ok_or("no save mount")?;
-    let root = Path::new(&root);
+    check_folder(Path::new(&root), target.file, existing)?;
+    Ok(target)
+}
+
+/// Selection and card refresh must agree on the quest, mapping, reservation and record.
+fn destination(mgr: u64, slot: i32) -> Check<(Target, bool)> {
     let n = config::slot_count();
     let master = match mem::read::<u8>(mgr, l::MGR_MQ_MODE) {
         Some(0) => false,
@@ -65,12 +88,16 @@ pub(super) fn validate(mgr: u64, slot: i32) -> Check<Target> {
             continue;
         }
         if mem::read::<u32>(r, l::REC_SLOT).ok_or("missing slot")? == logical {
-            if existing || record != r || mem::read::<u8>(r, l::REC_AUTOSAVE) != Some(1) {
+            if existing || record != r || SaveKind::read(r) != Some(SaveKind::Automatic) {
                 return Err("manual or ambiguous slot");
             }
             existing = true;
         }
     }
+    Ok((Target { logical, file, master, record }, existing))
+}
+
+fn check_folder(root: &Path, file: u32, existing: bool) -> Check<()> {
     let dir = root.join(format!("slot_{file:02}"));
     if existing {
         if !dir.symlink_metadata().is_ok_and(|stat| stat.is_dir()) {
@@ -88,13 +115,13 @@ pub(super) fn validate(mgr: u64, slot: i32) -> Check<Target> {
             .map_err(|_| "unreadable caption")?;
         let key = game_core::flags::hash(b"CaptionData.IsAutoSave").to_le_bytes();
         let mut hits = header.windows(8).filter(|b| b[..4] == key);
-        if !hits.next().is_some_and(|b| b[4..] == 1_u32.to_le_bytes()) || hits.next().is_some() {
+        if !hits.next().is_some_and(|b| b[4..] == (SaveKind::Automatic as u32).to_le_bytes()) || hits.next().is_some() {
             return Err("disk record is not an autosave");
         }
     } else if !matches!(dir.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
         return Err("occupied or unavailable folder");
     }
-    Ok(Target { logical, file, master, record })
+    Ok(())
 }
 fn preview() -> Check<(u64, Vec<u8>)> {
     let owner = mem::read_ptr(Location::items_pouchState.addr(), 0)
@@ -204,8 +231,12 @@ pub fn submit(caller: &mut OwnThread, target: Target) -> Check<()> {
     {
         return Err("save state or preview changed");
     }
-    call::at(caller, Location::saves_pausedCaption, &[request, request + HEADER, photo.len() as u64, 1])
-        .map_err(|_| "caption call refused")?;
+    call::at(
+        caller,
+        Location::saves_pausedCaption,
+        &[request, request + HEADER, photo.len() as u64, SaveKind::Automatic as u64],
+    )
+    .map_err(|_| "caption call refused")?;
     if !safe() || manager(caller)? != mgr || choose_target(caller)? != target {
         return Err("writer or slot changed");
     }
@@ -223,23 +254,16 @@ pub fn refresh(caller: &mut OwnThread, t: Target, started: &mut bool) -> Check<b
     if !ready(mgr) {
         return Ok(false);
     }
-    let (num, ptrs) = active_array(mgr).ok_or("missing caption array")?;
-    let r = t.record;
-    let present = mem::read::<u8>(r, l::REC_USABLE).ok_or("unavailable caption")? & 1 != 0;
-    if refresh_record(ptrs, u64::from(num), t.logical) != Some(r)
-        || !has_caption_heap(r)
-        || (present
-            && (mem::read::<u32>(r, l::REC_SLOT) != Some(t.logical) || mem::read::<u8>(r, l::REC_AUTOSAVE) != Some(1)))
-    {
+    let (current, present) = destination(mgr, t.logical as i32)?;
+    if current != t {
         return Err("unexpected caption record");
     }
-
     if !*started {
         if manager(caller).is_err() {
             return Ok(false);
         }
         *started = true;
-        call::at(caller, Location::saves_recordRefresh, &[r, u64::from(t.logical)])
+        call::at(caller, Location::saves_recordRefresh, &[t.record, u64::from(t.logical)])
             .map_err(|_| "record refresh refused")?;
     } else if present {
         call::at(caller, Location::saves_setLatest, &[mgr, u64::from(t.logical)]).map_err(|_| "latest slot refused")?;

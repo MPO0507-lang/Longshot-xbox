@@ -64,9 +64,24 @@ enum Stage {
 
 #[derive(Debug, Clone, Copy)]
 struct Watch {
+    trace: Option<Trace>,
     target: Target,
     paused: bool,
     stage: Stage,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Trace {
+    run: u32,
+    start: i64,
+}
+
+impl Trace {
+    fn log(self, stage: &str, target: Option<Target>) {
+        let elapsed = host_sys::time::now_ns().saturating_sub(self.start) / 1_000_000;
+        let slot = target.map_or_else(|| "unbound".to_owned(), |t| format!("{} file={}", t.logical, t.file));
+        host_sys::log::info(&format!("save trace: run={} stage={stage} slot={slot} elapsed_ms={elapsed}", self.run));
+    }
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -90,7 +105,7 @@ pub(crate) fn requested() {
     let mut guard = watch();
     REQUESTS.fetch_add(1, Ordering::Release);
     if let Some(w) = guard.as_mut() {
-        w.stage = if SUBMITTING.get() && w.stage == Stage::Request { Stage::Choosing } else { Stage::Ambiguous };
+        w.transition(if SUBMITTING.get() && w.stage == Stage::Request { Stage::Choosing } else { Stage::Ambiguous });
     }
 }
 
@@ -103,7 +118,7 @@ pub fn choosing() -> bool {
 /// The chooser could not safely name a slot. Never pass a negative slot to the writer.
 pub fn rejected() {
     if let Some(w) = watch().as_mut() {
-        w.stage = if w.stage == Stage::Choosing { Stage::Rejected } else { Stage::Ambiguous };
+        w.transition(if w.stage == Stage::Choosing { Stage::Rejected } else { Stage::Ambiguous });
     }
 }
 
@@ -113,25 +128,38 @@ pub fn chosen(target: Target) -> bool {
     let mut guard = watch();
     let Some(w) = guard.as_mut() else { return false };
     if w.paused || w.stage != Stage::Choosing || target.master != w.target.master {
-        w.stage = Stage::Ambiguous;
+        w.transition(Stage::Ambiguous);
         return false;
     }
     // Only the live request supplies the reuse window. A recent autosave can win over a free slot.
     w.target = target;
-    w.stage = Stage::Writer;
+    w.transition(Stage::Writer);
     true
 }
 
 impl Watch {
+    fn log(&self, stage: &str) {
+        if let Some(trace) = self.trace {
+            trace.log(stage, matches!(self.stage, Stage::Writer | Stage::Mapped).then_some(self.target));
+        }
+    }
+
+    fn transition(&mut self, stage: Stage) {
+        self.stage = stage;
+        if self.trace.is_some() {
+            self.log(&format!("{stage:?}"));
+        }
+    }
+
     fn mapped(&mut self, file: u32, master: bool, submitting: bool) -> bool {
         if self.stage != Stage::Writer
             || (file, master) != (self.target.file, self.target.master)
             || (self.paused && !submitting)
         {
-            self.stage = Stage::Ambiguous;
+            self.transition(Stage::Ambiguous);
             return false;
         }
-        self.stage = Stage::Mapped;
+        self.transition(Stage::Mapped);
         self.paused
     }
 }
@@ -149,6 +177,7 @@ pub(super) struct Ticket {
     before: SaveProgress,
     storage: StorageReceipt,
     refreshing: bool,
+    observed: Option<&'static str>,
 }
 
 fn unavailable(reason: &str) -> Why {
@@ -161,6 +190,10 @@ fn unavailable(reason: &str) -> Why {
     }
 }
 
+pub(super) fn files_finished(before: u32, p: SaveProgress) -> bool {
+    before.checked_add(1) == Some(p.done) && p.begun == p.done && !p.writing
+}
+
 impl Ticket {
     pub(super) fn submit(
         caller: &mut OwnThread,
@@ -168,6 +201,7 @@ impl Ticket {
         before: SaveProgress,
         storage: StorageReceipt,
         prior_requests: u64,
+        run: u32,
     ) -> Result<Self, Why> {
         if storage.pending && before.begun == before.done {
             return Err(Why::Pending);
@@ -182,7 +216,10 @@ impl Ticket {
             if requests() != prior_requests {
                 return Err(Why::Pending);
             }
-            *guard = Some(Watch { target, paused, stage: if paused { Stage::Writer } else { Stage::Request } });
+            let trace = crate::session::trace_saves().then(|| Trace { run, start: host_sys::time::now_ns() });
+            let mut owner = Watch { trace, target, paused, stage: Stage::Request };
+            owner.transition(if paused { Stage::Writer } else { Stage::Request });
+            *guard = Some(owner);
         }
         SUBMITTING.set(true);
         let result = if paused {
@@ -194,7 +231,7 @@ impl Ticket {
         };
         SUBMITTING.set(false);
         result?;
-        Ok(Self { before, storage, refreshing: false })
+        Ok(Self { before, storage, refreshing: false, observed: None })
     }
 
     fn committed(&self, stage: Stage, target: Target, p: SaveProgress, storage: StorageReceipt) -> Result<bool, Why> {
@@ -225,7 +262,7 @@ impl Ticket {
         if p.done != next {
             return Ok(false);
         }
-        if stage != Stage::Mapped || p.done_slot != slot || p.begun != next || p.writing {
+        if stage != Stage::Mapped || p.done_slot != slot || !files_finished(self.before.begun, p) {
             return Err(Why::Other);
         }
         if storage.serial == self.storage.serial {
@@ -243,11 +280,27 @@ impl Ticket {
         p: SaveProgress,
         storage: StorageReceipt,
     ) -> Result<bool, Why> {
-        let Watch { target, paused, stage } = (*watch()).ok_or(Why::Other)?;
+        let owner = (*watch()).ok_or(Why::Other)?;
+        let Watch { target, paused, stage, .. } = owner;
         if paused && crate::pause::types() != Some(crate::pause::PauseType::Game.bit()) {
             return Err(Why::Other);
         }
-        if !self.committed(stage, target, p, storage)? {
+        let committed = self.committed(stage, target, p, storage)?;
+        if owner.trace.is_some() && stage == Stage::Mapped {
+            let next = if committed {
+                if paused { "refresh" } else { "storage-complete" }
+            } else if p.done != self.before.done {
+                "files-committed"
+            } else if p.writing {
+                "writing"
+            } else {
+                "mapped"
+            };
+            if self.observed.replace(next) != Some(next) {
+                owner.log(next);
+            }
+        }
+        if !committed {
             return Ok(false);
         }
         if paused
@@ -262,8 +315,16 @@ impl Ticket {
     }
 }
 
-pub(super) fn finish() {
-    *watch() = None;
+pub(super) fn finish(run: u32, result: At) {
+    let owner = watch().take();
+    if crate::session::trace_saves() {
+        let outcome = format!("outcome={result:?}");
+        if let Some(owner) = owner {
+            owner.log(&outcome);
+        } else {
+            Trace { run, start: host_sys::time::now_ns() }.log(&outcome, None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -273,7 +334,12 @@ mod tests {
     const TARGET: Target = Target { logical: 7, file: 15, master: true, record: 1 };
 
     fn ticket() -> Ticket {
-        Ticket { before: SaveProgress::default(), storage: StorageReceipt::default(), refreshing: false }
+        Ticket {
+            before: SaveProgress::default(),
+            storage: StorageReceipt::default(),
+            refreshing: false,
+            observed: None,
+        }
     }
 
     #[test]
@@ -282,7 +348,7 @@ mod tests {
         for (paused, choice, accepted) in
             [(false, reused, true), (false, Target { master: false, ..reused }, false), (true, reused, false)]
         {
-            *watch() = Some(Watch { target: TARGET, paused, stage: Stage::Choosing });
+            *watch() = Some(Watch { trace: None, target: TARGET, paused, stage: Stage::Choosing });
             let bound = chosen(choice);
             let actual = watch().as_ref().unwrap().target;
             if accepted {
@@ -294,7 +360,7 @@ mod tests {
                 assert_eq!(ticket().committed(owner.stage, TARGET, p, receipt), Err(Why::Other));
             }
             let duplicate = chosen(TARGET);
-            finish();
+            *watch() = None;
             assert_eq!(bound, accepted);
             assert_eq!(actual, if accepted { reused } else { TARGET });
             assert!(!duplicate);
@@ -304,19 +370,19 @@ mod tests {
     #[test]
     fn a_native_request_already_waiting_cannot_be_claimed_by_the_menu() {
         let storage = StorageReceipt { pending: true, ..StorageReceipt::default() };
-        let result = Ticket::submit(&mut OwnThread, false, SaveProgress::default(), storage, requests());
+        let result = Ticket::submit(&mut OwnThread, false, SaveProgress::default(), storage, requests(), 1);
         assert_eq!(result.unwrap_err(), Why::Pending);
     }
 
     #[test]
     fn only_one_matching_writer_can_own_the_commit() {
-        let mut w = Watch { target: TARGET, paused: true, stage: Stage::Writer };
+        let mut w = Watch { trace: None, target: TARGET, paused: true, stage: Stage::Writer };
         assert!(!w.mapped(15, true, false));
         assert_eq!(w.stage, Stage::Ambiguous);
-        w.stage = Stage::Writer;
+        w.transition(Stage::Writer);
         assert!(!w.mapped(15, false, true));
         assert_eq!(w.stage, Stage::Ambiguous);
-        w.stage = Stage::Writer;
+        w.transition(Stage::Writer);
         assert!(w.mapped(15, true, true));
         assert!(!w.mapped(15, true, true));
         assert_eq!(w.stage, Stage::Ambiguous);

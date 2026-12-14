@@ -288,7 +288,7 @@ pub(crate) fn on_event_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
 // ---- the save requests ----
 
 /// Whether `HOS_GAME_TRACE_SAVES` is on: each save request logged, read once.
-fn trace_saves() -> bool {
+pub(crate) fn trace_saves() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| host_sys::paths::switch("HOS_GAME_TRACE_SAVES").is_some_and(|v| switch_on(&v)))
 }

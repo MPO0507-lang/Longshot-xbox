@@ -67,8 +67,34 @@ enum At {
     Failed(Why),
 }
 
+/// The menu keeps the specific action to run after a successful save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Intent {
+    /// Report the result and keep playing.
+    #[default]
+    Save,
+    /// The player can cancel the exit while the write finishes.
+    SaveThenExit,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    delay: i64,
+    commit: i64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+impl Limits {
+    const NORMAL: Self = Self { delay: HOLD_NS, commit: WAIT_NS };
+}
+
 #[derive(Debug, Default)]
-struct Save {
+struct SaveRequest {
     /// Which request is the latest, counted from 1.
     run: u32,
     at: At,
@@ -77,19 +103,20 @@ struct Save {
     /// Last write number before a request whose write has yet to start.
     pending_before: Option<u32>,
     /// Only Save and Quit or Save and Restart can have a pending exit to cancel.
-    power: bool,
+    intent: Intent,
+    limits: Limits,
     cancelled: bool,
     ticket: Option<Ticket>,
 }
 
-impl Save {
+impl SaveRequest {
     fn busy(&self) -> bool {
         matches!(self.at, At::Asked | At::Waiting { .. })
     }
 
     /// A save asked for: always a new one, of the game as it is now or later.
-    fn ask(&mut self) {
-        self.power = false;
+    fn ask(&mut self, intent: Intent) {
+        self.intent = intent;
         self.cancelled = false;
         self.run = self.run.wrapping_add(1);
         if matches!(self.at, At::Waiting { .. }) {
@@ -99,8 +126,8 @@ impl Save {
         }
     }
 
-    fn cancel(&mut self) {
-        if !self.power {
+    fn cancel(&mut self, run: u32) {
+        if run != self.run || self.intent != Intent::SaveThenExit || !self.busy() {
             return;
         }
         self.cancelled = true;
@@ -118,7 +145,14 @@ impl Save {
         refusal: impl FnOnce() -> Option<Why>,
         request: impl FnOnce() -> bool,
     ) {
-        self.advance(now, saves, refusal, || request().then_some(None).ok_or(Why::Other), Ok(true));
+        let verified = matches!(self.at, At::Waiting { before, .. } if transaction::files_finished(before, saves));
+        self.advance(
+            now,
+            saves,
+            || refusal().map_or(Ok(false), Err),
+            |_| request().then_some(None).ok_or(Why::Other),
+            Ok(verified),
+        );
     }
 
     /// Check for a refusal before calling the save manager. On later frames, check the host's write progress.
@@ -126,8 +160,8 @@ impl Save {
         &mut self,
         now: i64,
         saves: SaveProgress,
-        refusal: impl FnOnce() -> Option<Why>,
-        request: impl FnOnce() -> Result<Option<Ticket>, Why>,
+        availability: impl FnOnce() -> Result<bool, Why>,
+        request: impl FnOnce(bool) -> Result<Option<Ticket>, Why>,
         verified: Result<bool, Why>,
     ) {
         // Once the write starts, a retry records its number in `before`. A late commit of that
@@ -137,27 +171,28 @@ impl Save {
         }
         let over = match self.at {
             At::Asked => {
-                if let Some(why) = refusal() {
-                    At::Failed(why)
-                } else if self.pending_before.is_some() {
-                    // The game can combine requests made before the first write starts.
-                    At::Failed(Why::Pending)
-                } else if saves.writing {
-                    // Mod storage takes the pending snapshot when progress.sav closes. A new request replaces it.
-                    At::Failed(Why::Other)
-                } else {
-                    match request() {
-                        Err(why) => At::Failed(why),
-                        Ok(ticket) => {
-                            self.ticket = ticket;
-                            self.pending_before = Some(saves.begun);
-                            self.at = At::Waiting {
-                                before: saves.begun,
-                                until: now.saturating_add(WAIT_NS),
-                                hold: now.saturating_add(HOLD_NS),
-                            };
-                            return;
-                        }
+                let submitted = availability().and_then(|paused| {
+                    // The game can combine two requests until the first write starts. Mod storage
+                    // keeps its snapshot until the progress file closes.
+                    if self.pending_before.is_some() {
+                        Err(Why::Pending)
+                    } else if saves.writing {
+                        Err(Why::Other)
+                    } else {
+                        request(paused)
+                    }
+                });
+                match submitted {
+                    Err(why) => At::Failed(why),
+                    Ok(ticket) => {
+                        self.ticket = ticket;
+                        self.pending_before = Some(saves.begun);
+                        self.at = At::Waiting {
+                            before: saves.begun,
+                            until: now.saturating_add(self.limits.commit),
+                            hold: now.saturating_add(self.limits.delay),
+                        };
+                        return;
                     }
                 }
             }
@@ -168,13 +203,8 @@ impl Save {
                 }
                 At::Failed(why)
             }
-            At::Waiting { before, until, .. }
-                if verified == Ok(true)
-                    && before.checked_add(1) == Some(saves.done)
-                    && saves.begun == saves.done
-                    && !saves.writing
-                    && saves.done_ns <= until
-                    && (!self.power || now <= until) =>
+            At::Waiting { until, .. }
+                if verified == Ok(true) && saves.done_ns <= until && (self.intent == Intent::Save || now <= until) =>
             {
                 At::Saved
             }
@@ -212,18 +242,19 @@ impl Save {
     }
 }
 
-/// The state's names, by [`Save::state`].
+/// The state's names, by [`SaveRequest::state`].
 const STATES: [&str; 4] = ["", "saving", "saved", "failed"];
-/// The failures' reasons, by [`Save::why`]: `""` for any other.
+/// The failures' reasons, by [`SaveRequest::why`]: `""` for any other.
 const WHYS: [&str; 10] =
     ["", "title", "loading", "cutscene", "paused", "busy", "pending", "no_slot", "open_failed", "commit_failed"];
 
-static SAVE: Mutex<Save> = Mutex::new(Save {
+static SAVE: Mutex<SaveRequest> = Mutex::new(SaveRequest {
     run: 0,
     at: At::Idle,
     again: false,
     pending_before: None,
-    power: false,
+    intent: Intent::Save,
+    limits: Limits::NORMAL,
     cancelled: false,
     ticket: None,
 });
@@ -231,33 +262,25 @@ static SAVE: Mutex<Save> = Mutex::new(Save {
 /// byte.
 static STATUS: AtomicU64 = AtomicU64::new(0);
 
-fn save() -> MutexGuard<'static, Save> {
+fn save() -> MutexGuard<'static, SaveRequest> {
     SAVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn publish(s: &Save) {
+fn publish(s: &SaveRequest) {
     STATUS.store(u64::from(s.run) << 16 | u64::from(s.why()) << 8 | u64::from(s.state()), Ordering::Release);
 }
 
-/// A save asked for.
-pub fn ask() {
+/// Submit a menu request. The main thread rechecks availability before telling the game.
+pub fn ask(intent: Intent) {
     let mut s = save();
-    s.ask();
+    s.ask(intent);
     publish(&s);
 }
 
-/// Start a save for a combined action that the player can cancel before exiting.
-pub fn ask_power() {
+/// Cancel only the matching exit. A submitted save still needs its storage and caption updates.
+pub fn cancel_power(run: u32) {
     let mut s = save();
-    s.ask();
-    s.power = true;
-    publish(&s);
-}
-
-/// Disarm the action immediately. A submitted write still needs its storage and caption updates.
-pub fn cancel_power() {
-    let mut s = save();
-    s.cancel();
+    s.cancel(run);
     publish(&s);
 }
 
@@ -317,9 +340,13 @@ impl Game {
         }
     }
 
-    /// The writer needs a stable game pause. A recent screen update alone cannot establish it.
-    fn can_save_paused(self, held: Option<u32>) -> bool {
-        self.played && self.refusal() == Some(Why::Paused) && held == Some(PauseType::Game.bit())
+    /// Choose the direct writer only while the game holds a stable pause.
+    fn availability(self, held: Option<u32>) -> Result<bool, Why> {
+        match self.refusal() {
+            None => Ok(false),
+            Some(Why::Paused) if self.played && held == Some(PauseType::Game.bit()) => Ok(true),
+            Some(why) => Err(why),
+        }
     }
 
     /// Reject the request before it reaches the save manager. The title screen can also set the loading flag.
@@ -371,19 +398,20 @@ pub fn step(caller: &mut call::OwnThread, storage: impl FnOnce() -> StorageRecei
     let progress = host_sys::files::save_progress();
     let prior_requests = transaction::requests();
     let receipt = storage();
-    let held = crate::pause::types();
-    let game = Game::now(held);
-    let paused = game.can_save_paused(held);
-    let verified = s.ticket.as_mut().map_or(Ok(true), |t| t.check(caller, progress, receipt));
+    let run = s.run;
+    let verified = s.ticket.as_mut().map_or(Err(Why::Other), |t| t.check(caller, progress, receipt));
     s.advance(
         now,
         progress,
-        || if paused { None } else { game.refusal() },
-        || Ticket::submit(caller, paused, progress, receipt, prior_requests).map(Some),
+        || {
+            let held = crate::pause::types();
+            Game::now(held).availability(held)
+        },
+        |paused| Ticket::submit(caller, paused, progress, receipt, prior_requests, run).map(Some),
         verified,
     );
     if !matches!(s.at, At::Waiting { .. }) {
-        transaction::finish();
+        transaction::finish(s.run, s.at);
     }
     publish(&s);
     if s.at != before {
@@ -404,18 +432,18 @@ mod tests {
         SaveProgress { begun, writing: false, done, done_ns, ..SaveProgress::default() }
     }
 
-    fn told(s: &mut Save, begun: u32) {
+    fn told(s: &mut SaveRequest, begun: u32) {
         s.step(0, saves(begun, 0, 0), || None, || true);
     }
 
-    fn look(s: &mut Save, now: i64, p: SaveProgress) {
+    fn look(s: &mut SaveRequest, now: i64, p: SaveProgress) {
         s.step(now, p, || unreachable!(), || unreachable!());
     }
 
     #[test]
     fn only_a_save_begun_after_the_request_counts() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 3);
         // (one begun before the request, committed after it)
         look(&mut s, 1, saves(3, 3, 1));
@@ -426,12 +454,12 @@ mod tests {
 
     #[test]
     fn the_deadline_is_the_commit_s_not_the_look_s() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         look(&mut s, WAIT_NS + 5, saves(1, 1, WAIT_NS + 1));
         assert_eq!(s.state(), 3, "committed too late");
-        s.ask();
+        s.ask(Intent::Save);
         told(&mut s, 1);
         look(&mut s, WAIT_NS + 5, saves(2, 2, WAIT_NS - 1));
         assert_eq!(s.state(), 2, "in time, seen late");
@@ -439,10 +467,10 @@ mod tests {
 
     #[test]
     fn a_request_during_a_save_is_made_after_it() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
-        s.ask();
+        s.ask(Intent::Save);
         look(&mut s, 1, saves(1, 1, 1));
         assert_eq!((s.run, s.state()), (2, 1), "the first save does not answer the second request");
         told(&mut s, 1);
@@ -454,15 +482,15 @@ mod tests {
 
     #[test]
     fn refused_or_never_committed_fails() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         s.step(0, saves(0, 0, 0), || None, || false);
         assert_eq!((s.state(), s.why()), (3, 0), "the game did not take the request");
-        s.ask();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         look(&mut s, WAIT_NS, saves(1, 0, 0));
         assert_eq!((s.run, s.state(), s.why()), (2, 3, 0));
-        s.ask();
+        s.ask(Intent::Save);
         s.step(WAIT_NS + 1, saves(1, 0, 0), || None, || true);
         look(&mut s, WAIT_NS + 2, saves(1, 1, WAIT_NS + 2));
         assert_eq!((s.run, s.state()), (3, 1), "the timed-out write cannot answer the retry");
@@ -472,8 +500,8 @@ mod tests {
 
     #[test]
     fn a_retry_can_save_after_a_discarded_write() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         // The host opened progress.sav but discarded the write. Its number never becomes done.
         look(&mut s, HOLD_NS, saves(1, 0, 0));
@@ -482,7 +510,7 @@ mod tests {
 
         // Storage is writable again. No other save has committed in the meantime.
         let retry = 60_000_000_000;
-        s.ask();
+        s.ask(Intent::Save);
         let mut requested = false;
         s.step(
             retry,
@@ -502,16 +530,16 @@ mod tests {
 
     #[test]
     fn a_retry_cannot_replace_the_mod_snapshot_before_the_progress_file_closes() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         let open = SaveProgress { writing: true, ..saves(1, 0, 0) };
         look(&mut s, WAIT_NS, open);
-        s.ask();
+        s.ask(Intent::Save);
         s.step(WAIT_NS + 1, open, || None, || unreachable!("the first write still needs its snapshot"));
         assert_eq!(s.at, At::Failed(Why::Other));
 
-        s.ask();
+        s.ask(Intent::Save);
         s.step(WAIT_NS + 2, saves(1, 0, 0), || None, || true);
         look(&mut s, WAIT_NS + 3, saves(2, 2, WAIT_NS + 3));
         assert_eq!(s.at, At::Saved);
@@ -562,7 +590,7 @@ mod tests {
     fn the_pause_writer_requires_a_stable_game_pause_and_active_playthrough() {
         let paused = Game { paused: true, played: true, ..Game::default() };
         let game = PauseType::Game.bit();
-        assert!(paused.can_save_paused(Some(game)));
+        assert_eq!(paused.availability(Some(game)), Ok(true));
         for held in [
             None,
             Some(0),
@@ -570,7 +598,7 @@ mod tests {
             Some(PauseType::PostGame.bit()),
             Some(game | PauseType::Debug.bit()),
         ] {
-            assert!(!paused.can_save_paused(held));
+            assert_eq!(paused.availability(held), Err(Why::Paused));
         }
         for blocked in [
             Game { played: false, ..paused },
@@ -580,7 +608,7 @@ mod tests {
             Game { movie: true, ..paused },
             Game { paused: false, ..paused },
         ] {
-            assert!(!blocked.can_save_paused(Some(game)));
+            assert_ne!(blocked.availability(Some(game)), Ok(true));
         }
     }
 
@@ -598,8 +626,8 @@ mod tests {
         for (why, name) in
             [(Why::Title, "title"), (Why::Loading, "loading"), (Why::Cutscene, "cutscene"), (Why::Paused, "paused")]
         {
-            let mut s = Save::default();
-            s.ask();
+            let mut s = SaveRequest::default();
+            s.ask(Intent::Save);
             s.step(0, saves(0, 0, 0), || Some(why), || unreachable!());
             assert_eq!((s.state(), WHYS[usize::from(s.why())]), (3, name));
         }
@@ -607,8 +635,8 @@ mod tests {
 
     #[test]
     fn a_late_commit_does_not_revive_a_busy_request() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         look(&mut s, HOLD_NS - 1, saves(0, 0, 0));
         assert_eq!(s.state(), 1, "before the hold");
@@ -616,7 +644,7 @@ mod tests {
         assert_eq!((s.state(), WHYS[usize::from(s.why())]), (3, "busy"), "no save begun by then");
         look(&mut s, HOLD_NS + 1, saves(1, 1, HOLD_NS + 1));
         assert_eq!(s.at, At::Failed(Why::Busy), "a late commit must not trigger Quit or Restart");
-        s.ask();
+        s.ask(Intent::Save);
         s.step(HOLD_NS + 2, saves(1, 1, HOLD_NS + 1), || None, || true);
         look(&mut s, HOLD_NS + 3, saves(2, 2, HOLD_NS + 3));
         assert_eq!((s.run, s.at), (2, At::Saved));
@@ -624,19 +652,19 @@ mod tests {
 
     #[test]
     fn a_retry_after_a_delay_needs_a_separate_write() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         look(&mut s, HOLD_NS, saves(0, 0, 0));
         assert_eq!(s.at, At::Failed(Why::Busy));
 
-        s.ask();
+        s.ask(Intent::Save);
         s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || unreachable!());
         assert_eq!((s.run, s.at), (2, At::Failed(Why::Pending)));
         look(&mut s, HOLD_NS + 3, saves(1, 1, HOLD_NS + 3));
         assert_eq!((s.run, s.at), (2, At::Failed(Why::Pending)));
 
-        s.ask();
+        s.ask(Intent::Save);
         s.step(HOLD_NS + 4, saves(1, 1, HOLD_NS + 3), || None, || true);
         look(&mut s, HOLD_NS + 5, saves(1, 1, HOLD_NS + 3));
         assert_eq!((s.run, s.state()), (3, 1));
@@ -646,10 +674,10 @@ mod tests {
 
     #[test]
     fn a_retry_during_the_hold_cannot_use_the_delayed_write() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
-        s.ask();
+        s.ask(Intent::Save);
         look(&mut s, HOLD_NS, saves(0, 0, 0));
         assert_eq!((s.run, s.at), (2, At::Asked));
         s.step(HOLD_NS + 1, saves(1, 0, 0), || None, || true);
@@ -661,8 +689,8 @@ mod tests {
 
     #[test]
     fn a_write_seen_after_a_frame_stall_still_counts() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         look(&mut s, HOLD_NS - 1, saves(0, 0, 0));
         look(&mut s, HOLD_NS + 2, saves(1, 1, HOLD_NS + 1));
@@ -671,8 +699,8 @@ mod tests {
 
     #[test]
     fn a_save_in_progress_has_until_the_commit_deadline() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
         look(&mut s, HOLD_NS, saves(1, 0, 0));
         assert_eq!(s.state(), 1);
@@ -682,23 +710,22 @@ mod tests {
 
     #[test]
     fn the_status_carries_the_reason() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         s.step(0, saves(0, 0, 0), || Some(Why::Cutscene), || unreachable!());
         publish(&s);
         assert_eq!(status(), (1, "failed", "cutscene"));
-        s.ask();
+        s.ask(Intent::Save);
         publish(&s);
         assert_eq!(status(), (2, "saving", ""), "a new request has no reason yet");
     }
 
     #[test]
     fn a_power_action_cannot_wait_past_its_deadline_for_storage() {
-        let mut s = Save::default();
-        s.ask();
-        s.power = true;
+        let mut s = SaveRequest::default();
+        s.ask(Intent::SaveThenExit);
         told(&mut s, 0);
-        s.advance(1, saves(1, 1, 1), || unreachable!(), || unreachable!(), Ok(false));
+        s.advance(1, saves(1, 1, 1), || unreachable!(), |_| unreachable!(), Ok(false));
         assert!(s.busy());
         look(&mut s, WAIT_NS + 1, saves(1, 1, 1));
         assert_eq!(s.at, At::Failed(Why::Other));
@@ -706,12 +733,12 @@ mod tests {
 
     #[test]
     fn a_failed_open_cannot_let_a_retry_inherit_a_pending_write() {
-        let mut s = Save::default();
-        s.ask();
+        let mut s = SaveRequest::default();
+        s.ask(Intent::Save);
         told(&mut s, 0);
-        s.advance(1, saves(0, 0, 0), || unreachable!(), || unreachable!(), Err(Why::OpenFailed));
+        s.advance(1, saves(0, 0, 0), || unreachable!(), |_| unreachable!(), Err(Why::OpenFailed));
         assert_eq!(s.at, At::Failed(Why::OpenFailed));
-        s.ask();
+        s.ask(Intent::Save);
         s.step(2, saves(0, 0, 0), || None, || unreachable!());
         assert_eq!(s.at, At::Failed(Why::Pending));
         look(&mut s, 3, saves(1, 1, 3));
@@ -719,19 +746,38 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_keeps_a_late_write_from_answering_a_power_action() {
-        let mut s = Save::default();
-        s.ask();
-        s.power = true;
-        s.cancel();
-        assert_eq!(s.at, At::Failed(Why::Other));
-        s.ask();
-        s.power = true;
+    fn a_stale_cancel_cannot_disarm_a_new_exit_or_extend_its_deadline() {
+        let mut s = SaveRequest { limits: Limits { delay: 2, commit: 5 }, ..SaveRequest::default() };
+        s.ask(Intent::SaveThenExit);
+        let old = s.run;
+        s.cancel(old);
+        s.ask(Intent::SaveThenExit);
+        s.cancel(old);
         told(&mut s, 0);
-        s.cancel();
+        look(&mut s, 1, saves(1, 1, 1));
+        assert_eq!(s.at, At::Saved);
+        s.ask(Intent::SaveThenExit);
+        told(&mut s, 1);
+        look(&mut s, 6, saves(2, 2, 4));
+        assert_eq!(s.at, At::Failed(Why::Other));
+        s.ask(Intent::SaveThenExit);
+        told(&mut s, 2);
+        look(&mut s, 2, saves(2, 2, 4));
+        assert_eq!(s.at, At::Failed(Why::Busy));
+    }
+
+    #[test]
+    fn cancellation_keeps_a_late_write_from_answering_a_power_action() {
+        let mut s = SaveRequest::default();
+        s.ask(Intent::SaveThenExit);
+        s.cancel(s.run);
+        assert_eq!(s.at, At::Failed(Why::Other));
+        s.ask(Intent::SaveThenExit);
+        told(&mut s, 0);
+        s.cancel(s.run);
         look(&mut s, 1, saves(1, 1, 1));
         assert_eq!(s.at, At::Failed(Why::Other));
-        s.ask();
+        s.ask(Intent::Save);
         told(&mut s, 1);
         look(&mut s, 2, saves(2, 2, 2));
         assert_eq!(s.at, At::Saved);
