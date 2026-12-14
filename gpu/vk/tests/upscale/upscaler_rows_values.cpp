@@ -39,6 +39,17 @@ int main() {
     CHECK("game tune_step reaches 67% in two steps from 100%",
           ur::tune_step(GAME, 1, 1) == 2 && ur::tune_step(GAME, 2, 1) == 3 && ur::tune_step(GAME, 3, 1) == 4 &&
           ur::tune_step(GAME, 8, 1) == 2 && ur::tune_step(GAME, 8, -1) == 1);
+    // Internal step tables are strictly monotonic in percent (descending after Auto, so stepping upward is strictly ascending).
+    auto check_strict_desc = [](const int* s, int n, int start) {
+        for (int i = start + 1; i < n; i++)
+            if (!(ur::percent(s[i - 1]) > ur::percent(s[i]) && ur::percent(s[i]) > 0)) return false;
+        return n > start;
+    };
+    CHECK("kGameSteps strictly ordered by percent", check_strict_desc(ur::kGameSteps, (int)(sizeof ur::kGameSteps / sizeof ur::kGameSteps[0]), 1));
+    CHECK("kGameTuneSteps strictly ordered by percent", check_strict_desc(ur::kGameTuneSteps, (int)(sizeof ur::kGameTuneSteps / sizeof ur::kGameTuneSteps[0]), 1));
+    CHECK("kDlssSteps strictly ordered by percent", check_strict_desc(ur::kDlssSteps, (int)(sizeof ur::kDlssSteps / sizeof ur::kDlssSteps[0]), 1));
+    CHECK("kFsr3Steps strictly ordered by percent", check_strict_desc(ur::kFsr3Steps, (int)(sizeof ur::kFsr3Steps / sizeof ur::kFsr3Steps[0]), 1));
+    CHECK("kSlider strictly ordered by percent", check_strict_desc(ur::kSlider, ur::kSliderN, 0));
     // DLSS: Auto, Quality 67, Balanced 58, Performance 50, Ultra Performance 33
     CHECK("dlss: Right", ur::step(DLSS, 0, 1) == 3 && ur::step(DLSS, 3, 1) == 5 && ur::step(DLSS, 5, 1) == 4 &&
                              ur::step(DLSS, 4, 1) == 6 && ur::step(DLSS, 6, 1) == 0);

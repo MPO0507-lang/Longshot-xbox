@@ -555,7 +555,10 @@ mod tests {
         assert_eq!(auto_resolution_for(high, up::GAME, chosen), Some(1));
         assert_eq!(auto_resolution_for(high, up::DLSS, chosen), None, "DLSS chosen and running: as it is");
         assert_eq!(auto_resolution_for(high, up::DLSS, 1), Some(chosen), "DLSS running again at the tier's own");
-        assert_eq!(auto_resolution_for(high, up::GAME, step(up::GAME, 1, 1)), None, "a step the tuning made");
+        assert_eq!(tune_step(up::GAME, 1, 1), 2, "tuning's first down-step from 100 % is 75 %");
+        assert_eq!(auto_resolution_for(high, up::GAME, tune_step(up::GAME, 1, 1)), None, "a step the tuning made");
+        assert_eq!(step(up::GAME, 1, 1), 8, "manual Game's own step from 100 % lands on 83 %");
+        assert_eq!(auto_resolution_for(high, up::GAME, step(up::GAME, 1, 1)), None, "manual 83 % is also left alone");
         // (Low with FSR 4 Performance 50 %, the game's own runs: Low's own 75 %)
         let low = AutoChoice { tier: 2, upscaler: up::FSR4, resolution: 4 };
         assert_eq!(auto_resolution_for(low, up::GAME, snap_render(up::FSR4, 4)), Some(2));

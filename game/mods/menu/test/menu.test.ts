@@ -10,7 +10,7 @@
 // status), the Microphone level line, the bindings and what goes back to the game.
 
 import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, optionTexts, askingOf, fitHelp, helpOf, hintLeads, isFullScaleUpscaler,
-  laidOut, leadOf, pageLines, resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines,
+  laidOut, leadOf, pageLines, resolutionChoices, resolutionStops, snapRenderResolution, swapOf, tabShown, upscalerEngines,
   upscalerLabels, valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
 import { PAGES, TABS } from "../src/layout.ts";
@@ -3433,9 +3433,40 @@ export default {
         wantLabels: ["33%", "50%", "58%", "67%", "75%", "83%", "92%", "100% (XeSS Native AA)"],
         wantPercents: [33, 50, 58, 67, 75, 83, 92, 100],
       },
+      {
+        name: "Snapdragon GSR 2",
+        upscaler: UPSCALER.SGSR2,
+        wantLabels: ["33%", "50%", "58%", "67%", "75%", "83%", "92%", "100%"],
+        wantPercents: [33, 50, 58, 67, 75, 83, 92, 100],
+      },
+      {
+        name: "MAKO Scaler",
+        upscaler: UPSCALER.MAKO,
+        wantLabels: ["33%", "50%", "58%", "67%", "75%", "83%", "92%", "100%"],
+        wantPercents: [33, 50, 58, 67, 75, 83, 92, 100],
+      },
     ];
 
-    // Pure check: every displayed choice's action produces the exact renderer scale it displays (never 0 Auto or 42%).
+    const assertStrictlyAscending = (nums: readonly number[], what: string) => {
+      assert.ok(nums.length > 0, `${what}: non-empty`);
+      for (let i = 1; i < nums.length; i++)
+        assert.ok(nums[i]! > nums[i - 1]!, `${what}: strictly ascending at index ${i} (${nums[i - 1]} -> ${nums[i]})`);
+    };
+
+    // Pure check: every displayed choice's action produces the exact renderer scale it displays (never 0 Auto or 42%),
+    // and every upscaler exposes stops and labels in strictly ascending numerical percentage order.
+    for (const u of Object.values(UPSCALER)) {
+      const stopPercents = resolutionStops(u).map((v) => RESOLUTION_PERCENT[v] ?? 0);
+      assertStrictlyAscending(stopPercents, `resolutionStops(${u})`);
+      const built = resolutionChoices(resDecl, u, 3);
+      assertStrictlyAscending(built.choices.map((x) => x.percent), `resolutionChoices(${u}) percents`);
+      const labelPercents = built.choices.map((x) => {
+        const m = x.label.match(/(\d+)%/);
+        assert.ok(m, `resolutionChoices(${u}) label has percent: ${x.label}`);
+        return Number(m![1]);
+      });
+      assertStrictlyAscending(labelPercents, `resolutionChoices(${u}) labels`);
+    }
     for (const c of cases) {
       const built = resolutionChoices(resDecl, c.upscaler, 3);
       assert.deepEqual(built.choices.map((x) => x.label), c.wantLabels, `${c.name}: displayed labels`);
@@ -3451,6 +3482,22 @@ export default {
       if (isFullScaleUpscaler(c.upscaler))
         assert.equal(built.index, built.choices.length - 1, `${c.name}: Native mode selects Native choice`);
     }
+
+    // Real graphics mod declarations: Dynamic res. min. and Render resolution shownOrder are strictly ascending.
+    const realDecls = menuDecls(game);
+    const realDrsMin = realDecls.find((d) => d.key === "drs_min_scale");
+    assert.ok(realDrsMin, "drs_min_scale declared in system/graphics");
+    const drsMinPercents = (realDrsMin!.choices as readonly string[]).map((s) => Number(s.match(/(\d+)%/)?.[1] ?? 0));
+    assert.deepEqual(drsMinPercents, [33, 42, 50, 58, 67, 75], "Dynamic res. min. options in strictly ascending order");
+    assertStrictlyAscending(drsMinPercents, "drs_min_scale choices");
+    const realRes = realDecls.find((d) => d.key === "resolution");
+    assert.ok(realRes, "resolution declared in system/graphics");
+    const realResOrder = (realRes!.shownOrder as readonly number[]) ?? [];
+    assert.equal(realResOrder[0], 0, "Render resolution shownOrder starts with Auto (0)");
+    const realResPercents = realResOrder.slice(1).map((v) => RESOLUTION_PERCENT[v] ?? 0);
+    assert.deepEqual(realResPercents, [33, 42, 50, 58, 67, 75, 83, 92, 100],
+      "Render resolution shownOrder fixed scales in strictly ascending order");
+    assertStrictlyAscending(realResPercents, "resolution shownOrder");
 
     // Saved 83% stays 83% under Game's own; unsupported saved values snap to the nearest renderer scale (92% -> 100%, 58% -> 50%).
     assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 8).index, 3, "Game's own keeps saved 83% (8) at index 3");
