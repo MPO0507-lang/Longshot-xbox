@@ -590,6 +590,29 @@ export default {
     assert.deepEqual(markers(), [], "another save loaded: none");
   },
 
+  "the header's button takes every mark on the spot away at once": async (game, assert) => {
+    valley(game);
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await game.frames(90);
+    await pressKey(game);
+    assert.ok(!game.ui.text().includes("Remove the marks"), "no mark: no button");
+    await tab(game, "tabNext");
+    await untilText(game, "Mark on the spot");
+    for (const point of ["Cliff Chest", "Waterfall"]) {
+      game.ui.click(game.ui.find({ kind: "Pressable", label: point }));
+      await drawn(game);
+      await markIt(game);
+    }
+    assert.equal(markers().length, 2, "two lines marked");
+    assert.ok(game.ui.text().includes("Remove the marks (2)"), "the header counts them");
+    game.ui.activate("Remove the marks (2)");
+    await drawn(game);
+    assert.deepEqual(markers(), [], "every mark taken away");
+    assert.ok(!game.ui.text().includes("Remove the marks"), "the button goes with them");
+    assert.ok(game.ui.text().includes("Mark on the spot"), "the line chosen can be marked again");
+  },
+
   // (a door's anchor is in both ages' maps: the child's, read first, took the adult's mark to the child's map)
   "a door's mark is the one in the map Link is in, of his age or its _Alternative": async (game, assert) => {
     const DOOR = "MiniGame_DiggingHole_MinigameIconOn", AREA = "Graveyard", ID = "heart.graveyard.dampes_grave_visit";

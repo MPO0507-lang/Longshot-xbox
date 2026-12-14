@@ -25,7 +25,8 @@ game gives no facing of his to read); it takes no click from the point under it.
 to point (the engine's focus), the line chosen ringed and named beside its point, in full below; the mouse picks one
 too. The card's button (A on it, or a click) marks the line chosen on the spot, where its point is: an entry in
 Longshot's registry `markers`, which the game draws in the world, its label cut to the 64 bytes the game takes, kept
-until the line is done, the mark taken away or a save loaded. A dungeon's map opens on the whole dungeon (All, first in
+until the line is done, the mark taken away or a save loaded. While a line is marked, the header has **Remove the
+marks (n)**: every area's marks taken away at once. A dungeon's map opens on the whole dungeon (All, first in
 the column of floors at its left), all its places and Link on it; a floor (A or a click) shows its rooms over the
 whole dungeon at 22 %, with its own places and Link when he is on it. A place is on the floor whose map the game's
 map screen shows it on (`mapFrame`'s floors' `places`: its chests and Gold Skulltulas), else on its room's one floor

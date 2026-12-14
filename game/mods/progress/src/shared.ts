@@ -293,6 +293,30 @@ export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<stri
 const marked = new Map<string, { remove(): void }>();
 
 export const isMarked = (id: string): boolean => marked.has(id);
+export const markCount = (): number => marked.size;
+
+/** Who shows the marks (the window's header): told once a mark is set or taken away */
+const markWatchers = new Set<() => void>();
+export function onMarks(fn: () => void): () => void {
+  markWatchers.add(fn);
+  return () => {
+    markWatchers.delete(fn);
+  };
+}
+
+function marksChanged(): void {
+  follow("markers", marked.size > 0);
+  for (const w of markWatchers)
+    w();
+}
+
+/** Every mark on the spot taken away */
+export function clearMarks(): void {
+  for (const m of marked.values())
+    m.remove();
+  marked.clear();
+  marksChanged();
+}
 
 /** A line marked on the spot at `p`, labelled `label` (cut to what the marker layer takes: markLabel), or its mark
  *  taken away when it has one */
@@ -304,19 +328,14 @@ export function toggleMark(id: string, p: Place | null, label: string): void {
   } else if (p)
     marked.set(id, registry("markers").add({ x: p.at[0], y: p.at[1], z: p.at[2], map: p.map, label: markLabel(label),
       color: MARK_COLOR }));
-  follow("markers", marked.size > 0);
+  marksChanged();
 }
 
 /** A mark's colour: the window's accent */
 const MARK_COLOR = "#e9b949";
 
 // (a save loaded, or the title screen: the marks were the last save's, its lines' states not this one's)
-save.loaded.on(() => {
-  for (const m of marked.values())
-    m.remove();
-  marked.clear();
-  follow("markers", false);
-});
+save.loaded.on(clearMarks);
 
 // (a line marked and since done: its mark goes, at the read that tells it)
 onChange(() => {

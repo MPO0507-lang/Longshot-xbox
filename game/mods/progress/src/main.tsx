@@ -24,8 +24,9 @@ import { state as playerState } from "longshot/player";
 import { state as cameraState } from "longshot/camera";
 import { global as store } from "longshot/storage";
 import { every } from "longshot/time";
-import { areaMap, areaMapNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow, closeWindow, follow, hereNow, isMarked,
-  load, onChange, openWindow, placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
+import { areaMap, areaMapNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow, clearMarks, closeWindow, follow, hereNow,
+  isMarked, load, markCount, onChange, onMarks, openWindow, placeName, statesNow, textsNow, toggleMark, windowOpen }
+  from "./shared";
 import type { AreaMap, Place } from "./shared";
 import { KIND_ICONS, SHOWS, STORY, WINDOW_LEAST, areaMaps, cell, current, firstView, fitted, floorAt, floorOf, fullName,
   groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones }
@@ -333,6 +334,9 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
     }
   };
   const [zone, setZone] = useState<string | null>(null);
+  // (the lines marked on the spot: the header's count, and the marks drawn again once they are all taken away)
+  const [marks, setMarks] = useState(markCount());
+  useEffect(() => onMarks(() => setMarks(markCount())), []);
   // (the line chosen: its row's key, kept while a filter or a read moves the list; its place when the key is gone)
   const [at, setAt] = useState({ i: 0, key: "" });
   const off = useMemo(() => new Set(kept.off), [kept]);
@@ -380,7 +384,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const area = list.find((x) => x.key === chosen);
   return (
     <>
-      <Head c={c} states={states} list={list} kept={kept} off={off} keep={keep} />
+      <Head c={c} states={states} list={list} kept={kept} off={off} keep={keep} marks={marks} />
       <Box style={s.body}>
         <Zones c={c} states={states} list={list} chosen={chosen} link={link} onChoose={(key) => {
           setZone(key);
@@ -426,8 +430,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
 }
 
 /** The header: the totals, Show and the rewards shown (kept between openings), and the whole game's bar */
-function Head({ c, states, list, kept, off, keep }: { c: Catalogue; states: State[]; list: Zone[]; kept: Kept;
-  off: ReadonlySet<string>; keep: (k: Kept) => void }): UiNode {
+function Head({ c, states, list, kept, off, keep, marks }: { c: Catalogue; states: State[]; list: Zone[]; kept: Kept;
+  off: ReadonlySet<string>; keep: (k: Kept) => void; marks: number }): UiNode {
   const [rewardsOpen, setRewardsOpen] = useState(false);
   const tx = textsNow();
   const all = list.reduce((k, z) => ({ done: k.done + z.done, feasible: k.feasible + z.feasible, total: k.total + z.total }),
@@ -453,6 +457,12 @@ function Head({ c, states, list, kept, off, keep }: { c: Catalogue; states: Stat
           <Text style={off.size ? s.segTextOn : s.segText} maxLines={1}>{off.size ? t("Rewards filter {n}/{total}", { n: c.rewards.length - off.size, total: c.rewards.length })
             : t("Rewards filter")}</Text>
         </Pressable>
+        {/* (the lines marked on the spot, every area's: taken away at once) */}
+        {marks ? (
+          <Pressable style={s.segItem} onPress={clearMarks} label={t("Remove the marks ({n})", { n: marks })}>
+            <Text style={s.segText} maxLines={1}>{t("Remove the marks ({n})", { n: marks })}</Text>
+          </Pressable>
+        ) : null}
       </Box>
       {rewardsOpen ? (
         <Box style={s.rewards}>
