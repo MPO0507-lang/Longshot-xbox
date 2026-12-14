@@ -284,6 +284,23 @@ mod tests {
     }
 
     #[test]
+    fn live_chooser_can_bind_once_to_a_recent_autosave_in_the_same_quest() {
+        let reused = Target { logical: 6, file: 14, record: 2, ..TARGET };
+        for (paused, choice, accepted) in
+            [(false, reused, true), (false, Target { master: false, ..reused }, false), (true, reused, false)]
+        {
+            *watch() = Some(Watch { target: TARGET, paused, stage: Stage::Choosing });
+            let bound = chosen(choice);
+            let actual = watch().as_ref().unwrap().target;
+            let duplicate = chosen(TARGET);
+            finish();
+            assert_eq!(bound, accepted);
+            assert_eq!(actual, if accepted { reused } else { TARGET });
+            assert!(!duplicate);
+        }
+    }
+
+    #[test]
     fn a_native_request_already_waiting_cannot_be_claimed_by_the_menu() {
         let storage = StorageReceipt { pending: true, ..StorageReceipt::default() };
         let result = Ticket::submit(&mut OwnThread, false, SaveProgress::default(), storage, requests());
