@@ -627,20 +627,14 @@ pub struct Session {
 /// lifts it (its passes, before it is split), its shape kept, then each summary made again from its callees' until none
 /// changes (from nothing read: a call cycle reads what some way through it does). A function the mods' switches change,
 /// one with a wrapper, or one the lift refuses has none: a call of it reads everything. With them, for each function
-/// the text its key holds: each callee's summary.
+/// the text its key holds: the summary of each function its code calls (its body's, its wrapper's and its versions':
+/// a function without a summary of its own still syncs its calls by its callees').
 fn program_summaries(s: &Session, jobs: usize, r: &Reporter) -> (llvm::Summaries, BTreeMap<u64, String>) {
     let program = s.program();
     let entries: Vec<u64> = s.plan.functions.keys().copied().collect();
     let per = entries.len().div_ceil(jobs.max(1)).max(1);
-    let shape = |e: u64| -> Option<llvm::Shape> {
-        if s.switched.contains_key(&e) {
-            return None;
-        }
-        let mut l = program.lift(e).ok()?;
-        if l.wrapper.is_some() {
-            return None;
-        }
-        let f = &mut l.body;
+    // (each function's shape, None for one without a summary, and the functions its code calls)
+    let prepared = |f: &mut mir::Function| {
         if s.o.fp_native {
             sem::native(f);
         }
@@ -650,15 +644,47 @@ fn program_summaries(s: &Session, jobs: usize, r: &Reporter) -> (llvm::Summaries
         if !s.o.no_simplify {
             passes::simplify(f);
         }
-        Some(llvm::Shape::of(f))
+        llvm::Shape::of(f)
     };
-    let shapes: BTreeMap<u64, llvm::Shape> = std::thread::scope(|sc| {
+    let shape = |e: u64| -> (Option<llvm::Shape>, BTreeSet<u64>) {
+        let Ok(mut l) = program.lift(e) else { return (None, BTreeSet::new()) };
+        let body = prepared(&mut l.body);
+        let mut callees: BTreeSet<u64> = body.callees().collect();
+        if let Some(w) = &mut l.wrapper {
+            callees.extend(prepared(w).callees());
+        }
+        let switched = s.switched.get(&e);
+        for v in switched.into_iter().flat_map(|sw| &sw.versions) {
+            if let Ok(mut lv) = program.version(v).lift(e) {
+                callees.extend(prepared(&mut lv.body).callees());
+            }
+        }
+        ((switched.is_none() && l.wrapper.is_none()).then_some(body), callees)
+    };
+    let all_shapes: Vec<(u64, Option<llvm::Shape>, BTreeSet<u64>)> = std::thread::scope(|sc| {
         let parts: Vec<_> = entries
             .chunks(per)
-            .map(|c| sc.spawn(move || c.iter().filter_map(|&e| Some((e, shape(e)?))).collect::<Vec<_>>()))
+            .map(|c| {
+                sc.spawn(move || {
+                    c.iter()
+                        .map(|&e| {
+                            let (sh, callees) = shape(e);
+                            (e, sh, callees)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
             .collect();
         parts.into_iter().flat_map(|h| h.join().expect("a summary worker panicked")).collect()
     });
+    let mut shapes: BTreeMap<u64, llvm::Shape> = BTreeMap::new();
+    let mut called: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    for (e, sh, callees) in all_shapes {
+        if let Some(sh) = sh {
+            shapes.insert(e, sh);
+        }
+        called.insert(e, callees);
+    }
     let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for (&e, sh) in &shapes {
         for t in sh.callees() {
@@ -687,14 +713,13 @@ fn program_summaries(s: &Session, jobs: usize, r: &Reporter) -> (llvm::Summaries
         sums.len(),
         entries.len()
     ));
-    let texts = shapes
+    let texts = called
         .iter()
-        .map(|(&e, sh)| {
-            let callees: BTreeSet<u64> = sh.callees().collect();
-            let t = callees.iter().map(|t| format!("{t:x}:{:x}", sums.get(t).map_or(all, |x| x.reads))).collect();
-            (e, t)
+        .map(|(&e, callees)| {
+            let t: Vec<String> =
+                callees.iter().map(|t| format!("{t:x}:{:x}", sums.get(t).map_or(all, |x| x.reads))).collect();
+            (e, t.join(" "))
         })
-        .map(|(e, t): (u64, Vec<String>)| (e, t.join(" ")))
         .collect();
     (sums, texts)
 }

@@ -255,7 +255,8 @@ fn joins(f: &Function, succs: &[Vec<usize>], preds: &[Vec<usize>], live: &Live) 
         for b in 0..nb {
             let any = preds[b].iter().fold(0, |acc, &p| acc | out[p]);
             let all = if entry(b) { 0 } else { preds[b].iter().fold(u128::MAX, |acc, &p| acc & out[p]) };
-            let more = any & !all & exposed[b] & !at[b];
+            // (and only what may still be read there: a way on that never leaves, an endless loop, reads nothing)
+            let more = any & !all & exposed[b] & live.live_in[b] & !at[b];
             if more != 0 {
                 at[b] |= more;
                 grew = true;
@@ -406,9 +407,6 @@ struct Live<'a> {
 impl<'a> Live<'a> {
     fn new(f: &'a Function, sums: Option<&'a Summaries>, succs: &'a [Vec<usize>], exits: &'a [bool]) -> Live<'a> {
         let mut l = Live { sums, live_in: vec![0; f.block_count()], succs, exits };
-        if sums.is_none() {
-            return l;
-        }
         let mut changed = true;
         while changed {
             changed = false;

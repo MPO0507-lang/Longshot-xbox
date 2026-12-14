@@ -1849,7 +1849,8 @@ fn each_helper_is_called_by_the_convention_it_is_defined_with() {
 /// The summaries of `drawn`'s callee (0x8000_2000): it reads one of the drawn locations, drawn by `seed`.
 fn drawn_summaries(seed: u64) -> sync::Summaries {
     let locs = [Loc::X(0), Loc::X(9), Loc::X(19), Loc::Sp, Loc::X(30)];
-    let reads = locs[(seed % locs.len() as u64) as usize].bit() | if seed.is_multiple_of(3) { Loc::X(9).bit() } else { 0 };
+    let reads =
+        locs[(seed % locs.len() as u64) as usize].bit() | if seed.is_multiple_of(3) { Loc::X(9).bit() } else { 0 };
     [(0x8000_2000, sync::Summary { reads })].into_iter().collect()
 }
 
@@ -1938,7 +1939,10 @@ fn a_summary_is_what_its_function_and_its_callees_may_read_before_writing() {
     let one = f.push(b0, Op::Const { ty: Type::I64, value: 1 });
     f.push(b0, Op::Set(Loc::X(1), one));
     let z = f.push(b0, Op::Get(Loc::Flag(Flag::Z)));
-    f.terminate(b0, Term::Branch { cond: z, then: Edge::new(Dest::Block(b1), false), otherwise: Edge::new(Dest::Block(b2), false) });
+    f.terminate(
+        b0,
+        Term::Branch { cond: z, then: Edge::new(Dest::Block(b1), false), otherwise: Edge::new(Dest::Block(b2), false) },
+    );
     f.push(b1, Op::Call { target: 0x8000_2000 });
     f.terminate(b1, Term::Return);
     f.terminate(b2, Term::Jump(Edge::new(Dest::Tail(0x8000_3000), false)));
@@ -1960,4 +1964,38 @@ fn a_summary_is_what_its_function_and_its_callees_may_read_before_writing() {
     g.push(b, Op::CallIndirect { target: x5, usual: None });
     g.terminate(b, Term::Return);
     assert_eq!(sync::summarize(&g, &sums).reads, sync::every());
+}
+
+#[test]
+fn a_location_dropped_at_a_call_is_not_stored_on_a_way_into_an_endless_loop() {
+    // (entry -> a or b; a: x9 = 7, call (reads nothing) -> m or l; b: x9 = 6 -> m or return; m -> l or c;
+    // c: x9 = 8, return; l: endless. x9 is dead after a's call: no way on reads it, so no join stores it)
+    let mut f = Function::new(0x8000_1000);
+    let e = f.start;
+    let [a, b, m, c, l, r] = [1, 2, 3, 4, 5, 6].map(|i| f.add_block(0x8000_1000 + 4 * i));
+    let to = |x: BlockId| Edge::new(Dest::Block(x), false);
+    let branch = |f: &mut Function, at: BlockId, then: BlockId, otherwise: BlockId| {
+        let z = f.push(at, Op::Get(Loc::Flag(Flag::Z)));
+        f.terminate(at, Term::Branch { cond: z, then: to(then), otherwise: to(otherwise) });
+    };
+    branch(&mut f, e, a, b);
+    let seven = f.push(a, Op::Const { ty: Type::I64, value: 7 });
+    f.push(a, Op::Set(Loc::X(9), seven));
+    f.push(a, Op::Call { target: 0x8000_2000 });
+    branch(&mut f, a, m, l);
+    let six = f.push(b, Op::Const { ty: Type::I64, value: 6 });
+    f.push(b, Op::Set(Loc::X(9), six));
+    branch(&mut f, b, m, r);
+    branch(&mut f, m, l, c);
+    let eight = f.push(c, Op::Const { ty: Type::I64, value: 8 });
+    f.push(c, Op::Set(Loc::X(9), eight));
+    f.terminate(c, Term::Return);
+    f.terminate(l, Term::Jump(to(l)));
+    f.terminate(r, Term::Return);
+    f.verify().unwrap();
+    let sums: sync::Summaries = [(0x8000_2000, sync::Summary { reads: 0 })].into_iter().collect();
+    for callee_saved in [true, false] {
+        let s = sync::sync(&f, callee_saved, true, Some(&sums));
+        assert_eq!(sync::check(&f, &s, callee_saved, Some(&sums)), Ok(()), "{f}");
+    }
 }
