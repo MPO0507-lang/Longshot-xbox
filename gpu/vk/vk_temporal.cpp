@@ -772,7 +772,7 @@ bool pose_read_at_draw(const State& s, const State::Skin& k, bool staged) {
     return k.pose != State::Skin::kNoPose && staged && (size_t)k.pose + 16 + (size_t)k.nbones * 48 <= s.pose_bytes.size();
 }
 
-// ---- (longshot) SegXfer: a skinned draw's reads across a segment's cut (docs/segmented-binding.md). gpu_buffer_bind returns such
+// ---- (longshot) SegXfer: a skinned draw's reads across a segment's cut (docs/dev/reference/segmented-binding.md). gpu_buffer_bind returns such
 // a range empty; actor_motion's failure branches bind it piece by piece (gpu_span_bind, after the dispatch's admission, which
 // demanded it: temporal_actor_demands). Only where a domain exists (gpu_span_any: macOS) ----
 /// A refused read (no room in the recording's arena): logged at error level and counted (the first 16, then every 1000th); the

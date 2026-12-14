@@ -1756,7 +1756,7 @@ bool gpu_put(VkCommandBuffer cmd, const BufferRef& b, const uint8_t* d, uint64_t
     return true;
 }
 
-// ---- (longshot) SegXfer: the stream's writes, copies and fills of a range across a segment's cut (docs/segmented-binding.md).
+// ---- (longshot) SegXfer: the stream's writes, copies and fills of a range across a segment's cut (docs/dev/reference/segmented-binding.md).
 // gpu_buffer_bind returns such a range empty; the failure branch binds it piece by piece (gpu_span_bind, after the operation's
 // admission, which demanded the whole range) and records the command per piece, in place, in command order as one. Only where
 // a domain exists (gpu_span_any: macOS); everywhere else every path below is the one it was ----

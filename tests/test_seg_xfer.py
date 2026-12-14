@@ -2,7 +2,7 @@
 
 SegMem (vk_memory.cpp) imports a connected guest span past one device allocation as segments; a range across a cut is never one
 memory, so gpu_buffer_bind / gpu_buffer return it empty and the consumer binds it piece by piece (gpu_span_bind / gpu_span,
-docs/segmented-binding.md). tests/seg_xfer_test.cpp runs, cut out of the source with SegMem's interface and SegBind's arena
+docs/dev/reference/segmented-binding.md). tests/seg_xfer_test.cpp runs, cut out of the source with SegMem's interface and SegBind's arena
 modelled as their contracts say (vk_internal.h), every SegXfer consumer except copy_b2t (tests/test_vulkan_copy_span.py runs that):
 - vk_replay.cpp gpu_write (the stream's writes), NOP_COPY_B2B and NOP_CLEAR_BUF;
 - vk_texture.cpp upload_unswizzle_gpu (the GPU unswizzle's source, through gpu_span);

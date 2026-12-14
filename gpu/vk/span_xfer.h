@@ -1,4 +1,4 @@
-// (longshot) SegXfer: a transfer's bytes over a span's pieces (vk_internal.h SpanRef; docs/segmented-binding.md).
+// (longshot) SegXfer: a transfer's bytes over a span's pieces (vk_internal.h SpanRef; docs/dev/reference/segmented-binding.md).
 //
 // A guest range across a segment's cut is bound piece by piece (gpu_span_bind / gpu_span): pieces ascending in guest order,
 // adjacent, covering [0, size) of the range exactly, piece i's bytes at its buffer's [offset, offset + size). A copy, fill,

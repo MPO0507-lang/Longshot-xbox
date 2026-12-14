@@ -9,7 +9,7 @@ helper, a seam after a binding, a binder called from an operation with no seam, 
 anything, or a gpu_span_bind / gpu_span that does not follow its own gpu_buffer_bind / gpu_buffer of the same arguments fails this
 check.
 
-The list is SITES_BASE plus one block per consumer lane (docs/segmented-binding.md): SITES_BIND (SegBind), SITES_XFER (SegXfer),
+The list is SITES_BASE plus one block per consumer lane (docs/dev/reference/segmented-binding.md): SITES_BIND (SegBind), SITES_XFER (SegXfer),
 SITES_TEXEL (TexelDesc), merged when the check runs; each lane adds its new sites only to its own block, so their merges never
 touch the same lines, and a key in two blocks fails.
 

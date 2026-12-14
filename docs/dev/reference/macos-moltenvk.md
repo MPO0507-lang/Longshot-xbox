@@ -17,7 +17,7 @@ slot to pass it`: 39 pipelines at start #28). `MVKPipelineLayout::Create` reserv
 indices for argument buffers in every stage, whatever the layout's set count, and that constant became 16 when SPIRV-Cross
 raised `kMaxArgumentBuffers` from 8 (SPIRV-Cross 763015417e). A vertex stage that reads a storage buffer's length then has
 no index left for MoltenVK's buffer-size buffer, and a vertex binding of 14 silently takes the push constants' index.
-`docs/patches/moltenvk-argbuf-slots.patch` makes it reserve indices only up to the layout's last argument-buffer set
+`docs/dev/reference/patches/moltenvk-argbuf-slots.patch` makes it reserve indices only up to the layout's last argument-buffer set
 (`MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm`, and a line in `Docs/Whats_New.md`). With it, start #31 (arm64) had no such
 error, no failed graphics pipeline and no skipped draw. The fix belongs in MoltenVK; once a MoltenVK release has it, that
 release replaces this recipe.
@@ -37,7 +37,7 @@ Run in bash with `LS` set to this checkout; `W` is an empty work folder (default
 set -euo pipefail
 LS="${LS:?set LS to the Longshot checkout}"; W="${W:-$PWD/moltenvk-build}"; JOBS="${JOBS:-4}"
 MVK=5189f8de86ec365860f63bf1da736815cfaea5cd
-PATCH="$LS/docs/patches/moltenvk-argbuf-slots.patch"
+PATCH="$LS/docs/dev/reference/patches/moltenvk-argbuf-slots.patch"
 PATCH_SHA=74f517e3ed9f2b0e473e811c48802fa54c2c627cc9a144471f143cd633bd99fc
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 mkdir -p "$W/archives"; rm -rf "$W/src" "$W/obj" "$W/gen" "$W/out"; S="$W/src"

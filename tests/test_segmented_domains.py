@@ -9,7 +9,7 @@ the segments are the planner's cuts, each one import at most the cap, the page t
 memory, a view across a cut is never one memory (refused, not owed, counted) and gpu_span_bind gives its pieces, the priced
 extra segment, growth and a moved cut after a handoff with the old segments kept until their work is done, the segment set
 frozen while a parallel replay's workers run, a domain the planner refuses reported, and nothing of it off alias isolation.
-And the consumer contract the segmented consumer lanes code against (C0, docs/segmented-binding.md): gpu_span_any() is 0 before
+And the consumer contract the segmented consumer lanes code against (C0, docs/dev/reference/segmented-binding.md): gpu_span_any() is 0 before
 any domain, 1 after the segments, 2 with two disjoint domains and 1 again once one operation merges them, and 0 after the domain
 table is emptied and committed (production keeps a domain for the run; that is the fixture's retirement); gpu_span gives the same
 pieces as gpu_span_bind through gpu_buffer, never gpu_buffer_bind (no written marks, no mirror), all or none; every piece carries

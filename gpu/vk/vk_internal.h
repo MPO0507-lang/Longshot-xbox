@@ -377,7 +377,7 @@ void memory_admission_stats(AdmissionStats* out);
 // arena and records nothing: the pieces are the segments' own buffers; gathering pieces into a renderer buffer (vertex, index,
 // indirect, uniform, B2T/T2B: SegArena, below) and piece-array descriptors are the consumers' (SegBind, SegXfer, TexelDesc). Only
 // under alias isolation (memory_admission_on: macOS) is a domain ever made: elsewhere gpu_span_any() is false for the whole run and
-// every consumer stays on its single path, byte for byte as before (docs/segmented-binding.md). The consumer contract:
+// every consumer stays on its single path, byte for byte as before (docs/dev/reference/segmented-binding.md). The consumer contract:
 //  - test gpu_span_any() first: false means no domain, no cut, nothing of the below to do;
 //  - call gpu_span_bind only where gpu_buffer_bind for the same (gpu, size, written) came back empty, gpu_span only where gpu_buffer
 //    for the same (gpu, size) did, after the operation's admission (the span is admitted with its operation: its resolver demands

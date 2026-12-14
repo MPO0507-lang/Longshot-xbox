@@ -455,7 +455,7 @@ static void run(const char* only) {
         check(!gpu_span_any(), "a refused domain counted as live");
 #endif
     }
-    // ---- (C0) the consumer contract (vk_internal.h; docs/segmented-binding.md): what SegBind, SegXfer and TexelDesc code against ----
+    // ---- (C0) the consumer contract (vk_internal.h; docs/dev/reference/segmented-binding.md): what SegBind, SegXfer and TexelDesc code against ----
     if (want("any")) {   // gpu_span_any: the live domains' count, published where the domain set changes (seg_commit)
 #if HAVE_CONTRACT
         reset(true, 96 * MiB);

@@ -10930,7 +10930,7 @@ void probe_log(uint64_t f) {
 // the pass, where no copy can be recorded) and copied out once the pass ends ("dump buffer ... mesh indirect")
 namespace {
 TLS_OBJECT(dump_mesh_indirect, std::vector<std::pair<uint64_t, uint64_t>>)   // (program key, indirect address)
-// ---- (longshot) SegXfer: the side readers of a range across a segment's cut (docs/segmented-binding.md): the frame dump's mesh
+// ---- (longshot) SegXfer: the side readers of a range across a segment's cut (docs/dev/reference/segmented-binding.md): the frame dump's mesh
 // arguments, the draw statistics' copies, the mesh-indirect convert and the mesh fallback's indirect input. gpu_buffer_bind returns
 // such a range empty; their failure branches bind it piece by piece (gpu_span_bind, after the operation's admission, which
 // demanded it) and copy per piece. Only where a domain exists (gpu_span_any: macOS) ----
