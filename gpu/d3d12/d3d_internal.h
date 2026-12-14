@@ -509,11 +509,19 @@ struct State {
 const void* descriptor_ok(const void* p, size_t n);   // a registration's pointer checked (null when refused)
 void register_texture(int id, const nvn_tex* t, const nvn_view* v);
 void register_sampler(int id, const nvn_samp_par* p);
+/// The registrations as of a moment: those of textures and of samplers so far (unset: all there are)
+struct RegistrationsView {
+    uint64_t tex = ~0ull, samp = ~0ull;
+};
+RegistrationsView registrations_now();
+void registrations_keep(bool on);   // (replay_mu) what registrations replace is kept, for the submits stopped at waits; off: let go
+void registrations_read_as(const RegistrationsView& v);   // what this thread's lookups answer as of, from here on
+int64_t registrations_old_answers();   // lookups so far answered with a registration replaced since
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view);
 bool sampler_of(int id, nvn_samp_par* p);
 bool lookups_locked();   // (RX_D3D12_LOCKED_LOOKUPS=1: texture_of, sampler_of and inplace_buffer take their locks each time)
 uint64_t registrations_generation();   // changes whenever a texture id may resolve to another texture
-uint32_t texture_version(int id);      // a texture id's registrations so far: changes whenever it may resolve to another
+uint32_t texture_version(int id);      // of the registration texture_of answers with: changes whenever it may resolve to another
 /// RX_D3D12_MEMOS, as the replay's list has it (d3d_draw.cpp list_switches sets it at each list; HOS_AB may flip it): 1
 /// program_for's memo of the programs asked for, 2 texture_answer's of each texture id's answer, 4 texture_srv's of what each
 /// texture id found, 8 graphics_pipeline's of the last draws' pipelines, 16 stage_samplers' of each stage's last sampler
@@ -640,11 +648,10 @@ struct ReplayPin {
     ReplayPin& operator=(const ReplayPin&) = delete;
 };
 uint64_t push_value();         // (replay_mu) the next fence value: one a submit, one a present
-// (replay_mu) work for the timeline at value, which the GPU ends at gpu: after runs once the GPU got there and everything
-// before value retired, then value counts as replayed
+// (replay_mu) work for the timeline at value, which the GPU ends at gpu: after runs once the GPU got there and what
+// was replayed before it retired, then value counts as done
 void retire_add(uint64_t value, uint64_t gpu, std::function<void()> after);
-void force_parked();           // (replay_mu) a queue stopped at a wait goes on past it (a present, a long wait)
-/// (replay_mu, held by lk) a present: the queues stopped at a wait go on, held for first (RX_D3D12_HOLD_MS), then forced
+/// (replay_mu, held by lk) a present: held while queues are stopped at waits, RX_D3D12_HOLD_MS at most
 void present_hold(std::unique_lock<std::mutex>& lk);
 void present_anchor();         // (replay_mu) the counters' timestamps are scaled from this present on
 int64_t draws_skipped();

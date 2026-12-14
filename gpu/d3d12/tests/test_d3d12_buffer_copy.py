@@ -7,8 +7,8 @@ game may have written the next frame's bytes there, and a draw later in the same
       a source the CPU writes is copied as the replay saw it; one GPU work writes, as the GPU finds it; both before the draw
       after them on the list; inside one pool too, one range over the other either way, in parts;
       the destination is read in place from then on, and the homes over it are given up;
-      a side outside the pools opened in place records nothing, and is the CPU's as before;
-  - a write still to make from the CPU over either side keeps the copy on the CPU, behind it; the copies made on the GPU do not;
+      a side outside the pools opened in place records nothing, and is made by the CPU in its place;
+  - a write still to make from the CPU over either side keeps the copy on the CPU, after it; the copies made on the GPU do not;
   - the replay shows the copied bytes to the uniforms it reads on the CPU, and marks the pages written once the GPU passed.
 
     python -I -B gpu/d3d12/tests/test_d3d12_buffer_copy.py [--cxx clang++]
@@ -101,6 +101,7 @@ static ID3D12Resource* b2b_scratch() { return &scratch; }
 @@DEFERRED@@
 static std::mutex retire_mu;
 static std::deque<std::unique_ptr<Retire>> retire_q;
+static std::vector<std::unique_ptr<Retire>> retire_open;
 static const Retire* retiring;
 @@LATE@@
 
@@ -148,14 +149,17 @@ int main() {
     // (the CPU's late writes)
     retire_q.push_back(std::make_unique<Retire>());
     auto& ops = retire_q.back()->ops;
-    ops.push_back({Deferred::copied, 0, 0x100, 64, nullptr, 0});
+    ops.push_back({Deferred::copied, 0, 0x100, 64, nullptr});
     CHECK(!late_write_over(0x100, 64, true));
-    ops.push_back({Deferred::write, 0, 0x200, 64, nullptr, 0});
+    ops.push_back({Deferred::write, 0, 0x200, 64, nullptr});
     CHECK(!late_write_over(0x200, 64, false) && late_write_over(0x200, 64, true) && !late_write_over(0x240, 64, true));
-    ops.push_back({Deferred::write32, 7, 0x300, 0x1000, nullptr, 0});
+    ops.push_back({Deferred::write32, 7, 0x300, 0x1000, nullptr});
     CHECK(late_write_over(0x2fd, 4, false) && !late_write_over(0x304, 4, false));
+    retire_open.push_back(std::make_unique<Retire>());   // (a submit still being replayed)
+    retire_open.back()->ops.push_back({Deferred::fill, 0, 0x6000, 16, nullptr});
+    CHECK(late_write_over(0x600f, 4, false) && !late_write_over(0x6010, 4, false));
     Retire now;
-    now.ops.push_back({Deferred::fill, 0, 0x5000, 16, nullptr, 0});
+    now.ops.push_back({Deferred::fill, 0, 0x5000, 16, nullptr});
     retiring = &now;
     CHECK(late_write_over(0x5008, 4, false));
     return bad;
@@ -175,7 +179,7 @@ def main():
     for what, piece in (("behind the CPU's late writes", "!late_write_over(c->src, c->size, false) && !late_write_over(c->dst, c->size, true) &&"),
                         ("its bytes shown to the CPU's reads", "ub_update(p.value, c->dst, bytes.size(), bytes.data());"),
                         ("its pages marked once the GPU passed", "p.retire->ops.push_back({Deferred::copied,"),
-                        ("the CPU's otherwise", "p.retire->ops.push_back({Deferred::copy,")):
+                        ("the CPU's otherwise, at its place (copy_now)", "copy_now(*p.retire, p.value, c->dst, c->src, c->size);")):
         if piece not in case:
             fails.append("NOP_COPY_B2B: not " + what)
     if "case Deferred::copied: touch_memory(d.dst, d.size); break;" not in replay:

@@ -4,15 +4,13 @@
 //
 //  - A submit is replayed on the thread that submits, under one lock with presents and the CPU's event signals.
 //  - A NOP_WAIT_EVENT that does not hold stops its queue there (parked); the queue's later submits wait behind it. It goes on
-//    when a submit or a CPU signal makes the wait hold, at a present (held for that first, RX_D3D12_HOLD_MS at most:
-//    present_hold), after 3 ms of a fence wait that needs its work (wait_for), or after 50 ms stopped (held on while a thread
-//    of the game's waits for the GPU: overdue).
+//    when a submit or a CPU signal makes the wait hold, and not before (settle). Presents, other queues and their fences go on
+//    meanwhile (present_hold, value_done).
 //  - What the GPU's timeline writes to memory (event signals, buffer updates, copies and fills) is written once the GPU passed
-//    the work before it, by the retire thread, in fence order; then the fence value counts as replayed. Counter reports and
+//    the work before it, by the retire thread, in the order it was replayed; then the fence value counts as done. Counter reports and
 //    render conditions are read and written in stream order, as the Vulkan back end does (the game gates clears with them).
 #include "d3d_draw.h"
 
-#include "../vk/hold_gpu.h"   // (the Vulkan back end's rule for queues stopped past hold_ms: overdue)
 #include "../vk/vk_fps.h"     // (the FPS counter's Breakdown: the game's fence waits, a held present)
 
 #include <algorithm>
@@ -21,6 +19,7 @@
 #include <cstring>
 #include <deque>
 #include <intrin.h>   // (__rdtsc: RunDetail)
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -68,17 +67,15 @@ namespace {
 
 // A memory operation of the GPU's timeline, done on the CPU once the GPU passed the work before it
 struct Deferred {
-    enum Kind : uint8_t { write32, add32, write, copy, fill, call, copied } kind;   // (copied: by the GPU, copy_b2b)
+    enum Kind : uint8_t { write32, add32, write, fill, call, copied } kind;   // (copied: by the GPU, copy_b2b)
     uint32_t value;        // (call: its place in Retire::calls, what writes the range)
     uint64_t dst, size;
     const uint8_t* data;   // (write) the record's bytes: alive until the value they belong to counts as replayed
-    uint64_t src;          // (copy) the source's GPU address
 };
 
 struct Retire {
-    uint64_t value = 0;   // the fence value it completes
+    uint64_t value = 0;   // the fence value it completes (0: none, a part of a submit: retire_part)
     uint64_t gpu = 0;     // the GPU timeline value that ends its work and all work before it
-    bool ready = false;   // (retire_mu) replayed to its end: one stopped at a wait is not
     std::vector<Deferred> ops;
     std::vector<std::function<void()>> calls;   // (ops' own, in their order among them: a texture-to-buffer copy's)
     std::vector<std::function<void()>> after;   // (once the GPU got there and ops are done: shots)
@@ -89,13 +86,16 @@ struct Pending {   // a submit of one queue, replayed up to at / off
     std::vector<uint64_t> handles;
     size_t at = 0, off = 0;   // the recording, and the byte offset of its next record in it (0: its NOP_BEGIN)
     Retire* retire = nullptr;
+    RegistrationsView view;   // the textures and samplers as they were registered when the game made the submit
 };
 
 struct Queue {
     std::deque<Pending> pending;
     bool parked = false;          // stopped at a NOP_WAIT_EVENT that does not hold
     int64_t parked_ns = 0;        // (the host's clock) since when
-    int64_t held_at = 0;          // (overdue) the parked_ns of the stop it was last held on past 50 ms in
+    nvn_p_wait_event wait{};      // (parked) the wait it is stopped at
+    bool woken = false;           // (parked) an event took the value the wait is for since: it goes on, whatever the event holds by then
+    bool told = false;            // (parked) the log has said how long it is stopped
     int64_t stopped_at = 0;       // (diag_clock: RX_D3D12_GPU_TIMES' idle line) its stop's start
     bool render_enabled = true;   // NOP_RENDER_ENABLE, NOP_RENDER_COND: clears and draws are left out while false
     Attachment color[8] = {};     // NOP_SET_RT's, through the game's views of them
@@ -116,26 +116,21 @@ std::atomic<int64_t> draws{0};                   // draws recorded (the control 
 std::atomic<int64_t> skipped{0};                 // draws and dispatches left out (M1 draws none)
 std::atomic<int64_t> dispatched{0};              // dispatches recorded (the FPS counter's Dev line)
 std::atomic<int64_t> masked_clears{0};
-std::atomic<int64_t> forced_waits{0};
-// (replay_mu) what makes a queue go past a wait that does not hold now (forced_by's index): a present, a fence wait that needs
-// the stopped work, the time it stopped for (settle)
-enum ForceWhy { why_present, why_wait, why_time, why_count };
-int force_why = why_time;
-std::atomic<int64_t> forced_by[why_count];
+std::atomic<int64_t> long_stops{0}, longest_stop{0};   // queues stopped at a wait past 50 ms, and the longest stop (ns)
 std::atomic<uint64_t> stopped_min{UINT64_MAX};   // (replay_mu writes) the oldest submit a queue is stopped in: its fence value
-std::atomic<int> gpu_waiters{0};                 // the game's threads in a fence wait that needs none of the stopped work
-std::atomic<int64_t> gpu_wait_seen{0};           // (host->now_ns) when such a wait last ended
-std::atomic<int64_t> held_for_gpu{0}, held_for_gpu_forced{0};
 std::condition_variable unparked_cv;   // (replay_mu) a parked queue went on
-std::atomic<int64_t> held_presents{0}, held_forced{0}, held_ns{0};
+std::atomic<int64_t> held_presents{0}, held_passed{0}, held_ns{0};
 uint64_t ts_anchor_ns;                           // (replay_mu) the last present's time: counter reports scale from it
 
 std::mutex retire_mu;
 std::condition_variable retire_cv;
-std::deque<std::unique_ptr<Retire>> retire_q;    // (retire_mu) in fence order
+std::deque<std::unique_ptr<Retire>> retire_q;    // (retire_mu) replayed to their ends, in the order they were: the GPU's
+std::vector<std::unique_ptr<Retire>> retire_open;   // (retire_mu) the submits not replayed to their ends yet
+std::condition_variable retired_cv;              // (retire_mu) the retirer applied one
 const Retire* retiring = nullptr;                // (retire_mu) the one the retirer is applying
 std::mutex done_mu;
-std::condition_variable done_cv;                 // (done_mu) completed moved
+std::condition_variable done_cv;                 // (done_mu) completed moved, or a value past it is done
+std::set<uint64_t> done_past;                    // (done_mu) values done while an earlier one is not (its queue is stopped at a wait)
 std::condition_variable_any watch_cv;            // (replay_mu) a queue parked: the watcher looks every millisecond
 int64_t stop_sends, stop_drawn;                  // (replay_mu) open lists sent as a queue stopped at a wait, and their draws
 bool signal_left;   // (replay_mu) a CPU signal left the replay it lets go on to the watcher (RX_D3D12_SIGNAL_THREAD): not done yet
@@ -184,6 +179,14 @@ bool wait_holds(const nvn_p_wait_event& w) {
     }
 }
 
+// (replay_mu) An event's value as the replay sees it from here on. A queue stopped at a wait this value satisfies goes on, also
+// when the event has moved past it before that queue's turn (EQUAL, then the next signal)
+void event_set(uint64_t gpu, uint32_t value) {
+    events[gpu] = value;
+    for (auto& [key, q] : queues)
+        if (q.parked && q.wait.gpu == gpu && wait_holds(q.wait)) q.woken = true;
+}
+
 void fill_memory(uint64_t dst, uint64_t size, uint32_t value) {
     std::vector<uint32_t> chunk((size_t)std::min<uint64_t>((size + 3) / 4, 16384), value);
     for (uint64_t done = 0; done < size;) {
@@ -207,17 +210,67 @@ bool late_write_over(uint64_t lo, uint64_t n, bool updates) {
     if (retiring && in(*retiring)) return true;
     for (const auto& r : retire_q)
         if (in(*r)) return true;
+    for (const auto& r : retire_open)
+        if (in(*r)) return true;
     return false;
 }
 
-void copy_memory(uint64_t dst, uint64_t src, uint64_t size) {
-    std::vector<uint8_t> chunk((size_t)std::min<uint64_t>(size, 1u << 20));
-    for (uint64_t done = 0; done < size;) {
-        const uint64_t n = std::min<uint64_t>(size - done, chunk.size());
-        host->gpu_read(src + done, chunk.data(), n);
-        host->gpu_write(dst + done, chunk.data(), n);
-        done += n;
+void retired_ready(Retire* r, uint64_t gpu) {
+    r->gpu = gpu;
+    {
+        std::lock_guard<std::mutex> g(retire_mu);
+        const auto it = std::find_if(retire_open.begin(), retire_open.end(), [r](const auto& o) { return o.get() == r; });
+        retire_q.push_back(std::move(*it));
+        retire_open.erase(it);
     }
+    retire_cv.notify_one();
+}
+std::vector<Retire*> run_ended;   // (replay_mu) the submits the run replayed to their ends and has not handed over yet (run)
+void run_ended_ready(uint64_t gpu) {
+    for (Retire* r : run_ended) retired_ready(r, gpu);
+    run_ended.clear();
+}
+
+// doc: docs/d3d12.md#6-sync
+// (replay_mu) The part of a submit replayed so far handed to the retirer on its own (no fence value: the submit's comes with its
+// end): its writes from the CPU reach memory once the GPU passed the work before them, though the rest of the submit is not
+// replayed yet
+void retire_part(Retire& r) {
+    if (r.ops.empty()) return;
+    auto part = std::make_unique<Retire>();
+    part->gpu = cmd_flush();
+    part->ops.swap(r.ops), part->calls.swap(r.calls);
+    {
+        std::lock_guard<std::mutex> g(retire_mu);
+        retire_q.push_back(std::move(part));
+    }
+    retire_cv.notify_one();
+}
+
+// doc: docs/d3d12.md#6-sync
+// (replay_mu) A buffer copy the GPU cannot make (a side outside the pools opened in place, or bytes a write of the CPU's has still
+// to bring): everything replayed before it is done first, on the GPU and in memory, then it is made here, so that nothing after it
+// is in its source and all that comes after it finds its bytes
+void copy_now(Retire& r, uint64_t value, uint64_t dst, uint64_t src, uint64_t size) {
+    const uint64_t gpu = cmd_flush();
+    run_ended_ready(gpu);
+    retire_part(r);
+    {
+        std::unique_lock<std::mutex> lk(retire_mu);
+        retired_cv.wait(lk, [] { return retire_q.empty() && !retiring; });
+    }
+    gpu_wait(gpu);   // (what it drew with no write of the CPU's after)
+    std::vector<uint8_t> bytes((size_t)size);
+    if (!host->gpu_read(src, bytes.data(), size) || !host->gpu_write(dst, bytes.data(), size)) {
+        static int told = 0;
+        if (told++ < 8)
+            logf("d3d12: a buffer copy %#llx -> %#llx, %#llx bytes: not all of it is the game's memory", (unsigned long long)src,
+                 (unsigned long long)dst, (unsigned long long)size);
+        return;
+    }
+    cbuf_retired_write(dst, size);
+    ub_update(value, dst, size, bytes.data());   // (over the uniform updates before it, which are shown until the submit retired)
+    memory_collect_written();                    // (the homes, the mirrors and the textures take it)
 }
 
 // A counter report: 16 bytes {counter, timestamp} in stream order, as the Vulkan back end writes them (vk_replay.cpp
@@ -524,8 +577,8 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
     switch (h->op) {
     case NOP_SIGNAL_EVENT:
         if (const auto* s = payload<nvn_p_signal>(h)) {   // (mode 0 WRITE, 1 ADD: the add is the GPU's, on memory, when it gets there)
-            events[s->gpu] = s->mode == 1 ? event_value(s->gpu) + s->value : s->value;
-            p.retire->ops.push_back({s->mode == 1 ? Deferred::add32 : Deferred::write32, s->value, s->gpu, 4, nullptr, 0});
+            event_set(s->gpu, s->mode == 1 ? event_value(s->gpu) + s->value : s->value);
+            p.retire->ops.push_back({s->mode == 1 ? Deferred::add32 : Deferred::write32, s->value, s->gpu, 4, nullptr});
         }
         break;
     case NOP_REPORT_COUNTER:
@@ -541,14 +594,14 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
                      (unsigned long long)c->size);
             homes_stream_write(c->dst, c->size, "a buffer copy");
             // (in the stream's order: on the GPU, from the source's bytes as they are now where the CPU writes it. One the CPU's
-            // own late writes reach, or outside the pools opened in place, on the CPU after them, once the GPU passed)
+            // own late writes reach, or outside the pools opened in place, on the CPU, all that is before it done first)
             std::vector<uint8_t> bytes;
             if (!late_write_over(c->src, c->size, false) && !late_write_over(c->dst, c->size, true) &&
                 copy_b2b(c->dst, c->src, c->size, &bytes)) {
-                p.retire->ops.push_back({Deferred::copied, 0, c->dst, c->size, nullptr, 0});
+                p.retire->ops.push_back({Deferred::copied, 0, c->dst, c->size, nullptr});
                 if (!bytes.empty()) ub_update(p.value, c->dst, bytes.size(), bytes.data());   // (the draws' uniforms read on the CPU)
             } else {
-                p.retire->ops.push_back({Deferred::copy, 0, c->dst, c->size, nullptr, c->src});
+                copy_now(*p.retire, p.value, c->dst, c->src, c->size);
             }
         }
         break;
@@ -559,7 +612,7 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
                 logf("d3d12: uniform update %#llx, %#llx bytes", (unsigned long long)u->dst, (unsigned long long)u->size);
             if (const uint64_t n = std::min<uint64_t>(u->size, room)) {
                 homes_stream_write(u->dst, n, "a uniform update");
-                p.retire->ops.push_back({Deferred::write, 0, u->dst, n, reinterpret_cast<const uint8_t*>(u + 1), 0});
+                p.retire->ops.push_back({Deferred::write, 0, u->dst, n, reinterpret_cast<const uint8_t*>(u + 1)});
                 ub_update(p.value, u->dst, n, u + 1);   // (the draws after it read it, before the GPU's timeline wrote it)
             }
         }
@@ -571,7 +624,7 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
             homes_stream_write(c->dst, c->size, c->size <= 256 ? "a buffer clear (on the CPU, now and once the GPU passed the work before it)"
                                                                : "a buffer clear (on the CPU, once the GPU passed the work before it)");
             if (c->size <= 256) fill_memory(c->dst, c->size, c->value);   // (as the Vulkan back end: small ones in stream order too)
-            p.retire->ops.push_back({Deferred::fill, c->value, c->dst, c->size, nullptr, 0});
+            p.retire->ops.push_back({Deferred::fill, c->value, c->dst, c->size, nullptr});
         }
         break;
     case NOP_RENDER_ENABLE:
@@ -654,7 +707,7 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
             uint64_t bytes = 0;
             if (auto write = copy_t2b(*c, q.s.copy_stride, &bytes)) {
                 homes_stream_write(c->buf, bytes, "a texture's copy (on the CPU, once the GPU passed the work before it)");
-                p.retire->ops.push_back({Deferred::call, (uint32_t)p.retire->calls.size(), c->buf, bytes, nullptr, 0});
+                p.retire->ops.push_back({Deferred::call, (uint32_t)p.retire->calls.size(), c->buf, bytes, nullptr});
                 p.retire->calls.push_back(std::move(write));
             }
         }
@@ -754,8 +807,8 @@ struct ReplayAt {
     size_t at = 0, next = 0;
 } replay_at;
 
-// A submit replayed from where it stopped; false when it stops at a wait that does not hold. force: the first wait goes by
-bool replay(Queue& q, Pending& p, bool force) {
+// A submit replayed from where it stopped; false when it stops at a wait that does not hold
+bool replay(Queue& q, Pending& p) {
     for (; p.at < p.handles.size(); p.at++, p.off = 0) {
         const uint8_t* rec = reinterpret_cast<const uint8_t*>((uintptr_t)p.handles[p.at]);
         if (!rec) continue;
@@ -764,19 +817,12 @@ bool replay(Queue& q, Pending& p, bool force) {
             if (h->op == NOP_END || h->size < sizeof(nvn_op_hdr)) break;
             if (h->op == NOP_WAIT_EVENT) {
                 const auto* w = payload<nvn_p_wait_event>(h);
-                if (w && !wait_holds(*w)) {
-                    if (!force) {
-                        p.off = off;
-                        return false;
-                    }
-                    forced_by[force_why]++;
-                    if (forced_waits++ < 20)
-                        logf("d3d12: a queue's wait for an event (mode %u, %u) went on without it (%s)", w->mode, w->value,
-                             force_why == why_present ? "at a present"
-                             : force_why == why_wait  ? "a fence wait needed its work"
-                                                      : "stopped too long");
+                if (w && !q.woken && !wait_holds(*w)) {
+                    p.off = off;
+                    q.wait = *w;
+                    return false;
                 }
-                force = false;
+                q.woken = false;
                 // The queue stopped here goes on: what the CPU wrote while it was stopped (the data the event's signal says
                 // is written) is collected before the work after the wait is recorded, as a submit's is: the bounce's homes
                 // and the textures take what was written since (gpu/d3d12/tests/test_d3d12_resume_collects.py)
@@ -795,15 +841,6 @@ bool replay(Queue& q, Pending& p, bool force) {
         }
     }
     return true;
-}
-
-void retired_ready(Retire* r, uint64_t gpu) {
-    r->gpu = gpu;
-    {
-        std::lock_guard<std::mutex> g(retire_mu);
-        r->ready = true;
-    }
-    retire_cv.notify_one();
 }
 
 // (replay_mu) stopped_min, after a queue stopped or went on
@@ -833,9 +870,11 @@ void send_at_stop() {
 }
 
 // doc: docs/d3d12.md#6-sync
-// (replay_mu) the registrations kept are made, in the order they came
+// (replay_mu) the registrations kept are made, in the order they came. While a queue is stopped at a wait, what they replace is
+// kept for its submits (RegistrationsView)
 void registrations_make() {
     std::lock_guard<std::mutex> g(held_mu);
+    registrations_keep(parked_count > 0);
     for (const Held& h : held) {
         if (h.sampler) register_sampler(h.id, &h.p);
         else register_texture(h.id, &h.t, h.has_view ? &h.v : nullptr);
@@ -857,9 +896,12 @@ struct HoldRegistrations {
     }
 };
 
-bool run(Queue& q, bool force) {
+bool run(Queue& q) {
     ReplayPin pin;
     HoldRegistrations hold;
+    struct Reading {   // (the registrations its submits see: each its own)
+        ~Reading() { registrations_read_as(RegistrationsView{}); }
+    } reading;
     struct Timed {
         int64_t t0 = work_clock(), c0 = diag_clock();
         RunDetail d;
@@ -868,15 +910,11 @@ bool run(Queue& q, bool force) {
             diag_replay_ran(c0, diag_clock());   // (RX_D3D12_GPU_TIMES' idle line)
         }
     } timed;
-    std::vector<Retire*> deferred;
-    const auto finish_deferred = [&](uint64_t gpu) {
-        for (Retire* r : deferred) retired_ready(r, gpu);
-        deferred.clear();
-    };
     while (!q.pending.empty()) {
         Pending& p = q.pending.front();
         const size_t at = p.at, off = p.off;
-        if (!replay(q, p, force)) {
+        registrations_read_as(p.view);
+        if (!replay(q, p)) {
             const bool moved = p.at != at || p.off != off;
             const bool stopped_now = !q.parked || moved;   // (at a wait it was not stopped at before: once a stop)
             if (!q.parked) {
@@ -885,14 +923,14 @@ bool run(Queue& q, bool force) {
                 stopped_update();
                 watch_cv.notify_all();
             }
-            if (!q.parked_ns || moved || force) q.parked_ns = host->now_ns();
+            if (stopped_now) q.parked_ns = host->now_ns(), q.told = false;
             if (stopped_now) q.stopped_at = diag_clock();
             if (stopped_now) send_at_stop();
             // (any earlier queued submits that finished before this wait still need their fence signal to retire)
-            if (!deferred.empty()) finish_deferred(cmd_flush());
+            if (!run_ended.empty()) run_ended_ready(cmd_flush());
+            retire_part(*p.retire);   // (the events it signalled and the bytes it wrote before the wait: the game may look for them)
             return false;
         }
-        force = false;
         if (q.parked) {
             q.parked = false;
             q.parked_ns = 0;
@@ -901,10 +939,10 @@ bool run(Queue& q, bool force) {
             unparked_cv.notify_all();
         }
         if (q.pending.size() > 1) {
-            deferred.push_back(p.retire);
+            run_ended.push_back(p.retire);
         } else {
             const uint64_t gpu = cmd_flush();
-            finish_deferred(gpu);
+            run_ended_ready(gpu);
             retired_ready(p.retire, gpu);
         }
         q.pending.pop_front();
@@ -912,55 +950,42 @@ bool run(Queue& q, bool force) {
     return true;
 }
 
-// (replay_mu) whether a parked queue went on: its wait holds now, or (force) past it
-bool step(Queue& q, bool force) {
-    const size_t n = q.pending.size(), at = q.pending.front().at, off = q.pending.front().off;
-    run(q, force);
-    return !q.parked || q.pending.size() != n ||
-           (!q.pending.empty() && (q.pending.front().at != at || q.pending.front().off != off));
+// doc: docs/d3d12.md#6-sync
+// (replay_mu) Whether the wait a queue is stopped at is answered: its event took the value. Past 50 ms the event's word in memory
+// is looked at too, when no write of the replay's to it is still to come: a game may write it without a call this back end sees
+bool answered(Queue& q) {
+    if (q.woken || wait_holds(q.wait)) return true;
+    const int64_t ns = host->now_ns() - q.parked_ns;
+    if (ns < 50'000'000) return false;
+    if (!late_write_over(q.wait.gpu, 4, true)) {
+        const uint32_t word = read32(q.wait.gpu);
+        if (word != event_value(q.wait.gpu)) event_set(q.wait.gpu, word);
+        if (q.woken) return true;
+    }
+    if (ns > 1'000'000'000 && !q.told) {
+        q.told = true;
+        static int lines = 0;
+        if (lines++ < 20)
+            logf("d3d12: a queue is stopped at a wait for an event for %.1f s: %#llx, mode %u, value %u, now %u", ns / 1e9,
+                 (unsigned long long)q.wait.gpu, (unsigned)q.wait.mode, (unsigned)q.wait.value, event_value(q.wait.gpu));
+    }
+    return false;
 }
 
 // doc: docs/d3d12.md#6-sync
-// (replay_mu) whether a queue stopped at a wait goes past it now: after 50 ms stopped (the Vulkan back end's hold_ms), but held
-// on while a thread of the game's waits for the GPU on work that needs none of the stopped work, and for 50 ms after it,
-// RX_D3D12_HOLD_GPU_MS (1000) at most since it stopped: the Vulkan back end's rule (gpu/vk/hold_gpu.h). The game's main thread waits
-// once a frame for the frame before's last fence and signals the event the new frame's work waits for after that wait; with
-// the GPU slower than 50 ms over that work, the new frame's work went on before the game wrote its data.
-// RX_D3D12_HOLD_GPU_MS=0: on at 50 ms, as before (its most is then 50 ms)
-bool overdue(Queue& q, int64_t now) {
-    static const double most_ms = getenv("RX_D3D12_HOLD_GPU_MS") ? atof(getenv("RX_D3D12_HOLD_GPU_MS")) : 1000.0;
-    const double held_ms = (now - q.parked_ns) / 1e6, since_ms = (now - std::max(q.parked_ns, gpu_wait_seen.load())) / 1e6;
-    switch (mkwvk::hold_gpu::choose(gpu_waiters.load() > 0, held_ms, since_ms, 50.0, std::max(most_ms, 50.0))) {
-    case mkwvk::hold_gpu::Choice::Wait: return false;
-    case mkwvk::hold_gpu::Choice::Hold:
-        if (q.held_at != q.parked_ns) {
-            q.held_at = q.parked_ns;
-            const int64_t n = ++held_for_gpu;
-            if (n <= 8 || n % 50 == 0)
-                logf("d3d12: queues stopped at a wait held on past 50 ms while a thread waits for the GPU: %lld times so far "
-                     "(%lld of them made to go at %.0f ms)",
-                     (long long)n, (long long)held_for_gpu_forced.load(), std::max(most_ms, 50.0));
-        }
-        return false;
-    case mkwvk::hold_gpu::Choice::Force: break;
-    }
-    if (q.held_at == q.parked_ns) held_for_gpu_forced++;
-    q.held_at = 0;
-    return true;
-}
-
-// (replay_mu) the parked queues whose waits hold go on, and one overdue goes on past its wait
+// (replay_mu) The parked queues whose waits are answered go on, until none does. A wait that is not answered is kept, however long
+// the queue is stopped: the work after it would be drawn with what the game has not written yet (the culling's camera at its
+// default, the shadow maps empty, the frame dark)
 void settle() {
     for (bool progress = true; progress && parked_count > 0;) {
         progress = false;
-        const int64_t now = host->now_ns();
         for (auto& [key, q] : queues) {
-            if (!q.parked || q.pending.empty()) continue;
-            const bool force = overdue(q, now);
-            const int why = force_why;
-            if (force) force_why = why_time;
-            if (step(q, force)) progress = true;
-            force_why = why;
+            if (!q.parked || q.pending.empty() || !answered(q)) continue;
+            const int64_t ns = host->now_ns() - q.parked_ns;
+            if (ns > 50'000'000) long_stops++, longest_stop = std::max(longest_stop.load(), ns);
+            q.woken = true;   // (past this wait)
+            run(q);
+            progress = true;
         }
     }
 }
@@ -985,22 +1010,6 @@ void catch_up(bool watcher = false) {
     if (!watcher) signals_caught++;
     if (parked_count > 0) settle();
     registrations_make();
-}
-
-// (replay_mu) every parked queue on, as the Vulkan back end's drain: those whose waits hold first; when all of them wait, the
-// one with the oldest submit goes past its wait, and again, until none is parked (upto: none stopped in a submit up to that
-// fence value)
-void drain(uint64_t upto = UINT64_MAX) {
-    catch_up();
-    for (;;) {
-        settle();
-        Queue* oldest = nullptr;
-        for (auto& [key, q] : queues)
-            if (q.parked && !q.pending.empty() && (!oldest || q.pending.front().value < oldest->pending.front().value))
-                oldest = &q;
-        if (!oldest || oldest->pending.front().value > upto) return;
-        run(*oldest, true);
-    }
 }
 
 /// The pages of [dst, dst + size), which the GPU wrote, marked written as a CPU write marks them, their bytes left: what reads
@@ -1029,7 +1038,6 @@ void apply(const Retire& r) {
             break;
         }
         case Deferred::write: host->gpu_write(d.dst, d.data, d.size); break;
-        case Deferred::copy: copy_memory(d.dst, d.src, d.size); break;
         case Deferred::fill: fill_memory(d.dst, d.size, d.value); break;
         case Deferred::call: r.calls[d.value](); break;
         case Deferred::copied: touch_memory(d.dst, d.size); break;
@@ -1041,6 +1049,20 @@ void apply(const Retire& r) {
     }
 }
 
+// doc: docs/d3d12.md#6-sync
+// A fence value's work is done. The values of a queue stopped at a wait come later than other queues' after them: completed, what
+// the game's memory is freed by, stays before the first that is not done, and those past it are kept apart for the waits for them
+void value_done(uint64_t value) {
+    {
+        std::lock_guard<std::mutex> g(done_mu);
+        done_past.insert(value);
+        uint64_t to = completed.load();
+        while (!done_past.empty() && *done_past.begin() == to + 1) to++, done_past.erase(done_past.begin());
+        completed.store(to);
+    }
+    done_cv.notify_all();
+}
+
 void retirer() {
     thread_named(L"retire");
     replay_thread_priority("retire");
@@ -1048,7 +1070,7 @@ void retirer() {
         std::unique_ptr<Retire> r;
         {
             std::unique_lock<std::mutex> lk(retire_mu);
-            retire_cv.wait(lk, [] { return !retire_q.empty() && retire_q.front()->ready; });
+            retire_cv.wait(lk, [] { return !retire_q.empty(); });
             r = std::move(retire_q.front());
             retire_q.pop_front();
             retiring = r.get();
@@ -1059,12 +1081,9 @@ void retirer() {
             std::lock_guard<std::mutex> lk(retire_mu);
             retiring = nullptr;
         }
+        retired_cv.notify_all();
         for (auto& f : r->after) f();
-        {
-            std::lock_guard<std::mutex> g(done_mu);
-            completed.store(r->value);
-        }
-        done_cv.notify_all();
+        if (r->value) value_done(r->value);
     }
 }
 
@@ -1244,7 +1263,7 @@ void replay_thread_priority(const char* what) {
 namespace {
 
 // The watcher: the replay a CPU signal left here (RX_D3D12_SIGNAL_THREAD) as soon as it is left, and every millisecond while a
-// queue is parked, the queues stopped too long (settle, overdue)
+// queue is parked, the queues whose waits are answered (settle)
 void watcher() {
     thread_named(L"watcher");
     on_watcher = true;
@@ -1275,7 +1294,6 @@ void retire_add(uint64_t value, uint64_t gpu, std::function<void()> after) {
     auto r = std::make_unique<Retire>();
     r->value = value;
     r->gpu = gpu;
-    r->ready = true;
     if (after) r->after.push_back(std::move(after));
     {
         std::lock_guard<std::mutex> g(retire_mu);
@@ -1284,27 +1302,22 @@ void retire_add(uint64_t value, uint64_t gpu, std::function<void()> after) {
     retire_cv.notify_one();
 }
 
-void force_parked() {
-    if (parked_count > 0) drain();
-}
-
 // doc: docs/d3d12.md#6-sync
 // (the presenting thread, replay_mu held by lk) A present that comes while a queue is stopped at a wait is held until the
-// stopped queues go on, RX_D3D12_HOLD_MS (50) at most, replay_mu let go meanwhile; then any still stopped go on past their waits.
+// stopped queues go on, RX_D3D12_HOLD_MS (50) at most, replay_mu let go meanwhile; then it shows what is drawn, and the queues
+// still stopped stay so until their signals.
 // The game submits a frame's work behind a wait for an event it signals once the frame's data is all written (the scene buffer: its
 // camera, its light grid), and presents before that signal about every other frame. Forced on at the present, that work was
-// replayed without the data: the culling's camera at its default (0, 1.5, 3), nothing in the shadow maps, the frame dark. The
-// Vulkan back end's held present (vk_replay.cpp). RX_D3D12_HOLD_MS=0: forced on at once, as before
+// replayed without the data: the culling's camera at its default (0, 1.5, 3), nothing in the shadow maps, the frame dark.
+// RX_D3D12_HOLD_MS=0: shown at once
 void present_hold(std::unique_lock<std::mutex>& lk) {
     static const int hold_ms = getenv("RX_D3D12_HOLD_MS") ? std::max(0, atoi(getenv("RX_D3D12_HOLD_MS"))) : 50;
     static int64_t presents = 0;
     catch_up();
     if (++presents % 300 == 0) {
-        logf("d3d12: waits for an event gone past without their signal: %lld at presents, %lld in fence waits that needed "
-             "the stopped work, %lld stopped too long; queues held on past 50 ms while a thread waited for the GPU: %lld "
-             "(%lld of them made to go at the bound)",
-             (long long)forced_by[why_present].load(), (long long)forced_by[why_wait].load(),
-             (long long)forced_by[why_time].load(), (long long)held_for_gpu.load(), (long long)held_for_gpu_forced.load());
+        logf("d3d12: queues stopped at a wait for an event past 50 ms: %lld so far, each until its signal (the longest %.0f ms); "
+             "%d stopped now; %lld textures and samplers looked up as they were registered at their submits",
+             (long long)long_stops.load(), longest_stop.load() / 1e6, parked_count.load(), (long long)registrations_old_answers());
         if (signals_left)
             logf("d3d12: CPU signals whose replay went to the watcher (RX_D3D12_SIGNAL_THREAD): %lld so far, %lld of them "
                  "replayed first by a thread of the game's",
@@ -1321,15 +1334,12 @@ void present_hold(std::unique_lock<std::mutex>& lk) {
         const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
         const int64_t n = ++held_presents;
         held_ns += ns;
-        if (!went) held_forced++;
+        if (!went) held_passed++;
         if (n <= 4 || n % 600 == 0)
             logf("d3d12: presents held for a queue stopped at a wait: %lld so far, %.2f ms each on average, %lld of them past %d ms "
-                 "(its queue then forced on)",
-                 (long long)n, held_ns.load() / 1e6 / (double)n, (long long)held_forced.load(), hold_ms);
+                 "(shown with its queue still stopped)",
+                 (long long)n, held_ns.load() / 1e6 / (double)n, (long long)held_passed.load(), hold_ms);
     }
-    force_why = why_present;
-    force_parked();
-    force_why = why_time;
 }
 void present_anchor() { ts_anchor_ns = host->ticks() * 32; }
 int64_t draws_skipped() { return skipped.load(); }
@@ -1356,16 +1366,17 @@ void submit(const uint64_t* handles, int n, uint64_t queue) {
     p.value = r->value;
     p.handles.assign(handles, handles + std::max(n, 0));
     p.retire = r.get();
+    p.view = registrations_now();
     {
         std::lock_guard<std::mutex> g(retire_mu);
-        retire_q.push_back(std::move(r));
+        retire_open.push_back(std::move(r));
     }
     {
         std::lock_guard<std::mutex> g(last_mu);
         last_values[queue] = p.value;
     }
     q.pending.push_back(std::move(p));
-    if (q.pending.size() == 1) run(q, false);   // (a queue stopped at a wait keeps its later submits behind it)
+    if (q.pending.size() == 1) run(q);   // (a queue stopped at a wait keeps its later submits behind it)
     if (parked_count > 0) settle();       // (this submit's signals may be what another queue waits for)
     work_report();
 }
@@ -1407,62 +1418,62 @@ uint64_t pushed_now() { return pushed.load(); }
 uint64_t replayed_now() { return completed.load(); }
 
 // doc: docs/d3d12.md#6-sync
-// A thread of the game's waiting for a fence value. A queue stopped at a wait holds back the fence values after its stopped
-// submit (one timeline, retired in order): a wait for one of them, one that needs the stopped work, makes the queues stopped in
-// submits up to its fence go past their waits after 3 ms, as the Vulkan back end's (RX_VK_WAIT_HOLD_US). A wait that needs
-// none of it just waits, counted in gpu_waiters (overdue holds the stopped queues meanwhile): the game's main thread waits for the
-// frame before's last fence while the new frame's work is stopped for the signal it makes after that wait. Made to go there,
-// that work was replayed before the game wrote its camera: the culling's camera at its default, the shadow maps empty, the
-// frame dark
+// A thread of the game's waiting for a fence value: until that value's own work is done, whatever other queues are stopped at
+// (value_done). One of a queue stopped at a wait comes once the queue's signal did, as on the console. The game's main thread
+// waits for the frame before's last fence while the new frame's work is stopped for the signal it makes after that wait
 int wait_for(uint64_t fence, uint64_t timeout_ns) {
     if (fence == 0 || completed.load() >= fence) return 1;
-    if (!timeout_ns) return 0;
     using clock = std::chrono::steady_clock;
     const auto start = clock::now();
-    uint64_t forced_at = 0;
-    struct Waiter {   // (in gpu_waiters while its fence needs none of the stopped work and it is not a poll)
-        bool in = false;
-        void set(bool v) {
-            if (v == in) return;
-            in = v;
-            if (v) {
-                gpu_waiters++;
-            } else {
-                gpu_wait_seen = host->now_ns();
-                gpu_waiters--;
-            }
-        }
-        ~Waiter() { set(false); }
-    } waiter;
     // (the FPS counter's Breakdown, as the Vulkan back end's wait: the GPU's when this fence's work was replayed as it began,
-    // the renderer's (behind) when it is stopped at a wait; the stopped work replayed in here is the renderer's time)
+    // the renderer's (behind) when it may be stopped at a wait)
     mkwvk::FpsFenceWait fence_kind(stopped_min.load() > fence);
     mkwvk::FpsRender render;
     std::unique_lock<std::mutex> lk(done_mu);
     for (;;) {
-        if (completed.load() >= fence) return 1;
+        if (completed.load() >= fence || done_past.count(fence)) return 1;
         const uint64_t waited = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count();
         if (waited >= timeout_ns) return 0;
-        const bool needs = stopped_min.load() <= fence;
-        waiter.set(!needs && timeout_ns > 1'000'000);
-        if (needs && waited - forced_at >= 3'000'000) {
-            lk.unlock();
-            {
-                std::lock_guard<std::mutex> g(replay_mu);
-                force_why = why_wait;
-                drain(fence);
-                force_why = why_time;
-            }
-            forced_at = waited;
-            lk.lock();
-            continue;
-        }
         mkwvk::FpsWait fw(mkwvk::fps_gpu_wait_kind());
         done_cv.wait_for(lk, std::chrono::nanoseconds(std::min<uint64_t>(timeout_ns - waited, 1'000'000)));
     }
 }
 
-void finish() { wait_for(pushed.load(), UINT64_MAX); }
+// (replay_mu) whether all that is left up to a value is in queues stopped at waits
+bool only_stopped_left(uint64_t last) {
+    std::set<uint64_t> stopped;
+    for (const auto& [key, q] : queues)
+        if (q.parked)
+            for (const Pending& p : q.pending) stopped.insert(p.value);
+    std::lock_guard<std::mutex> g(done_mu);
+    for (uint64_t v = completed.load() + 1; v <= last; v++)
+        if (!done_past.count(v) && !stopped.count(v)) return false;
+    return true;
+}
+
+// doc: docs/d3d12.md#6-sync
+// All the work so far done (a queue's finish, the CPU's copies of texels). What is stopped at a wait after 50 ms of it is left
+// stopped: its signal may be this thread's to make, after this
+void finish() {
+    const uint64_t last = pushed.load();
+    const auto start = std::chrono::steady_clock::now();
+    mkwvk::FpsFenceWait fence_kind(stopped_min.load() > last);
+    for (int looks = 0;;) {
+        {
+            mkwvk::FpsWait fw(mkwvk::fps_gpu_wait_kind());
+            std::unique_lock<std::mutex> lk(done_mu);
+            if (done_cv.wait_for(lk, std::chrono::milliseconds(5), [&] { return completed.load() >= last; })) return;
+        }
+        if (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(50)) continue;
+        std::lock_guard<std::mutex> lk(replay_mu);
+        catch_up();
+        if (!only_stopped_left(last)) continue;
+        if (!looks++) continue;   // (looked at twice: what catch_up sent on is not stopped any more)
+        static int told = 0;
+        if (told++ < 8) logf("d3d12: a finish returned with a queue still stopped at a wait for an event");
+        return;
+    }
+}
 
 // doc: docs/d3d12.md#6-sync
 // The game's CPU signals an event: the queues stopped at a wait for it go on. That replay is left to the watcher (unless
@@ -1471,7 +1482,7 @@ void finish() { wait_for(pushed.load(), UINT64_MAX); }
 void event_signal(uint64_t gpu, uint32_t value) {
     std::lock_guard<std::mutex> lk(replay_mu);
     catch_up();            // (an earlier signal's replay first)
-    events[gpu] = value;   // (the host wrote the memory already)
+    event_set(gpu, value);   // (the host wrote the memory already)
     if (parked_count <= 0) return;
     if (!signal_thread()) return settle();
     signal_left = true;

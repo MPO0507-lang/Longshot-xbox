@@ -38,6 +38,7 @@ HARNESS = r"""
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -79,16 +80,21 @@ void memory_collect_written() {}
 void register_texture(int, const nvn_tex*, const nvn_view*) {}
 void register_sampler(int, const nvn_samp_par*) {}
 
+struct RegistrationsView { uint64_t tex = ~0ull, samp = ~0ull; };
+void registrations_keep(bool) {}
+void registrations_read_as(const RegistrationsView&) {}
+
 %(globals)s
 %(queues)s
 
-bool replay(Queue&, Pending& p, bool force) {
-    if (p.off == 1 && !force) return false;   // (off==1: mock wait until force)
+bool replay(Queue&, Pending& p) {
+    if (p.off == 1) return false;   // (off==1: stopped at a wait)
     list_open = true;
     return true;
 }
 
 %(stopped_update)s
+std::vector<Retire*> run_ended;
 %(retired_ready)s
 %(send_at_stop)s
 %(run_fn)s
@@ -98,15 +104,21 @@ bool replay(Queue&, Pending& p, bool force) {
 int main() {
     using namespace d3d;
     Queue q;
-    std::vector<Retire> r(3);
+    const auto open = [] { return retire_open.emplace_back(std::make_unique<Retire>()).get(); };
+    const auto ready = [](const Retire* r) {   // (handed to the retirer)
+        for (const auto& o : retire_q)
+            if (o.get() == r) return true;
+        return false;
+    };
+    Retire* r[3] = {open(), open(), open()};
     for (int i = 0; i < 3; i++) {
         Pending p;
         p.value = (uint64_t)(i + 1);
-        p.retire = &r[i];
+        p.retire = r[i];
         q.pending.push_back(std::move(p));
     }
     const uint64_t f0 = flushes;
-    if (!run(q, false)) {
+    if (!run(q)) {
         std::printf("FAIL: queued run unexpectedly parked\n");
         return 1;
     }
@@ -115,33 +127,33 @@ int main() {
         return 1;
     }
     for (int i = 0; i < 3; i++) {
-        if (!r[i].ready || r[i].gpu != flushes) {
-            std::printf("FAIL: submit %%d retire state wrong (ready=%%d gpu=%%llu)\n", i, r[i].ready,
-                        (unsigned long long)r[i].gpu);
+        if (!ready(r[i]) || r[i]->gpu != flushes) {
+            std::printf("FAIL: submit %%d retire state wrong (ready=%%d gpu=%%llu)\n", i, (int)ready(r[i]),
+                        (unsigned long long)r[i]->gpu);
             return 1;
         }
     }
 
     // Submit 0 finishes, submit 1 parks at wait (off == 1) even with NO_SEND_AT_STOP=1: submit 0 must still retire cleanly
     Queue q2;
-    Retire s0, s1;
+    Retire *s0 = open(), *s1 = open();
     Pending p0, p1;
     p0.value = 10;
-    p0.retire = &s0;
+    p0.retire = s0;
     p1.value = 11;
     p1.off = 1;
-    p1.retire = &s1;
+    p1.retire = s1;
     q2.pending.push_back(std::move(p0));
     q2.pending.push_back(std::move(p1));
-    if (run(q2, false)) {
+    if (run(q2)) {
         std::printf("FAIL: expected queue to park on second submit wait\n");
         return 1;
     }
-    if (!s0.ready || s0.gpu == 0) {
+    if (!ready(s0) || s0->gpu == 0) {
         std::printf("FAIL: finished submit before wait stop did not retire\n");
         return 1;
     }
-    if (s1.ready) {
+    if (ready(s1)) {
         std::printf("FAIL: parked submit marked ready prematurely\n");
         return 1;
     }
@@ -160,10 +172,11 @@ def main():
         "globals": between(src, "struct Deferred {", "template <class T>\nconst T* payload(const nvn_op_hdr* h) {"),
         "queues": between(src, "struct ReplayAt {", "\n// A submit replayed from where it stopped"),
         "stopped_update": block(src, "void stopped_update() {"),
-        "retired_ready": block(src, "void retired_ready(Retire* r, uint64_t gpu) {"),
+        "retired_ready": block(src, "void retired_ready(Retire* r, uint64_t gpu) {") + "\n" +
+        block(src, "void run_ended_ready(uint64_t gpu) {") + "\n" + block(src, "void retire_part(Retire& r) {"),
         "send_at_stop": block(src, "void send_at_stop() {"),
         "run_fn": block(src, "void registrations_make() {") + block(src, "struct HoldRegistrations {") + ";\n" +
-        block(src, "bool run(Queue& q, bool force) {"),
+        block(src, "bool run(Queue& q) {"),
     }
     with tempfile.TemporaryDirectory(prefix="d3d12-run-batch-") as tmp:
         cpp = Path(tmp) / "test.cpp"

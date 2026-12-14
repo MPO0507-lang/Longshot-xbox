@@ -336,7 +336,7 @@ def run(command, env=None):
 
 def wiring(fails, src, draw):
     """The replay sets its place around each op, and the waits for a program look ahead first"""
-    rep = block(src, "bool replay(Queue& q, Pending& p, bool force) {")
+    rep = block(src, "bool replay(Queue& q, Pending& p) {")
     set_at, run_op, clear = (rep.find(x) for x in ("replay_at = {&q, &p, p.at, off + h->size};", "op(q, p, h);",
                                                    "replay_at = {};"))
     if not (0 <= set_at < run_op < clear):
@@ -369,7 +369,7 @@ def main():
         "payload": "\n".join(block(src, marker) for marker in ("template <class T>\nconst T* payload(const nvn_op_hdr* h) {",
                                                                "template <class T>\nT payload_or_zero(const nvn_op_hdr* h) {")),
         "bind": block(src, "void bind(State& s, const nvn_op_hdr* h) {"),
-        "records": block(src, "struct Pending {") + ";\n" + block(src, "struct Queue {") + ";",
+        "records": "struct RegistrationsView { uint64_t tex = ~0ull, samp = ~0ull; };\n" + block(src, "struct Pending {") + ";\n" + block(src, "struct Queue {") + ";",
         "replay_at": between(src, "struct ReplayAt {", "\n// A submit replayed from where it stopped"),
         "types_ahead": block(draw, "void colour_types_ahead(const nvn_p_set_rt& rt, uint8_t types[8]) {"),
         "ahead": between(src, "struct Ahead {", "}  // namespace\n\n// doc: docs/d3d12.md#36-workers\n// At a load"),

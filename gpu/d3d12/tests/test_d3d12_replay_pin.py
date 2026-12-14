@@ -223,7 +223,7 @@ def wiring():
     replay = REPLAY.read_text(encoding="utf-8")
     present = PRESENT.read_text(encoding="utf-8")
     problems = []
-    if first_statement(block(replay, "bool run(Queue& q, bool force) {", where=REPLAY)) != "ReplayPin pin;":
+    if first_statement(block(replay, "bool run(Queue& q) {", where=REPLAY)) != "ReplayPin pin;":
         problems.append("run() does not pin the replay first: a queue's replay runs where the system puts it")
     body = block(present, "void present(const nvn_tex* t, const int crop[4]) {", where=PRESENT)
     problems += in_order(body, ["std::unique_lock<std::mutex> lk(replay_mu);", "ReplayPin pin;", "present_hold(lk);",

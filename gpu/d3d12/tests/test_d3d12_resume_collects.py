@@ -2,7 +2,7 @@
 game's CPU wrote while it was stopped.
 
 gpu/d3d12/d3d_replay.cpp replays a submit when it comes, and stops a queue at a NOP_WAIT_EVENT that does not hold until the event's
-signal comes (event_signal: the game's CPU signals it), a present, a fence wait that needs the work, or 50 ms pass (settle, drain).
+signal comes (event_signal: the game's CPU signals it; or another queue's work signals it).
 The game submits a frame's work behind a wait for an event it signals once the frame's data is all written. The CPU's writes are collected
 (memory_collect_written: each page written stamped with a generation) when a submit comes, and the work recorded after it reads
 guest memory as of that collection: the bounce's homes copy in only the pages stamped since their copy (d3d_draw.cpp home_take), and
@@ -11,12 +11,12 @@ submit, before the CPU wrote the data its wait was for: the homes kept the frame
 ones (a counter the game resets each frame, its dispatch's group counts), their copies back wrote them over the game's, and over
 Zora River the GPU faulted (DXGI_ERROR_DEVICE_HUNG, a page fault, about 9 runs of 10).
 
-The replay's queues are cut out of d3d_replay.cpp (its records, globals, replay, run, step, settle, drain, force_parked, submit,
+The replay's queues are cut out of d3d_replay.cpp (its records, globals, replay, run, settle, submit,
 event_signal) and run here with each record but the wait standing for work the GPU does: the stand-in for op() notes whether the
 CPU's writes so far were collected when the work was recorded. A submit stops at its wait, the CPU writes, and the queue goes on:
   - at the event's signal (event_signal);
-  - at a present (force_parked);
-  - stopped too long (settle, overdue);
+  - at a signal another queue's work makes;
+  - at the event's word written in memory with no call (looked at past 50 ms);
   - with a later submit of the same queue behind the stopped one.
 As the queue stops, the open list goes to the GPU, once a stop, so the GPU runs the work before the wait meanwhile
 (send_at_stop; the host's A/B answering RX_D3D12_NO_SEND_AT_STOP=1 keeps it open, as before).
@@ -31,6 +31,11 @@ present or a second signal that comes before the watcher's turn replays that wor
 the second signal's work sees the registrations made between the two signals, not those after it. A queue's fence value
 (fence_of, the game's FenceSync) is its last submit's, answered on another thread while the replay's lock is held, as the
 watcher holds it replaying.
+No time, present or fence wait sends a queue past a wait whose signal did not come (waits_kept). Meanwhile what its submit wrote
+before the wait reaches memory (retire_part), the other queues' fence values are done (value_done, wait_for), the stopped one's
+is not, and the value memory is freed by stays before it; finish returns. An event that takes the value a queue waits for and then
+another before that queue's turn has let it go on. A buffer copy made on the CPU (copy_now) has the work before it in memory and
+reads its source before anything after it. Each submit reads the registrations as of itself (registrations_read_as).
 It does not model the threads' timing, the GPU, or the collection itself (the host's write watch).
 
     python -I -B gpu/d3d12/tests/test_d3d12_resume_collects.py [--cxx clang++]
@@ -67,6 +72,8 @@ HARNESS = r"""
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -80,7 +87,8 @@ void memory_collect_written() { collected = cpu_writes; }
 
 struct Seen {
     uint32_t op;
-    int collected, written, registered;   // (registered: how many of the game's registrations were made when it was recorded)
+    int collected, written, registered;
+    uint64_t read_as;   // (the registrations its lookups see; registered: how many of the game's registrations were made when it was recorded)
 };
 std::vector<Seen> seen;   // (each record replayed as work, and what of the CPU's writes was collected when it was)
 
@@ -98,11 +106,20 @@ std::vector<int> registered;
 void register_texture(int id, const nvn_tex*, const nvn_view*) { registered.push_back(id); }
 void register_sampler(int id, const nvn_samp_par*) { registered.push_back(-id); }
 const void* descriptor_ok(const void* p, size_t) { return p; }
+struct RegistrationsView { uint64_t tex = ~0ull, samp = ~0ull; };
+RegistrationsView registrations_now() { return {registered.size(), registered.size()}; }
+bool keeping = false;
+void registrations_keep(bool on) { keeping = on; }
+uint64_t read_as = ~0ull;
+void registrations_read_as(const RegistrationsView& v) { read_as = v.tex; }
+uint32_t memory[64];   // (the game's memory, words at 0x10000 on)
+uint32_t& word(uint64_t gpu) { return memory[gpu / 4 %% 64]; }
 struct Host {
     int64_t clock = 0;
     int version = 36;
     int (*ab_value)(const char*, int) = ab_stub;
-    void gpu_read(uint64_t, void* p, uint64_t n) { std::memset(p, 0, n); }   // (an event's word the replay has no value of: 0)
+    int gpu_read(uint64_t at, void* p, uint64_t n) { return std::memcpy(p, &word(at), n), 1; }
+    int gpu_write(uint64_t at, const void* p, uint64_t n) { return std::memcpy(&word(at), p, n), 1; }
     int64_t now_ns() { return clock += 1000; }
 } host_stub, *host = &host_stub;
 struct State {};
@@ -124,18 +141,40 @@ int64_t diag_clock() { return 0; }
 void diag_stopped(int64_t, int64_t) {}
 void diag_replay_ran(int64_t, int64_t) {}
 int64_t drawn_unsent() { return 1; }
+uint64_t gpu_waited = 0;
+void gpu_wait(uint64_t v) { gpu_waited = v; }
+void cbuf_retired_write(uint64_t, uint64_t) {}
+uint32_t shown = 0;   // (ub_update: the bytes the draws after are shown)
+void ub_update(uint64_t, uint64_t, uint64_t, const void* p) { std::memcpy(&shown, p, 4); }
+}
+namespace mkwvk {
+struct FpsFenceWait { explicit FpsFenceWait(bool) {} ~FpsFenceWait() {} };
+struct FpsRender { FpsRender() {} ~FpsRender() {} };
+struct FpsWait { explicit FpsWait(int) {} ~FpsWait() {} };
+int fps_gpu_wait_kind() { return 0; }
+}
+namespace d3d {
 
 %(globals)s
 
 %(reads)s
 
+%(parts)s
+
 std::function<void(uint32_t)> during;   // (what another of the game's threads does while a record is replayed)
-void op(Queue&, Pending&, const nvn_op_hdr* h) {
+void op(Queue&, Pending& p, const nvn_op_hdr* h) {
     if (during) during(h->op);
-    seen.push_back({h->op, collected, cpu_writes, (int)registered.size()});
+    seen.push_back({h->op, collected, cpu_writes, (int)registered.size(), read_as});
+    if (h->op == NOP_SIGNAL_EVENT) {
+        const auto* s = payload<nvn_p_signal>(h);
+        event_set(s->gpu, s->value);
+        p.retire->ops.push_back({Deferred::write32, s->value, s->gpu, 4, nullptr});
+    }
+    if (h->op == NOP_COPY_B2B) {
+        const auto* c = payload<nvn_p_copy_bb>(h);
+        copy_now(*p.retire, p.value, c->dst, c->src, c->size);
+    }
 }
-bool overdue_now = false;   // (the queue stopped too long: the watcher's settle sends it on past its wait)
-bool overdue(Queue&, int64_t) { return overdue_now; }
 
 %(queues)s
 
@@ -158,6 +197,16 @@ struct Recording {
         const nvn_p_wait_event w{event, 0, value};
         add(NOP_WAIT_EVENT, &w, sizeof w);
     }
+    void signal(uint64_t event, uint32_t value) {
+        nvn_p_signal s{};
+        s.gpu = event, s.value = value;
+        add(NOP_SIGNAL_EVENT, &s, sizeof s);
+    }
+    void copy(uint64_t dst, uint64_t src) {
+        nvn_p_copy_bb c{};
+        c.dst = dst, c.src = src, c.size = 4;
+        add(NOP_COPY_B2B, &c, sizeof c);
+    }
     uint64_t handle() {
         add(NOP_END);
         return (uint64_t)(uintptr_t)words.data();
@@ -165,7 +214,7 @@ struct Recording {
 };
 
 constexpr uint64_t kEvent = 0x10000, kQueue = 1;
-constexpr uint64_t kEvent2 = 0x20000;
+constexpr uint64_t kEvent2 = 0x10010, kWord = 0x10020, kWord2 = 0x10030;
 constexpr uint32_t kBefore = NOP_DISPATCH, kAfter = NOP_DRAW, kLater = NOP_BARRIER;   // (work before the wait, after it, a later submit's)
 constexpr uint32_t kAfter2 = NOP_DRAW_IDX;   // (work after a second wait)
 
@@ -186,13 +235,24 @@ bool current(uint32_t op) {
     return s && s->collected == s->written;
 }
 
+// (what is stopped goes on, and all of it is done: the retirer is a thread here)
+void done_to_here() {
+    {
+        std::lock_guard<std::mutex> lk(replay_mu);
+        for (auto& [key, q] : queues)
+            while (q.parked) q.woken = true, settle();
+    }
+    const uint64_t last = pushed.load();
+    while (completed.load() < last) std::this_thread::yield();
+}
 void begin() {
-    queues.clear(), events.clear(), retire_q.clear(), seen.clear();
+    done_to_here();
+    queues.clear(), events.clear(), seen.clear();
+    std::memset(memory, 0, sizeof memory);
     parked_count = 0, stopped_min = UINT64_MAX;
-    cpu_writes = collected = 0, overdue_now = false;
+    cpu_writes = collected = 0;
     flushed = 0, stop_sends = stop_drawn = 0;
     signal_left = holding = false, held.clear(), registered.clear(), signals_left = signals_caught = 0;
-    for (auto& n : forced_by) n = 0;
     kept_open = signal_side = -1;
     host_stub.ab_value = ab_stub;
     last_values.clear();
@@ -348,10 +408,92 @@ void fence_while_replaying() {
     expect(answers.second == pushed.load(), how, "a queue with no submit is answered with the last value handed out");
 }
 
+// Nothing but the signal sends a stopped queue on
+void waits_kept() {
+    const char* how = "a wait whose signal does not come";
+    begin();
+    signal_side = 0;
+    Recording frame;
+    frame.signal(kEvent2, 5);   // (before its wait)
+    frame.wait(kEvent, 1);
+    frame.add(kAfter);
+    const uint64_t h = frame.handle();
+    submit(&h, 1, kQueue);
+    const uint64_t stopped = fence_of(kQueue);
+    texture_registration(1, &tex, nullptr);   // (an id taken again while the submit is stopped)
+    expect(keeping, how, "what registrations replace is kept while a queue is stopped");
+    Recording other;
+    other.add(kLater);
+    const uint64_t h2 = other.handle();
+    submit(&h2, 1, kQueue + 1);
+    const uint64_t later = fence_of(kQueue + 1);
+    expect(wait_for(later, 5'000'000'000) == 1, how, "another queue's later fence is done");
+    expect(wait_for(stopped, 20'000'000) == 0, how, "the stopped submit's fence is not, however it is waited for");
+    expect(completed.load() < stopped, how, "the value memory is freed by stays before the stopped submit's");
+    host_stub.clock += 60'000'000'000;   // (a minute)
+    {
+        std::lock_guard<std::mutex> lk(replay_mu);
+        settle();
+    }
+    finish();   // (and it returns)
+    expect(parked_count == 1 && !recorded(kAfter), how, "no time, fence wait or finish sends the queue past it");
+    expect(word(kEvent2) == 5, how, "what the submit wrote before the wait is in memory");
+    event_signal(kEvent, 1);
+    expect(recorded(kAfter) && recorded(kAfter)->read_as == 0 && recorded(kLater)->read_as == 1, how,
+           "each submit looks textures up as they were registered when it was made");
+    expect(read_as == ~0ull && !keeping, how, "then the thread looks up what is registered, and nothing replaced is kept");
+    expect(wait_for(stopped, 5'000'000'000) == 1 && completed.load() >= later, how, "the signal sends it on, and its fence is done");
+}
+
+// The event takes the value the stopped queue waits for, then another, in one submit of another queue
+void passed_by() {
+    const char* how = "an event that moved past the value waited for";
+    begin();
+    Recording frame;
+    frame.wait(kEvent, 1);
+    frame.add(kAfter);
+    const uint64_t h = frame.handle();
+    submit(&h, 1, kQueue);
+    Recording other;
+    other.signal(kEvent, 1), other.signal(kEvent, 2);
+    const uint64_t h2 = other.handle();
+    submit(&h2, 1, kQueue + 1);
+    expect(parked_count == 0 && recorded(kAfter), how, "the queue goes on");
+}
+
+// A buffer copy the CPU makes: after the write before it in the same submit and the submits before, before the write after it
+void copied_in_order() {
+    const char* how = "a buffer copy made on the CPU";
+    begin();
+    Recording frame;
+    frame.signal(kWord, 7);
+    frame.copy(kWord2, kWord);
+    frame.signal(kWord, 9);
+    const uint64_t h = frame.handle();
+    const uint64_t both[2] = {h, h};
+    submit(both, 2, kQueue);
+    expect(word(kWord2) == 7 && shown == 7, how, "it has the bytes of its place in the stream as the replay passes it");
+    done_to_here();
+    expect(word(kWord2) == 7 && word(kWord) == 9, how, "and keeps them once all of it is done");
+}
+
 int main() {
+    std::thread(retirer).detach();
     stopped_then("the event's signal", [] { event_signal(kEvent, 1); });
-    stopped_then("a present", [] { force_parked(); });
-    stopped_then("stopped too long", [] { overdue_now = true, settle(); });
+    stopped_then("another queue's signal", [] {
+        Recording other;
+        other.signal(kEvent, 1);
+        const uint64_t h = other.handle();
+        submit(&h, 1, kQueue + 1);
+    });
+    stopped_then("the event's word in memory", [] {
+        events[kEvent] = 0;   // (a value the replay knows of, which memory has moved past)
+        word(kEvent) = 1;
+        settle();
+        expect(parked_count == 1, "the event's word in memory", "it is looked at past 50 ms alone");
+        host_stub.clock += 60'000'000;
+        settle();
+    });
     stopped_then("a later submit behind it", [] { event_signal(kEvent, 1); }, true);
     stopped_then("the event's signal, the list kept open at the stop", [] { event_signal(kEvent, 1); }, false, 1);
     stopped_then("a later submit, the list kept open at the stop", [] { event_signal(kEvent, 1); }, true, 1);
@@ -368,16 +510,18 @@ int main() {
         expect(current(kLater), how, "the submit's work is recorded with what the CPU wrote before it");
     }, true);
     left_then("a present before the watcher's turn", [](uint64_t) {
-        force_parked();
-        expect(recorded(kAfter) && forced_by[why_present] == 0 && forced_by[why_time] == 0, "a present before the watcher's turn",
-               "the signal's work is replayed at the present, gone on by its signal, not forced");
+        catch_up();   // (present_hold)
+        expect(recorded(kAfter), "a present before the watcher's turn", "the signal's work is replayed at the present");
     }, true);
     two_signals();
     registered_while_replaying();
     fence_while_replaying();
+    waits_kept();
+    passed_by();
+    copied_in_order();
     if (!fails) printf("ok: the work after a wait is recorded with what the CPU wrote while its queue was stopped\n");
     fflush(stdout);
-    return fails ? 1 : 0;
+    std::_Exit(fails ? 1 : 0);   // (the retirer waits for more)
 }
 """
 
@@ -407,12 +551,11 @@ def wiring(fails, src):
     hold = block(src, "void present_hold(std::unique_lock<std::mutex>& lk) {")
     if "catch_up();" not in hold or hold.index("catch_up();") > hold.index("unparked_cv.wait_for"):
         fails.append("d3d_replay.cpp: a present replays what a CPU signal left the watcher before it waits for the stopped queues")
-    for marker, call, what in (
-            ("void watcher() {", "settle();", "the watcher sends a queue stopped too long on through settle"),
-            ("void present_hold(std::unique_lock<std::mutex>& lk) {", "force_parked();", "a present sends the stopped queues on through force_parked"),
-            ("int wait_for(uint64_t fence, uint64_t timeout_ns) {", "drain(fence);", "a fence wait that needs stopped work sends it on through drain")):
-        if call not in block(src, marker):
-            fails.append("d3d_replay.cpp: " + what)
+    if "settle();" not in block(src, "void watcher() {"):
+        fails.append("d3d_replay.cpp: the watcher looks at the stopped queues (settle)")
+    for word in ("force_parked", "drain("):
+        if word in src:
+            fails.append("d3d_replay.cpp: a stopped queue is sent past a wait whose signal did not come (%s)" % word)
 
 
 def main():
@@ -427,32 +570,45 @@ def main():
         "template <class T>\nconst T* payload(const nvn_op_hdr* h) {",
         "uint32_t read32(uint64_t gpu) {",
         "uint32_t event_value(uint64_t gpu) {",
-        "bool wait_holds(const nvn_p_wait_event& w) {"))
+        "bool wait_holds(const nvn_p_wait_event& w) {",
+        "void event_set(uint64_t gpu, uint32_t value) {",
+        "bool late_write_over(uint64_t lo, uint64_t n, bool updates) {"))
+    parts = "std::vector<Retire*> run_ended;\n" + "\n".join(block(src, marker) for marker in (
+        "void retired_ready(Retire* r, uint64_t gpu) {",
+        "void run_ended_ready(uint64_t gpu) {",
+        "void retire_part(Retire& r) {",
+        "void copy_now(Retire& r, uint64_t value, uint64_t dst, uint64_t src, uint64_t size) {",
+        "void value_done(uint64_t value) {"))
+    parts += """
+void apply(const Retire& r) { for (const Deferred& d : r.ops) word(d.dst) = d.value; }   // (the signals' words)
+void replay_thread_priority(const char*) {}
+void thread_named(const wchar_t*) {}
+""" + block(src, "void retirer() {")
     # (the replay's place, which replay sets around each op: gpu/d3d12/tests/test_d3d12_translate_ahead.py)
     hold = block(src, "struct HoldRegistrations {")
     queues = between(src, "struct ReplayAt {", "\n// A submit replayed from where it stopped") + "\n".join(
         block(src, marker) for marker in (
-        "bool replay(Queue& q, Pending& p, bool force) {",
-        "void retired_ready(Retire* r, uint64_t gpu) {",
+        "bool replay(Queue& q, Pending& p) {",
         "void stopped_update() {",
         "void send_at_stop() {",
         "void registrations_make() {",
         "struct HoldRegistrations {",
-        "bool run(Queue& q, bool force) {",
-        "bool step(Queue& q, bool force) {",
+        "bool run(Queue& q) {",
+        "bool answered(Queue& q) {",
         "void settle() {",
         "bool signal_thread() {",
         "void catch_up(bool watcher = false) {",
-        "void drain(uint64_t upto = UINT64_MAX) {",
-        "void force_parked() {",
         "uint64_t push_value() {",
         "void submit(const uint64_t* handles, int n, uint64_t queue) {",
         "void event_signal(uint64_t gpu, uint32_t value) {",
         "void texture_registration(int id, const nvn_tex* t, const nvn_view* v) {",
         "void sampler_registration(int id, const nvn_samp_par* p) {",
-        "uint64_t fence_of(uint64_t queue) {"))
+        "uint64_t fence_of(uint64_t queue) {",
+        "int wait_for(uint64_t fence, uint64_t timeout_ns) {",
+        "bool only_stopped_left(uint64_t last) {",
+        "void finish() {"))
     queues = queues.replace(hold, hold + ";")   # (a struct's block ends before its semicolon)
-    code = HARNESS % {"globals": globals_, "reads": reads, "queues": queues}
+    code = HARNESS % {"globals": globals_, "reads": reads, "parts": parts, "queues": queues}
     static = ["-static"] if os.name == "nt" else ["-pthread"]   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)
     with tempfile.TemporaryDirectory(prefix="d3d12-resume-") as temporary:
         folder = Path(temporary)

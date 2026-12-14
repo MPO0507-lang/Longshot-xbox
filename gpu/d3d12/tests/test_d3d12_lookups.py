@@ -10,6 +10,9 @@ pools:
   - an id never registered is none; one registered is what was registered last, also after it was registered again (the
     same texture with another view, a sampler with other contents), and the same contents again keep answering;
   - two ids that share a place in a thread's copies (4096 apart) answer each its own;
+  - a thread that reads as of a moment (a submit's, stopped at a wait while the game registers on) gets what an id was then,
+    a texture's version and the samplers' generation, which memos are kept by, apart from today's; an id first registered
+    after it, as it is; another thread, and the same one after, what is registered last; nothing replaced is kept otherwise;
   - while one thread registers ids over and over, with every word of a registration from the same round, the threads that
     look them up get whole registrations, never an older round than one they got before, and the last round once the
     registering is over;
@@ -56,6 +59,7 @@ HARNESS = r"""
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 // (stand-ins for gpu/render/rx_nvn.h's objects: every word of one is from the same round in the threads' checks)
@@ -76,6 +80,7 @@ bool locked_mode = false;
 bool env_on(const char* name) { return !strcmp(name, "RX_D3D12_LOCKED_LOOKUPS") && locked_mode; }
 void logf(const char*, ...) {}
 const void* descriptor_ok(const void* p, size_t) { return p; }
+struct RegistrationsView { uint64_t tex = ~0ull, samp = ~0ull; };
 struct Host {
     std::mutex mu;
     std::vector<std::array<uint64_t, 2>> table;   // (start, size)
@@ -110,11 +115,15 @@ std::mutex reg_mu;
 std::vector<TexReg> tex_regs;
 std::vector<SampReg> samp_regs;
 %(versions)s
+%(old)s
 %(register_texture)s
 %(register_sampler)s
+%(views)s
 %(lookups_locked)s
 %(texture_of)s
 %(sampler_of)s
+%(texture_version)s
+%(sampler_generation)s
 
 // ---- gpu/d3d12/d3d_memory.cpp, cut
 %(pool)s;
@@ -212,6 +221,54 @@ void registrations() {
     register_sampler(3, &s2);
     CHECK(sampler_of(3, &p) && round_of(p) == 2, "a sampler registered again with other contents resolves to the old ones");
     CHECK(!sampler_of(4, &p) && !sampler_of(-1, &p) && !sampler_of(1 << 12, &p), "a sampler id never registered resolves");
+}
+
+void read_as_of_a_submit() {
+    nvn_tex t;
+    nvn_view v;
+    bool hv = false;
+    nvn_samp_par p;
+    const auto tex = [](int id, uint32_t round) {
+        const nvn_tex a = tex_of(id, round);
+        const nvn_view b = view_of(round);
+        register_texture(id, &a, &b);
+    };
+    const auto samp = [](int id, uint32_t round) {
+        const nvn_samp_par a = samp_of(round);
+        register_sampler(id, &a);
+    };
+    const auto is = [&](int id) { return texture_of(id, &t, &v, &hv) ? round_of(id, t, v) : 0; };
+    const auto samp_is = [&](int id) { return sampler_of(id, &p) ? round_of(p) : 0; };
+    tex(20, 11), tex(21, 12), samp(20, 13);
+    registrations_keep(true);
+    const RegistrationsView first = registrations_now();
+    const uint32_t version = texture_version(20);
+    const uint64_t samplers = sampler_generation();
+    tex(20, 14), samp(20, 15);
+    const RegistrationsView second = registrations_now();
+    tex(20, 16), tex(22, 17), samp(20, 18), samp(21, 19);
+    CHECK(is(20) == 16 && samp_is(20) == 18, "a thread that reads as of no moment does not get the last registration");
+    const uint32_t last = texture_version(20);
+    registrations_read_as(first);
+    CHECK(is(20) == 11 && samp_is(20) == 13, "a stopped submit does not get what the ids were when it was made");
+    CHECK(texture_version(20) == version && sampler_generation() != samplers, "the version or the samplers' generation there");
+    CHECK(is(21) == 12 && is(22) == 17 && samp_is(21) == 19, "an id not registered again, or first registered after");
+    const uint64_t then = sampler_generation();
+    registrations_read_as(second);
+    CHECK(is(20) == 14 && samp_is(20) == 15, "a later submit does not get what the ids were when it was made");
+    CHECK(texture_version(20) != version && texture_version(20) != last && sampler_generation() != then, "the two moments' memos mix");
+    std::thread([&] {
+        nvn_tex t2;
+        nvn_view v2;
+        bool hv2;
+        CHECK(texture_of(20, &t2, &v2, &hv2) && round_of(20, t2, v2) == 16, "another thread reads as of the submit too");
+    }).join();
+    registrations_read_as(RegistrationsView{});
+    CHECK(is(20) == 16 && samp_is(20) == 18 && texture_version(20) == last, "after the submit, not the last registration");
+    registrations_keep(false);
+    CHECK(tex_old.empty() && samp_old.empty(), "what was replaced is kept with nothing stopped");
+    tex(20, 20);
+    CHECK(tex_old.empty() && is(20) == 20, "a registration with nothing stopped keeps what it replaces");
 }
 
 void threads() {
@@ -346,6 +403,7 @@ void pools_in_turn() {   // (a draw's views go from pool to pool; pools at 4 KB 
 int main(int argc, char** argv) {
     d3d::locked_mode = argc > 1 && !strcmp(argv[1], "locked");
     d3d::registrations();
+    d3d::read_as_of_a_submit();
     d3d::threads();
     d3d::pools_in_place();
     d3d::pools_in_turn();
@@ -384,7 +442,7 @@ def source_checks(bank, memory):
     rest = bank
     for marker in ("void register_texture(int id, const nvn_tex* t, const nvn_view* v) {",
                    "void register_sampler(int id, const nvn_samp_par* p) {",
-                   "bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {", "bool sampler_of(int id, nvn_samp_par* p) {"):
+                   "static const TexReg& tex_reg(int id) {", "bool sampler_of(int id, nvn_samp_par* p) {"):
         rest = rest.replace(block(bank, marker), "")
     for name in ("tex_regs", "samp_regs"):
         if len(re.findall(r"\b" + name + r"\b", rest)) != 1:
@@ -407,7 +465,11 @@ def main():
         "register_texture": block(bank, "void register_texture(int id, const nvn_tex* t, const nvn_view* v) {"),
         "register_sampler": block(bank, "void register_sampler(int id, const nvn_samp_par* p) {"),
         "lookups_locked": block(bank, "bool lookups_locked() {"),
-        "texture_of": block(bank, "bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {"),
+        "old": between(bank, "std::unordered_map<int, std::vector<TexReg>> tex_old;", "// NVN2 compute's c0:"),
+        "views": between(bank, "RegistrationsView registrations_now() {", "bool lookups_locked() {"),
+        "texture_version": block(bank, "uint32_t texture_version(int id) {"),
+        "sampler_generation": block(bank, "uint64_t sampler_generation() {"),
+        "texture_of": block(bank, "static const TexReg& tex_reg(int id) {") + "\n" + block(bank, "bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {"),
         "sampler_of": block(bank, "bool sampler_of(int id, nvn_samp_par* p) {"),
         "pool": block(memory, "struct Pool {"),
         "pools": counted(between(memory, "std::shared_mutex pools_mu;", "\n\n")),

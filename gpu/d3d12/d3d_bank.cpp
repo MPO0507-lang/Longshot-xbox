@@ -16,10 +16,13 @@ struct TexReg {
     nvn_tex t{};
     nvn_view v{};
     bool has_view = false, ok = false;
+    uint64_t at = 0;        // (reg_mu) reg_gen as it was made
+    uint32_t version = 0;   // the id's registrations so far, it among them
 };
 struct SampReg {
     nvn_samp_par p{};
     bool ok = false;
+    uint64_t at = 0;   // (reg_mu) samp_gen as it was made
 };
 std::mutex reg_mu;
 std::vector<TexReg> tex_regs;
@@ -31,6 +34,26 @@ std::atomic<uint64_t> samp_gen{1};   // (bumped when a sampler registration's co
 constexpr int kTexIds = 1 << 20, kSampIds = 1 << 12;
 std::unique_ptr<std::atomic<uint32_t>[]> tex_versions{new std::atomic<uint32_t>[kTexIds]()};
 std::unique_ptr<std::atomic<uint32_t>[]> samp_versions{new std::atomic<uint32_t>[kSampIds]()};
+
+// doc: docs/d3d12.md#42-what-a-draw-looks-up
+// A submit's draws look up what was registered when the game made it (RegistrationsView), also when it is stopped at a wait for an
+// event and drawn after the game registered an id again. What a registration replaces is kept while a queue is stopped
+// (registrations_keep), so this costs nothing otherwise. An id the submit's time did not know is answered as it is now
+std::unordered_map<int, std::vector<TexReg>> tex_old;     // (reg_mu) an id's registrations replaced meanwhile, oldest first
+std::unordered_map<int, std::vector<SampReg>> samp_old;   // (reg_mu)
+bool keep_old = false;                                    // (reg_mu)
+std::atomic<int64_t> old_answers{0};
+thread_local RegistrationsView reading;   // (the replaying thread's, while it replays a submit; else all that is registered)
+
+/// (reg_mu) An id's registration as of `view`, `now` being its last one: the one before when now came after; now when none is kept
+template <class Reg>
+const Reg& as_of(const std::unordered_map<int, std::vector<Reg>>& old, int id, const Reg& now, uint64_t view) {
+    if (now.at <= view) return now;
+    if (const auto it = old.find(id); it != old.end())
+        for (auto r = it->second.rbegin(); r != it->second.rend(); ++r)
+            if (r->at <= view) return old_answers++, *r;
+    return now;
+}
 
 // NVN2 compute's c0: the workgroup counts at 0, its push constants (+0xa9: their size in words, the area rounded to 16 bytes),
 // then the uniform buffer table, the storage buffer table, texture handles and image handles, as many slots of each as the
@@ -175,22 +198,40 @@ void register_texture(int id, const nvn_tex* t, const nvn_view* v) {
     std::lock_guard<std::mutex> lk(reg_mu);
     if ((size_t)id >= tex_regs.size()) tex_regs.resize((size_t)id + 1024);
     TexReg& r = tex_regs[id];
+    if (keep_old && r.ok) tex_old[id].push_back(r);
     r.t = *t;
     r.has_view = v != nullptr;
     r.v = v ? *v : nvn_view{};
     r.ok = true;
-    tex_versions[id].fetch_add(1, std::memory_order_release);
-    reg_gen++;
+    r.version = tex_versions[id].load(std::memory_order_relaxed) + 1;
+    r.at = ++reg_gen;
+    tex_versions[id].store(r.version, std::memory_order_release);
 }
 void register_sampler(int id, const nvn_samp_par* p) {
     if (id < 0 || id >= kSampIds || !(p = (const nvn_samp_par*)descriptor_ok(p, sizeof(nvn_samp_par)))) return;
     std::lock_guard<std::mutex> lk(reg_mu);
     if ((size_t)id >= samp_regs.size()) samp_regs.resize((size_t)id + 256);
     const bool same = samp_regs[id].ok && !std::memcmp(&samp_regs[id].p, p, sizeof *p);
-    samp_regs[id].p = *p;
-    samp_regs[id].ok = true;
-    if (!same) samp_versions[id].fetch_add(1, std::memory_order_release), samp_gen++;
+    if (same) return;
+    SampReg& r = samp_regs[id];
+    if (keep_old && r.ok) samp_old[id].push_back(r);
+    r.p = *p;
+    r.ok = true;
+    r.at = ++samp_gen;
+    samp_versions[id].fetch_add(1, std::memory_order_release);
 }
+
+RegistrationsView registrations_now() {
+    std::lock_guard<std::mutex> lk(reg_mu);
+    return {reg_gen.load(), samp_gen.load()};
+}
+void registrations_keep(bool on) {
+    std::lock_guard<std::mutex> lk(reg_mu);
+    keep_old = on;
+    if (!on) tex_old.clear(), samp_old.clear();
+}
+void registrations_read_as(const RegistrationsView& v) { reading = v; }
+int64_t registrations_old_answers() { return old_answers.load(); }
 
 bool lookups_locked() {
     static const bool on = [] {
@@ -205,8 +246,7 @@ bool lookups_locked() {
 /// A texture id's registration: a thread's copy of it while the id's version stays (a draw looks up each texture it binds, and
 /// reg_mu taken for each was about 6 % of the replay thread's time in Zora's River). A miss takes the lock and copies the
 /// registration with the version it had then. RX_D3D12_LOCKED_LOOKUPS=1: each lookup under the lock, as before
-bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
-    if (id < 0 || id >= kTexIds) return false;
+static const TexReg& tex_reg(int id) {
     struct Seen {
         int id = -1;
         uint32_t version = 0;
@@ -222,8 +262,17 @@ bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
         e.version = tex_versions[id].load(std::memory_order_relaxed);   // (with the copy: a registration bumps it under reg_mu)
         e.r = (size_t)id < tex_regs.size() ? tex_regs[id] : TexReg{};
     }
-    if (!e.r.ok) return false;
-    *t = e.r.t, *v = e.r.v, *has_view = e.r.has_view;
+    if (e.r.at <= reading.tex) return e.r;
+    thread_local TexReg old;   // (registered again since the submit being replayed was made)
+    std::lock_guard<std::mutex> lk(reg_mu);
+    old = as_of(tex_old, id, tex_regs[id], reading.tex);
+    return old;
+}
+bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
+    if (id < 0 || id >= kTexIds) return false;
+    const TexReg& r = tex_reg(id);
+    if (!r.ok) return false;
+    *t = r.t, *v = r.v, *has_view = r.has_view;
     return true;
 }
 /// A sampler id's registration: the same, a thread's copy of every id's (an id never registered is version 0, no sampler)
@@ -242,16 +291,25 @@ bool sampler_of(int id, nvn_samp_par* p) {
         e.r = (size_t)id < samp_regs.size() ? samp_regs[id] : SampReg{};
     }
     if (!e.r.ok) return false;
-    *p = e.r.p;
+    if (e.r.at <= reading.samp) return *p = e.r.p, true;
+    std::lock_guard<std::mutex> lk(reg_mu);   // (registered again since the submit being replayed was made)
+    *p = as_of(samp_old, id, samp_regs[id], reading.samp).p;
     return true;
 }
 uint64_t registrations_generation() { return reg_gen.load(); }
-/// A texture id's registrations so far (0: never registered), as texture_of compares its copy's: what a memo of what the id
-/// answers keeps beside it (RX_D3D12_MEMOS)
+/// The version of a texture id's registration that texture_of answers with (0: never registered): what a memo of what the id
+/// answers keeps beside it (RX_D3D12_MEMOS). Each registration of the id has one of its own
 uint32_t texture_version(int id) {
-    return id >= 0 && id < kTexIds ? tex_versions[id].load(std::memory_order_acquire) : 0;
+    if (id < 0 || id >= kTexIds) return 0;
+    if (reg_gen.load(std::memory_order_acquire) <= reading.tex) return tex_versions[id].load(std::memory_order_acquire);
+    return tex_reg(id).version;
 }
-uint64_t sampler_generation() { return samp_gen.load(); }
+/// Changes whenever a sampler id may be answered with other parameters: the registrations so far, or, for a submit made before
+/// some of them, those and its own time together (above 2^32, so that no count alone is the same)
+uint64_t sampler_generation() {
+    const uint64_t now = samp_gen.load();
+    return now <= reading.samp ? now : now | (reading.samp + 1) << 32;
+}
 
 uint32_t compute_ssbo_table(const State& s, uint32_t* count, uint32_t* layout_end) {
     const CsLayout l = cs_layout(s);

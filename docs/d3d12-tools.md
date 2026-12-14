@@ -152,7 +152,7 @@ draw of each run, as before the program cache ([d3d12.md](d3d12.md) §3.5). `RX_
 and pipeline where a draw first needs it, as before the workers, and `RX_D3D12_PIPE_SKIP=0` keeps the workers but has
 every draw wait for its own (§3.6 there). `RX_D3D12_COMPUTE_WAIT=1` has every dispatch wait for its pipeline, and
 `RX_D3D12_FALLBACK_DEPTH_HOLD=0` lets a list's depth-only mesh draw run while its colour draw is left out.
-`RX_D3D12_HOLD_MS` and `RX_D3D12_HOLD_GPU_MS` tune the waits for the game's signals ([d3d12.md](d3d12.md) §6),
+`RX_D3D12_HOLD_MS` tunes how long a present waits for the game's signals ([d3d12.md](d3d12.md) §6),
 `RX_D3D12_BOUNCE_CAP_MB` the largest buffer the bounce copies (§5 there). `RX_D3D12_BORDER_COLORS=unused` makes a
 sampler that samples no border (no address mode of `BORDER`) with a zero border colour; `static` does that, and gives
 one that does the nearest of transparent black, opaque black and opaque white. Off by default, the game's colours; the
