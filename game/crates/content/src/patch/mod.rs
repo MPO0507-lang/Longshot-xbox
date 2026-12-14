@@ -402,7 +402,8 @@ pub fn target_of(text: &[u8]) -> Option<String> {
             Ok(target)
         }
     }
-    let mut d = serde_json::Deserializer::from_slice(text);
+    // (after the byte order mark a file may start with, as the patch itself is read: parse::without_bom)
+    let mut d = serde_json::Deserializer::from_slice(parse::without_bom(text));
     d.deserialize_map(Target).ok().flatten()
 }
 
@@ -786,6 +787,10 @@ mod tests {
         assert_eq!(target_of(br#"{"ops": []}"#), None);
         assert_eq!(target_of(b"[1]"), None);
         assert_eq!(target_of(br#"{"target": "a", "ops": [}"#), None, "no JSON");
+        let bom =
+            b"\xEF\xBB\xBF{\"target\": \"A/b.bgyml\", \"ops\": [{\"op\": \"set\", \"path\": \"A\", \"value\": 1}]}";
+        assert_eq!(target_of(bom).as_deref(), Some("A/b.bgyml"), "after a byte order mark, as the patch is read");
+        assert!(check(bom).is_ok(), "the same file is a patch");
     }
 
     #[test]

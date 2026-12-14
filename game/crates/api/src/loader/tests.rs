@@ -3067,6 +3067,24 @@ fn a_content_modules_sync_read_sees_the_mods_above_it_only() {
     assert_eq!(reads_of(&run), ["5", "6"], "its own earlier 7 is not in what it reads");
 }
 
+/// A patch above that starts with a UTF-8 byte order mark is one the merge applies, so a reader below sees it too
+/// (indexed by its target as the patch itself is read), and a change of it runs the reader again.
+#[test]
+fn a_patch_above_with_a_byte_order_mark_is_in_what_a_reader_sees() {
+    let disk = Arc::new(MemDisk::new());
+    ordered_mods(&disk);
+    let bom = |n: i64| format!("\u{feff}{}", size_patch("Enemy_Octorok", n));
+    disk.put("/p/mods/above/patches/size.json", bom(5));
+    let rom = boots_game(&disk);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let table = ordered_start(&disk, &rom, &mut run);
+    assert_eq!(reads_of(&run), ["5"], "the mod above's patch, after its byte order mark");
+    assert_eq!(size_in(&table, "Item_Boots_Iron"), Some(5));
+    disk.put("/p/mods/above/patches/size.json", bom(6));
+    ordered_start(&disk, &rom, &mut run);
+    assert_eq!(reads_of(&run), ["5", "6"], "a change of it runs the reader again");
+}
+
 /// The plan of a module that read keeps what it read: a start where nothing it read changed runs no module, nor one
 /// where a mod above or below changed a file it did not read; a mod above that changed a file it read runs it again,
 /// and so does a change of the game's file. A mod below never does.

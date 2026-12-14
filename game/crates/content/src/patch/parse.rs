@@ -955,13 +955,19 @@ fn json_error(e: &JsonError) -> PatchError {
     PatchError::Json { line: e.line, message: e.what.clone() }
 }
 
+/// A patch file's text without the UTF-8 byte order mark it may start with: what [`parse`] and
+/// [`super::target_of`] read, so a file one of them takes the other takes too.
+pub(super) fn without_bom(text: &[u8]) -> &[u8] {
+    text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text)
+}
+
 pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     if text.len() >= MAX {
         return Err(PatchError::TooLarge { max: MAX });
     }
     // (no cap of members: the C's reader had none; the ops' own is OPS, below)
     strict_json::check(text, Rules { members: Some(MAX), ..Rules::CONTENT }).map_err(|e| json_error(&e))?;
-    let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
+    let body = without_bom(text);
     let root = value::read(body).ok_or_else(|| PatchError::Json { line: 1, message: "not JSON".to_owned() })?;
     // (the C's reader stood at the end of the text for the file's own checks)
     let line = 1 + text.iter().filter(|&&c| c == b'\n').count();
