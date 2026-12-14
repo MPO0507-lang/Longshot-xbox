@@ -655,3 +655,39 @@ fn kept_downloads_past_their_time_go_with_the_stores_collect_and_all_when_gameba
     w.cli(Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: "mooki/a".into(), mod_id: 6, file: 8 }));
     assert_eq!(count(), 0, "an install takes none, an adopt keeps none");
 }
+
+/// The old launcher's import of a GameBanana file: `import <stem>.zip --name=<stem>` (GameBanana's `_xxxxx` suffix
+/// and all), its one mod at the zip's root or in a folder (`atmosphere/contents/<title>/romfs`). Adopted, it is found
+/// under that name; updated, the new upload replaces it in place.
+#[test]
+fn an_old_launchers_import_under_the_zips_name_is_adopted_and_updated_in_place() {
+    for (k, top) in ["", "atmosphere/contents/0100000000010000/"].into_iter().enumerate() {
+        let w = World::new(&format!("gb-old-import-{k}"));
+        let src = crate::testing::Scratch::new(&format!("gb-old-import-src-{k}"));
+        let one = zip(&[(&format!("{top}romfs/Actor/guard.bin"), b"one"), (&format!("{top}readme.txt"), b"hi")]);
+        let stem = "hero_manual_guarding_lb_35db6";
+        let path = src.path().join(format!("{stem}.zip"));
+        std::fs::write(&path, &one).unwrap();
+        let r = w.cli(Op::Import(PathArgs {
+            path: path.to_string_lossy().into_owned(),
+            name: Some(stem.to_owned()),
+            ..PathArgs::default()
+        }));
+        let id = format!("local/{stem}");
+        assert_eq!(r[0]["id"], json!(id), "{r}");
+        let hash = r[0]["sha256"].clone();
+        w.offer(746, "Manual Guarding (LB)", &[(1927, &format!("{stem}.zip"), one)]);
+        let a = w.cli(Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: id.clone(), mod_id: 746, file: 1927 }));
+        assert_eq!((&a["gamebanana"]["named"], &a["gamebanana"]["sha256"]), (&json!(stem), &hash), "{top}: {a}");
+        // (a new upload of the same file: its plan replaces the import, and the install does it in place)
+        let two = zip(&[(&format!("{top}romfs/Actor/guard.bin"), b"two")]);
+        w.offer(746, "Manual Guarding (LB)", &[(1931, "hero_manual_guarding_lb_c0ffe.zip", two)]);
+        let plan = w.install(746, 1931, None, true, &[]).expect("a plan");
+        assert_eq!((&plan["mods"][0]["id"], &plan["mods"][0]["replaces"]), (&json!(id), &json!(true)), "{top}: {plan}");
+        w.install(746, 1931, None, false, &[&id]).expect("updated");
+        let ids: Vec<String> = w.profile().mods().iter().map(|e| e.id()).collect();
+        assert_eq!(ids, std::slice::from_ref(&id), "{top}: replaced in place");
+        let o = crate::gamebanana::Origin::of_entry(w.profile().entry(&id).unwrap()).unwrap();
+        assert_eq!((o.file, o.named.as_deref()), (1931, Some(stem)));
+    }
+}

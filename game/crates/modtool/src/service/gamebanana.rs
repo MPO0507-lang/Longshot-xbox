@@ -114,11 +114,13 @@ impl Found {
 }
 
 /// The mods the downloaded file `path` (named `name` on GameBanana) holds, unpacked into `scratch` when it is an
-/// archive; `root_name` names one in the emulators' layout at its root.
+/// archive. `(root_name, only_name)` name its mods in the emulators' layout: the one it holds alone `only_name` when
+/// given (the name a mod installed from it before has, as `import --name` names the one mod of a file, at its root or
+/// in a folder), else one at its root `root_name` (one in a folder its folder's name).
 fn contents(
     path: &Path,
     name: &str,
-    root_name: &str,
+    (root_name, only_name): (&str, Option<&str>),
     scratch: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<Found>, OpError> {
@@ -138,10 +140,14 @@ fn contents(
     let emus = crate::import::find(&dir).map_err(|_| {
         OpError::new("not_found", format!("{name}: no mod Longshot reads (no mod.toml, .lsmod, romfs or exefs)"))
     })?;
+    let only = emus.len() == 1;
     Ok(emus
         .into_iter()
         .map(|p| {
-            let named = (p == dir).then(|| root_name.to_owned());
+            let named = match only_name.filter(|_| only) {
+                Some(n) => Some(n.to_owned()),
+                None => (p == dir).then(|| root_name.to_owned()),
+            };
             Found::Emulator(p, named)
         })
         .collect())
@@ -275,7 +281,7 @@ fn fetch(
     env: &Env<'_, '_>,
     d: &Details,
     file: &gb::File,
-    root_name: &str,
+    names: (&str, Option<&str>),
     scratch: &Path,
     only: Option<&str>,
     keep: bool,
@@ -306,7 +312,7 @@ fn fetch(
         }
     };
     env.check()?;
-    let found = contents(got.path(), &file.name, root_name, scratch, env.cancelled)?;
+    let found = contents(got.path(), &file.name, names, scratch, env.cancelled)?;
     let mut all = items(found, scratch, env.cancelled)?;
     if let Some(id) = only {
         let ids: Vec<String> = all.iter().map(|i| i.id.clone()).collect();
@@ -350,8 +356,8 @@ fn root_name(d: &Details) -> String {
     if name.is_empty() { tag } else { format!("{name} {tag}") }
 }
 
-/// The name the profile's mod in the emulators' layout from the root of an upload of `file` (of the GameBanana mod
-/// `d`) was installed under: its origin's `named`, when its origin is that GameBanana mod and that file, or another
+/// The name the profile's mod in the emulators' layout from an upload of `file` (of the GameBanana mod `d`; the one at
+/// its root, or the one it holds alone) was installed under: its origin's `named`, when its origin is that GameBanana mod and that file, or another
 /// upload of it (the same name once GameBanana's suffix is taken off, [`gb::upload_name`]). It may be a name of the
 /// player's (an old launcher imported it under its zip's name, then adopted it) or the mod's name before GameBanana's
 /// was changed: an update then replaces it, rather than install a second copy beside it.
@@ -374,9 +380,10 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
     let dir = env.profile_dir()?;
     // (the name a mod in the emulators' layout at the file's root gets: the one the profile's copy of it has, so an
     // update replaces it, else the GameBanana mod's)
-    let root_name = installed_root_name(&Profile::read(&dir)?, &d, &file).unwrap_or_else(|| root_name(&d));
+    let named = installed_root_name(&Profile::read(&dir)?, &d, &file);
     // (a plan's download kept for the install that follows it, which takes it and then removes it)
-    let (items, got) = fetch(env, &d, &file, &root_name, scratch.path(), a.id.as_deref(), a.plan)?;
+    let (items, got) =
+        fetch(env, &d, &file, (&root_name(&d), named.as_deref()), scratch.path(), a.id.as_deref(), a.plan)?;
     let origin_of = |it: &Item| Origin {
         mod_id: d.id,
         file: file.id,
@@ -571,8 +578,7 @@ pub(crate) fn pinned_files(
     let d = page(env, mod_id)?;
     let file = d.file(file_id)?.clone();
     let scratch = ScratchDir::new(env.place().scratch())?;
-    let (mut items, _download) =
-        fetch(env, &d, &file, &named.map_or_else(|| root_name(&d), str::to_owned), scratch.path(), Some(id), false)?;
+    let (mut items, _download) = fetch(env, &d, &file, (&root_name(&d), named), scratch.path(), Some(id), false)?;
     let it = items.remove(0);
     let mismatch = |got: &str| {
         OpError::new(
@@ -637,7 +643,10 @@ pub(crate) fn adopt(a: &GamebananaAdopt, env: &Env<'_, '_>) -> Result<Value, OpE
         OpError::new("not_found", format!("{}: GameBanana lists no file {} of {}", d.name, a.file, d.id))
     })?;
     let scratch = ScratchDir::new(env.place().scratch())?;
-    let (items, _got) = fetch(env, &d, &file, &root_name(&d), scratch.path(), None, false)?;
+    let (items, _got) = fetch(env, &d, &file, (&root_name(&d), None), scratch.path(), None, false)?;
+    // (a file's one mod in the emulators' layout, at its root or in a folder, may have been imported under a name of
+    // the player's (`import --name`, the old launcher's zip name with GameBanana's suffix): tried first)
+    let emulators = items.iter().filter(|it| it.found.import_src().is_some()).count();
     let mut seen = false;
     let mut named = None;
     let mut matched = false;
@@ -645,13 +654,13 @@ pub(crate) fn adopt(a: &GamebananaAdopt, env: &Env<'_, '_>) -> Result<Value, OpE
         env.check()?;
         match (&it.found, &it.bundle) {
             (Found::Emulator(p, root), _) => {
-                let names: Vec<Option<String>> = if root.is_some() {
-                    let mut n = vec![installed_name.clone(), Some(root_name(&d))];
-                    n.dedup();
-                    n
-                } else {
-                    vec![None]
-                };
+                let mut names: Vec<Option<String>> = Vec::new();
+                if emulators == 1 && installed_name.is_some() {
+                    names.push(installed_name.clone());
+                }
+                // (as an install names it: one at the root after the GameBanana mod, one in a folder by its folder)
+                names.push(root.clone());
+                names.dedup();
                 for name in names {
                     let made = crate::import::convert(p, name.as_deref())?;
                     if made.id != a.id {
@@ -659,7 +668,7 @@ pub(crate) fn adopt(a: &GamebananaAdopt, env: &Env<'_, '_>) -> Result<Value, OpE
                     }
                     seen = true;
                     if made.hash()? == have {
-                        (matched, named) = (true, name.filter(|_| root.is_some()));
+                        (matched, named) = (true, name);
                         break 'items;
                     }
                 }

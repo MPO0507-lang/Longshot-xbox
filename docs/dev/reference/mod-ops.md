@@ -176,12 +176,15 @@ Longshot mod; when it has none, its mods in the emulators' layout are, each conv
 at the archive's root named after the GameBanana mod (its id `local/<slug>`): its name cut to 128 bytes on a character,
 and one with no letter or digit an id can be made of (a name in another script) ending in ` (gb-<mod>)`, its id
 `local/gb-<mod>`, never `local/mod`. When the profile has a mod whose origin is the same GameBanana mod and the same
-file, or another upload of it, its `named` names it instead (a name the player gave it, or the mod's name before
-GameBanana's changed), so an update's plan says it replaces that mod, rather than add a second copy.
+file, or another upload of it, its `named` names it instead, and the file's one mod in the emulators' layout, at its
+root or in a folder, as `import --name` names one (a name the player gave it, such as the old launcher's zip name with
+GameBanana's suffix, or the mod's name before GameBanana's changed), so an update's plan says it replaces that mod,
+rather than add a second copy. `gamebanana_adopt` tries the installed mod's own name first for a file's one such mod
+in the same way.
 
 A mod installed from GameBanana is a manual mod of the profile (`"path": "mods/<name>"`), its entry carrying where it
 came from: `"gamebanana": {"mod": 1234, "file": 5678, "file_name": "hud.zip", "version": "1.2", "name": "Hud",
-"named": "Hud", "sha256": "..."}` (`named`: only for a mod in the emulators' layout at the file's root, the name its
+"named": "Hud", "sha256": "..."}` (`named`: only for a mod in the emulators' layout named otherwise than its folder, the name its
 `mod.toml` was made with; `sha256`: the content hash the mod was checked to have from that file, by the install, the
 adopt or a pack's pin, and the one `modpack export` requires of its files before it pins the file). `installed` shows it as the row's `gamebanana` (null for every other mod). Adding the same id again from the
 player's own disk (`add_file`, `import`) takes it out; a `gamebanana_install` whose `replace` names it writes it again. Its
