@@ -9222,9 +9222,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     if (cmd_fast_on() && ps.open && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
         same = (!at.depth || ps.depth_layout == at.depth_layout) && !depth_clear_aspect && !color_clear_mask;
     } else {
-        same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
-               ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect && !color_clear_mask;
-        for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
+        same = pass_keeps(ps, at) && !depth_clear_aspect && !color_clear_mask;
     }
     if (same) return;
     perf_lines::why(perf_lines::PassEnd::TargetChange);
@@ -13197,8 +13195,7 @@ bool mesh_batch_join(VkCommandBuffer cmd, const Program& p, const Targets& at, b
     using mesh_batch::Refuse;
     MeshBatchPass& b = mesh_bp();
     const Pass& ps = pass();
-    bool same = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width && ps.height == at.height;
-    for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
+    const bool same = pass_keeps(ps, at);   // (the pass begin_pass would keep, its depth layout included)
     Refuse why = cmd != b.primary ? Refuse::Recording : b.st.join(same, writes, attachments_sampled(at), mesh_batch_most());
     if (why == Refuse::None && !desc_carry(VK_NULL_HANDLE, false)) why = Refuse::Recording;
     FallbackBuffers* f = nullptr;

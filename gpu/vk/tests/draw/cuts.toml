@@ -100,7 +100,7 @@ block = "bool pending_targets_match("
 
 [cmdfast_pass]
 source = "gpu/vk/vk_draw.cpp"
-block = "void begin_pass("
+parts = [{block = "bool pass_keeps("}, {block = "void begin_pass("}]
 
 [cmdfast_hazards]
 source = "gpu/vk/vk_draw.cpp"
@@ -520,7 +520,7 @@ replace = [["if (p.ds_aspect && a.depth_layout != b.depth_layout) return false;"
 
 [clo_begin]
 source = "gpu/vk/vk_draw.cpp"
-block = "void begin_pass("
+parts = [{block = "bool pass_keeps("}, {block = "void begin_pass("}]
 
 [clo_pending_clears]
 source = "gpu/vk/vk_draw.cpp"
