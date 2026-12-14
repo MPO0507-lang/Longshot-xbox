@@ -62,6 +62,25 @@ pub unsafe extern "C" fn hos_wide_ratio_parse(text: *const c_char, num: *mut u32
     c_int::from(r.is_known())
 }
 
+/// The budget `HOS_WIDE_MAX_PX`'s text sets ([`crate::max_switch`], the start's and the menu's reading), 0 for none
+/// (null, under 640 x 360's pixels, text no number starts): `hos_wide_max_env`'s, so the renderer's fallback picture
+/// takes the start's budget (`0x800000` none, as the start reads it; C's `atof` read 8388608).
+///
+/// # Safety
+///
+/// `text` null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+#[allow(clippy::cast_precision_loss, reason = "a pixel count within LEAST_PX..MOST_PX, exact in an f64")]
+pub unsafe extern "C" fn hos_wide_max_parse(text: *const c_char) -> f64 {
+    // SAFETY: the caller's contract.
+    let bytes = (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_bytes());
+    // (the text as far as it is UTF-8: a number is ASCII, and nothing is copied)
+    let text = bytes.map(|b| {
+        core::str::from_utf8(b).unwrap_or_else(|e| core::str::from_utf8(&b[..e.valid_up_to()]).unwrap_or_default())
+    });
+    crate::max_switch(text).map_or(0.0, |px| px as f64)
+}
+
 /// [`crate::shown`]: the picture an output of `ow` x `oh` shows, worked out without the start's, for a screen of
 /// `sw` x `sh` (0 x 0: not known) and the Aspect ratio (`ultrawide`: the monitor's shape), to `*w` x `*h`.
 /// `max_switch_px`: `HOS_WIDE_MAX_PX`'s value as the host read it (`hos_wide_max_env`, 0 when not set).

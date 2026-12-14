@@ -374,6 +374,26 @@ fn size_json(z: &host_sys::settings_link::LsSize) -> J {
     }
 }
 
+/// The Output resolution's own text, as its closed row shows it (`value` the row's, `ultrawide` the Aspect ratio's): its
+/// size and shape, `Native` left to the list (a narrow row cuts it); for a 16:9 size the host widens with the Aspect
+/// ratio at the monitor's shape (a file that follows the monitor it starts on), the picture drawn, 2584x1080 (21:9)
+/// for 1920x1080 on a 21:9 monitor. `None` for Custom (its field says the size) or a value past the sizes.
+fn output_closed_text(r: &MenuRow, value: i64, ultrawide: i64, caps: &LsCapabilities) -> Option<J> {
+    let SettingKind::Choice { choices, .. } = &r.kind else { return None };
+    let own = i64::try_from(choices.len()).ok()?;
+    let z = caps.sizes().get(usize::try_from(value.checked_sub(r.native.first)?.checked_sub(own)?).ok()?).copied()?;
+    if z.custom != 0 || z.w == 0 {
+        return None;
+    }
+    let size = (u32::from(z.w), u32::from(z.h));
+    let (w, h) = if ultrawide != 0 { super::devices::widened_picture(size).unwrap_or(size) } else { size };
+    Some(if (w, h) == (2560, 1440) {
+        json!({ "key": "%ux%u (Game's)", "vars": [w, h] })
+    } else {
+        json!({ "key": "%ux%u (%s)", "vars": [w, h, super::output::shape((w, h))] })
+    })
+}
+
 /// The choices a row's own go on with (`choicesFrom`), from this PC's capabilities; none for a list they do not carry.
 fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
     // (the mods' themes after the setting's own three, each by its own name: never translated)
@@ -1724,6 +1744,16 @@ impl Services {
                 let Some(r) = index.placed(k) else { return J::Null };
                 let mut j = service_state_json_in(r, caps.as_deref(), status.as_ref(), pending.iter().any(|p| p == k));
                 self.rules_state(rows, index, r, &mut j, status.as_ref(), caps.as_deref(), gyro);
+                // (the Output resolution's closed row: the picture drawn, short)
+                if k == "output_res"
+                    && let Some(c) = caps.as_deref()
+                {
+                    let value = j["value"].as_i64().unwrap_or(0);
+                    let ultrawide = index.placed("ultrawide").map_or(0, |u| int_of_value(&u.value));
+                    if let Some(t) = output_closed_text(r, value, ultrawide, c) {
+                        j["text"] = t;
+                    }
+                }
                 j
             })
             .collect()
@@ -2534,6 +2564,29 @@ mod tests {
         assert_eq!(d["shownOrder"][0], json!(4));
         assert_eq!(d["notPickable"], json!([]));
         assert_eq!(d["choices"][4], text_json("Custom"));
+    }
+
+    /// The Output resolution's closed row: the size and its shape, "Native" left to the list (a narrow row cut it to
+    /// "1920x1080 (16:9, Nat..."); the game's 2560x1440 as the list names it; Custom's field says its size.
+    #[test]
+    fn the_closed_output_row_is_its_size_and_shape_native_in_the_list() {
+        use host_sys::settings_link::LsSize;
+        let mut caps = LsCapabilities { n_sizes: 3, ..LsCapabilities::default() };
+        let own = |w, h| LsSize { w, h, picture_w: w, picture_h: h, ..Default::default() };
+        caps.sizes[0] = LsSize { native: 1, ..own(1920, 1080) };
+        caps.sizes[1] = own(2560, 1440);
+        caps.sizes[2] = LsSize { custom: 1, ..Default::default() };
+        let r = choice("output_res", &["2048x1152 (16:9)"], Some("outputSizes"), 1);
+        let d = service_decl_json(&r, Some(&caps));
+        assert_eq!(d["choices"][1], json!({ "key": "%ux%u (%s, Native)", "vars": [1920, 1080, "16:9"] }), "the list's");
+        let closed = |v: i64| output_closed_text(&r, v, 0, &caps);
+        assert_eq!(closed(1), Some(json!({ "key": "%ux%u (%s)", "vars": [1920, 1080, "16:9"] })), "the closed row's");
+        assert_eq!(closed(2), Some(json!({ "key": "%ux%u (Game's)", "vars": [2560, 1440] })));
+        assert_eq!(closed(3), None, "Custom: its field");
+        assert_eq!(closed(0), None, "the game's own: its own choice's text");
+        assert_eq!(closed(9), None, "past the sizes");
+        // (the Aspect ratio at the monitor's shape with no run's Output known: the size as it is)
+        assert_eq!(output_closed_text(&r, 1, 1, &caps), closed(1));
     }
 
     /// [`pickable`] with these capabilities.

@@ -33,6 +33,10 @@ void hos_output_default(uint32_t sw, uint32_t sh, uint32_t *w, uint32_t *h);
    both then 0. */
 int hos_wide_ratio_parse(const char *text, uint32_t *num, uint32_t *den);
 
+/* The budget HOS_WIDE_MAX_PX's text sets, as the start and the Insert menu read it (wide_size max_switch): its pixels,
+   from 1920 x 360's to 7680 x 2160's, or 0 for none (null, under 640 x 360's pixels, no number: 0x800000 too). */
+double hos_wide_max_parse(const char *text);
+
 /* The picture an output of ow x oh shows, worked out without the start's (hos_wide_out): its own shape when it has one
    (more than 1 % off 16:9), else the screen's (sw x sh, 0 x 0 not known) where the Aspect ratio follows it
    (ultrawide), widened or narrowed when that is more than 1 % off 16:9 and wider than tall; otherwise the output
@@ -51,14 +55,14 @@ void hos_wide_shown(unsigned ow, unsigned oh, int ultrawide, int sw, int sh, dou
    (game_host.c hos_switch_set). Each translation unit keeps its own; a thread that still sees -1 reads it again and
    stores the same value (relaxed atomics: no torn read). The budget it sets: the most pixels a widescreen picture
    takes, 5120 x 2160's when not set (the game's render targets come from a pool scaled with the picture's pixels:
-   host/nn_applet.c hos_rt_pool_size; issue 1031). */
+   host/nn_applet.c hos_rt_pool_size; issue 1031), read as the start reads it (hos_wide_max_parse). */
 static inline double hos_wide_max_env(void) {
     static double v = -1.0;
     double got;
     __atomic_load(&v, &got, __ATOMIC_RELAXED);
     if (got < 0.0) {
         const char *e = getenv("HOS_WIDE_MAX_PX");
-        got = e ? atof(e) : 0.0;
+        got = e ? hos_wide_max_parse(e) : 0.0;
         if (!(got > 0.0)) got = 0.0;
         __atomic_store(&v, &got, __ATOMIC_RELAXED);
     }

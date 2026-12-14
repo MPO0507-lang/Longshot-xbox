@@ -391,6 +391,13 @@ pub fn follows_screen(size: output::Size, ultrawide: bool) -> bool {
     with_output(|o| o.as_ref().is_some_and(|o| o.follows_screen(size, ultrawide)))
 }
 
+/// The picture a 16:9 Output resolution draws with the Aspect ratio at the monitor's shape (`output::Output::widened_picture`);
+/// `None` where it draws itself, or before the Output is made.
+#[must_use]
+pub fn widened_picture(size: output::Size) -> Option<output::Size> {
+    with_output(|o| o.as_ref()?.widened_picture(size))
+}
+
 /// The shape of the monitor the run widened to (`output::Output::widened_ratio`), `Ratio::NONE` not known yet.
 #[must_use]
 pub fn widened_ratio() -> output::Ratio {
@@ -401,6 +408,13 @@ pub fn widened_ratio() -> output::Ratio {
 #[must_use]
 pub fn aspect_output(size: output::Size, value: i64) -> Option<output::Size> {
     with_output(|o| o.as_ref()?.aspect_output(size, value))
+}
+
+/// The Aspect ratio's value back to the picture `size` draws, where `value` names a shape it moves `size` to none
+/// (`output::Output::aspect_kept`).
+#[must_use]
+pub fn aspect_kept(size: output::Size, value: i64) -> Option<i64> {
+    with_output(|o| o.as_ref()?.aspect_kept(size, value))
 }
 
 /// The Aspect ratio's value an Output resolution of `size` shows, a shape of its own's (`output::Output::aspect_value`).

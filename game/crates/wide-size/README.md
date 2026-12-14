@@ -22,7 +22,8 @@ It owns no state and has no dependencies.
   checks `own_shape`, `output_size_valid`, `output_default`, and the budget's reading (`max_switch`, `max_pixels`,
   read as C's `atof` for decimals; held from `LEAST_PX` to `MOST_PX`, the pictures the game draws, `max_capped` for
   the start's log).
-- `src/ffi.rs`: the C side, `hos_output_size_valid`, `hos_output_default`, `hos_wide_ratio_parse` and
+- `src/ffi.rs`: the C side, `hos_output_size_valid`, `hos_output_default`, `hos_wide_ratio_parse`, `hos_wide_max_parse`
+  (the renderer's budget read as the start reads it) and
   `hos_wide_shown` (`host/hos_wide_size.h`): the only `unsafe`. A null out-pointer is left alone; nothing panics.
 
 ## Who uses it

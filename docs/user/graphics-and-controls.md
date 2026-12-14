@@ -407,12 +407,15 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   listed one where there is one (4:3 from 1920x1080: 1440x1080, with bars at the sides on a 16:9 monitor; 21:9:
   2560x1080), and the game's 16:9 brings it back. Choosing a size of your monitor's shape sets the Aspect ratio to it,
   a 16:9 size to the game's 16:9, and a size of another shape shows that shape. It is locked with the Handheld profile,
-  which draws the game's 16:9.
-  A settings file where the two part (an older Longshot's, a launcher's) is moved, as the game starts, to the picture
-  the game drew for it: a 16:9 size with your monitor's shape to that shape, a size of your monitor's shape to your
-  monitor's shape, and the game's own 2048x1152 (which the game draws at 16:9) to the game's 16:9.
+  which draws the game's 16:9. A shape with no size the game draws at that height (past 7680x2160's pixels) leaves both
+  as they were.
+  A settings file from before (an older Longshot's, a launcher's) with a 16:9 size and your monitor's shape keeps
+  them: the game widens that size to the monitor it starts on (1920x1080 draws 2584x1080 on a 21:9 monitor and
+  1920x1080 on a 16:9 one), and the closed Output resolution shows the picture drawn. Only your own change in the menu
+  saves another size. As the game starts, a size of your monitor's shape sets the Aspect ratio to your monitor's
+  shape, and the game's own 2048x1152 (which the game draws at 16:9) to the game's 16:9.
   **Output resolution** lists the sizes largest first, each with its shape: your screen's own marked "Native" and the
-  game's own 2560x1440 "Game's". The common ultrawide sizes are listed on every screen: on a 16:9 one a 21:9 or 32:9
+  game's own 2560x1440 "Game's". The closed row shows the size and its shape ("Native" only in the list). The common ultrawide sizes are listed on every screen: on a 16:9 one a 21:9 or 32:9
   size draws that wider picture, the camera seeing more at the sides, with bars above and below in the window or
   fullscreen. A size larger than your screen is drawn at that size and scaled down. For a size the menu doesn't offer, choose
   **Custom** at the top of the list and type it in **Custom output size** (`<width>x<height>`, each side a multiple of

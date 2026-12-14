@@ -73,7 +73,8 @@ fn the_sizes_pictures_and_shapes_are_the_renderers_before() {
             false,
             true,
             (1360, 768),
-            "sizes: 2560x1080>2560x1080 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 5120x1440>5120x1440 5120x2160>5120x2160 1360x768c; aspects: ?* 21:9 32:9; boot: 2560x1440",
+            // (no screen and no modes: the sizes offered before, 16:9 ones too, and the common ones)
+            "sizes: 1280x720>1280x720 1920x1080>1920x1080 2560x1080>2560x1080 2560x1440>2560x1440 3200x1800>3200x1800 3440x1440>3440x1440 3840x1080>3840x1080 3840x1600>3840x1600 3840x2160>3840x2160 5120x1440>5120x1440 5120x2160>5120x2160 5120x2880>5120x2880 1360x768c; aspects: ?* 21:9 32:9; boot: 2560x1440",
         ),
         (
             "",
@@ -385,23 +386,23 @@ fn the_aspect_ratio_moves_the_output_resolution_to_its_shape_and_back() {
     assert_eq!(game_size((1024, 768), uw), None, "a third shape: no way back");
 }
 
-/// A file's Aspect ratio and Output resolution where they part are moved to the picture the pair stands for.
+/// A file's Aspect ratio where the two rows part takes the picture its Output resolution draws; a 16:9 size with the
+/// monitor's shape is left to follow the monitor each run starts on.
 #[test]
-fn a_files_pair_moves_to_one_picture() {
+fn a_files_pair_takes_the_aspect_ratio_its_size_draws() {
     const M: u64 = wide_size::WIDE_MAX_PX;
     let uw = Ratio::of((3440, 1440));
-    let past = pair_move((3840, 2160), uw, true, M, false);
-    assert_eq!(past, Some(PairMove::Output((5120, 2144))), "past the budget: the picture the host drew");
-    assert_eq!(pair_move((1920, 1080), uw, true, M, false), Some(PairMove::Output((2584, 1080))));
+    assert_eq!(pair_move((1920, 1080), uw, true, M, false), None, "follows the monitor: 2584x1080 here");
+    assert_eq!(pair_move((3840, 2160), uw, true, M, false), None, "past the budget too: 5120x2144 here");
     assert_eq!(pair_move((1920, 1080), uw, false, M, false), None);
-    assert_eq!(pair_move((5120, 2880), uw, true, M, false), Some(PairMove::Output((5120, 2144))), "past the budget");
-    // (the smallest output on a 5:4 monitor: 640 wide, taller, the picture the host draws)
-    assert_eq!(pair_move((640, 360), Ratio::new(5, 4), true, M, false), Some(PairMove::Output((640, 512))));
+    // (what the host draws for those, the menu's move: the smallest output on a 5:4 monitor 640 wide, taller)
+    assert_eq!(monitor_size((1920, 1080), uw, M, false), Some((2584, 1080)));
+    assert_eq!(monitor_size((640, 360), Ratio::new(5, 4), M, false), Some((640, 512)));
     let big = pair_move((5120, 2880), uw, true, 20_000_000, true);
-    assert_eq!(big, Some(PairMove::Aspect(false)), "past what the game draws (a budget past the switch's range)");
-    assert_eq!(pair_move(GAME, uw, true, M, false), Some(PairMove::Aspect(false)), "the game's own: never widened");
-    assert_eq!(pair_move((0, 0), uw, true, M, false), Some(PairMove::Aspect(false)), "0x0: the game's own");
-    assert_eq!(pair_move((2560, 1080), uw, false, M, false), Some(PairMove::Aspect(true)), "the monitor's shape");
+    assert_eq!(big, Some(false), "past what the game draws (a budget past the switch's range)");
+    assert_eq!(pair_move(GAME, uw, true, M, false), Some(false), "the game's own: never widened");
+    assert_eq!(pair_move((0, 0), uw, true, M, false), Some(false), "0x0: the game's own");
+    assert_eq!(pair_move((2560, 1080), uw, false, M, false), Some(true), "the monitor's shape");
     assert_eq!(pair_move((2560, 1080), uw, true, M, false), None);
     assert_eq!(pair_move((1024, 768), uw, true, M, false), None, "a third shape: its own picture, the row shows it");
     assert_eq!(pair_move((1920, 1080), Ratio::GAME, true, M, false), None, "a 16:9 monitor");
@@ -615,10 +616,95 @@ fn a_size_comes_back_as_it_went_and_lines_read_as_the_host_reads_them() {
     assert_eq!(o.aspect_output((5120, 1440), 0), Some((2560, 1440)));
     let o =
         Output::new(Start::default(), Screens { modes: vec![(1600, 1200)], window: Some((1600, 1200)), main: None });
-    assert_eq!(o.aspect_output((4400, 3304), 0), None, "5872x3304: none the game draws");
+    // (5872x3304 is none the game draws: the largest listed 16:9 size under it, on a 4:3 monitor the game's own)
+    assert_eq!(o.aspect_output((4400, 3304), 0), Some(GAME));
     let start = Start { ultrawide: true, aspect_set: true, ..Start::default() };
     let o = Output::new(start, Screens { modes: vec![(3440, 1440)], window: screen, main: screen });
     let mut c = LsCapabilities::default();
     o.capabilities(&mut c);
     assert_eq!((c.boot_output_w, c.boot_output_h), (2560, 1440), "HOS_ASPECT: no monitor's shape for a new install");
+}
+
+/// BeanBot's review of the pair: a tall size goes back to a 16:9 size the game takes (F2), a size past 1 % of 16:9 is a
+/// shape of its own by name too, so its choice moves to it (F3), and the shapes cut to what the capabilities hold keep
+/// the start's and the player's own (F7).
+#[test]
+fn every_shape_offered_is_one_the_moves_reach_and_a_tall_size_comes_back() {
+    let at = |screen: Size, size: Size| {
+        let start = Start { ultrawide: true, size, ..Start::default() };
+        let modes = vec![screen, (1920, 1080), (1440, 1080), (2560, 1080), (1920, 1200), (1280, 1024)];
+        Output::new(start, Screens { modes, window: Some(screen), main: Some(screen) })
+    };
+    let value = |o: &Output, name: &str| {
+        2 + i64::try_from(o.aspect_shapes().iter().position(|s| s == name).expect(name)).expect("small")
+    };
+
+    // (F2: 4400x3304, a 4:3 size the game takes; the 16:9 one at its height, 5872x3304, is past its pixels)
+    let mut o = at((1920, 1080), (0, 0));
+    assert!(valid((4400, 3304)) && !valid((5872, 3304)));
+    o.chose((4400, 3304));
+    assert_eq!(o.aspect_output((4400, 3304), 0), Some((5120, 2880)), "the largest listed 16:9 size under it");
+    let wide = at((3440, 1440), (0, 0));
+    let mut wide = wide;
+    wide.chose((4400, 3304));
+    let to = wide.aspect_output((4400, 3304), 1).expect("the monitor's shape");
+    assert!(valid(to) && wide.output_aspect(to) == Some(true), "{to:?}");
+    // (no size the move reaches: the Aspect ratio back to the picture drawn)
+    assert_eq!(o.aspect_kept((4400, 3304), 0), Some(value(&o, "4:3")), "a shape of its own");
+    assert_eq!(o.aspect_kept((1920, 1080), value(&o, "4:3")), Some(0), "a 16:9 size");
+    assert_eq!(wide.aspect_kept((2560, 1080), 0), Some(1), "the monitor's shape");
+    assert_eq!(o.aspect_kept((1440, 1080), value(&o, "4:3")), None, "that picture already");
+    assert_eq!(o.aspect_kept((1440, 1080), 99), None, "no such value");
+
+    // (F3: 1600x912, 1.3 % off 16:9, its own picture: named by its ratio, and its choice moves to it)
+    assert!(own_shape((1600, 912)));
+    assert_eq!(shape((1600, 912)), "1.75:1");
+    assert_eq!(shape((1920, 1080)), "16:9");
+    assert_eq!(shape((1368, 768)), "16:9", "within 1 %: 16:9");
+    let mut o = at((1920, 1080), (0, 0));
+    o.chose((1600, 912));
+    let v = value(&o, "1.75:1");
+    let to = o.aspect_output((1920, 1080), v).expect("a size of it");
+    assert!(own_shape(to) && o.aspect_value(to) == Some(v), "{to:?} draws the shape chosen");
+    assert!(!o.aspect_shapes().iter().any(|s| s == "16:9"), "{:?}", o.aspect_shapes());
+
+    // (F7: more shapes than the capabilities hold, the narrowest first; the start's 21:9 and the player's own stay)
+    let mut o = at((1920, 1080), (3440, 1440));
+    for w in (1360..=1880).step_by(8) {
+        o.chose((w, 1080));
+    }
+    let shapes = o.aspect_shapes();
+    assert_eq!(shapes.len(), CAPS_LIST - 1, "{shapes:?}");
+    assert!(shapes.iter().any(|s| s == "21:9"), "the start's: {shapes:?}");
+    assert!(!shapes.iter().any(|s| s == "32:9"), "a wider one cut: {shapes:?}");
+    assert!(o.aspect_value((3440, 1440)).is_some());
+    assert!(o.aspect_value((1880, 1080)).is_some(), "the player's own");
+    let ratios: Vec<f64> = shapes
+        .iter()
+        .filter_map(|n| o.all().into_iter().find(|&s| own_shape(s) && shape(s) == *n))
+        .map(|(w, h)| f64::from(w) / f64::from(h))
+        .collect();
+    assert!(ratios.windows(2).all(|w| w[0] < w[1]), "narrowest first: {shapes:?}");
+}
+
+/// No screen and no modes: the sizes offered before, the 16:9 ones among them, then the common wider ones (F1).
+#[test]
+fn no_screen_known_offers_the_sizes_before_with_their_16_9_ones() {
+    let o = run("", (0, 0), (0, 0), false, true, (0, 0));
+    let all = o.all();
+    for s in [(1920, 1080), (2560, 1440), (3840, 2160), (2560, 1080), (5120, 1440)] {
+        assert!(all.contains(&s), "{s:?} in {all:?}");
+    }
+}
+
+/// The picture a 16:9 size draws at the monitor's shape, the closed Output resolution's for a file that follows its
+/// monitor (F4): widened on a 21:9 monitor, itself on a 16:9 one, and a size of its own shape or the game's own as is.
+#[test]
+fn a_16_9_size_with_the_monitors_shape_draws_the_widened_picture() {
+    let o = run("", (3440, 1440), (3440, 1440), false, true, (1920, 1080));
+    assert_eq!(o.widened_picture((1920, 1080)), Some((2584, 1080)));
+    assert_eq!(o.widened_picture((2560, 1080)), None, "its own shape");
+    assert_eq!(o.widened_picture(GAME), None, "the game's own, never widened");
+    let tv = run("", (1920, 1080), (1920, 1080), false, true, (1920, 1080));
+    assert_eq!(tv.widened_picture((1920, 1080)), None, "a 16:9 monitor");
 }

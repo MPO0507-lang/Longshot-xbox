@@ -141,9 +141,9 @@ impl Ratio {
     }
 
     /// `HOS_ASPECT`'s text: `a:b` or `a/b` (21:9, 3440:1440, blanks around the `:` too), or a number (2.3889,
-    /// 2.388888...: its digits over their power of ten, as many after the point as 32 bits hold, eight or nine). Blanks
-    /// and a `+` before it, and anything after it, are left out, as C's `atof` did; `None` for no shape (none written,
-    /// 0, a negative).
+    /// 2.388888...: its digits over their power of ten, as many after the point as 32 bits hold, eight or nine; an
+    /// exponent after it too, `24e-1` 2.4). Blanks and a `+` before it, and anything after it, are left out, as C's
+    /// `atof` did; `None` for no shape (none written, 0, a negative).
     #[must_use]
     pub fn parse(text: &str) -> Option<Ratio> {
         let t = text.trim_start();
@@ -161,17 +161,48 @@ impl Ratio {
         }
         let mut num = u64::from(whole);
         let mut den = 1u64;
+        let mut after = rest;
         if let Some(frac) = rest.strip_prefix('.') {
+            let frac_end = digits(frac);
+            if whole_end == 0 && frac_end == 0 {
+                return None;
+            }
             // (the digits while the number and its power of ten fit 32 bits: 5.333333333's ninth is left out, 5.33333333)
-            for c in frac[..digits(frac)].bytes().take(9) {
+            for c in frac[..frac_end].bytes().take(9) {
                 let next = num * 10 + u64::from(c - b'0');
                 if next > u64::from(u32::MAX) {
                     break;
                 }
                 (num, den) = (next, den * 10);
             }
+            after = &frac[frac_end..];
         } else if whole_end == 0 {
             return None;
+        }
+        // (an exponent, as atof reads one: `e` or `E`, a sign, digits; none written after the `e`: no exponent. Each
+        //  power of ten takes a ten off the denominator or puts one on the number, past 32 bits the widest shape;
+        //  a negative one puts a ten on the denominator while it fits, else takes a digit off the number)
+        if let Some(e) = after.strip_prefix(['e', 'E']) {
+            let (neg, e) = match e.strip_prefix('-') {
+                Some(e) => (true, e),
+                None => (false, e.strip_prefix('+').unwrap_or(e)),
+            };
+            let e_end = digits(e);
+            if e_end > 0 {
+                let mut ten = e[..e_end].parse::<u32>().unwrap_or(u32::MAX).min(64);
+                while ten > 0 && num != 0 {
+                    if !neg && den.is_multiple_of(10) {
+                        den /= 10;
+                    } else if !neg {
+                        num = (num * 10).min(u64::from(u32::MAX));
+                    } else if den * 10 <= u64::from(u32::MAX) {
+                        den *= 10;
+                    } else {
+                        num /= 10;
+                    }
+                    ten -= 1;
+                }
+            }
         }
         // (a whole part past 32 bits is none)
         let (num, den) = (u32::try_from(num).ok()?, u32::try_from(den).ok()?);

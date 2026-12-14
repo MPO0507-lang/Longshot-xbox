@@ -1544,7 +1544,8 @@ impl Settings {
     /// (`key`, from the menu, its Reset or the control bridge alike) moves the other, as the player's change too. The
     /// Aspect ratio moves the Output resolution to the same height at its shape (the game's 16:9, the monitor's, or
     /// another: 4:3 from 1920x1080 is 1440x1080; typed as Custom's where the list has no such size; the game's own
-    /// 2048x1152 back by its own value); an Output resolution chosen sets the Aspect ratio to the shape it draws (a
+    /// 2048x1152 back by its own value; a shape with no size the game takes there sets the Aspect ratio back to the
+    /// picture the Output resolution draws); an Output resolution chosen sets the Aspect ratio to the shape it draws (a
     /// shape of its own shows as itself: `options_value`). Not under the Handheld profile or `HOS_ASPECT`, which choose the picture
     /// themselves, nor into a row the run sets or its mod locked.
     fn pair_follows(&mut self, storage: &mut Storage, id: &str, key: &str) {
@@ -1562,13 +1563,20 @@ impl Settings {
         let mut moved = None;
         let (other, value, said) = if key == "ultrawide" {
             let value = line("ultrawide").and_then(|t| leading_int(&t)).unwrap_or(1);
-            let Some(to) = devices::aspect_output(size, value) else { return };
-            let said = format!("the Output resolution {}x{} -> {}x{}", size.0, size.1, to.0, to.1);
-            moved = Some((size, to));
-            if to == output::GAME {
-                ("output_res", J::from(0), said)
+            if let Some(to) = devices::aspect_output(size, value) {
+                let said = format!("the Output resolution {}x{} -> {}x{}", size.0, size.1, to.0, to.1);
+                moved = Some((size, to));
+                if to == output::GAME {
+                    ("output_res", J::from(0), said)
+                } else {
+                    ("custom_output_size", J::String(format!("{}x{}", to.0, to.1)), said)
+                }
             } else {
-                ("custom_output_size", J::String(format!("{}x{}", to.0, to.1)), said)
+                // (no size of that shape the game takes from this one: the Aspect ratio back to the picture drawn,
+                //  the pair as it was)
+                let Some(back) = devices::aspect_kept(size, value) else { return };
+                let said = format!("no size of that shape from {}x{}: the Aspect ratio back to {back}", size.0, size.1);
+                ("ultrawide", J::from(back), said)
             }
         } else {
             // (a 16:9 size on a 16:9 monitor, or one not known, after a shape (`ultrawide=2` on): the line back to the

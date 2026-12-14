@@ -180,6 +180,13 @@ TEST_CASE("the picture's size from C: the crate's exports") {
     CHECK(hos_wide_ratio_parse("junk", &num, &den) == 0);
     CHECK((num == 0 && den == 0));
     CHECK(hos_wide_ratio_parse(nullptr, &num, &den) == 0);
+    CHECK(hos_wide_ratio_parse("24e-1", &num, &den) == 1);
+    CHECK((num == 12 && den == 5));
+    /* (HOS_WIDE_MAX_PX as the start reads it: a hexadecimal number is none, where atof read 8388608) */
+    CHECK(hos_wide_max_parse("8294400") == 8294400.0);
+    CHECK(hos_wide_max_parse("0x800000") == 0.0);
+    CHECK(hos_wide_max_parse("1e99") == 7680.0 * 2160.0);
+    CHECK(hos_wide_max_parse(nullptr) == 0.0);
 }
 
 LS_SELF_MAIN(run_case)

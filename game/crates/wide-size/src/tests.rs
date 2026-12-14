@@ -99,6 +99,13 @@ fn shapes_read_and_compare_as_whole_numbers() {
     assert_eq!(Ratio::parse("5.333333333").map(Ratio::clamp), Some(Ratio::SURROUND), "48/9 from a calculator");
     assert_eq!(Ratio::parse("5.333333333"), Some(Ratio::new(533_333_333, 100_000_000)), "eight places: 32 bits");
     assert_eq!(Ratio::parse(".5"), Some(Ratio::new(1, 2)));
+    // (an exponent, as atof read it)
+    assert_eq!(Ratio::parse("24e-1"), Some(Ratio::new(12, 5)));
+    assert_eq!(Ratio::parse("2.4E+0"), Some(Ratio::new(12, 5)));
+    assert_eq!(Ratio::parse("0.24e1"), Some(Ratio::new(12, 5)));
+    assert_eq!(Ratio::parse("2.4e"), Some(Ratio::new(12, 5)), "no digits after the e: no exponent, as atof");
+    assert_eq!(Ratio::parse("1e400").map(Ratio::clamp), Some(Ratio::SURROUND), "past 32 bits: the widest");
+    assert_eq!(Ratio::parse("2e-12"), None, "under 32 bits' smallest: none");
     assert_eq!(Ratio::parse("2.1234567891234"), Some(Ratio::new(2_123_456_789, 1_000_000_000)), "nine places");
     for none in ["", "0", "0:9", "21:0", "-2", "x", ":9", "99999999999"] {
         assert_eq!(Ratio::parse(none), None, "{none:?}");
