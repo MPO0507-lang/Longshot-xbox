@@ -52,9 +52,11 @@ doc = """Turns the game's aim (the bow's, the slingshot's, the hookshot's, first
 added at its next update to what the mouse and the stick turn it by: a recoil's kick, a sway. The aim's own limits hold \
 (its pitch stops where the player's would), and the view and the shot follow it as they follow the player's turn. Taken \
 only while the game aims: false, and nothing waits, when it does not (no aim drawn, the aim while locked on, a \
-moment the game takes no turn). True means queued: the aim's next update makes it, or drops it in the rare case the \
-game takes no turn at that very update (a mod giving a kick back may be off by that kick). Turns made before the aim's \
-next update add up, to 45 degrees each way. No claim: every mod's turns add. An ArgumentError past 45 degrees either way, or not a number."""
+moment the game takes no turn, the aim while it takes no input). True means queued: the aim's next update makes it, or \
+drops it in the rare case the game takes no turn from then on (a mod giving a kick back may be off by that kick). Turns \
+made before the aim's next update add up, the sum cut to 45 degrees each way once, when the aim takes it (the order of \
+the calls changes nothing), and the player's own opposite turn cancels one near a limit. A mod that stops takes its \
+waiting turn with it. No claim: every mod's turns add. An ArgumentError past 45 degrees either way, or not a number."""
 params = [
   { name = "up", type = "number", doc = "Degrees up (negative: down), -45 to 45." },
   { name = "right", type = "number", doc = "Degrees to the right (negative: left), -45 to 45." },

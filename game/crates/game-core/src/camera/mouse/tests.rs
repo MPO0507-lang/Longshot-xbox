@@ -15,6 +15,8 @@ const OTHER: u64 = 0x9002_0000;
 /// host/mouse_native.c's half, and the recording's, as the test sets them.
 struct Fake {
     clock_ns: i64,
+    /// Each read of the clock moves it on by this (0: it stands still between reads).
+    tick_ns: i64,
     last_hook_ns: i64,
     last_state: i64,
     game_free: bool,
@@ -55,6 +57,7 @@ impl Fake {
     fn new() -> Self {
         Self {
             clock_ns: 1_000_000_000,
+            tick_ns: 0,
             last_hook_ns: 0,
             last_state: -1,
             game_free: true,
@@ -189,7 +192,9 @@ impl Host for Fake {
     }
     fn log(&mut self, _line: &str) {}
     fn now(&mut self) -> i64 {
-        self.clock_ns
+        let now = self.clock_ns;
+        self.clock_ns += self.tick_ns;
+        now
     }
     fn nodes_free(&mut self) -> bool {
         self.game_free && !self.wheel_held

@@ -150,8 +150,20 @@ pub(super) struct Nodes {
     lock_on: Option<(u64, i32)>,
     /// The aiming node's update last ran then, whatever takes the mouse (a mod's turn is taken only while it runs).
     pub(super) mod_aim_ns: Option<i64>,
-    /// The mods' turns of the aim waiting for its next update: degrees up and to the right (`camera.turnAim`).
-    pub(super) mod_turn: (f32, f32),
+    /// The mods' turns of the aim waiting for its next update, a mod's together: degrees up and to the right
+    /// (`camera.turnAim`). Kept by owner, so a mod that stops takes its turn back; added up without a cut, the cut
+    /// being made once, on the sum, when the aim takes them ([`MOD_TURN_MAX`]).
+    pub(super) mod_turns: Vec<ModTurn>,
+    /// The shared state of the aiming node that last updated (its flags say whether the game takes a turn now).
+    pub(super) mod_shared: u64,
+}
+
+/// One mod's turns of the aim waiting for the aim's next update.
+#[derive(Debug)]
+pub(super) struct ModTurn {
+    owner: String,
+    up: f32,
+    right: f32,
 }
 
 impl Nodes {
@@ -173,7 +185,8 @@ impl Nodes {
             turn_applied: 0,
             lock_on: None,
             mod_aim_ns: None,
-            mod_turn: (0.0, 0.0),
+            mod_turns: Vec::new(),
+            mod_shared: 0,
         }
     }
 }
@@ -274,20 +287,25 @@ impl MouseLook {
             return;
         }
         let now = h.now();
-        // (a turn made before a gap in the aim's updates (the aim locked on, or ended and begun again) is not kept for
-        //  the aim after it: nothing waits for a later aim)
+        // (a turn made before a gap in the aim's updates (the aim ended and begun again) is not kept for the aim after
+        //  it: nothing waits for a later aim. A lock-on ([`MouseLook::lock_aim`]) ends it at once)
         if !self.nodes.mod_aim_ns.is_some_and(|at| now - at < MOD_TURN_LIVE_NS) {
-            self.nodes.mod_turn = (0.0, 0.0);
+            self.nodes.mod_turns.clear();
         }
         self.nodes.mod_aim_ns = Some(now);
-        self.aim_native(h, node);
-        // (a mod's turn last, whatever moves the aim (the mouse, the stick or the motion aim): on top of the mouse's
-        //  turn, and after the aim's first update has put its pitch at the view's)
-        self.mod_turn_apply(node, now);
+        self.nodes.mod_shared = layout::SHARED.read_ptr(node).unwrap_or(0);
+        // (the turns waiting, added up and cut once to the most: the order they were made in changes nothing)
+        let mut turn = self.take_mod_turns();
+        // (the mouse's turn and the mods' together: the sum is cut to the game's limits once, so turns that cancel near
+        //  a limit do. What the native part does not take (the mouse look off, a node not this build's) is the mods'
+        //  alone, after it)
+        self.aim_native(h, node, now, &mut turn);
+        self.mod_turn_apply(node, turn);
     }
 
-    /// The native mouse look's part of [`MouseLook::aim`]: the aim's first update, and the mouse's turn.
-    fn aim_native(&mut self, h: &mut impl Host, node: u64) {
+    /// The native mouse look's part of [`MouseLook::aim`]: the aim's first update, and the mouse's turn with the mods'
+    /// (`turn`, up and right, which it takes when it turns the aim) at `now`, the update's one reading of the clock.
+    fn aim_native(&mut self, h: &mut impl Host, node: u64, now: i64, turn: &mut (f32, f32)) {
         if !natives(h) || !h.nodes_free() {
             return;
         }
@@ -306,7 +324,6 @@ impl MouseLook {
         {
             return; // (not the node this build's offsets are for: the stick takes the mouse, as before)
         }
-        let now = h.now();
         self.nodes.aim_ns = Some(now);
         h.aim_ran();
         if self.nodes.last_aim != node {
@@ -336,15 +353,23 @@ impl MouseLook {
         if h.debug() {
             self.nodes.trace_updates = TRACE_UPDATES;
         }
-        let Some((dx, dy)) = h.take() else { return };
-        if dx == 0 && dy == 0 {
+        let (dx, dy) = h.take().unwrap_or((0, 0));
+        if layout::SHARED_FLAGS.read(shared).is_some_and(|f| f & layout::SHARED_NO_INPUT != 0) {
+            *turn = (0.0, 0.0);
+            return; // (the game takes no turn now: the motion and the mods' turns are dropped, as the stick's is)
+        }
+        if dx == 0 && dy == 0 && turn.0.abs() <= 0.0 && turn.1.abs() <= 0.0 {
             return;
         }
-        if layout::SHARED_FLAGS.read(shared).is_some_and(|f| f & layout::SHARED_NO_INPUT != 0) {
-            return; // (the game takes no turn now: the motion is dropped, as the stick's is)
+        let (mut by_yaw, mut by_pitch) = (0.0, 0.0);
+        if dx != 0 || dy != 0 {
+            let scale = h.aim_scale();
+            (by_yaw, by_pitch) = degrees(h, dx, dy, scale);
         }
-        let scale = h.aim_scale();
-        let (by_yaw, by_pitch) = degrees(h, dx, dy, scale);
+        // (the pitch rises as the aim goes down, and the yaw falls as it goes right: the mouse's signs)
+        by_pitch -= turn.0;
+        by_yaw -= turn.1;
+        *turn = (0.0, 0.0);
         let p = clamp(pitch + by_pitch, lo, hi);
         let pg = clamp(pitch_goal + by_pitch, lo, hi);
         let y = wrap180(yaw + by_yaw);
@@ -364,32 +389,58 @@ impl MouseLook {
         }
     }
 
-    /// A mod's turn of the aim (`camera.turnAim`): `up` and `right` degrees, added at the aim's next update to what the
-    /// mouse and the stick turn it by. Taken only while the game aims (the aiming node updated within
-    /// [`MOD_TURN_LIVE_NS`]); turns waiting add up, to [`MOD_TURN_MAX`] each way. True when it is queued: the update
-    /// still drops it at a moment the game takes no turn, or when the node is not one this build's offsets are for.
-    pub(super) fn mod_turn(&mut self, h: &mut impl Host, up: f32, right: f32) -> bool {
+    /// A mod's (`owner`'s) turn of the aim (`camera.turnAim`): `up` and `right` degrees, added at the aim's next update
+    /// to what the mouse and the stick turn it by. Taken only while the game aims and takes a turn (the aiming node
+    /// updated within [`MOD_TURN_LIVE_NS`], and its shared state does not block input); turns waiting add up, and
+    /// their sum is cut to [`MOD_TURN_MAX`] each way when the aim takes it. True when it is queued: the update still
+    /// drops it at a moment the game takes no turn, or when the node is not one this build's offsets are for.
+    pub(super) fn mod_turn(&mut self, h: &mut impl Host, owner: &str, up: f32, right: f32) -> bool {
         if !(up.is_finite() && right.is_finite()) {
             return false;
         }
         let live = self.nodes.mod_aim_ns.is_some_and(|at| h.now() - at < MOD_TURN_LIVE_NS);
         if !live {
-            self.nodes.mod_turn = (0.0, 0.0);
+            self.nodes.mod_turns.clear();
             return false;
         }
-        let (u, r) = self.nodes.mod_turn;
-        self.nodes.mod_turn =
-            (clamp(u + up, -MOD_TURN_MAX, MOD_TURN_MAX), clamp(r + right, -MOD_TURN_MAX, MOD_TURN_MAX));
+        // (the aim runs but the game takes no turn now (a cutscene's hold, a menu): nothing to queue)
+        let blocked = |f: u64| f & layout::SHARED_NO_INPUT != 0;
+        if self.nodes.mod_shared != 0 && layout::SHARED_FLAGS.read(self.nodes.mod_shared).is_some_and(blocked) {
+            return false;
+        }
+        match self.nodes.mod_turns.iter_mut().find(|t| t.owner == owner) {
+            Some(t) => {
+                t.up += up;
+                t.right += right;
+            }
+            None => self.nodes.mod_turns.push(ModTurn { owner: owner.to_owned(), up, right }),
+        }
         true
     }
 
-    /// The mods' turns waiting, added to the aiming node at `node` as the mouse's are (its pitch and the pitch's goal
-    /// within the game's limits, the shared yaw and the yaw's goal), and taken away; the aim's end (for the follow
-    /// camera) moved with it when this update (`now`) recorded it. Dropped when the node is not one this build's
-    /// offsets are for, or the game takes no turn now.
-    fn mod_turn_apply(&mut self, node: u64, now: i64) {
-        let (up, right) = core::mem::take(&mut self.nodes.mod_turn);
-        if up == 0.0 && right == 0.0 {
+    /// The turns of the mod `owner` waiting are dropped (it stopped).
+    pub(super) fn drop_mod_turns(&mut self, owner: &str) {
+        self.nodes.mod_turns.retain(|t| t.owner != owner);
+    }
+
+    /// The mods' turns waiting, added up and cut once to [`MOD_TURN_MAX`] each way, and taken away.
+    fn take_mod_turns(&mut self) -> (f32, f32) {
+        let (mut up, mut right) = (0.0f32, 0.0f32);
+        for t in self.nodes.mod_turns.drain(..) {
+            up += t.up;
+            right += t.right;
+        }
+        (clamp(up, -MOD_TURN_MAX, MOD_TURN_MAX), clamp(right, -MOD_TURN_MAX, MOD_TURN_MAX))
+    }
+
+    /// The mods' turns (`turn`, up and right) the native part did not take (the mouse look is off, or the node is not
+    /// one it is for), added to the aiming node at `node` as the mouse's are (its pitch and the pitch's goal within the
+    /// game's limits, the shared yaw and the yaw's goal). With the mouse look off the follow camera is the game's, so
+    /// the aim's end is not recorded. Dropped when the node is not one this build's offsets are for, or the game takes
+    /// no turn now.
+    fn mod_turn_apply(&mut self, node: u64, turn: (f32, f32)) {
+        let (up, right) = turn;
+        if up.abs() <= 0.0 && right.abs() <= 0.0 {
             return;
         }
         let Some(shared) = layout::SHARED.read_ptr(node) else { return };
@@ -418,9 +469,6 @@ impl MouseLook {
         let _ = layout::AIM_PITCH_GOAL.write(node, clamp(pitch_goal - up, lo, hi));
         let _ = layout::SHARED_YAW.write(shared, y);
         let _ = layout::AIM_YAW_GOAL.write(node, wrap180(yaw_goal - right));
-        if let Some(end) = self.nodes.aim_end.as_mut().filter(|e| e.ns == now) {
-            (end.pitch, end.yaw) = (p, y);
-        }
     }
 
     /// The aim's first update: what the follow camera's pitch differs from the view's by (for the aim's end), and the
@@ -518,6 +566,10 @@ impl MouseLook {
 
     /// `camera.lockOnAim`: the locked-on aim's node at `node`, before it turns its offsets by the stick.
     pub(super) fn lock_aim(&mut self, h: &mut impl Host, node: u64) {
+        // (locked on: the game aims no more, so the mods' turns waiting are dropped and none is taken until the aim
+        //  updates again, whatever the mouse look is set to)
+        self.nodes.mod_aim_ns = None;
+        self.nodes.mod_turns.clear();
         if node == 0 || !natives(h) {
             return;
         }

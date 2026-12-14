@@ -162,12 +162,12 @@ fn a_mods_turn_moves_the_aim_while_the_game_aims_with_the_mouse_on_or_off() {
     putf(NODE + 0x190, 30.0);
     putf(SH + 0x52c, 30.0);
     t.h.clock_ns += 1_000_000_000;
-    assert!(!t.look.mod_turn(&mut t.h, 2.0, 1.0), "the game does not aim yet: dropped");
+    assert!(!t.look.mod_turn(&mut t.h, "m", 2.0, 1.0), "the game does not aim yet: dropped");
     t.aim(NODE);
     assert!(near(getf(NODE + 0x194), 10.0) && near(getf(SH + 0x52c), 30.0), "nothing waited");
     t.h.clock_ns += FRAME_NS;
-    assert!(t.look.mod_turn(&mut t.h, 2.0, 1.0));
-    assert!(t.look.mod_turn(&mut t.h, 1.0, 0.0), "two turns add up");
+    assert!(t.look.mod_turn(&mut t.h, "m", 2.0, 1.0));
+    assert!(t.look.mod_turn(&mut t.h, "m", 1.0, 0.0), "two turns add up");
     t.aim(NODE);
     assert!(near(getf(NODE + 0x194), 7.0) && near(getf(NODE + 0x18c), 7.0), "up: the pitch falls");
     assert!(near(getf(SH + 0x52c), 29.0) && near(getf(NODE + 0x190), 29.0), "right: the yaw falls");
@@ -175,30 +175,43 @@ fn a_mods_turn_moves_the_aim_while_the_game_aims_with_the_mouse_on_or_off() {
     assert!(near(getf(NODE + 0x194), 7.0) && near(getf(SH + 0x52c), 29.0), "taken once");
     // (the game's limits, and at most MOD_TURN_MAX waiting)
     t.h.clock_ns += FRAME_NS;
-    assert!(t.look.mod_turn(&mut t.h, 500.0, 0.0));
+    assert!(t.look.mod_turn(&mut t.h, "m", 500.0, 0.0));
     t.aim(NODE);
     assert!(near(getf(NODE + 0x194), 7.0 - super::super::nodes::MOD_TURN_MAX), "held to the most a turn waits with");
-    assert!(t.look.mod_turn(&mut t.h, 45.0, 0.0));
+    assert!(t.look.mod_turn(&mut t.h, "m", 45.0, 0.0));
     t.aim(NODE);
     assert!(near(getf(NODE + 0x194), -60.0) && near(getf(NODE + 0x18c), -60.0), "the aim's limit");
     // (the mouse camera off, or the stick's: a mod's turn still moves the aim)
     t.h.native = false;
     putf(NODE + 0x194, 0.0);
     putf(NODE + 0x18c, 0.0);
-    assert!(t.look.mod_turn(&mut t.h, -3.0, -2.0));
+    assert!(t.look.mod_turn(&mut t.h, "m", -3.0, -2.0));
     t.aim(NODE);
     assert!(near(getf(NODE + 0x194), 3.0) && near(getf(SH + 0x52c), 31.0), "down and left, the mouse off");
-    // (the game takes no turn now: dropped, not kept for later)
+    // (the game takes no turn from now on, after the turn was queued: dropped, not kept for later)
+    t.h.clock_ns += FRAME_NS;
+    assert!(t.look.mod_turn(&mut t.h, "m", 5.0, 5.0));
     fake::write_u64(SH + 0x218, 1 << 30);
-    assert!(t.look.mod_turn(&mut t.h, 5.0, 5.0));
     t.aim(NODE);
     fake::write_u64(SH + 0x218, 0);
     t.aim(NODE);
     assert!(near(getf(NODE + 0x194), 3.0) && near(getf(SH + 0x52c), 31.0), "dropped");
+    // (the game takes no turn while the aim runs: not queued at all)
+    fake::write_u64(SH + 0x218, 1 << 30);
+    t.h.clock_ns += FRAME_NS;
+    t.aim(NODE);
+    assert!(!t.look.mod_turn(&mut t.h, "m", 5.0, 5.0), "the aim blocks input: refused");
+    fake::write_u64(SH + 0x218, 0);
+    t.h.clock_ns += FRAME_NS;
+    t.aim(NODE);
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), 3.0) && near(getf(SH + 0x52c), 31.0), "and nothing waited");
+    t.h.clock_ns += FRAME_NS;
+    t.aim(NODE);
     // (the aim ended: dropped)
     t.h.clock_ns += super::super::nodes::MOD_TURN_LIVE_NS;
-    assert!(!t.look.mod_turn(&mut t.h, 1.0, 0.0));
-    assert!(!t.look.mod_turn(&mut t.h, f32::NAN, 0.0));
+    assert!(!t.look.mod_turn(&mut t.h, "m", 1.0, 0.0));
+    assert!(!t.look.mod_turn(&mut t.h, "m", f32::NAN, 0.0));
 }
 
 /// A turn waiting when an aim begins is made after the aim's first update put its pitch at the view's: on top of it, not
@@ -222,7 +235,7 @@ fn a_mods_turn_at_the_aims_first_update_is_made_on_top_of_it() {
     putf(N + 0x18c, 4.0);
     putf(N + 0x198, 6.0);
     t.h.clock_ns += FRAME_NS;
-    assert!(t.look.mod_turn(&mut t.h, 2.0, 1.0));
+    assert!(t.look.mod_turn(&mut t.h, "m", 2.0, 1.0));
     t.aim(N);
     assert!(near(getf(N + 0x194), 8.0) && near(getf(N + 0x18c), 8.0), "the view's 10, then 2 up: {}", getf(N + 0x194));
     assert!(near(getf(N + 0x198), 0.0), "begun at the view's pitch");
@@ -260,14 +273,14 @@ fn a_mods_turn_is_not_taken_while_the_aim_is_locked_on() {
     t.h.clock_ns += 1_000_000_000;
     t.aim(N);
     t.h.clock_ns += FRAME_NS;
-    assert!(t.look.mod_turn(&mut t.h, 3.0, 2.0), "the aim updated a frame ago: queued");
+    assert!(t.look.mod_turn(&mut t.h, "m", 3.0, 2.0), "the aim updated a frame ago: queued");
     locked(&mut t);
     // (the lock-on let go: the aim again, the turn made before it not made now)
     t.h.clock_ns += FRAME_NS;
     t.aim(N);
     assert!(near(getf(N + 0x194), 10.0) && near(getf(S + 0x52c), 30.0), "nothing waited across the lock-on");
     locked(&mut t);
-    assert!(!t.look.mod_turn(&mut t.h, 1.0, 0.0), "locked on: not taken");
+    assert!(!t.look.mod_turn(&mut t.h, "m", 1.0, 0.0), "locked on: not taken");
     t.h.clock_ns += FRAME_NS;
     t.aim(N);
     assert!(near(getf(N + 0x194), 10.0), "and nothing made after it");
@@ -754,4 +767,102 @@ fn an_input_recording_leaves_the_other_nodes_to_the_stick() {
     t.h.held_buttons(false, false); // (ZR up: the follow camera's again)
     t.frame(10, 0);
     assert!(near(yaw(), -1.0) && t.h.controller() == 1);
+}
+
+/// The aim's node, its pitch limits -60 and 70, at pitch 10 and yaw 30, with its follow-up state mapped: the set-up the
+/// mods' turn tests share.
+fn turn_aim_set() -> (T, u64, u64) {
+    const N: u64 = 0x9111_0040;
+    const S: u64 = 0x9112_0000;
+    let mut t = T::new();
+    page(N);
+    page(S);
+    aim_node(N, S);
+    putf(N + 0x194, 10.0);
+    putf(N + 0x18c, 10.0);
+    putf(N + 0x190, 30.0);
+    putf(S + 0x52c, 30.0);
+    t.h.clock_ns += 1_000_000_000;
+    t.aim(N);
+    (t, N, S)
+}
+
+/// A lock-on of one frame ends the aim for a mod's turn at once, though the aim's last update is a frame old: the turn
+/// waiting is dropped, none is taken during it, and none waits for the aim after it. With the mouse look off too.
+#[test]
+fn a_lock_on_of_one_frame_drops_the_turn_waiting_and_refuses_more() {
+    const L: u64 = 0x9113_0040;
+    let (mut t, n, s) = turn_aim_set();
+    page(L);
+    putf(L + 0x1d0, 5.0);
+    putf(L + 0x1d4, 20.0);
+    for native in [true, false] {
+        t.h.native = native;
+        t.h.clock_ns += FRAME_NS;
+        assert!(t.look.mod_turn(&mut t.h, "m", 3.0, 2.0), "the aim updated a frame ago: queued");
+        t.h.clock_ns += FRAME_NS;
+        t.lock_aim(L); // (one locked-on frame)
+        assert!(!t.look.mod_turn(&mut t.h, "m", 1.0, 0.0), "locked on: refused, the aim's last update is a frame old");
+        t.h.clock_ns += FRAME_NS;
+        t.aim(n);
+        assert!(near(getf(n + 0x194), 10.0) && near(getf(s + 0x52c), 30.0), "nothing waited across the lock-on");
+    }
+}
+
+/// The turns waiting are cut once, as a sum: the same calls in another order leave the same aim.
+#[test]
+fn a_mods_turns_are_cut_once_as_a_sum_whatever_their_order() {
+    for calls in [[45.0, 45.0, -45.0], [-45.0, 45.0, 45.0], [45.0, -45.0, 45.0]] {
+        let (mut t, n, _) = turn_aim_set();
+        t.h.clock_ns += FRAME_NS;
+        for up in calls {
+            assert!(t.look.mod_turn(&mut t.h, "m", up, 0.0));
+        }
+        t.aim(n);
+        assert!(near(getf(n + 0x194), 10.0 - 45.0), "{calls:?}: the sum's 45 up: {}", getf(n + 0x194));
+    }
+    // (two mods: their turns add, and the sum is cut once)
+    let (mut t, n, _) = turn_aim_set();
+    t.h.clock_ns += FRAME_NS;
+    assert!(t.look.mod_turn(&mut t.h, "a", 40.0, 0.0) && t.look.mod_turn(&mut t.h, "b", 40.0, 0.0));
+    assert!(t.look.mod_turn(&mut t.h, "a", -20.0, 0.0));
+    t.aim(n);
+    assert!(near(getf(n + 0x194), 10.0 - 45.0), "40 + 40 - 20 = 60, cut to 45: {}", getf(n + 0x194));
+}
+
+/// The mouse's turn and a mod's opposite one cancel near the limit: the sum is cut once, not each in turn.
+#[test]
+fn the_mouses_turn_and_a_mods_opposite_one_cancel_near_the_pitch_limit() {
+    let (mut t, n, _) = turn_aim_set();
+    putf(n + 0x194, 68.0);
+    putf(n + 0x18c, 68.0);
+    t.h.clock_ns += FRAME_NS;
+    t.moves(0, 30); // (the mouse turns the aim down by 3 degrees, past the limit of 70 on its own)
+    assert!(t.look.mod_turn(&mut t.h, "m", 3.0, 0.0), "and the mod up by 3");
+    t.aim(n);
+    assert!(near(getf(n + 0x194), 68.0) && near(getf(n + 0x18c), 68.0), "left where it was: {}", getf(n + 0x194));
+}
+
+/// The follow camera's start is the turned aim, though the clock moves between the aim's reads of it.
+#[test]
+fn the_aims_end_is_the_turned_aim_as_the_clock_moves_between_reads() {
+    let (mut t, n, s) = turn_aim_set();
+    t.h.clock_ns += FRAME_NS;
+    t.h.tick_ns = 1_000;
+    assert!(t.look.mod_turn(&mut t.h, "m", 2.0, 1.0));
+    t.aim(n);
+    assert!(near(getf(n + 0x194), 8.0) && near(getf(s + 0x52c), 29.0));
+    let end = t.look.nodes.aim_end.expect("the aim's end");
+    assert!(near(end.pitch, 8.0) && near(end.yaw, 29.0), "the aim's end is the turned aim: {end:?}");
+}
+
+/// A mod that stops takes its turn waiting with it; the others' stay.
+#[test]
+fn a_stopped_mods_turn_is_dropped_and_the_others_stay() {
+    let (mut t, n, s) = turn_aim_set();
+    t.h.clock_ns += FRAME_NS;
+    assert!(t.look.mod_turn(&mut t.h, "gone", 20.0, 20.0) && t.look.mod_turn(&mut t.h, "stays", 2.0, 1.0));
+    t.look.drop_mod_turns("gone");
+    t.aim(n);
+    assert!(near(getf(n + 0x194), 8.0) && near(getf(s + 0x52c), 29.0), "only the other's turn: {}", getf(n + 0x194));
 }

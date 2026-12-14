@@ -56,13 +56,16 @@ camera.turnAim(1.5, 0.3);            // a bow's kick: 1.5 degrees up, 0.3 to the
 (`camera.aim`): the view and the shot follow, as they follow the player's own turn, and the aim's own limits hold (its
 pitch stops where the player's would). It works with the mouse look on or off, and with a controller. It is taken only
 while the game aims: it returns false, and nothing waits for a later aim, when no aim is drawn, while the aim is locked
-on (Z-targeting's aim is another node), or while the game takes no turn. `true` means the turn is queued for the
-aim's next update, which makes it on top of the mouse's turn (and after an aim's first update has put its pitch at the
-view's); that update still drops it in the rare case the game takes no turn at that very moment (a menu opening, a
-cutscene starting), so a mod that gives a kick back can be off by that one kick. A turn queued before a gap in the aim
-(locked on, or the aim ended) is not made after it. Turns made before the aim's next update add
-up, to 45 degrees each way. It takes no claim: every mod's turns add. A recoil is a kick a shot and the player's own
-turn back (or the mod's, a little each frame after).
+on (Z-targeting's aim is another node, and one frame of it ends the aim for this), or while the game takes no turn (the
+aim runs but takes no input). `true` means the turn is queued for the aim's next update, which makes it with the
+mouse's turn (and after an aim's first update has put its pitch at the view's): the two are added and the sum is held
+to the aim's limits once, so a mouse turn and a mod's opposite one cancel near a limit. That update still drops the turn
+in the rare case the game takes no turn from then on (a menu opening, a cutscene starting), so a mod that gives a kick
+back can be off by that one kick. A turn queued before a gap in the aim (locked on, or the aim ended) is not made after
+it, and a mod that stops takes its waiting turn with it. Turns made before the aim's next update add up, and the sum is
+cut to 45 degrees each way once, when the aim takes it: the order of the calls changes nothing. It takes no claim: every
+mod's turns add. A recoil kicks the aim when a shot is fired. The player can turn it back, or the mod can bring it back
+a little each frame.
 
 ## Setting the view: camera.override
 

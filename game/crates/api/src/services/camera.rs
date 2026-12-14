@@ -991,7 +991,7 @@ impl CameraApi for Services {
             )));
         }
         #[allow(clippy::cast_possible_truncation, reason = "within 45 degrees: an f32 holds it")]
-        Ok(game_core::camera::mouse::turn_aim(up as f32, right as f32))
+        Ok(game_core::camera::mouse::turn_aim(cx.mod_id.as_str(), up as f32, right as f32))
     }
 
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<CameraState>> {
