@@ -1947,6 +1947,23 @@ export default {
     assert.deepEqual(game.menu.asked, ["press quit", "press restart"]);
   },
 
+  "standalone Save reports its own commit and leaves the game running": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
+      { page: "gameplay", kind: "button", key: "save", label: "Save", opens: "" },
+    ]);
+    game.ui.click(game.ui.find({ focusKey: "@power" }));
+    await game.frames(2);
+    game.ui.pick(0);
+    await game.frames(3);
+    assert.ok(shows(game, "Saving…"));
+    game.menu.status({ save: { run: 1, state: "saved" } });
+    await game.frames(3);
+    assert.ok(shows(game, "Game saved."));
+    await press(game, "@no");
+    assert.deepEqual(game.menu.asked, ["press save"]);
+  },
+
   "Save and Quit or Restart waits for its matching native save request": async (game: Game,
     assert: Assert) => {
     await started(game, [
@@ -2111,7 +2128,7 @@ export default {
       await game.frames(2);
       game.ui.pick(0);
       await game.frames(3);
-      assert.equal(game.menu.asked.at(-1), "press save", "standalone Save keeps the ordinary save path");
+      assert.equal(game.menu.asked.at(-1), "press save", "standalone Save requests no exit");
       game.menu.status({ save: { run: i + 1, state: "failed", why } });
       await game.frames(3);
       assert.ok(shows(game, text), `the reason "${why}" shows: ${text}`);

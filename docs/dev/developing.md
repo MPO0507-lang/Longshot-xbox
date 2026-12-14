@@ -464,11 +464,11 @@ earlier one's changes. A failed step or expect fails its scenario. A fault, a mo
 stops the session, and the rest are reported as not run (`results.json`, exit 1). Put it through the queue as any game
 run: `dev.py queue run scen --mode shared -- python -I scripts/scenarios.py ...`.
 
-### Test Save and Quit and Save and Restart while paused
+### Test the power menu’s Save actions while paused
 
 On Linux, run `python -I scripts/paused_power.py build-linux/rt-<checkout>` from the checkout that built the runtime. The script queues a separate game on Gamescope’s headless display for each action and creates a disposable profile from `kokiri-start`. Only the test drives the menus. It checks the game’s pause state before confirming the action, checks that the save completed before the action ran, compares both save files and the manual control, and reloads the autosave in a fresh game.
 
-Use `--action quit` or `--action restart` to run one case. Use `--hold 95` to keep the menu open past the player timeout. The profiles, logs and results stay under `work/paused-power/` on this PC.
+Use `--action save` to check that standalone Save leaves the game paused until you resume play. The default runs both combined actions. Use `--action quit` or `--action restart` to run either one alone. Use `--hold 95` to keep the menu open past the player timeout. The profiles, logs and results stay under `work/paused-power/` on this PC.
 
 ### Stopping a run
 

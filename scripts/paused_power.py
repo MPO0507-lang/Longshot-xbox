@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Save and Quit or Save and Restart through the rendered menus in a disposable profile."""
+"""Exercise the power menu’s Save actions in a disposable profile with the game paused."""
 
 import argparse
 from contextlib import closing
@@ -205,7 +205,7 @@ def key(session, name):
     return session.request("status", timeout=10)["overlays"].get("focus")
 
 
-def open_power_question(session, action, pause_address, hold):
+def select_save(session, action, pause_address, hold):
     # The bridge can report play while the title transition is still consuming input.
     session.request("wait", event="present", frames=90, timeout=15)
     for button in ("PLUS", "MINUS"):
@@ -223,10 +223,11 @@ def open_power_question(session, action, pause_address, hold):
     key(session, "insert")
     require(key(session, "tab_prev") == "Exit", "The Exit menu did not receive focus.")
     key(session, "confirm")
-    for _ in range(1 if action == "restart" else 2):
-        key(session, "down")
-    require(key(session, "confirm") == "@no", "The power confirmation did not open.")
-    require(key(session, "down") == "@save", "The combined save action did not receive focus.")
+    if action != "save":
+        for _ in range(1 if action == "restart" else 2):
+            key(session, "down")
+        require(key(session, "confirm") == "@no", "The power confirmation did not open.")
+        require(key(session, "down") == "@save", "The combined save action did not receive focus.")
     require(pause_types(session, pause_address) == [game_key("GamePause")], "Game pause ended before Save.")
     session.request("menu_key", key="confirm", timeout=10)
 
@@ -235,19 +236,45 @@ def log_of(run):
     return (run / "log.txt").read_text(encoding="utf-8", errors="replace")
 
 
-def wait_for_action(run, action, timeout):
+def wait_for_action(session, action, timeout, pause_address):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        log = log_of(run)
-        press = log.find("menu: the button save_power pressed")
-        saved = log.find("save now: saved", press + 1)
-        act = log.find(f"menu: the button {action} pressed")
+        log = log_of(session.folder)
         require("save now: failed" not in log, "Save failed. See the local run log.")
+        saved = log.find("save now: saved")
+        if action == "save":
+            require(pause_types(session, pause_address) == [game_key("GamePause")], "Standalone Save left pause.")
+            if saved >= 0:
+                press = log.find("menu: the button save pressed")
+                require(0 <= press < saved, "The standalone save request did not precede its commit.")
+                return
+            time.sleep(0.1)
+            continue
+        press = log.find("menu: the button save_power pressed")
+        act = log.find(f"menu: the button {action} pressed")
         if act >= 0:
             require(0 <= press < saved < act, "The power action ran without its save.")
             return
         time.sleep(0.1)
     raise RuntimeError("Timed out waiting for the power action.")
+
+
+def resume_after_save(session, pause_address, timeout):
+    deadline = time.monotonic() + timeout
+    while session.request("status")["overlays"].get("focus") != "@no":
+        require(time.monotonic() < deadline, "The Save result dialog did not open.")
+        session.request("wait", event="present", frames=2)
+    key(session, "confirm")
+    key(session, "insert")
+    require(not session.request("status")["overlays"].get("menu_open"), "The Insert menu stayed open.")
+    require(pause_types(session, pause_address) == [game_key("GamePause")], "The game resumed without input.")
+    session.request("press", buttons="B", frames=6, exclusive=True, timeout=15)
+    while pause_types(session, pause_address):
+        require(time.monotonic() < deadline, "Could not resume play after Save.")
+        session.request("wait", event="present", frames=10)
+    log = log_of(session.folder)
+    for name in ("save_power", "quit", "restart"):
+        require(f"menu: the button {name} pressed" not in log, f"Standalone Save triggered {name}.")
 
 
 def loaded(session, expected_map, timeout, restart=False):
@@ -302,9 +329,12 @@ def run_case(game, action, timeout, pause_address, hold):
         require(Path(session.request("saves")["path"]).resolve() == mount.resolve(), "Wrong save mount.")
         expected_map = loaded(session, None, timeout)
         require(inventory(mount) == before, "The fixture changed before the power action.")
-        open_power_question(session, action, pause_address, hold)
-        wait_for_action(run, action, timeout)
-        if action == "quit":
+        select_save(session, action, pause_address, hold)
+        wait_for_action(session, action, timeout, pause_address)
+        if action == "save":
+            resume_after_save(session, pause_address, timeout)
+            loaded(session, expected_map, timeout)
+        elif action == "quit":
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
@@ -392,7 +422,7 @@ def main():
         default=12,
         help="seconds to exercise a continuous game pause, e.g. 95 for the player timeout",
     )
-    parser.add_argument("--action", choices=("quit", "restart", "both"), default="both")
+    parser.add_argument("--action", choices=("save", "quit", "restart", "both"), default="both")
     parser.add_argument("--timeout", type=float, default=40)
     args = parser.parse_args()
     require(shutil.which("gamescope"), "Install Gamescope to run the menu test on a private display.")
