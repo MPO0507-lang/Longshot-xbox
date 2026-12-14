@@ -488,22 +488,20 @@ def abi_fixture(api):
     code += r'''
 template<class T> static void apple_abi() {
     if constexpr (requires(T host) { host.vulkan_library; host.vulkan_extensions; host.guest_import_pin; host.guest_import_unpin;
-                                     host.guest_backing_generation; host.metal_cache_check; }) {
+                                     host.guest_backing_generation; }) {
         static_assert(offsetof(T, vulkan_library) == 672);
         static_assert(offsetof(T, vulkan_extensions) == 680);
         static_assert(offsetof(T, guest_import_pin) == 688);
         static_assert(offsetof(T, guest_import_unpin) == 696);
         static_assert(offsetof(T, guest_backing_generation) == 704);
-        static_assert(offsetof(T, metal_cache_check) == 712);
-        static_assert(sizeof(T) == 720);
+        static_assert(sizeof(T) == 712);
         static_assert(std::is_same_v<decltype(T::vulkan_library), void* (*)(void)>);
         static_assert(std::is_same_v<decltype(T::vulkan_extensions), int (*)(uint32_t*, const char* const**)>);
         static_assert(std::is_same_v<decltype(T::guest_import_pin), int (*)(uint64_t, uint64_t)>);
         static_assert(std::is_same_v<decltype(T::guest_import_unpin), void (*)(uint64_t, uint64_t)>);
         static_assert(std::is_same_v<decltype(T::guest_backing_generation), uint64_t (*)(uint64_t, uint64_t)>);
-        static_assert(std::is_same_v<decltype(T::metal_cache_check), void (*)(void)>);
     } else {
-        check(false, "Apple host has no Vulkan library/extension, import lifetime and Metal cache check callbacks");
+        check(false, "Apple host has no Vulkan library/extension and import lifetime callbacks");
     }
 }
 #if defined(__APPLE__)
