@@ -535,6 +535,8 @@ impl Loader {
         };
         // (the key: the plan's outputs, the mod's files they copy by size and last write)
         let mut key = mix(mix_str(SEED, "longshot content outputs"), &content::plan::VERSION.to_le_bytes());
+        // (a folder made before its .zs files were written as frames is made again)
+        key = mix_str(key, "made .zs files framed");
         for o in &outputs {
             key = mix_str(key, &o.path);
             match &o.file {
@@ -576,6 +578,10 @@ impl Loader {
             }
             let path = dir.join(&o.path);
             let made = match &o.file {
+                // (a .zs as a zstd frame, as the merge reads it: plain bytes there are a file it cannot patch)
+                OutputFile::Bytes(b) if content::plan::is_zs(&o.path) => {
+                    path.parent().is_some_and(|p| disk.make_dirs(p)) && rom.write(&path, b, true)
+                }
                 OutputFile::Bytes(b) => path.parent().is_some_and(|p| disk.make_dirs(p)) && disk.write_atomic(&path, b),
                 OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder) {
                     Ok(()) => true,
