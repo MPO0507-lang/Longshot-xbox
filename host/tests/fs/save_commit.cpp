@@ -507,6 +507,29 @@ TEST_CASE("(save) a progress and caption must belong to the same slot and progre
   f.unmount();
 }
 
+TEST_CASE("(save) a progress retry cannot use an earlier writer's caption") {
+  Fs f = fresh("stale-caption");
+  f.mount();
+  const auto before = saves();
+  f.replace("slot_03/caption.sav", "first");
+  f.replace("slot_03/progress.sav", "first");
+  f.replace("slot_03/progress.sav", "second");
+  CHECK(f.commit() == 0);
+  CHECK(saves().second == before.second);
+  f.replace("slot_03/caption.sav", "third");
+  const uint64_t h = f.open("slot_03/progress.sav");
+  CHECK(limited(2, [&] { return f.write(h, std::string(64, 'N')); }) == ERROR);
+  f.close(h);
+  f.replace("slot_03/progress.sav", "retry");
+  CHECK(f.commit() == 0);
+  CHECK(saves().second == before.second);
+  f.replace("slot_03/progress.sav", "last");
+  f.replace("slot_03/caption.sav", "last");
+  CHECK(f.commit() == 0);
+  CHECK(saves().second == before.first + 5);
+  f.unmount();
+}
+
 TEST_CASE("(save) failed publication reports its slot and a later retry does not erase the error") {
   Fs f = fresh("slot-publication-error");
   f.mount();
