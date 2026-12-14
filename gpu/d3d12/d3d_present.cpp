@@ -501,6 +501,17 @@ bool system_memory_use(uint64_t* used, uint64_t* budget) {
     return true;
 }
 
+/// A present of a second or more, its parts' times in the log (the first 20): at is when it began and when each part ended
+static void present_slow(int64_t number, const int64_t (&at)[7]) {
+    static int told = 0;
+    if (at[6] - at[0] < 1000000000 || told >= 20) return;
+    told++;
+    const auto ms = [&](int i) { return (double)(at[i] - at[i - 1]) / 1e6; };
+    logf("d3d12: present %lld took %.0f ms: held for a stopped queue %.0f, the picture and the menu %.0f, its list sent %.0f, "
+         "pipelines and programs let go %.0f, Windows' Present %.0f, the replay's lock again %.0f", (long long)number,
+         (double)(at[6] - at[0]) / 1e6, ms(1), ms(2), ms(3), ms(4), ms(5), ms(6));
+}
+
 void present(const nvn_tex* t, const int crop[4]) {
     static FrameTrace trace = frame_trace_open();   // (RX_VK_FRAME_TRACE: replay_mu)
     xell_present_begins();   // (XeLL: the frame's simulation ends, its submission starts)
@@ -519,7 +530,9 @@ void present(const nvn_tex* t, const int crop[4]) {
         const int64_t locked_at = work_clock();
         work_add(kWorkPresentLock, locked_at - lock_at);
         ReplayPin pin;      // (RX_D3D12_REPLAY_PIN=1: the frame's last replays and the present on the replay's core)
-        present_hold(lk);   // (as the Vulkan back end: a queue stopped at a wait is waited for, then goes on at a present)
+        int64_t parts[7] = {locked_at};   // (present_slow: when each part ended)
+        present_hold(lk);   // (a queue stopped at a wait is waited for, then the picture is shown with it stopped)
+        parts[1] = work_clock();
         const uint64_t value = push_value();
         present_anchor();
         const int64_t number = presents.load() + 1;
@@ -584,9 +597,11 @@ void present(const nvn_tex* t, const int crop[4]) {
                     logged();
                 };
         }
+        parts[2] = work_clock();
         const uint64_t gpu = cmd_flush();
         // (RX_D3D12_RECORDER: the frame's lists executed before what follows marks them sent and the present goes on the queue)
         rec::settle();
+        parts[3] = work_clock();
         pipes_remade(number);   // (here, with no list open: what drew with the pipelines put out of use ends at or before gpu)
         pipes_let_go(number);   // (as the remade: the unused pipelines' pso released once the GPU passes what drew with them)
         programs_released_drop();   // (the freed programs' code no recording binds any more)
@@ -596,6 +611,7 @@ void present(const nvn_tex* t, const int crop[4]) {
         // submit that comes meanwhile takes the next value and queues it. Queued after the present, this one came behind it:
         // the completed value went past it, then back, and a wait for the submit's was never answered)
         retire_add(value, gpu, std::move(after));
+        parts[4] = parts[5] = work_clock();
         if (swap && !dev.lost) {
             // (XeSS-FG: on for a frame whose gameplay upscale gave its depth and motion, its present id XeLL's frame. It
             // takes no half-float picture)
@@ -614,13 +630,16 @@ void present(const nvn_tex* t, const int crop[4]) {
             }
             xell_present_ends();
             xefg_presented();
+            parts[5] = work_clock();
             lk.lock();
             if (hr != DXGI_STATUS_OCCLUDED) device_ok(hr, "IDXGISwapChain::Present");
             frame_log_present();   // (RX_VK_FRAME_LOG)
         }
         debug_messages();
         presents.store(number);
-        work_add(kWorkPresent, work_clock() - locked_at);
+        parts[6] = work_clock();
+        present_slow(number, parts);
+        work_add(kWorkPresent, parts[6] - locked_at);
         trace.present(number, work_clock());
         const int64_t end_at = work_clock();   // (the frame trace's frame_end_ms: in the next present's line)
         {   // (RX_D3D12_LOG_DRAWS_BUSY: the frame's draws)

@@ -168,6 +168,7 @@ struct FrameTrace {
 FrameTrace frame_trace_open() { return {}; }
 int64_t work_clock() { return 1; }
 void work_add(int, int64_t) {}
+void present_slow(long long, const int64_t (&)[7]) {}
 struct ReplayPin {};
 void xell_present_begins() {}
 bool xell_paces() { return true; }
