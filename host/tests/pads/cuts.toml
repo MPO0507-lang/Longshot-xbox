@@ -47,6 +47,14 @@ parts = [{between = ["static volatile LONG toggle_reset, hud_bind_generation;", 
          {between = ["static int mouse_vk_slot(", "static int bound_down("]}, {block = "static int bound_down("},
          {block = "static void oc_notes(void)"}, {block = "static uint64_t oc_pad_word("}, {block = "static uint64_t pad_right_stick_way("}]
 
+[[pads_ocarina.mutant]]
+name = "no pad notes behind other windows"
+replace = [["if (!front && !pads_in_background(getenv(\"HOS_INPUT_BACKGROUND\"), PADS_IN_BACKGROUND_SETTING)) return buttons;", "if (!front) return buttons;"]]
+
+[[pads_ocarina.mutant]]
+name = "the keyboard's notes behind other windows"
+replace = [["const uint64_t notes = front ? hos_oc_note_bits : hos_oc_note_pad_bits;", "const uint64_t notes = hos_oc_note_bits;"]]
+
 [headset_pad]
 source = "host/headset_pad.h"
 whole = true
@@ -80,7 +88,7 @@ replace = [["a *= (float)strength / 100.0f;", ""]]
 [headset_pad_glue]
 source = "host/headset_pad.c"
 parts = [{block = "static int headset_on(void) {"}, {block = "int hos_headset_pads(uint64_t *raw"},
-         {block = "int hos_headset_live(void) {"}, {block = "int hos_headset_motion(int64_t now"},
+         {block = "int hos_headset_r2_pull(void) {"}, {block = "int hos_headset_live(void) {"}, {block = "int hos_headset_motion(int64_t now"},
          {between = ["static volatile uint32_t side_amp[2];", "void hos_headset_rumble_side("]},
          {block = "void hos_headset_rumble_side(int side"}, {block = "void hos_headset_rumble_poll(int64_t now"}]
 
@@ -115,3 +123,11 @@ replace = [["static int headset_on(void) { return HOS_SETTING_START(headset, 0) 
 [[headset_pad_glue.mutant]]
 name = "a vibration never asked again"
 replace = [["(a[0] + a[1] <= 0 || now - sent_ns < 50000000)", "1"]]
+
+[[headset_pad_glue.mutant]]
+name = "the left trigger's pull for the Hookshot"
+replace = [["!p.hand[1].active) return -1;\n    const float t = p.hand[1].trigger;", "!p.hand[0].active) return -1;\n    const float t = p.hand[0].trigger;"]]
+
+[[headset_pad_glue.mutant]]
+name = "a pull with no right controller"
+replace = [["if (!headset_on() || !hos_headset_read(&p) || !p.hand[1].active) return -1;", "if (!headset_on() || !hos_headset_read(&p)) return -1;"]]

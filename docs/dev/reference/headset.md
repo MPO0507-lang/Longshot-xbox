@@ -63,22 +63,33 @@ thread reads them at each frame it runs and keeps a copy; with no frame for 200 
 The sticks take the Controls page's Stick dead zone, Stick range and Invert camera as a pad's do. They give no Back
 (Minus) and no D-pad, so not the Insert menu's Back and Start pair either: the Button mapping page puts the game's Minus
 or D-pad on one of their buttons, and the menu opens from the keyboard. While they are there the pads count with the
-game's window behind another one (unless `HOS_INPUT_BACKGROUND` says otherwise): the player is in the headset.
+game's window behind another one (unless `HOS_INPUT_BACKGROUND` says otherwise): the player is in the headset. The
+ocarina's note rows then play from the pads there too, the keyboard's not (`oc_pad_word`). The right trigger's pull is a
+pad's R2 for the Hookshot's Squeeze to fire and Let go to cancel (`hos_headset_r2_pull`), the deeper of it and the pads',
+where its ZR reaches the game.
 
 **Aim hand** (Controls > Motion, key `headset_aim_hand`: Off, Left, Right) makes that controller's aim a pad's motion sensors
 (`host/pad_sdl.c motion_poll`, `host/headset_pad.h`): the turn between two of its poses as the gyroscope, the room's up in its
 frame as the accelerometer, over the poses' own times, smoothed, through the motion rows' filter, sensitivity and inversion.
-It takes turns with the pads as they do with each other: whichever was used last aims. A recenter starts it again rather
-than read as a flick.
+Each new pose is a reading of its own, held still or not, and the reading the game gets covers that pose's time. It takes
+turns with the sources that give motion (a pad with its sensors on, the HID reader's controller) as they do with each
+other: whichever was used last aims, and a press on a pad without a gyroscope leaves the aim where it is. A recenter, and
+an orientation the runtime only estimates or keeps from before (not tracked: `headset_controls.h aim_usable`), start it
+again from the next tracked pose rather than read the jump as a flick.
 
 The game's vibration on each side goes to the controller in that hand (`mkwvk_headset_rumble`), with the Controls page's
 Vibration, Vibration strength and Test vibration as the pads have them. The headset's thread plays it, on every controller
 the runtime has, used or not: a player on a gamepad with the headset on feels it in the gamepad, and the VR controllers
 buzz where they lie. The Controls page's vibration line still tells only SDL's pads. The motion and the vibration go
-through SDL's pad poll (`host/pad_sdl.c`): with no SDL (`HOS_NO_SDL`, or SDL not starting) the controllers' buttons still
-play, but not those two.
+through SDL's pad poll (`host/pad_sdl.c`); with no SDL controllers (`HOS_NO_SDL`, no SDL found, or its controller support
+not starting) a thread of their own polls those two as often (`VR controllers (no SDL)`, only with the row on).
 
-With the row off none of this is made, and each host call returns at one test.
+With the row off none of this is made: no action set, no thread, no pad. What still runs is a check of the row as the run
+started (`HOS_SETTING_START`, a call to `game_settings_at_start()` and a test) where the host would ask the controllers:
+each controller read and its test of whether the pads count behind other windows (`pads_read`, `pads_in_background`), the
+Hookshot's read of the trigger pull, once a frame; and in SDL's pad poll, every 4 ms, the vibration's and, with Motion
+controls on, the Aim hand's. Each vibration value the game sends also keeps its side's strongest motor in a float, stored
+atomically (`hos_headset_rumble_side`), headset or not.
 
 ## The thread
 

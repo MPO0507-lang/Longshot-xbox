@@ -80,6 +80,7 @@ static uint64_t bound_pad_buttons(uint64_t raw) { (void)raw; CHECK(!"a pad input
 static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
 volatile uint64_t hos_oc_note_bits;
+volatile uint64_t hos_oc_note_pad_bits;
 static int hos_oc_wait, hos_oc_last_kind;   /* (the game's note wait, as the fixture's game_note_wait answers it) */
 static unsigned char *memory;
 static char last_log[256];
@@ -253,6 +254,7 @@ void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggl
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 int hos_pad_touch_presses(void) { return 0; }
 int hos_pad_r2_pull(void) { return 0; }
+int hos_headset_r2_pull(void) { return -1; }   /* (host/headset_pad.c: no right VR controller) */
 static int32_t pad_aim[2];
 static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);
 static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }

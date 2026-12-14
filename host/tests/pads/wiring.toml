@@ -34,13 +34,25 @@ why = "closing a pad forgets its jack reader (host/tests/pads/headphones)"
 file = "host/nn_hid.c"
 has = ["controlled += hos_headset_pads(&raw, s);", "return env ? !env_value_off(env) : menu != 0 || hos_headset_live();",
        "hos_headset_rumble_side(dev, fmaxf(vibration_amp[dev][0], vibration_amp[dev][1]));",
-       "hos_headset_rumble_side(0, 0), hos_headset_rumble_side(1, 0);"]
-why = "the controllers are one more pad before the player's mapping, and play the game's vibration and its stop"
+       "hos_headset_rumble_side(0, 0), hos_headset_rumble_side(1, 0);",
+       "const int vr = input_in_front || pads_behind ? hos_headset_r2_pull() : -1;", "if (vr > r2) r2 = vr;"]
+why = "the controllers are one more pad before the player's mapping, play the game's vibration and its stop, and their right trigger's pull is the Hookshot's squeeze where their ZR reaches the game"
 
 [[rule]]
 file = "host/pad_sdl.c"
-has = ["hos_headset_rumble_poll(now, testing, modding ? mod_level / 65535.0f : -1.0f, strength, mode == VIB_MODE_OFF);",
+has = ["headset_rumble(now, &vn);",
+       "if (pads[i].gc && pads[i].motion_on && pads[i].used_ns > other_used) other_used = pads[i].used_ns;",
        "const int vr_read = vr_state >= 0 && vr_used >= other_used;",
        "const float motion_dt = vr_read && vr_dt > 0 ? vr_dt : (float)(dt_ns / 1e9);",
-       "if (!hos_motion_update(&motion, ma, mg, motion_dt, "]
-why = "the controllers vibrate as the pads do, aim while they were used last, and their turn is integrated over its own time"
+       "if (!hos_motion_update_at(&motion, ma, mg, motion_dt, ",
+       "HOS_SETTING(invert_motion_y, 0), vr_read && vr_state == 1) && !fresh)",
+       "r.dt_ns = hos_motion_sample_ns(fresh, now - motion_reading_ns, vr_read ? vr_dt : 0);"]
+why = "the controllers vibrate as the pads do, aim while they were used last among the sources with motion, each pose a reading of its own over its own time, published with that time"
+
+[[rule]]
+file = "host/pad_sdl.c"
+has = ["        headset_rumble(now, &v);\n        motion_poll(now, 0);",
+       "if (!state && (state = pads_start() ? 1 : -1) < 0) headset_without_sdl();",
+       "        if (env_on(\"HOS_NO_SDL\")) {\n            headset_without_sdl();",
+       "only XInput controllers (Xbox pads) work\");\n            headset_without_sdl();"]
+why = "with no SDL controllers (HOS_NO_SDL, none found, or not starting) the VR controllers' Aim hand and vibration are still polled"

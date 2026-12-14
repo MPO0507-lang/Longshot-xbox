@@ -1,6 +1,7 @@
-// The headset's controllers' tables (headset_controls.h): every profile a real one, its paths ones OpenXR takes, the same
-// inputs in the same places on every controller that has them, an extension's profile offered only with it on; each rule
-// broken on purpose (mutants).
+// The headset's controllers' tables (headset_controls.h): every profile a real one, its paths ones OpenXR takes, each one a
+// path that controller has (openxr_profiles.h, written from the specification), the same inputs in the same places on every
+// controller that has them, an extension's profile offered only with it on, an aim only while it is tracked; each rule broken
+// on purpose (mutants).
 #include "check.h"
 #include <cctype>
 #include <cstring>
@@ -8,6 +9,7 @@
 #include <set>
 #include <string>
 #include "cut/headset_controls.inc"
+#include "openxr_profiles.h"
 using namespace mkwvk::headset_controls;
 #define RULE(what, ...) CHECK_MESSAGE((__VA_ARGS__), what)
 
@@ -80,4 +82,41 @@ TEST_CASE("the controllers' profiles") {
     RULE("OpenXR's own without", without == own);
     char small[8];
     RULE("a path too long refused", !input_path(t, 0, kTrigger, small, sizeof small));
+}
+
+TEST_CASE("the controllers' paths are the ones OpenXR defines for them") {
+    for (const Profile& p : kProfiles) {
+        CAPTURE(p.path);
+        const openxr_profiles::Profile* spec = nullptr;
+        for (const openxr_profiles::Profile& o : openxr_profiles::kProfiles)
+            if (std::strcmp(o.path, p.path) == 0) spec = &o;
+        RULE("a profile OpenXR defines, by its exact path", spec != nullptr);
+        if (!spec) continue;
+        RULE("brought by its own extension", (p.extension == nullptr) == (spec->extension == nullptr) &&
+                                                 (!p.extension || std::strcmp(p.extension, spec->extension) == 0));
+        for (int h = 0; h < 2; h++) {
+            CAPTURE(h);
+            for (int in = 0; in < kInputs; in++) {
+                const char* part = p.hand[h][in];
+                if (!part) continue;
+                CAPTURE(part);
+                bool has = false;
+                for (const char* const* c = spec->hand[h]; *c; c++) has = has || std::strcmp(*c, part) == 0;
+                RULE("a path that hand of that controller has", has);
+                // (the stick's action has two axes: a component with /x and /y; every other a value, a press or a pose)
+                const std::string f = part;
+                const bool axes = f == "input/thumbstick" || f == "input/trackpad";
+                RULE("two axes only for the stick", axes == (in == kStick));
+            }
+        }
+    }
+    RULE("every controller in the tables", std::size(kProfiles) == std::size(openxr_profiles::kProfiles));
+}
+
+TEST_CASE("an aim only while its orientation is tracked") {
+    RULE("valid and tracked", aim_usable(kOrientationValid | kOrientationTracked));
+    RULE("and with the position's flags too", aim_usable(0xF));
+    RULE("valid but only estimated or kept from before", !aim_usable(kOrientationValid));
+    RULE("tracked but not valid", !aim_usable(kOrientationTracked));
+    RULE("none", !aim_usable(0));
 }

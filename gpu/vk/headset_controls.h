@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 namespace mkwvk::headset_controls {
@@ -86,6 +87,17 @@ inline constexpr Profile kProfiles[] = {
 template <class On>
 inline bool offered(const Profile& p, On extension_on) {
     return !p.extension || extension_on(p.extension);
+}
+
+/// OpenXR's XrSpaceLocationFlags for the orientation (XR_SPACE_LOCATION_ORIENTATION_VALID_BIT and _TRACKED_BIT:
+/// vk_headset_controls.cpp checks they are OpenXR's)
+inline constexpr uint64_t kOrientationValid = 0x1, kOrientationTracked = 0x4;
+
+/// Whether an aim pose's orientation is the controller's turn now: valid and tracked. One the runtime only estimates
+/// or keeps from before (tracked clear) is not: the host's Aim hand starts again from the next tracked one, so the jump
+/// back to it is no flick
+inline bool aim_usable(uint64_t location_flags) {
+    return (location_flags & (kOrientationValid | kOrientationTracked)) == (kOrientationValid | kOrientationTracked);
 }
 
 /// The full path of one hand's input, into out (XR_MAX_PATH_LENGTH is 256); false when it is unbound

@@ -713,6 +713,7 @@ static int sampled_pad(int i, int k) {
 
 /* ---- (longshot) the ocarina's five note controls, driven by the wait the hook sites ocarina.wait* set (game/game.h game_note_wait) ---- */
 volatile uint64_t hos_oc_note_bits;
+volatile uint64_t hos_oc_note_pad_bits;   /* (the notes the pads alone play: behind other windows, oc_pad_word) */
 static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
 
@@ -1383,9 +1384,9 @@ static void oc_notes(void) {
     const int wait = game_note_wait_poll();
     memset(oc_consumed_keys, 0, sizeof oc_consumed_keys);
     oc_consumed_pads = 0;
-    uint64_t bits = 0;
+    uint64_t bits = 0, pad_bits = 0;
     if (wait != 1) {
-        hos_oc_note_bits = 0;
+        hos_oc_note_bits = hos_oc_note_pad_bits = 0;
         return;
     }
     const uint64_t raw = pad_raw_now & ~(pad_after_menu | hud_pad_mask());
@@ -1397,11 +1398,12 @@ static void oc_notes(void) {
     const int stick = HOS_SETTING(ocarina_controls, 0) == 1;
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
-        int held = bound_down(row, 0);
-        for (int k = 0; k < 2 && !held; k++)
-            if (sampled_pad(row, k) >= 0 && (raw >> sampled_pad(row, k) & 1)) held = 1;
-        if (!held && stick && oc_stick_note[i] >= 0 && (raw >> oc_stick_note[i] & 1)) held = 1;
-        if (held) bits |= 1ULL << i;
+        int pad = 0;
+        for (int k = 0; k < 2 && !pad; k++)
+            if (sampled_pad(row, k) >= 0 && (raw >> sampled_pad(row, k) & 1)) pad = 1;
+        if (!pad && stick && oc_stick_note[i] >= 0 && (raw >> oc_stick_note[i] & 1)) pad = 1;
+        if (pad || bound_down(row, 0)) bits |= 1ULL << i;
+        if (pad) pad_bits |= 1ULL << i;
     }
     if (stick) oc_consumed_pads |= HOS_PAD_RS_MASK;   /* (the stick is the notes' while the ocarina waits: pads_read) */
     for (int i = 0; i < 5; i++) {
@@ -1412,7 +1414,7 @@ static void oc_notes(void) {
             if (vk > 0 && mouse_vk_slot(vk) < 0) oc_consumed_keys[vk] = 1;
         }
     }
-    hos_oc_note_bits = bits;
+    hos_oc_note_bits = bits, hos_oc_note_pad_bits = pad_bits;
 }
 
 /* (longshot) How the ocarina's songs are played (game/game.h game_ocarina_notes): the five note buttons of the word the game
@@ -1427,9 +1429,13 @@ static void oc_track(uint64_t word) {
 /* (npad_states writes the game's one merged word: during a button wait its five note buttons are the note controls) */
 static uint64_t oc_pad_word(uint64_t buttons) {
     if (game_note_wait() != 1) return buttons;
-    /* (no notes where read_input gives the game no player input either: menu open, background; the pads' inputs
-       still held after the menu are left out in oc_notes) */
-    if (hos_input_held() || !game_in_front()) return buttons;
+    /* (no notes where read_input gives the game no player input either: menu open, background unless the pads count
+       there, and then the pads' notes alone, not the keyboard's; the pads' inputs still held after the menu are left
+       out in oc_notes) */
+    if (hos_input_held()) return buttons;
+    const int front = game_in_front();
+    if (!front && !pads_in_background(getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING)) return buttons;
+    const uint64_t notes = front ? hos_oc_note_bits : hos_oc_note_pad_bits;
     static const uint64_t note_to[5] = {1ULL << HOS_SW_L, 1ULL << HOS_SW_R, 1ULL << HOS_SW_A,
                                         1ULL << HOS_SW_Y, 1ULL << HOS_SW_X};
     /* (longshot) the Ocarina controls row's N64 / GameCube (kingo's, #1303): only the N64's layout plays, in every wait,
@@ -1440,7 +1446,7 @@ static uint64_t oc_pad_word(uint64_t buttons) {
         uint64_t n64 = buttons & ~(note_to[0] | note_to[1] | note_to[2] | note_to[3] | note_to[4]);
         if (buttons & note_to[2]) n64 |= note_to[0];
         for (int i = 0; i < 5; i++)
-            if (hos_oc_note_bits & (1ULL << i)) n64 |= note_to[i];
+            if (notes & (1ULL << i)) n64 |= note_to[i];
         return n64;
     }
     uint64_t w = buttons;
@@ -1450,7 +1456,7 @@ static uint64_t oc_pad_word(uint64_t buttons) {
             continue;   /* (unset: that button plays on) */
         /* (kind 2, the song lesson, teaches the game's own note buttons: the remap adds to them, never replaces) */
         if (game_note_kind() != 2) w &= ~note_to[i];
-        if (hos_oc_note_bits & (1ULL << i)) w |= note_to[i];
+        if (notes & (1ULL << i)) w |= note_to[i];
     }
     return w;
 }
@@ -1846,7 +1852,13 @@ static void npad_states(Ctx *c) {
         /* (longshot) the Hookshot's squeeze to fire and let go to cancel (game-core's triggers; both off by default) */
         _Static_assert(B_ZR == 9 && B_B == 1, "longshot-game's triggers.rs ZR and B");
         int hos_pad_r2_pull(void);   /* (pad_sdl.c; -1 while its last poll is old: ZR gone then is no let-go to cancel on) */
-        const int r2 = hos_pad_r2_pull();
+        int hos_headset_r2_pull(void);   /* (headset_pad.c: the right VR controller's trigger, -1 none) */
+        int r2 = hos_pad_r2_pull();
+        {   /* (longshot) the right VR controller's trigger as a pad's R2, the deeper of the two, where its ZR reaches
+               the game: in front, or behind other windows as the pads are */
+            const int vr = input_in_front || pads_behind ? hos_headset_r2_pull() : -1;
+            if (vr > r2) r2 = vr;
+        }
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
                                       HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0);
     }

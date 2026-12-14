@@ -503,3 +503,20 @@ replace = [["    ff_toggle(0, 1);   /* (no toggle, or cheats off: off, its press
 [[ff_held.mutant]]
 name = "the hold works with Enable cheats off"
 replace = [["if (mode <= 0 || hos_input_held() || !ff_cheats_on()) return 0;", "if (mode <= 0 || hos_input_held()) return 0;"]]
+
+# (the motion filter's readings from a VR controller's poses: host/tests/input/motion_pose.c)
+[motion_filter]
+source = "host/hos_motion.h"
+whole = true
+
+[[motion_filter.mutant]]
+name = "a new pose read as a repeat"
+replace = [["if (!new_sample && m->stats_ready", "if (m->stats_ready"]]
+
+[[motion_filter.mutant]]
+name = "a new pose given the repeats' time too"
+replace = [["    if (new_sample) m->pending_dt = 0;   /* (its dt is the whole time since the sample before) */\n", ""]]
+
+[[motion_filter.mutant]]
+name = "the poll's time published for a pose"
+replace = [["sample_dt > 0 ? (int64_t)(sample_dt * 1e9 + 0.5) : poll_ns", "poll_ns"]]

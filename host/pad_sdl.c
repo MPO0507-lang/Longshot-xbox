@@ -58,6 +58,7 @@ static volatile LONG pads_stopped;
 #define MAX_PADS 8
 #define MOTION_SRC_HEADSET (-3)   /* (longshot) motion_pad's value while a headset's controller is the source (host/headset_pad.c) */
 int hos_headset_motion(int64_t now, float accel[3], float gyro[3], float *dt, int64_t *used_ns, int *hand);   /* host/headset_pad.c */
+void hos_headset_rumble_poll(int64_t now, int testing, float mod, int strength, int off);   /* host/headset_pad.c */
 #define MOTION_SRC_HID (-2)   /* (motion_pad's value while a controller read from its HID device is the source: no pad;
                                   its serial is the builder's reader's, game_builder_hid_imu) */
 /* (motion: whether it has the sensors, whether they are on, when to try again after they would not turn on; used_ns:
@@ -173,6 +174,34 @@ void hos_rumble_mod(double strength, int ms) {
     const uint64_t until_ms = ms > 0 ? (uint64_t)(hos_now_ns() / 1000000LL + ms) : 0;
     __atomic_store_n(&rumble_mod, until_ms ? until_ms << 16 | (uint64_t)(s * 65535.0) : 0, __ATOMIC_RELAXED);
 }
+/* (longshot) the Controls page's Vibration (Auto, Basic, Off) and Vibration strength (percent of the game's, every
+   backend's: host/vibration.h; an options file's Rumble strength of 0 is Off), Test vibration (or a strength just
+   changed: three quarters of the motors, as the game's is scaled) and a mod's rumble (while it lasts and no test plays:
+   both motors, and RenHDrum's pads, at its level, over the game's), now: the pads' poll's, and the VR controllers'
+   (headset_rumble) */
+typedef struct {
+    int strength, mode, testing, modding;
+    uint16_t mod_level;
+} VibNow;
+static VibNow vib_now(int64_t now) {
+    VibNow v;
+    v.strength = HOS_SETTING(rumble_strength, 100);
+    v.mode = HOS_SETTING(vibration, VIB_MODE_AUTO);
+    if (v.mode < VIB_MODE_AUTO || v.mode > VIB_MODE_OFF) v.mode = VIB_MODE_AUTO;
+    if (v.strength <= 0) v.mode = VIB_MODE_OFF, v.strength = 100;
+    v.testing = now < __atomic_load_n(&rumble_test_until, __ATOMIC_RELAXED);
+    const uint64_t mod_word = __atomic_load_n(&rumble_mod, __ATOMIC_RELAXED);
+    v.modding = !v.testing && mod_word && now / 1000000LL < (int64_t)(mod_word >> 16);
+    v.mod_level = (uint16_t)(mod_word & 0xffffu);
+    return v;
+}
+/* (longshot) the headset's controllers' vibration: the game's on each side, as the Controls page plays it
+   (host/headset_pad.c) */
+static void headset_rumble(int64_t now, const VibNow *v) {
+    hos_headset_rumble_poll(now, v->testing, v->modding ? v->mod_level / 65535.0f : -1.0f, v->strength,
+                            v->mode == VIB_MODE_OFF);
+}
+
 /* the game's own vibration values per side (0 left, 1 right: {amp_low, freq_low, amp_high, freq_high}), for the pads
    that play HD rumble; silence until the game sends one */
 static SRWLOCK hd_lock = SRWLOCK_INIT;
@@ -401,15 +430,16 @@ static void motion_poll(int64_t now, int count) {
     const int hid_same = pick >= 0 && hid_sdl;
     const int hid_newer = hid_imu_over_pad(hid_ok, pick >= 0, hid_same, hid_input_ns, pick >= 0 ? pads[pick].used_ns : 0);
     /* (longshot) the Aim hand's VR controller stands for a pad's motion sensors (host/headset_pad.c), read over a pad or the
-       HID reader while the VR controllers were used last, as the pads take turns: every open pad counts, with a gyroscope
-       or not, so a pad in use without one keeps its own aim while the controllers rest */
+       HID reader while the VR controllers were used last, as the pads with motion take turns: only a source that gives
+       motion counts (a pad with its sensors on, the HID reader's controller), so a press on a pad without a gyroscope
+       leaves the aim with the VR controller, not with a gyroscope nobody touched */
     float vr_a[3], vr_g[3], vr_dt = 0;
     int64_t vr_used = 0;
     int vr_hand = -1;
     const int vr_state = want ? hos_headset_motion(now, vr_a, vr_g, &vr_dt, &vr_used, &vr_hand) : -1;
     int64_t other_used = hid_ok ? hid_input_ns : 0;
     for (int i = 0; vr_state >= 0 && i < MAX_PADS; i++)
-        if (pads[i].gc && pads[i].used_ns > other_used) other_used = pads[i].used_ns;
+        if (pads[i].gc && pads[i].motion_on && pads[i].used_ns > other_used) other_used = pads[i].used_ns;
     const int vr_read = vr_state >= 0 && vr_used >= other_used;
     float a[3], g[3];
     const int read = !vr_read && pick >= 0 && !hid_newer && hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, a, 3) &&
@@ -495,11 +525,12 @@ static void motion_poll(int64_t now, int count) {
     /* (a VR controller's readings have no resting rate: no bias is learned from them, or a slow steady turn would be taken
        for one and faded out of the aim) */
     if (vr_read) motion.bias[0] = motion.bias[1] = motion.bias[2] = 0;
-    /* (a VR controller's turn is over the poses' own time, which the aim integrates too: the poll's clock is coarser) */
+    /* (a VR controller's turn is over the poses' own time, which the aim integrates too: the poll's clock is coarser;
+       and each new pose is a reading of its own, the same values or not: one held still reads the same each frame) */
     const float motion_dt = vr_read && vr_dt > 0 ? vr_dt : (float)(dt_ns / 1e9);
-    if (!hos_motion_update(&motion, ma, mg, motion_dt, HOS_SETTING(motion_sensitivity_x, 100) / 100.0f,
-                           HOS_SETTING(motion_sensitivity_y, 100) / 100.0f, HOS_SETTING(invert_motion_x, 0),
-                           HOS_SETTING(invert_motion_y, 0)) && !fresh)
+    if (!hos_motion_update_at(&motion, ma, mg, motion_dt, HOS_SETTING(motion_sensitivity_x, 100) / 100.0f,
+                              HOS_SETTING(motion_sensitivity_y, 100) / 100.0f, HOS_SETTING(invert_motion_x, 0),
+                              HOS_SETTING(invert_motion_y, 0), vr_read && vr_state == 1) && !fresh)
         return;
     if (vr_read) motion.bias[0] = motion.bias[1] = motion.bias[2] = 0;
     if (!motion_warned && motion.learned_t <= 0 && now - motion_start_ns > 30000000000LL) {
@@ -520,9 +551,9 @@ static void motion_poll(int64_t now, int count) {
     HosMotionSample r;
     r.st = motion.out;
     r.n = ++motion_readings;
-    /* (the time since the reading before, capped as the filter caps it: a stalled pad's next reading is no jump) */
-    r.dt_ns = fresh ? 5000000 : now - motion_reading_ns;
-    if (r.dt_ns > (int64_t)(HOS_MOTION_DT_MAX * 1e9)) r.dt_ns = (int64_t)(HOS_MOTION_DT_MAX * 1e9);
+    /* (the time since the reading before, capped as the filter caps it: a stalled pad's next reading is no jump; a VR
+       controller's, the poses' own time its turn was taken over) */
+    r.dt_ns = hos_motion_sample_ns(fresh, now - motion_reading_ns, vr_read ? vr_dt : 0);
     motion_reading_ns = now;
     AcquireSRWLockExclusive(&state_lock);
     motion_head = (motion_head + 1) % HOS_MOTION_HISTORY;
@@ -978,25 +1009,13 @@ static void pads_poll(void) {
         uint64_t b = 0;
         int32_t s[4] = {0};
         int count = 0;
-        /* (longshot) the Controls page's Vibration (Auto, Basic, Off) and Vibration strength (percent of the game's, every
-           backend's: host/vibration.h). An options file's Rumble strength of 0 is Off */
-        int strength = HOS_SETTING(rumble_strength, 100);
-        int mode = HOS_SETTING(vibration, VIB_MODE_AUTO);
-        if (mode < VIB_MODE_AUTO || mode > VIB_MODE_OFF) mode = VIB_MODE_AUTO;
-        if (strength <= 0) mode = VIB_MODE_OFF, strength = 100;
+        const VibNow vn = vib_now(now);
+        int strength = vn.strength, mode = vn.mode;
+        const int testing = vn.testing, modding = vn.modding;
+        const uint16_t mod_level = vn.mod_level;
         uint16_t motors[2];
-        /* (Test vibration, or a strength just changed: three quarters of the motors, as the game's is scaled) */
-        const int testing = now < __atomic_load_n(&rumble_test_until, __ATOMIC_RELAXED);
         /* (RenHDrum's backends: the test, a side gone quiet, the strength, and the Controls page's DualSense HD Haptics) */
-        /* (a mod's rumble, while it lasts and no test plays: both motors, and RenHDrum's pads, at its level, over the
-           game's) */
-        const uint64_t mod_word = __atomic_load_n(&rumble_mod, __ATOMIC_RELAXED);
-        const int modding = !testing && mod_word && now / 1000000LL < (int64_t)(mod_word >> 16);
-        const uint16_t mod_level = (uint16_t)(mod_word & 0xffffu);
-        {   /* (longshot) the headset's controllers, as the pads: the game's vibration on each side (host/headset_pad.c) */
-            void hos_headset_rumble_poll(int64_t now, int testing, float mod, int strength, int off);
-            hos_headset_rumble_poll(now, testing, modding ? mod_level / 65535.0f : -1.0f, strength, mode == VIB_MODE_OFF);
-        }
+        headset_rumble(now, &vn);   /* (longshot) the headset's controllers, as the pads: the game's vibration */
         rh_tick(now, testing, modding ? mod_level / 65535.0f : -1.0f, strength,
                 strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,
                 HOS_SETTING(dualsense_hd_haptics, 1) != 0);
@@ -1218,10 +1237,35 @@ static void pads_poll(void) {
         ReleaseSRWLockExclusive(&state_lock);
 }
 
+/* (longshot) the VR controllers' Aim hand and vibration with no SDL controllers (HOS_NO_SDL, no SDL found, or its
+   controller support not starting): their buttons and sticks are nn_hid.c's and need none, and these two read the
+   headset, not SDL. Polled on a thread of their own, as the pads' poll would, while the VR Headset row was on at the
+   start */
+static DWORD WINAPI headset_main(void *arg) {
+    (void)arg;
+    hos_host_thread_register_self("VR controllers (no SDL)");
+    while (!InterlockedCompareExchange(&pads_stopped, 0, 0)) {
+        AcquireSRWLockExclusive(&pad_poll_lock);
+        const int64_t now = hos_now_ns();
+        const VibNow v = vib_now(now);
+        headset_rumble(now, &v);
+        motion_poll(now, 0);
+        ReleaseSRWLockExclusive(&pad_poll_lock);
+        Sleep(4);
+    }
+    return 0;
+}
+static void headset_without_sdl(void) {
+    static volatile LONG started;
+    if (!HOS_SETTING_START(headset, 0) || InterlockedExchange(&started, 1)) return;
+    hos_log("hid: no SDL controllers: the VR controllers' Aim hand and vibration polled on their own");
+    CreateThread(NULL, 0, headset_main, NULL, 0, NULL);
+}
+
 static int pads_step(int state) {
     AcquireSRWLockExclusive(&pad_poll_lock);
     if (InterlockedCompareExchange(&pads_stopped, 0, 0)) state = -1;
-    if (!state) state = pads_start() ? 1 : -1;
+    if (!state && (state = pads_start() ? 1 : -1) < 0) headset_without_sdl();
     if (state > 0) pads_poll();
     ReleaseSRWLockExclusive(&pad_poll_lock);
     return state;
@@ -1253,9 +1297,13 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     static volatile LONG started;
     if (deck_builtin_input) *deck_builtin_input = 0;
     if (!started && !InterlockedExchange(&started, 1)) {
-        if (env_on("HOS_NO_SDL")) return 0;
+        if (env_on("HOS_NO_SDL")) {
+            headset_without_sdl();
+            return 0;
+        }
         if (!hos_sdl_load()) {
             hos_log("hid: no SDL beside the exe or on the system: only XInput controllers (Xbox pads) work");
+            headset_without_sdl();
             return 0;
         }
 #ifdef _WIN32

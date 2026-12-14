@@ -46,6 +46,16 @@ int hos_headset_pads(uint64_t *raw, int32_t stick[4]) {
     return 1;
 }
 
+/* (nn_hid.c, the Hookshot's squeeze to fire and let go to cancel) the right controller's trigger pull, 0 to 1000, as
+   pad_sdl.c's hos_pad_r2_pull has a pad's R2: the trigger that is the pad's right trigger (ZR by default); -1 while
+   there is no right controller (no headset, or that hand gone) */
+int hos_headset_r2_pull(void) {
+    MkwVkHeadsetPad p;
+    if (!headset_on() || !hos_headset_read(&p) || !p.hand[1].active) return -1;
+    const float t = p.hand[1].trigger;
+    return !(t > 0) ? 0 : t >= 1 ? 1000 : (int)lrintf(t * 1000.0f);
+}
+
 /* (nn_hid.c) whether the controllers are there now: while the headset shows the game the player is in it, so the pads
    count with the game's window behind another one */
 int hos_headset_live(void) {

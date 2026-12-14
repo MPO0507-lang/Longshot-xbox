@@ -1,5 +1,6 @@
 /* host/headset_pad.c over a stubbed renderer and settings: the Headset row off asks the renderer nothing; the controllers'
-   sticks take the dead zone and Invert camera and lose to a pad pushed further; the Aim hand's turn is read once a pose, over
+   sticks take the dead zone and Invert camera and lose to a pad pushed further; the right trigger's pull is the Hookshot's;
+   the Aim hand's turn is read once a pose, over
    the poses' own times, and started again at a recentre or another hand; the vibration is asked again while it plays and
    stopped once. */
 #include <math.h>
@@ -52,6 +53,7 @@ int main(void) {
         CHECK(hos_headset_pads(&raw, s) == 0 && raw == 0);
         CHECK(!hos_headset_live());
         CHECK(hos_headset_motion(1, a, g, &dt, &used, &hand) == -1);
+        CHECK(hos_headset_r2_pull() == -1);
         hos_headset_rumble_side(1, 0.5f);
         hos_headset_rumble_poll(1, 0, -1, 100, 0);
         CHECK(reads == 0 && vibrates == 0);
@@ -79,6 +81,21 @@ int main(void) {
         CHECK(!hos_headset_live() && hos_headset_pads(&raw, u) == 0);
         pad.hand[0].active = pad.hand[1].active = 1, pad.hand[1].buttons = 0;
         pad.hand[0].stick[0] = pad.hand[1].stick[0] = 0;
+    }
+    /* ---- the right trigger's pull for the Hookshot's squeeze, as a pad's R2 (0 to 1000); none without a right hand ---- */
+    {
+        pad.hand[0].trigger = 0.9f, pad.hand[1].trigger = 0.6f;
+        CHECK(hos_headset_r2_pull() == 600);
+        pad.hand[1].trigger = 1.2f;
+        CHECK(hos_headset_r2_pull() == 1000);
+        pad.hand[1].trigger = -0.1f;
+        CHECK(hos_headset_r2_pull() == 0);
+        pad.hand[1].active = 0;
+        CHECK(hos_headset_r2_pull() == -1);
+        pad.hand[1].active = 1;
+        have_pad = 0;
+        CHECK(hos_headset_r2_pull() == -1);
+        have_pad = 1, pad.hand[0].trigger = pad.hand[1].trigger = 0;
     }
     /* ---- the motion: once a pose, over the poses' times ---- */
     {

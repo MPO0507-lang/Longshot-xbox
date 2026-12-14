@@ -20,6 +20,9 @@
 namespace mkwvk::headset::controls {
 namespace {
 namespace hc = headset_controls;
+static_assert(hc::kOrientationValid == XR_SPACE_LOCATION_ORIENTATION_VALID_BIT &&
+                  hc::kOrientationTracked == XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT,
+              "headset_controls.h's orientation flags are OpenXR's");
 
 #define XR_CONTROL_CALLS(X)                                                                                                 \
     X(xrStringToPath) X(xrPathToString) X(xrCreateActionSet) X(xrCreateAction) X(xrSuggestInteractionProfileBindings)     \
@@ -233,7 +236,7 @@ void frame(XrSpace room, XrTime time) {
         o.active = live;
         XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
         if (aim_space[h] && XR_SUCCEEDED(xrLocateSpace(aim_space[h], room, time, &l)) &&
-            (l.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+            hc::aim_usable(l.locationFlags)) {
             o.aimed = 1;
             o.aim[0] = l.pose.orientation.x, o.aim[1] = l.pose.orientation.y, o.aim[2] = l.pose.orientation.z,
             o.aim[3] = l.pose.orientation.w;

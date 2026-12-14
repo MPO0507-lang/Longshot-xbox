@@ -36,6 +36,7 @@ ls_test(pads_route_outputs SOURCES pads_route.c NO_DOCTEST CUTS pads_remote_macr
 ls_test(hid_imu SOURCES hid_imu.c NO_DOCTEST INCLUDES "${REPO}/host" FLAGS -std=c11 WARN)
 ls_test(hid_bias SOURCES hid_bias.c NO_DOCTEST CUTS input_hid_bias FLAGS -std=c11 WARN)
 ls_test(motion SOURCES motion.c NO_DOCTEST INCLUDES "${REPO}/host" LIBS m FLAGS -std=c11 WARN)
+ls_test(motion_pose SOURCES motion_pose.c NO_DOCTEST CUTS motion_filter LIBS m FLAGS -std=c11 WARN)
 ls_test(motion_background SOURCES motion_background.cpp CUTS motion_counts WARN)
 # (batch 31-32: the mouse: native look's host half, - and = on the game's sensitivity, the mouse as the right stick)
 ls_test(mouse_native SOURCES mouse_native.c NO_DOCTEST CUTS mouse_native_c INCLUDES "${CMAKE_CURRENT_LIST_DIR}/mouse_stub" "${REPO}/host/posix"
