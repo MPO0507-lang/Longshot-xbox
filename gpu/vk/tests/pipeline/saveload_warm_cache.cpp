@@ -235,6 +235,7 @@ inline size_t program_cache_drop_modules() { return 0; }
 #endif
 
 inline int topology_class(VkPrimitiveTopology t) { return t; }
+inline int pipeline_class(VkPrimitiveTopology t) { return topology_class(t); }   // (draw_key.h: off MoltenVK)
 inline bool pipe_same(uint64_t, uint64_t, int, uint32_t, int, uint32_t, const uint32_t[8], int, const uint32_t[16],
                       const uint32_t[16], uint32_t, const uint64_t[8], uint32_t, uint32_t, uint32_t, uint32_t,
                       uint64_t, uint64_t, int, uint32_t, uint32_t, uint32_t, const uint32_t[8], uint32_t,
