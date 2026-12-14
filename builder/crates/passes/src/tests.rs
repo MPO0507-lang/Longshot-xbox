@@ -53,6 +53,40 @@ fn stores_through_one_register_share_a_mark_over_their_span() {
 }
 
 #[test]
+fn a_pair_s_store_shares_its_mark_with_the_others() {
+    const STP_X1_X2_X0_16: u32 = 0xa901_0801; // stp x1, x2, [x0, #16]
+    let mut f = lowered(&[Some(STR_X1_X0), Some(STP_X1_X2_X0_16)]);
+    assert_eq!(marks(&f), [8, 16]);
+    let st = share_marks(&mut f);
+    f.verify().unwrap();
+    assert_eq!(marks(&f), [32], "{f}");
+    assert_eq!(st, MarkStats { stores: 2, groups: 1, grouped: 2 });
+    // (an ordered store before the pair keeps its own mark, the pair alone keeps its own)
+    let mut f = lowered(&[Some(STLR_X1_X0), Some(STP_X1_X2_X0_16)]);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert_eq!(marks(&f), [8, 16], "{f}");
+}
+
+#[test]
+fn a_pair_s_store_into_the_frame_drops_its_mark() {
+    const SUB_SP_SP_64: u32 = 0xd101_03ff; // sub sp, sp, #64
+    const ADD_X0_SP_16: u32 = 0x9100_43e0; // add x0, sp, #16
+    const STP_X1_X2_X0: u32 = 0xa900_0801; // stp x1, x2, [x0]
+    let mut f = lowered(&[Some(SUB_SP_SP_64), Some(ADD_X0_SP_16), Some(STP_X1_X2_X0)]);
+    assert_eq!(marks(&f), [16]);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert!(marks(&f).is_empty(), "the pair's mark in the block's own frame is left: {f}");
+    // (its second store past the frame's end: the pair's whole span is checked, so it keeps its mark)
+    const ADD_X0_SP_56: u32 = 0x9100_e3e0; // add x0, sp, #56
+    let mut f = lowered(&[Some(SUB_SP_SP_64), Some(ADD_X0_SP_56), Some(STP_X1_X2_X0)]);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert_eq!(marks(&f), [16], "the pair's mark past the frame's end is dropped: {f}");
+}
+
+#[test]
 fn the_register_written_between_ends_the_group() {
     let mut f = lowered(&[Some(STR_X1_X0), Some(ADD_X0_1), Some(STR_X2_X0_8)]);
     share_marks(&mut f);
