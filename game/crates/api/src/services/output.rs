@@ -94,11 +94,13 @@ fn offered(modes: &[Size]) -> Vec<Size> {
     v
 }
 
-/// `sizes` and the common sizes of the shapes they have.
+/// `sizes` and the common sizes of the shapes they have, and the common ultrawide sizes (21:9, 32:9) whatever the
+/// screen: a picture wider than the screen draws its shape too, bars above and below (a 16:9 monitor's window or
+/// fullscreen), so a player can choose one with no such monitor.
 fn with_common(sizes: &[Size]) -> Vec<Size> {
     let have: Vec<String> = sizes.iter().map(|&s| shape(s)).collect();
     let mut all = sizes.to_vec();
-    all.extend(COMMON.iter().copied().filter(|&c| have.contains(&shape(c))));
+    all.extend(COMMON.iter().copied().filter(|&c| have.contains(&shape(c)) || ratio(c) > WIDE * 1.01));
     offered(&all)
 }
 
