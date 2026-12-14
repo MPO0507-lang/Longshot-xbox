@@ -145,6 +145,9 @@ void hos_alloc_gave_up(size_t n, const char *what) {
     hos_fatal(NULL, "out of memory (RAM plus swap): %s%s", what, size);
 #endif
 }
+void hos_alloc_gave_up_rust(size_t n, const char *what) {
+    hos_alloc_gave_up(n, what);
+}
 void *hos_xmalloc(size_t size, const char *what) {
     void *p = alloc_try('m', NULL, 1, size, what);
     return p || !size ? p : hos_alloc_failed('m', NULL, 1, size, what);

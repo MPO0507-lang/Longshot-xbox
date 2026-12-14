@@ -63,7 +63,8 @@ block = "static const char *guest_name("
 source = "host/mkw_glue.c"
 parts = [{block = "static DWORD WINAPI oom_box(LPVOID unused)"}, {block = "void hos_out_of_memory(int wait)"},
          {block = "static int alloc_refused(const char *what)"}, {block = "static void *alloc_try("},
-         {block = "void hos_alloc_gave_up(size_t n, const char *what)"}, {block = "void *hos_alloc_failed(int kind,"},
+         {block = "void hos_alloc_gave_up(size_t n, const char *what)"},
+         {block = "void hos_alloc_gave_up_rust(size_t n, const char *what)"}, {block = "void *hos_alloc_failed(int kind,"},
          {block = "void *hos_xmalloc(size_t size, const char *what)"}, {block = "void *hos_xcalloc(size_t count, size_t size, const char *what)"},
          {block = "void *hos_xrealloc(void *old, size_t size, const char *what)"}]
 

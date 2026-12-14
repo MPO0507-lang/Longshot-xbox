@@ -115,6 +115,8 @@ void hos_free(void *p);
    (waited for), then the game stops with a FATAL line that says out of memory. `n` is the bytes asked for (0: not known),
    `what` names the allocations. Does not return. */
 void hos_alloc_gave_up(size_t n, const char *what);
+/* hos_alloc_gave_up for the game's Rust allocations (game/crates/host-sys/src/alloc.rs). Does not return. */
+void hos_alloc_gave_up_rust(size_t n, const char *what);
 /* The claimed channel's ends handed to their one owner (host/builder_channel.c): 1 with `rd` and `wr` set, 0 none,
    -1 not a usable pair. */
 int bc_take(long long *rd, long long *wr);

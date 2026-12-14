@@ -208,7 +208,7 @@ impl Hooks for Real {
         #[cfg(not(any(test, feature = "fake")))]
         // SAFETY: the size and a static NUL-terminated name; the host says the line, shows the notice and stops.
         unsafe {
-            crate::ffi::hos_alloc_gave_up(size, WHAT.as_ptr());
+            crate::ffi::hos_alloc_gave_up_rust(size, WHAT.as_ptr());
         }
         #[cfg(any(test, feature = "fake"))]
         {
