@@ -50,10 +50,16 @@ def main():
     key_src = (VK / "draw_key.h").read_text(encoding="utf-8")
     progcache = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
 
+    m = re.search(r"constexpr int kFanKeyClass = (\d+);", key_src)
+    if not m:
+        raise SystemExit("kFanKeyClass (draw_key.h) is missing")
+    fan_class = m.group(1)
     # the cuts: NVN's topologies, their classes and the key's; the key; the stamp; the census's hooks; its report
     cut_topology = function(key_src, "inline bool topology(int prim, VkPrimitiveTopology& t) {", "topology (draw_key.h)") + \
         function(key_src, "inline int topology_class(VkPrimitiveTopology t) {", "topology_class (draw_key.h)") + \
-        function(draw_src, "static int pipeline_class(VkPrimitiveTopology t) {", "pipeline_class (vk_draw.cpp)")
+        "constexpr int kFanKeyClass = %s;\n" % fan_class + \
+        function(key_src, "inline int pipeline_class(VkPrimitiveTopology t) {", "pipeline_class (draw_key.h)").replace(
+            "fan_keys_apart", "(dev.driver_id == VK_DRIVER_ID_MOLTENVK)")   # (set from the driver id, vk_main.cpp)
     cut_key = function(key_src, "inline uint64_t mix(uint64_t h, uint64_t v) {", "mix (draw_key.h)") + \
         function(draw_src, "const Shader::Info* vertex_info(const Program& p) {", "vertex_info (vk_draw.cpp)") + \
         key_src[key_src.index("struct KeyInputs {"):key_src.index("\n};\n", key_src.index("struct KeyInputs {")) + 4] + \

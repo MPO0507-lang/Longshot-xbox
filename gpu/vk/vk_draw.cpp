@@ -4080,12 +4080,6 @@ void gpl_build_cold(const Program& p, const NvnState& s, const Targets& at, VkPr
     std::lock_guard lk(gpl_mu);
     gpl_libs[key] = made;
 }
-/// (FanKey, fan_key.h) The class a pipeline is keyed by (pipeline_key, the input hash, the fast-path table): topology_class,
-/// and on MoltenVK fans apart. MoltenVK converts a fan by its pipeline's static topology, not the one set per draw, so a key
-/// shared by fans and the class's other topologies drew one of them wrong. Every other driver: topology_class
-static int pipeline_class(VkPrimitiveTopology t) {
-    return fan_key::key_class(topology_class(t), dev.driver_id == VK_DRIVER_ID_MOLTENVK, t == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
-}
 /// cold: the keys of the pre-rasterization and fragment libraries this call found cold (0: not)
 VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, uint64_t cold[2]) {
 #ifdef TRACY_ENABLE
@@ -4339,6 +4333,7 @@ static_assert(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN == fan_key::kTriangleFan && fan
                   !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY) &&
                   !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST),
               "fan_key.h's topologies are VkPrimitiveTopology's");
+static_assert(kFanKeyClass == fan_key::kFanClass, "draw_key.h's fan class is fan_key.h's");
 
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)

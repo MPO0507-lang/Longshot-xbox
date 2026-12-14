@@ -64,6 +64,7 @@
 #endif
 #include "wb_cpu_words_fast.h"
 #include "longshot_no_gpu.h"   // (why Vulkan listed no GPU, where the PC says: pick_device)
+#include "draw_key.h"   // (FanKey: fan_keys_apart, set at device creation)
 #include "switches.h"   // (the switches' table: what the run has set, said at the start)
 #ifndef _WIN32
 extern char** environ;
@@ -1107,6 +1108,7 @@ bool create_device() {
         // replay's queue where device_policy.h's rules let it, Off, the default, nothing)
         pf.game_queue_low = settings_start().game_queue_priority != 0;
         dev.policy = device_policy(pf);
+        fan_keys_apart = dev.driver_id == VK_DRIVER_ID_MOLTENVK;   // (FanKey: draw_key.h pipeline_class)
         // (and the system/developer mod's hidden settings over them, as the run started, then the three switches still
         // over them, each read once by one rule: device_policy_settings, device_policy_env)
         device_policy_settings(dev.policy, pf, settings_start());

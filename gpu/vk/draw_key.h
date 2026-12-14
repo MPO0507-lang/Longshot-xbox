@@ -37,6 +37,14 @@ inline int topology_class(VkPrimitiveTopology t) {
     default: return 2;
     }
 }
+/// (FanKey, fan_key.h) On MoltenVK fans are keyed apart from the triangle class: MoltenVK converts a fan by its pipeline's
+/// static topology, not the one set per draw, so a key shared by fans and lists or strips drew one of them wrong. Set once
+/// at device creation (vk_main.cpp, from the driver id); off, the class is topology_class and every key is as before
+inline bool fan_keys_apart = false;
+constexpr int kFanKeyClass = 4;   // (fan_key::kFanClass; vk_draw.cpp asserts they agree)
+inline int pipeline_class(VkPrimitiveTopology t) {
+    return fan_keys_apart && t == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ? kFanKeyClass : topology_class(t);
+}
 inline VkBlendFactor blend_factor(uint32_t f) {
     switch (f) {
     case NVN_BLEND_FUNC_ZERO: return VK_BLEND_FACTOR_ZERO;
