@@ -1,5 +1,5 @@
 //! The power menu requests an autosave on the main thread at the end of a frame.
-//! During a game pause, combined power actions use the pause menu's writer directly.
+//! During a game pause, all three Save actions use the pause menu's writer directly.
 //! The request succeeds only when its own files commit and mod storage finishes.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +15,6 @@ pub use transaction::{Slots, StorageReceipt, Target, choosing, chosen, install, 
 use crate::call::{self, Caller};
 use crate::locations::Location;
 use crate::mem;
-#[cfg(test)]
 use crate::pause::PauseType;
 
 /// How long a save may take to be committed before it counts as not made.
@@ -77,6 +76,7 @@ struct Save {
     again: bool,
     /// Last write number before a request whose write has yet to start.
     pending_before: Option<u32>,
+    /// Only Save and Quit or Save and Restart can have a pending exit to cancel.
     power: bool,
     cancelled: bool,
     ticket: Option<Ticket>,
@@ -246,7 +246,7 @@ pub fn ask() {
     publish(&s);
 }
 
-/// A combined power action can use the pause menu's writer.
+/// Start a save for a combined action that the player can cancel before exiting.
 pub fn ask_power() {
     let mut s = save();
     s.ask();
@@ -304,17 +304,22 @@ struct Game {
 }
 
 impl Game {
-    fn now() -> Self {
+    fn now(held: Option<u32>) -> Self {
         let mgr = crate::flags::GameData::current();
         Self {
             title: crate::menus::title_up(),
             loading: mgr.and_then(crate::state::loading) == Some(true),
             event: crate::state::event() == Some(true),
             movie: crate::video::movie_playing(),
-            paused: pause_menu_up(crate::pause::types(), crate::menus::pause_up),
+            paused: pause_menu_up(held, crate::menus::pause_up),
             played: mgr.and_then(crate::state::map).is_some_and(|m| !m.is_empty())
                 && crate::player::seen_ns().is_some(),
         }
+    }
+
+    /// The writer needs a stable game pause. A recent screen update alone cannot establish it.
+    fn can_save_paused(self, held: Option<u32>) -> bool {
+        self.played && self.refusal() == Some(Why::Paused) && held == Some(PauseType::Game.bit())
     }
 
     /// Reject the request before it reaches the save manager. The title screen can also set the loading flag.
@@ -366,11 +371,9 @@ pub fn step(caller: &mut call::OwnThread, storage: impl FnOnce() -> StorageRecei
     let progress = host_sys::files::save_progress();
     let prior_requests = transaction::requests();
     let receipt = storage();
-    let game = Game::now();
-    let paused = s.power
-        && game.played
-        && game.refusal() == Some(Why::Paused)
-        && crate::pause::types() == Some(crate::pause::PauseType::Game.bit());
+    let held = crate::pause::types();
+    let game = Game::now(held);
+    let paused = game.can_save_paused(held);
     let verified = s.ticket.as_mut().map_or(Ok(true), |t| t.check(caller, progress, receipt));
     s.advance(
         now,
@@ -534,7 +537,7 @@ mod tests {
         fake::set_now(1);
         crate::menus::note_screen(crate::layout::menus::TITLE_SCREEN_VTABLE);
         assert!(crate::flags::GameData::current().is_none());
-        assert_eq!(Game::now().refusal(), Some(Why::Title));
+        assert_eq!(Game::now(None).refusal(), Some(Why::Title));
     }
 
     #[test]
@@ -549,10 +552,36 @@ mod tests {
         for screen in [PANEL_FRAME_VTABLE, KEY_ITEMS_VTABLE, THREADS_VTABLE, PAUSE_SCREEN_VTABLE] {
             crate::menus::note_screen(screen);
             assert!(crate::menus::up_now());
-            assert_eq!(Game::now().paused, screen == PAUSE_SCREEN_VTABLE, "screen {screen:#x}");
+            assert_eq!(Game::now(None).paused, screen == PAUSE_SCREEN_VTABLE, "screen {screen:#x}");
         }
         fake::advance(200_000_000);
-        assert!(!Game::now().paused);
+        assert!(!Game::now(None).paused);
+    }
+
+    #[test]
+    fn the_pause_writer_requires_a_stable_game_pause_and_active_playthrough() {
+        let paused = Game { paused: true, played: true, ..Game::default() };
+        let game = PauseType::Game.bit();
+        assert!(paused.can_save_paused(Some(game)));
+        for held in [
+            None,
+            Some(0),
+            Some(PauseType::PreGame.bit()),
+            Some(PauseType::PostGame.bit()),
+            Some(game | PauseType::Debug.bit()),
+        ] {
+            assert!(!paused.can_save_paused(held));
+        }
+        for blocked in [
+            Game { played: false, ..paused },
+            Game { title: true, ..paused },
+            Game { loading: true, ..paused },
+            Game { event: true, ..paused },
+            Game { movie: true, ..paused },
+            Game { paused: false, ..paused },
+        ] {
+            assert!(!blocked.can_save_paused(Some(game)));
+        }
     }
 
     #[test]
