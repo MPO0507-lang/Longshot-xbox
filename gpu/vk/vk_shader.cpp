@@ -2294,6 +2294,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                     // catch, then return: the movie upscaler falls back to a linear upscale)
                     p.failed = true;
                     const bool trial = forced && !forced->want.empty();
+                    if (!forced) left_out_remember(p.key);
                     if (!trial) {
                         st_failed++;
                         if (st_left_out++ < kFailNamed)

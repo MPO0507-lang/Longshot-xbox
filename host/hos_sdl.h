@@ -122,6 +122,8 @@ void *hos_posix_audio_open(unsigned device, int freq, int channels, int s16, int
                            void (*pull)(void *user, uint8_t *out, int len), void *user);
 #endif
 void hos_sdl_audio_close(void *audio);   /* stops callbacks before freeing their state */
+int hos_sdl_audio_alive(void *audio);   /* bounded polling for a removed named endpoint/stopped SDL2 device */
+int hos_sdl_audio_channels(void);   /* selected/default output's channels; 2 when SDL cannot say */
 
 /* ---- (longshot) microphones: SDL3's recording devices or SDL2's capture devices, for the game's input streams
    (host/nn_audio_in.c). The device's sound comes out converted to the format asked for (SDL resamples and mixes the

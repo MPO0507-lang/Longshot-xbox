@@ -6780,16 +6780,31 @@ struct StorageBinding {
     bool plausible = false;        // (a table entry past the table's end that does not look like a buffer: not bound)
 };
 
+// (cached: the address and size the descriptor memo already read, tex_desc_memo; #3328's reuse with ubo_ssbo_fast_mode 1,
+// and with mode 2 checked against the banks)
 StorageBinding storage_binding(const NvnState& s, const Stage& st, const Shader::StorageBufferDescriptor& d, uint32_t k,
-                               uint64_t salign) {
+                               uint64_t salign, const uint64_t* cached = nullptr) {
     StorageBinding b;
     const Shader::Info& info = st.info;
     const uint32_t off = d.cbuf_offset + k * 16;
     // (AyyBeeDee20738, PR 138; EvilOOT the same before it, for the game's culling tables in c4) through the stage's banks as
     // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
     // a storage buffer named there read 0 from the driver banks and was bound to nothing
-    b.addr = stage_cbuf_word(s, st, d.cbuf_index, off) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
-    b.size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+    const bool reuse_cached_ssbo = ubo_ssbo_fast_mode == 1 && cached;
+    b.addr = reuse_cached_ssbo ? cached[0]
+                               : stage_cbuf_word(s, st, d.cbuf_index, off) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
+    b.size = reuse_cached_ssbo ? cached[1] : stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+    if (ubo_ssbo_fast_mode == 2 && cached) {
+        ubo_ssbo_fast_checks++;
+        if (cached[0] != b.addr || cached[1] != b.size) {
+            ubo_ssbo_fast_mismatches++;
+            if (ubo_ssbo_fast_mismatches <= 20)
+                logf("vk: ubo_ssbo_fast ssbo addr/size mismatch (c%u+%#x): cached=(%#llx,%#llx) actual=(%#llx,%#llx)",
+                     (unsigned)d.cbuf_index, off, (unsigned long long)cached[0], (unsigned long long)cached[1],
+                     (unsigned long long)b.addr, (unsigned long long)b.size);
+        }
+        ubo_ssbo_fast_log_summary_if_due();
+    }
     // (EvilOOT) a table entry that is a bare pointer (its size word 0, as the game's culling setup keeps them): bound up to
     // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
     // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
@@ -7092,7 +7107,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     }
                 }
                 // (the binding as the stage's banks name it, with every guess about its reach: storage_binding, the resolver's too)
-                const StorageBinding sb = storage_binding(s, st, d, k, salign);
+                const uint64_t cached_words[2] = {cached_addr, cached_size};
+                const StorageBinding sb = storage_binding(s, st, d, k, salign, have_cached_addr_size ? cached_words : nullptr);
                 const uint64_t addr = sb.addr, size = sb.size, base = sb.base, wide_n = sb.wide_n;
                 uint64_t n = sb.n;
                 const bool bare = sb.bare;
@@ -7276,7 +7292,54 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (unsigned long long)addr, (unsigned long long)size, d.is_written ? " (written)" : "");
                 }
                 if (!P) {
-                    out.bufs.push_back(b ? VkDescriptorBufferInfo{b.buffer, b.offset, n} : storage_absent());
+                    const VkDescriptorBufferInfo actual_buf = b ? VkDescriptorBufferInfo{b.buffer, b.offset, n} : storage_absent();
+                    out.bufs.push_back(actual_buf);
+                    // (#3328's descriptor memo: a plain read-only binding stored for the next draw's lookup; with mode 2 each one
+                    // checked against what the memo would have given)
+                    if (sm_mode != 0 && sm_st && !d.is_written && !Shader::IsSimTurfStorage(d) &&
+                        !(d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) && !bare && !wide_n) {
+                        if (sm_mode == 2) {
+                            if (tex_desc_memo::c0_ssbo_can_read(ns, d.cbuf_index, off)) {
+                                uint64_t ca = 0, cs = 0;
+                                tex_desc_memo::c0_ssbo_read(s, ns, off, &ca, &cs);
+                                tex_desc_checks++;
+                                if (ca != addr || cs != size) {
+                                    tex_desc_mismatches++;
+                                    if (tex_desc_mismatches <= 20)
+                                        logf("vk: tex_desc_memo ssbo c0 mismatch (off=%#x): read=(%#llx,%#llx) actual=(%#llx,%#llx)",
+                                             off, (unsigned long long)ca, (unsigned long long)cs,
+                                             (unsigned long long)addr, (unsigned long long)size);
+                                } else {
+                                    tex_desc_hits++;
+                                }
+                            }
+                            if (size != 0 && size <= (256ull << 20) &&
+                                (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
+                                BufferRef check_ref;
+                                tex_desc_checks++;
+                                if (tex_desc_memo::ssbo_lookup(*sm_st, base, n, sm_stamp, check_ref)) {
+                                    if (check_ref.buffer != actual_buf.buffer || check_ref.offset != actual_buf.offset) {
+                                        tex_desc_mismatches++;
+                                        if (tex_desc_mismatches <= 20)
+                                            logf("vk: tex_desc_memo ssbo lookup mismatch (base=%#llx n=%#llx): memo=(%p,%#llx) actual=(%p,%#llx)",
+                                                 (unsigned long long)base, (unsigned long long)n, (void*)check_ref.buffer,
+                                                 (unsigned long long)check_ref.offset, (void*)actual_buf.buffer,
+                                                 (unsigned long long)actual_buf.offset);
+                                    } else {
+                                        tex_desc_hits++;
+                                    }
+                                } else {
+                                    tex_desc_misses++;
+                                }
+                            }
+                        }
+                        const uint64_t stamp_now = lean_bind_stamp();
+                        if (stamp_now != sm_stamp) sm_stamp = stamp_now;
+                        if (b.buffer && size != 0 && size <= (256ull << 20) &&
+                            (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
+                            tex_desc_memo::ssbo_store(*sm_st, base, n, sm_stamp, b);
+                        }
+                    }
                 } else {   // (SegBind: the entry's P slots: its pieces in order, piece 0 at the storage-aligned base and later ones at offset
                            // 0 (gpu_span_bind's), the ranges summing to n; past them the zero-length range (span_unused_piece))
                     const uint32_t real = b ? 1u : sp.count;
@@ -7602,7 +7665,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (!sampler && real && dummies.made) sampler = d.is_depth ? dummies.default_compare_sampler : dummies.default_sampler;
                 }
                 if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
-                out.imgs.push_back({sampler, view, depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL});
+                const VkDescriptorImageInfo actual_img{sampler, view,
+                    depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                if (draw_overhead_lean::image_unbindable(actual_img, dev.null_descriptor)) out.unbindable_image = true;
+                out.imgs.push_back(actual_img);
                 out.present(real);
             }
             w.pImageInfo = &out.imgs[first];
