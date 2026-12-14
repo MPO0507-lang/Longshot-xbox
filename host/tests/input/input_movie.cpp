@@ -423,22 +423,33 @@ TEST_CASE("run-time starts, recordings above 60 fps, from boot, two reads a fram
         }
     }
     SUBCASE("Follow interpolates Link's facing at the game clock's time, not the uninterpolated mark two updates on") {
-        // (recorded with a 0 -> 0.3 rad facing step at frame 50; played at CLOCKSTEP=0.5 so an update lands half a
-        //  recorded frame before the turn and sees the interpolated 0.15 rad midpoint rather than snapping to 0.3 early)
+        // (recorded with a 0 -> 0.3 rad facing step at loop frame 50 (recorded frame 24, since RUNREC starts at loop
+        //  frame 25 and clock0 is frame 26); played at CLOCKSTEP=0.5 so an update lands at t=23.5, half a recorded
+        //  frame before the turn, and sees 0.0 -> 0.15 -> 0.3 at those exact updates rather than snapping early at t2)
         const std::string turned = tmp / "turned.jsonl";
         CHECK(run({{"RUNREC", turned}, {"FAKEMAP", "Field"}, {"FACE", "1"}, {"FACEDRIFT", "50"}}).k["RECSTART"] ==
               std::map<int, Row>{{25, {"1"}}});
         Out p = run({{"RUNPLAY", turned}, {"FAKEMAP", "Field"}, {"CLOCKSTEP", "0.5"}, {"SCRAMBLE", "1"}}, 260);
         CHECK(p.log("input: Follow:"));
-        bool saw_zero = false, saw_mid = false, saw_end = false;
-        for (auto& [fr, v] : p.k["PIN"]) {
-            REQUIRE(p.k["TURN"].count(fr));
-            const double f = std::stod(p.k["TURN"][fr].at(1));
-            saw_zero |= std::fabs(f) < 1e-4;
-            saw_mid |= std::fabs(f - 0.15) < 1e-4;
-            saw_end |= std::fabs(f - 0.3) < 1e-4;
+        double clock0 = -1.0;
+        for (const auto& l : p.logs) {
+            const auto pos = l.find("game clock ");
+            if (l.find("input: playback from frame 0") != std::string::npos && pos != std::string::npos) {
+                clock0 = std::stod(l.substr(pos + 11));
+                break;
+            }
         }
-        CHECK((saw_zero && saw_mid && saw_end));
+        REQUIRE(clock0 >= 0.0);
+        const int mid_fr = static_cast<int>(std::llround((clock0 + 23.5) / 0.5));
+        REQUIRE(p.k["PIN"].count(mid_fr - 1));
+        REQUIRE(p.k["PIN"].count(mid_fr));
+        REQUIRE(p.k["PIN"].count(mid_fr + 1));
+        REQUIRE(p.k["TURN"].count(mid_fr - 1));
+        REQUIRE(p.k["TURN"].count(mid_fr));
+        REQUIRE(p.k["TURN"].count(mid_fr + 1));
+        CHECK(std::fabs(std::stod(p.k["TURN"][mid_fr - 1].at(1)) - 0.0) < 1e-4);
+        CHECK(std::fabs(std::stod(p.k["TURN"][mid_fr].at(1)) - 0.15) < 1e-4);
+        CHECK(std::fabs(std::stod(p.k["TURN"][mid_fr + 1].at(1)) - 0.3) < 1e-4);
     }
     SUBCASE("Follow's diverge limit scales with the update's game frames: a slow PC keeps its route (issue 3821)") {
         // (the reported Deck shape: ~22 fps: 2.756 game frames between Link's updates, so his own move past a mark runs

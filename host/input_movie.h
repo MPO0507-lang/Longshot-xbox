@@ -923,20 +923,26 @@ static inline int movie_tape_pos_at(const MovieTape *t, double ft, float out[3])
 }
 
 /* Link's facing (radians, atan2 of x and z) the recording has at time t, interpolated the short way round across +-pi
-   as movie_tape_view_at does for the camera's yaw; 0 before its first mark or when the mark has no facing */
+   as movie_tape_view_at does for the camera's yaw. Before the first mark, use its facing if present; 0 when no mark
+   or no facing. */
 static inline int movie_tape_face_at(const MovieTape *t, double ft, float *face) {
     if (!t->nm) return 0;
     const uint32_t f = ft > 0 ? (uint32_t)ft : 0;
     const MovieMark *a = movie_tape_mark(t, f, UINT32_MAX);
     if (!a) {
-        if (!t->m[0].has_face) return 0;
-        *face = t->m[0].face;
+        size_t i = 0;
+        while (i + 1 < t->nm && t->m[i + 1].f == t->m[0].f) i++;
+        if (!t->m[i].has_face) return 0;
+        *face = t->m[i].face;
         return 1;
     }
     if (!a->has_face) return 0;
     *face = a->face;
-    const size_t n = (size_t)(a - t->m) + 1;
+    size_t n = (size_t)(a - t->m) + 1;
     if (n < t->nm) {
+        /* (recordings above 60 fps can carry several marks on one frame; interpolate to that frame's last mark so
+           time approaching b->f meets the exact sample movie_tape_mark(t, b->f, UINT32_MAX) returns at b->f) */
+        while (n + 1 < t->nm && t->m[n + 1].f == t->m[n].f) n++;
         const MovieMark *b = &t->m[n];
         const double from = b->f ? (double)b->f - 1.0 : 0.0;
         if (ft > from && b->has_face) {
