@@ -321,18 +321,24 @@ int movie_format_main(void) {
     {   /* (Follow: Link and the camera by the game clock's time; a mark holds until the frame before the next) */
         MovieMark mk[3];
         memset(mk, 0, sizeof mk);
-        mk[0].f = 0, mk[1].f = 10, mk[1].pos[0] = 1.0f, mk[2].f = 11, mk[2].pos[0] = 3.0f;
+        mk[0].f = 0, mk[0].has_face = 1, mk[0].face = 3.0f;
+        mk[1].f = 10, mk[1].pos[0] = 1.0f, mk[1].has_face = 1, mk[1].face = -3.0f;
+        mk[2].f = 11, mk[2].pos[0] = 3.0f, mk[2].has_face = 1, mk[2].face = -2.0f;
         MovieView vw[2];
         memset(vw, 0, sizeof vw);
         vw[0].f = 0, vw[0].yaw = 170.0f, vw[1].f = 1, vw[1].yaw = -170.0f, vw[1].pitch = 4.0f;
         MovieTape tt;
         memset(&tt, 0, sizeof tt);
         tt.m = mk, tt.nm = 3, tt.view = vw, tt.nview = 2;
-        float q[3], y, pi;
+        float q[3], y, pi, fc;
         CHECK(movie_tape_pos_at(&tt, 5.0, q) && q[0] == 0.0f);            /* (standing still until frame 9) */
         CHECK(movie_tape_pos_at(&tt, 9.5, q) && fabsf(q[0] - 0.5f) < 1e-6f);
         CHECK(movie_tape_pos_at(&tt, 10.25, q) && fabsf(q[0] - 1.5f) < 1e-6f);
         CHECK(movie_tape_pos_at(&tt, 50.0, q) && q[0] == 3.0f);
+        CHECK(movie_tape_face_at(&tt, 5.0, &fc) && fabsf(fc - 3.0f) < 1e-6f);
+        CHECK(movie_tape_face_at(&tt, 9.5, &fc) && fabsf(fabsf(fc) - 3.14159265f) < 1e-4f);   /* (the short way round +-pi) */
+        CHECK(movie_tape_face_at(&tt, 10.25, &fc) && fabsf(fc - (-2.75f)) < 1e-5f);
+        CHECK(movie_tape_face_at(&tt, 50.0, &fc) && fabsf(fc - (-2.0f)) < 1e-6f);
         CHECK(movie_tape_view_at(&tt, 0.5, &y, &pi) && fabsf(fabsf(y) - 180.0f) < 1e-4f && fabsf(pi - 2.0f) < 1e-6f);   /* (the short way round) */
         CHECK(movie_tape_view_at(&tt, 3.0, &y, &pi) && y == -170.0f && pi == 4.0f);
     }
