@@ -406,7 +406,7 @@ fn json_of<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<Option<T>, Op
     }
     serde_json::from_slice(bytes)
         .map(Some)
-        .map_err(|e| OpError::new("network", format!("GameBanana sent an answer that can't be read: {e}")))
+        .map_err(|e| OpError::new("failed", format!("GameBanana sent an answer that can't be read: {e}")))
 }
 
 fn get<T: serde::de::DeserializeOwned>(net: &dyn Net, url: &str, watch: &Watch<'_>) -> Result<Option<T>, OpError> {

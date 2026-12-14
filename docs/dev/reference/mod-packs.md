@@ -78,10 +78,11 @@ holds more). A mod in the emulators' layout at the file's root also needs `name`
 with (`gamebanana = { mod = 1234, file = 5678, name = "Better Sprint" }`): its content hash depends on it. `modpack
 export` writes the pin for a mod installed from GameBanana (its origin in `profile.json`, [the mod
 ops](mod-ops.md#gamebanana)). An install or update downloads the file, finds the mod `id` in it as `mod gamebanana
-install` does (a kept download of that file read, not fetched again), and keeps it only when its content hash is
+install` does (a plan's kept download of that file read, not fetched again; its own download is never kept), and keeps it only when its content hash is
 `sha256`, in a folder of that op's own: it is written into the pack's own `mods/<owner>~<name>/`, a manual mod of the
-pack whose entry carries its origin (`"gamebanana"`, its `file_name` and `name` empty, its `sha256` the pin's), so an
-export pins it again and `mod gamebanana updates` sees it. GameBanana must be on (`mod gamebanana on`: a client asks
+pack whose entry carries its origin (`"gamebanana"`, its `file_name` and `name` empty, its `sha256` the pin's; when
+the installed entry's origin names the same mod and file, that origin is carried over, its file name, version, name and
+`named` with it, and the pin's content hash), so an export pins it again and `mod gamebanana updates` sees it. GameBanana must be on (`mod gamebanana on`: a client asks
 first, as for a source). A file GameBanana no longer offers, one whose mod is other files, or GameBanana off leaves
 that mod missing (the plan's row says why in `unavailable`); the rest of the pack installs, as for a release its source
 no longer has. The pins an install meant to have and could not get are written down in the pack's `modpack.json`
@@ -89,7 +90,11 @@ no longer has. The pins an install meant to have and could not get are written d
 removals; a mod the player removed is never written down, so an outage does not bring it back. An update (or a reset)
 whose release keeps the very pin of the release before (its GameBanana mod and file, its content hash) keeps the pack's
 copy when it is still the pin's (id, version, content hash), with nothing fetched, and stages it again where the stage
-has it not; a pin naming another upload is always checked through GameBanana.
+has it not; a pin naming another upload is always checked through GameBanana. A row the player changed and kept
+(`--keep`) keeps the player's origin, or none, as the player left it. The files of a pack's GameBanana pins are fetched
+before the op takes the profile's and the pack's locks, so a slow download keeps no other edit waiting; under the locks
+the op decides again from the pack as it is then, uses the files fetched, and fetches only a pin it could not foresee
+(the pack changed in between). Stopping `modpack` stops a download (the command takes no `cancel`); it holds no lock.
 A later release that drops the pin removes the folder, unless the player changed its files. `modpack export` pins a
 GameBanana mod only while its files have the content hash its origin was checked to have, and refuses it otherwise.
 

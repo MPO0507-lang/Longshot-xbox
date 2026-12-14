@@ -287,10 +287,9 @@ pub struct PathArgs {
     /// Only say what it would add (id, version, whether it replaces a mod of the profile, code, permissions).
     #[serde(default)]
     pub plan: bool,
-    /// The ids of the profile's mods it may replace: a mod of the same id not named here is refused (named in the
-    /// error), nothing written.
-    #[serde(default)]
-    pub replace: Vec<String>,
+    /// Which of the profile's mods it may replace ([`Replace`]): none given, `add` replaces none and `import` any.
+    #[serde(default, skip_serializing_if = "Replace::is_unset")]
+    pub replace: Replace,
     /// `import`: the name the mod is shown by (its id is made from it), for a path that holds one mod.
     #[serde(default)]
     pub name: Option<String>,
@@ -353,10 +352,75 @@ pub struct GamebananaInstall {
     /// Only say what it holds and what each would do (nothing installed).
     #[serde(default)]
     pub plan: bool,
-    /// The ids of the profile's mods it may replace: a mod of the same id not named here refuses the whole file
-    /// (each named in the error), nothing written.
-    #[serde(default)]
-    pub replace: Vec<String>,
+    /// Which of the profile's mods it may replace ([`Replace`]; none given: none): one it would replace and may not
+    /// refuses the whole file (each named in the error), nothing written.
+    #[serde(default, skip_serializing_if = "Replace::is_unset")]
+    pub replace: Replace,
+    /// The content hash each of its mods must have, by id (a plan's `sha256`s): one with another, or a mod not named
+    /// here when any is, refuses the whole file (`content_changed`: the file changed on GameBanana since the plan),
+    /// nothing written. Empty: no check.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sha256: std::collections::BTreeMap<String, String>,
+}
+
+/// Which of the profile's mods an add, an import or a GameBanana install may replace (each of the same id as a mod it
+/// adds): in JSON no `replace` at all, `true` (any), `false` (none) or a list of ids (those, and no other: what new
+/// clients send). On the command line, `--replace ID` (repeated) is the list and a bare `--replace` (last, or before
+/// another option) is any.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Replace {
+    /// Not said: the op's own default (`add` and a GameBanana install replace none, `import` any, as before lists).
+    #[default]
+    Unset,
+    /// Any mod of the profile it meets (`true`, a bare `--replace`).
+    Any,
+    /// Only the mods of these ids (`false`: none).
+    Only(Vec<String>),
+}
+
+impl Replace {
+    /// Not given.
+    #[must_use]
+    pub fn is_unset(&self) -> bool {
+        matches!(self, Self::Unset)
+    }
+
+    /// Whether the profile's mod `id` may be replaced; `unset`: what not saying means for the op.
+    #[must_use]
+    pub fn allows(&self, id: &str, unset: bool) -> bool {
+        match self {
+            Self::Unset => unset,
+            Self::Any => true,
+            Self::Only(ids) => ids.iter().any(|i| i == id),
+        }
+    }
+}
+
+impl Serialize for Replace {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unset => s.serialize_none(),
+            Self::Any => s.serialize_bool(true),
+            Self::Only(ids) => ids.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Replace {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Flag(bool),
+            Ids(Vec<String>),
+        }
+        Ok(match Option::<Raw>::deserialize(d)? {
+            None => Self::Unset,
+            Some(Raw::Flag(true)) => Self::Any,
+            Some(Raw::Flag(false)) => Self::Only(Vec::new()),
+            Some(Raw::Ids(ids)) => Self::Only(ids),
+        })
+    }
 }
 
 /// `gamebanana_updates`' arguments.

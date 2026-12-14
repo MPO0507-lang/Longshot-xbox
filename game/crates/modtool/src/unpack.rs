@@ -5,11 +5,14 @@
 //! Nothing in it is trusted. A ZIP is the game's own archive reader's (`content::archive`: each entry's compression
 //! ratio and declared size, its name). A RAR (`rar-reader`) and a 7z (`sevenz-rust2`) are held to the same rules here:
 //!
-//! - every name is checked before anything is made of it ([`rar_reader::sanitize_path`]: no absolute path, no drive,
-//!   no `..`, no name Windows refuses), and two names that are one on a disk that ignores case are refused;
+//! - every name is checked before anything is made of it, by the rules a ZIP's names keep (`content::archive`'s: no
+//!   absolute path, no drive, no `..`, no name Windows refuses, no combining mark or invisible character, so that no
+//!   two names are one in another normal form, no archive in it but a mod's package, a `.lsmod`), and two names that
+//!   are one on a disk that ignores case are refused;
 //! - no link, device or other special entry (the Unix mode and the Windows reparse point the archive records), no
 //!   password, no RAR in volumes or self-extracting;
-//! - at most [`ENTRIES`] entries ([`crate::files::FILES_MAX`], what a mod may have), the sizes they declare refused
+//! - at most [`ENTRIES`] entries ([`crate::files::FILES_MAX`], what a mod may have; a 7z's counted before its reader
+//!   makes room for them), the sizes they declare refused
 //!   together first when the cache's disk has no room for them (`no_space`), and each entry written to exactly its
 //!   declared size: a bomb is refused. No byte limit of its own past the disk's room: a download is already held to
 //!   [`crate::download::DOWNLOAD_MAX`], and a player's own file to their disk;
@@ -18,9 +21,9 @@
 //!
 //! A failure removes what was unpacked.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use crate::gamebanana::shown;
@@ -28,6 +31,10 @@ use crate::ops::OpError;
 
 /// The most entries an archive of mods may hold: as many as a mod's files.
 pub const ENTRIES: usize = if cfg!(test) { 300 } else { crate::files::FILES_MAX };
+
+/// The most memory a 7z's reader may use for one coder's dictionary, and the most its header may unpack to: twice
+/// 7-Zip's Ultra preset's dictionary (64 MiB). (In KiB, as the reader counts it.)
+const SEVENZ_MEMORY_KB: usize = 128 << 10;
 
 /// The most bytes one file of an archive may unpack to: a mod's file's (`mod_store::FILE_MAX`), checked by what the
 /// archive declares before anything is written.
@@ -80,13 +87,15 @@ fn read_up_to(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
 }
 
 /// What a ZIP given or downloaded may hold: as many entries as a mod's files, each at most `mod_store::FILE_MAX`, any
-/// number of bytes the disk has room for; the ratio, the names and the rest the archive reader's defaults.
+/// number of bytes the disk has room for, a mod's package (`.lsmod`) as a RAR or a 7z may; the ratio, the names and
+/// the rest the archive reader's defaults.
 #[must_use]
 pub fn zip_limits() -> content::archive::Limits {
     content::archive::Limits {
         max_entries: u32::try_from(crate::files::FILES_MAX).unwrap_or(u32::MAX),
         max_total: u64::MAX,
         max_entry: mod_store::FILE_MAX,
+        packages: true,
         ..content::archive::Limits::default()
     }
 }
@@ -99,8 +108,7 @@ pub fn unpack(path: &Path, scratch: &Path, cancelled: &dyn Fn() -> bool) -> Resu
     fs::create_dir_all(scratch).map_err(|e| bad(path, e))?;
     let into = build_core::fsx::temporary(&scratch.join("unpacked"));
     fs::create_dir(&into).map_err(|e| bad(path, e))?;
-    let mut out =
-        Output { source: path, into: into.clone(), files: BTreeSet::new(), spelled: BTreeMap::new(), cancelled };
+    let mut out = Output { source: path, into: into.clone(), spelled: BTreeMap::new(), cancelled };
     let done = match format {
         Format::Zip => unpack_zip(&mut out),
         Format::Rar => File::open(path).map_err(|e| bad(path, e)).and_then(|input| unpack_rar(input, &mut out)),
@@ -159,7 +167,8 @@ fn cancelled() -> OpError {
 /// entry written as a RAR's or a 7z's is.
 fn unpack_zip(out: &mut Output<'_>) -> Result<(), OpError> {
     let path = out.source;
-    let archive = content::archive::Archive::open(path, Some(&zip_limits())).map_err(|e| bad(path, e))?;
+    let archive =
+        content::archive::Archive::open(path, Some(&zip_limits())).map_err(|e| bad(path, shown(&e.to_string())))?;
     let size = (0..archive.count()).fold(0u64, |sum, i| sum.saturating_add(archive.size(i)));
     room(path, &out.into, size)?;
     for i in 0..archive.count() {
@@ -178,6 +187,11 @@ fn junk(rel: &str) -> bool {
     rel.split('/').any(|p| matches!(p, "__MACOSX" | ".DS_Store" | "Thumbs.db" | "desktop.ini"))
 }
 
+/// Whether `rel` is a mod's package: a `.lsmod`.
+fn package(rel: &str) -> bool {
+    rel.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("lsmod"))
+}
+
 /// Whether a Unix mode is a plain file's, a folder's, or none said.
 fn plain_mode(mode: u32) -> bool {
     matches!(mode & 0o170000, 0 | 0o100000 | 0o040000)
@@ -187,8 +201,6 @@ fn plain_mode(mode: u32) -> bool {
 struct Output<'a> {
     source: &'a Path,
     into: PathBuf,
-    /// The files written, in lower case.
-    files: BTreeSet<String>,
     /// Each path written or on the way to one (its folders), in lower case, and how it was spelled.
     spelled: BTreeMap<String, String>,
     cancelled: &'a dyn Fn() -> bool,
@@ -225,6 +237,14 @@ impl<'a> Output<'a> {
         if rel.is_empty() || junk(&rel) {
             return Ok(None);
         }
+        // (a ZIP's rules for its names, the same for a RAR's and a 7z's: a name another archive's reader would refuse
+        // is refused whatever archive holds it; a mod's package, a `.lsmod`, is taken as a file, and a folder's name
+        // is no archive's)
+        match content::archive::check_file_name(&rel) {
+            Ok(_) => {}
+            Err(content::archive::ArchiveError::Nested { .. }) if folder || package(&rel) => {}
+            Err(e) => return Err(bad(self.source, shown(&e.to_string()))),
+        }
         // (one spelling for each folder and file in any case: `HUD/mod.toml` and `hud/a.png` are one folder on Windows
         // and two on Linux)
         let mut at = 0;
@@ -237,9 +257,7 @@ impl<'a> Output<'a> {
             }
             at = end + 1;
         }
-        if !folder && !self.files.insert(rel.to_lowercase()) {
-            return Err(bad(self.source, format!("{}: twice (in any case)", shown(&rel))));
-        }
+        // (a name twice is refused by the second file's exclusive creation)
         let target = self.into.join(&rel);
         if folder {
             fs::create_dir_all(&target).map_err(|e| bad(self.source, e))?;
@@ -315,8 +333,18 @@ fn unpack_7z(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
             other => bad(path, format!("not a readable 7z: {other}")),
         }
     };
+    let mut input = BufReader::new(input);
+    // (the counts first: the reader makes room for as many entries as the header says before anything is checked)
+    sevenz_counts::check(&mut input, u64::try_from(ENTRIES).unwrap_or(u64::MAX), SEVENZ_MEMORY_KB).map_err(
+        |e| match e {
+            sevenz_counts::Refused::TooMany => bad(path, format!("more than {ENTRIES} entries")),
+            sevenz_counts::Refused::Broken(why) => bad(path, format!("not a readable 7z: {why}")),
+            sevenz_counts::Refused::Reader(e) => failure(e),
+        },
+    )?;
+    input.seek(io::SeekFrom::Start(0)).map_err(|e| bad(path, e))?;
     let mut archive =
-        ArchiveReader::new_with_memory_limit(BufReader::new(input), Password::empty(), 320 << 10).map_err(failure)?;
+        ArchiveReader::new_with_memory_limit(input, Password::empty(), SEVENZ_MEMORY_KB).map_err(failure)?;
     archive.set_thread_count(1);
     let files = &archive.archive().files;
     if files.len() > ENTRIES {
@@ -353,6 +381,9 @@ fn unpack_7z(input: File, out: &mut Output<'_>) -> Result<(), OpError> {
         })
         .map_err(failure)
 }
+
+#[path = "unpack/sevenz_counts.rs"]
+mod sevenz_counts;
 
 #[cfg(test)]
 #[path = "unpack/tests.rs"]

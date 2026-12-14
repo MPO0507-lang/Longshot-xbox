@@ -11,7 +11,7 @@ use crate::gamebanana::tests::{profile_page, serve_page};
 use crate::net::FakeNet;
 use crate::ops::{
     Caller, GamebananaInstall, GamebananaMod, GamebananaSearch, GamebananaSwitch, GamebananaUpdates, InstalledArgs, Op,
-    OpError, PathArgs,
+    OpError, PathArgs, Replace,
 };
 use crate::profile::Profile;
 use crate::testing::{FakeBuilder, Scratch};
@@ -66,11 +66,9 @@ impl World {
     }
 
     fn install(&self, m: u64, file: u64, id: Option<&str>, plan: bool, replace: &[&str]) -> Result<Value, OpError> {
-        let replace = replace.iter().map(|r| (*r).to_owned()).collect();
-        self.op(
-            Caller::Cli,
-            Op::GamebananaInstall(GamebananaInstall { mod_id: m, file, id: id.map(str::to_owned), plan, replace }),
-        )
+        let replace = Replace::Only(replace.iter().map(|r| (*r).to_owned()).collect());
+        let (id, sha256) = (id.map(str::to_owned), std::collections::BTreeMap::new());
+        self.op(Caller::Cli, Op::GamebananaInstall(GamebananaInstall { mod_id: m, file, id, plan, replace, sha256 }))
     }
 }
 
@@ -92,7 +90,14 @@ fn gamebanana_is_off_until_turned_on_and_never_the_games() {
         Op::GamebananaSearch(GamebananaSearch::default()),
         Op::GamebananaDetails(GamebananaMod { mod_id: 1 }),
         Op::GamebananaUpdates(GamebananaUpdates {}),
-        Op::GamebananaInstall(GamebananaInstall { mod_id: 1, file: 2, id: None, plan: true, replace: vec![] }),
+        Op::GamebananaInstall(GamebananaInstall {
+            mod_id: 1,
+            file: 2,
+            id: None,
+            plan: true,
+            replace: Replace::Unset,
+            sha256: Default::default(),
+        }),
         Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: "me/x".into(), mod_id: 1, file: 2 }),
     ] {
         assert_eq!(w.op(Caller::Cli, op).map_err(|e| e.code), Err("gamebanana_off".into()));
@@ -134,7 +139,7 @@ fn a_zip_of_a_mods_folder_is_installed_with_its_origin() {
     let own = Scratch::new("gb-zip-own");
     own.write("Hud/mod.toml", manifest("mooki/hud", "1.3.0"));
     let path = own.path().join("Hud").to_string_lossy().into_owned();
-    w.cli(Op::AddFile(PathArgs { path, plan: false, replace: vec!["mooki/hud".into()], name: None }));
+    w.cli(Op::AddFile(PathArgs { path, plan: false, replace: Replace::Only(vec!["mooki/hud".into()]), name: None }));
     let e = w.profile().entry("mooki/hud").cloned().unwrap();
     assert!(crate::gamebanana::Origin::of_entry(&e).is_none());
 }
@@ -259,10 +264,11 @@ fn a_pins_files_are_kept_only_with_their_content_hash() {
     assert_eq!(code(pinned("mooki/other", &hash, (5, 7))), Err("not_found".into()));
     // (the file is bound to its mod: another mod's page that lists no such file is not it)
     assert_eq!(code(pinned("mooki/hud", &hash, (6, 7))), Err("not_found".into()));
-    // (asked again: the kept download read, nothing downloaded, and each op's folder its own: one gone leaves the other)
+    // (asked again: downloaded again, a pin's download never kept, and each op's folder its own: one gone leaves the
+    // other)
     let before = w.net.downloads.lock().unwrap().len();
-    let again = pinned("mooki/hud", &hash, (5, 7)).expect("kept");
-    assert_eq!(w.net.downloads.lock().unwrap().len(), before);
+    let again = pinned("mooki/hud", &hash, (5, 7)).expect("again");
+    assert_eq!(w.net.downloads.lock().unwrap().len(), before + 1);
     assert_ne!(again.dir, ok.dir);
     drop(ok);
     assert!(again.dir.join("mod.toml").is_file());
@@ -376,21 +382,26 @@ fn a_failure_after_some_mods_were_installed_returns_them_and_what_stopped() {
     let b = zip(&[("mod.toml", &manifest("mooki/b", "1.0.0"))]);
     let rar = rar4(&[RarEntry::file("pack/a.lsmod", &a), RarEntry::file("pack/b.lsmod", &b)]);
     w.offer(6, "Two", &[(8, "two.rar", rar)]);
-    // (cancelled once the first mod is in the profile)
-    let stop = std::cell::Cell::new(false);
-    let events = |e: crate::ops::Event| {
-        if matches!(e, crate::ops::Event::ProfileChanged { .. }) {
-            stop.set(true);
-        }
+    // (cancelled once the first mod's files are written beside their place: the second is not, the first is put in)
+    let mods = w.b.profile_dir.clone().unwrap().join("mods");
+    let events = |_| {};
+    let cancelled = || {
+        std::fs::read_dir(&mods).is_ok_and(|r| r.flatten().any(|e| e.file_name().to_string_lossy().contains("mooki~a")))
     };
-    let cancelled = || stop.get();
     let net: Rc<dyn crate::net::Net> = w.net.clone();
     let r =
         w.b.with(|cx| {
             let env = Env { cx, net, id: 7, events: &events, cancelled: &cancelled };
             perform(
                 Caller::Cli,
-                Op::GamebananaInstall(GamebananaInstall { mod_id: 6, file: 8, id: None, plan: false, replace: vec![] }),
+                Op::GamebananaInstall(GamebananaInstall {
+                    mod_id: 6,
+                    file: 8,
+                    id: None,
+                    plan: false,
+                    replace: Replace::Unset,
+                    sha256: Default::default(),
+                }),
                 &env,
             )
         })
@@ -424,23 +435,21 @@ fn replace_names_the_mods_it_may_replace_and_no_other() {
         e.text
     );
     w.install(6, 8, None, false, &["mooki/a", "mooki/b"]).expect("both named");
-    // (a bool is no longer what `replace` takes)
-    let old: Result<PathArgs, _> = serde_json::from_value(json!({"path": "x", "replace": true}));
-    assert!(old.is_err());
-    let old: Result<GamebananaInstall, _> = serde_json::from_value(json!({"mod": 1, "file": 2, "replace": true}));
-    assert!(old.is_err());
+    // (`true`, the released launcher's: any)
+    let any: GamebananaInstall = serde_json::from_value(json!({"mod": 1, "file": 2, "replace": true})).unwrap();
+    assert_eq!(any.replace, Replace::Any);
 }
 
 #[test]
-fn an_install_holds_the_profiles_lock_from_its_check_to_each_mods_entry_and_origin() {
+fn an_install_holds_the_profiles_lock_from_its_last_check_to_each_mods_entry_and_origin() {
     let w = World::new("gb-held");
     let dir = w.b.profile_dir.clone().unwrap();
     let a = zip(&[("mod.toml", &manifest("mooki/a", "1.0.0"))]);
     let sprint = sevenz(&[("romfs/UI/a.bin", b"data")], |_| {});
     w.offer(6, "Two", &[(8, "a.zip", a)]);
     w.offer(9, "Better Sprint", &[(11, "sprint.7z", sprint)]);
-    // (each mod's files and entry written: another program can't take the lock in between, and the entry already
-    // carries its origin)
+    // (each mod's files put in and its entry written: another program can't take the lock from the last check to
+    // then, and the entry already carries its origin)
     let seen = std::cell::RefCell::new(Vec::new());
     let events = |e: crate::ops::Event| {
         if matches!(e, crate::ops::Event::ProfileChanged { .. }) {
@@ -454,7 +463,14 @@ fn an_install_holds_the_profiles_lock_from_its_check_to_each_mods_entry_and_orig
         let net: Rc<dyn crate::net::Net> = w.net.clone();
         w.b.with(|cx| {
             let env = Env { cx, net, id: 7, events: &events, cancelled: &|| false };
-            let op = GamebananaInstall { mod_id: m, file, id: None, plan: false, replace: vec![] };
+            let op = GamebananaInstall {
+                mod_id: m,
+                file,
+                id: None,
+                plan: false,
+                replace: Replace::Unset,
+                sha256: Default::default(),
+            };
             perform(Caller::Cli, Op::GamebananaInstall(op), &env)
         })
     };
@@ -495,7 +511,14 @@ fn a_plan_is_whole_or_an_error_whenever_it_stops() {
         let net: Rc<dyn crate::net::Net> = w.net.clone();
         let r = w.b.with(|cx| {
             let env = Env { cx, net, id: 7, events: &|_| {}, cancelled: &cancelled };
-            let op = GamebananaInstall { mod_id: 6, file: 8, id: None, plan: true, replace: vec![] };
+            let op = GamebananaInstall {
+                mod_id: 6,
+                file: 8,
+                id: None,
+                plan: true,
+                replace: Replace::Unset,
+                sha256: Default::default(),
+            };
             perform(Caller::Cli, Op::GamebananaInstall(op), &env)
         });
         match r {
@@ -555,4 +578,80 @@ fn an_update_of_a_root_emulator_mod_keeps_the_name_it_was_installed_under() {
         (&json!("local/l3-sprint-renamed"), &json!(false)),
         "{other}"
     );
+}
+
+#[test]
+fn an_install_given_the_plans_hashes_refuses_a_file_changed_since() {
+    let w = World::new("gb-expect");
+    w.offer(6, "Two", &[(8, "a.zip", zip(&[("mod.toml", &manifest("mooki/a", "1.0.0"))]))]);
+    let plan = w.install(6, 8, None, true, &[]).expect("a plan");
+    let old = plan["mods"][0]["sha256"].as_str().unwrap().to_owned();
+    // (the file changed on GameBanana since the plan: the same id, other bytes)
+    w.offer(6, "Two", &[(8, "a.zip", zip(&[("mod.toml", &manifest("mooki/a", "1.0.10"))]))]);
+    let with = |sha: &[(&str, &str)]| {
+        let sha256 = sha.iter().map(|(i, h)| ((*i).to_owned(), (*h).to_owned())).collect();
+        let op = GamebananaInstall { mod_id: 6, file: 8, id: None, plan: false, replace: Replace::Unset, sha256 };
+        w.op(Caller::Cli, Op::GamebananaInstall(op))
+    };
+    for sha in [
+        vec![("mooki/a", old.as_str())],
+        vec![("mooki/b", old.as_str())],
+        vec![("mooki/a", old.as_str()), ("mooki/b", old.as_str())],
+    ] {
+        let e = with(&sha).unwrap_err();
+        assert_eq!(e.code, "content_changed", "{sha:?}: {}", e.text);
+        assert!(w.profile().entry("mooki/a").is_none(), "nothing written");
+    }
+    let now = w.install(6, 8, None, true, &[]).expect("a plan")["mods"][0]["sha256"].as_str().unwrap().to_owned();
+    assert_ne!(now, old);
+    let r = with(&[("mooki/a", now.as_str())]).expect("as planned");
+    assert_eq!(r["mods"][0]["sha256"], json!(now));
+}
+
+#[test]
+fn a_root_mods_name_is_cut_on_a_character_and_one_in_another_script_gets_an_id_of_its_own() {
+    let w = World::new("gb-root-names");
+    let long = format!("Sprint {}", "\u{c4}".repeat(70));
+    w.offer(9, &long, &[(11, "s.7z", sevenz(&[("romfs/UI/a.bin", b"a")], |_| {}))]);
+    assert_eq!(w.install(9, 11, None, true, &[]).expect("a plan")["mods"][0]["id"], "local/sprint");
+    let r = w.install(9, 11, None, false, &[]).expect("installed");
+    let o = &r["mods"][0]["gamebanana"];
+    let named = o["named"].as_str().unwrap();
+    assert!(named.len() <= 128 && named.starts_with("Sprint \u{c4}"), "{named}");
+    // (no letter or digit an id takes: its id is made of GameBanana's, never local/mod)
+    w.offer(
+        10,
+        "\u{30b9}\u{30d7}\u{30ea}\u{30f3}\u{30c8}",
+        &[(12, "t.7z", sevenz(&[("romfs/UI/b.bin", b"b")], |_| {}))],
+    );
+    let plan = w.install(10, 12, None, true, &[]).expect("a plan");
+    assert_eq!(plan["mods"][0]["id"], "local/gb-10", "{plan}");
+    w.install(10, 12, None, false, &[]).expect("installed");
+    assert!(w.profile().entry("local/gb-10").is_some());
+}
+
+#[test]
+fn kept_downloads_past_their_time_go_with_the_stores_collect_and_all_when_gamebanana_is_off() {
+    let w = World::new("gb-sweep");
+    w.offer(6, "Two", &[(8, "a.zip", zip(&[("mod.toml", &manifest("mooki/a", "1.0.0"))]))]);
+    let kept = w.b.with(|cx| cx.cache_dir.join("mods").join("gamebanana-downloads"));
+    let count = || std::fs::read_dir(&kept).map_or(0, |r| r.count());
+    w.install(6, 8, None, true, &[]).expect("a plan");
+    assert_eq!(count(), 1, "a plan keeps its download");
+    w.cli(Op::StoreGc(crate::ops::GcArgs { dry_run: false }));
+    assert_eq!(count(), 1, "not past its time");
+    for e in std::fs::read_dir(&kept).unwrap().flatten() {
+        let f = std::fs::File::options().write(true).open(e.path()).unwrap();
+        f.set_modified(std::time::SystemTime::now() - super::KEPT_FOR - std::time::Duration::from_secs(60)).unwrap();
+    }
+    w.cli(Op::StoreGc(crate::ops::GcArgs { dry_run: false }));
+    assert_eq!(count(), 0, "past its time");
+    w.install(6, 8, None, true, &[]).expect("a plan");
+    w.cli(Op::Gamebanana(GamebananaSwitch { on: Some(false) }));
+    assert_eq!(count(), 0, "off: none kept");
+    // (an adopt keeps none)
+    w.cli(Op::Gamebanana(GamebananaSwitch { on: Some(true) }));
+    w.install(6, 8, None, false, &[]).expect("installed");
+    w.cli(Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: "mooki/a".into(), mod_id: 6, file: 8 }));
+    assert_eq!(count(), 0, "an install takes none, an adopt keeps none");
 }

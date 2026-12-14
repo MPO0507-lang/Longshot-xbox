@@ -175,6 +175,9 @@ fn a_mods_page_is_read_as_plain_text_with_its_current_files_and_pictures() {
     serve_page(&net, &other);
     assert_eq!(details(&net, 6, &Watch::none()).map_err(|e| e.code), Err("not_found".into()));
     assert_eq!(details(&net, 9, &Watch::none()).map_err(|e| e.code), Err("network".into()));
+    // (an answer that does not parse is no network trouble: `failed`, which trying again does not mend)
+    net.serve("https://gamebanana.com/apiv11/Mod/12/ProfilePage", "{\"_idRow\": ".to_owned());
+    assert_eq!(details(&net, 12, &Watch::none()).map_err(|e| e.code), Err("failed".into()));
 }
 
 #[test]

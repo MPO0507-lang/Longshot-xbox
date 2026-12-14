@@ -169,19 +169,25 @@ fn has_code(files: &profile::Files, man: &ModManifest) -> bool {
 }
 
 /// A mod pinned from GameBanana: its files in a folder of this op's own, fetched and checked by the pin's content hash
-/// (`service::gamebanana::pinned_files`): the folder, its manifest and whether it changes code. Why not, when it can't
-/// be had (GameBanana off, the file gone, other files): the mod is then missing from the pack, as one its source no
-/// longer has.
-fn obtain_gamebanana(
+/// (`service::gamebanana::pinned_files`). Why not, when they can't be had (GameBanana off, the file gone, other files):
+/// the mod is then missing from the pack, as one its source no longer has.
+fn fetch_gamebanana(
     cx: &BuilderCx<'_>,
     m: &Member,
     g: &format::GamebananaPin,
-) -> std::result::Result<(service::gamebanana::Pinned, ModManifest, bool), String> {
+) -> std::result::Result<service::gamebanana::Pinned, String> {
+    // (no cancel to pass: a pack's install, update or reset is a command of its own, stopped with its process)
     let env = service::Env { cx, net: net::system(cx), id: 0, events: &|_| {}, cancelled: &|| false };
-    let pinned = service::gamebanana::pinned_files(&env, &m.id, &m.sha256, (g.mod_id, g.file, g.name.as_deref()))
-        .map_err(|e| e.text)?;
-    let dir = &pinned.dir;
-    let files = mod_store::FolderFiles::open_with(dir, crate::files::ships).map_err(|e| e.to_string())?;
+    service::gamebanana::pinned_files(&env, &m.id, &m.sha256, (g.mod_id, g.file, g.name.as_deref())).map_err(|e| e.text)
+}
+
+/// A GameBanana pin's fetched files (`pinned`) read: its manifest and whether it changes code. Why not, when they are
+/// not the pin's mod.
+fn inspect_gamebanana(
+    m: &Member,
+    pinned: service::gamebanana::Pinned,
+) -> std::result::Result<(service::gamebanana::Pinned, ModManifest, bool), String> {
+    let files = mod_store::FolderFiles::open_with(&pinned.dir, crate::files::ships).map_err(|e| e.to_string())?;
     let files = profile::Files::Folder(files);
     let man = profile::manifest_of(&files).map_err(|e| e.to_string())?;
     if man.id != m.id || man.version.to_string() != m.version {
@@ -189,6 +195,35 @@ fn obtain_gamebanana(
     }
     let code = has_code(&files, &man);
     Ok((pinned, man, code))
+}
+
+/// The GameBanana pins' files [`prefetch`] got for an op before its locks were taken, by id (or why not).
+#[derive(Default)]
+pub(super) struct Prefetched {
+    pins: BTreeMap<String, std::result::Result<service::gamebanana::Pinned, String>>,
+    /// (the prefetch's own pass: it fetches, and decides and writes nothing)
+    only: bool,
+}
+
+/// What [`apply`] does: `verb` (install, update, plan or reset) of a pack from `source`, with the files `prefetched`.
+pub(super) struct Op<'a> {
+    pub verb: &'a str,
+    pub source: &'a str,
+    pub prefetched: Prefetched,
+}
+
+/// The files of the GameBanana pins [`apply`] would fetch for `verb` of the pack `p` into `folder`, fetched before the
+/// op takes its locks: a slow download then keeps no other edit of the profile or the pack waiting. [`apply`] decides
+/// again under its locks and fetches there only a pin this could not foresee (the pack changed in between); one
+/// fetched here and no longer needed is dropped. Nothing, when the pack pins nothing from GameBanana or the pass
+/// fails (the op itself then says why).
+pub(super) fn prefetch(cx: &BuilderCx<'_>, dir: &Path, folder: &Path, p: &Package, a: &Args, verb: &str) -> Prefetched {
+    let mut op = Op { verb, source: "", prefetched: Prefetched { only: true, ..Prefetched::default() } };
+    if p.manifest.mods.iter().any(|m| m.gamebanana.is_some()) {
+        let _ = run(cx, dir, folder, p, a, &mut op);
+    }
+    op.prefetched.only = false;
+    op.prefetched
 }
 
 /// The pack's own copy of the GameBanana pin `pin`, when the release before pinned the very same (its GameBanana mod
@@ -260,11 +295,16 @@ pub(super) fn apply(
     folder: &Path,
     p: &Package,
     a: &Args,
-    verb: &str,
-    source: &str,
+    mut op: Op<'_>,
 ) -> Result<Value> {
+    run(cx, dir, folder, p, a, &mut op)
+}
+
+fn run(cx: &BuilderCx<'_>, dir: &Path, folder: &Path, p: &Package, a: &Args, op: &mut Op<'_>) -> Result<Value> {
+    let (verb, source) = (op.verb, op.source);
     let m = &p.manifest;
-    let plan = verb == "plan";
+    let only = op.prefetched.only;
+    let plan = verb == "plan" || only;
     let reset = verb == "reset";
     let editing = folder.exists();
     let _guard = if editing && !plan { Some(profile::edit_lock(folder)?) } else { None };
@@ -352,7 +392,12 @@ pub(super) fn apply(
             }
             Some(found)
         } else if let (Some(g), false) = (&pin.gamebanana, kept) {
-            match obtain_gamebanana(cx, pin, g) {
+            let got = op.prefetched.pins.remove(&pin.id).unwrap_or_else(|| fetch_gamebanana(cx, pin, g));
+            if only {
+                op.prefetched.pins.insert(pin.id.clone(), got);
+                continue;
+            }
+            match got.and_then(|pinned| inspect_gamebanana(pin, pinned)) {
                 Ok((dir, man, code)) => {
                     fetched.insert(pin.id.clone(), dir);
                     Some((man, code))
@@ -366,9 +411,14 @@ pub(super) fn apply(
             // A local pin is used instead. Its own files are checked below. Never fetch
             // a replacement the player declined, even when both pins name the same version.
             None
+        } else if only {
+            continue;
         } else {
             obtain_member(cx, pin, plan)?
         };
+        if only {
+            continue;
+        }
         let mut permissions = Vec::new();
         let mut code = false;
         let release = if pin.manual().is_none() {
@@ -435,6 +485,9 @@ pub(super) fn apply(
         v["unsafe"] = json!(crate::tier::name(crate::tier::risk_of(&permissions)) == "unsafe");
         review.push(v);
     }
+    if only {
+        return Ok(Value::Null);
+    }
     // (the pins this install meant to have and could not get, written down: the next update tries them again, where a
     // pin with no entry is otherwise the player's removal. One the player removed is never among them: it is in no row)
     let unavailable: Vec<&String> = missing.iter().filter(|id| rows.iter().any(|e| e.id() == **id)).collect();
@@ -447,12 +500,20 @@ pub(super) fn apply(
     }
     rows.retain(|e| !missing.contains(&e.id()));
     // (a mod the pack pins from GameBanana carries its origin, as one installed from there does: an export of the pack
-    // pins it again, and its updates are looked for; the player's richer one kept when it names the same file)
+    // pins it again, and its updates are looked for. A row the player changed and kept keeps the player's, whatever it
+    // says; the installed one, richer (the file's name, its version, the mod's name), is carried when it names the
+    // same file)
     for pin in &m.mods {
         let Some(g) = &pin.gamebanana else { continue };
+        if pin.manual().is_some_and(|path| kept_paths.contains(&path)) {
+            continue;
+        }
+        let same =
+            |e: &Entry| crate::gamebanana::Origin::of_entry(e).filter(|o| o.mod_id == g.mod_id && o.file == g.file);
+        let installed = local.entry(&pin.id).and_then(same);
         let Some(row) = rows.iter_mut().find(|e| e.id() == pin.id && e.pin() == Some(pin.pin())) else { continue };
         // (its content hash the pin's: the pack's copy was checked against it)
-        let o = match crate::gamebanana::Origin::of_entry(row).filter(|o| o.mod_id == g.mod_id && o.file == g.file) {
+        let o = match same(row).or(installed) {
             Some(mine) => crate::gamebanana::Origin { sha256: pin.sha256.clone(), ..mine },
             None => crate::gamebanana::Origin {
                 mod_id: g.mod_id,

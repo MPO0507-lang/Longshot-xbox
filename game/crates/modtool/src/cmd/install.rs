@@ -246,13 +246,13 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
         Op::Add | Op::Import => {
             let cmd = if op == Op::Add { "add" } else { "import" };
             let flags: &[&'static str] = &["--plan"];
-            let valued: &[&'static str] = if op == Op::Import { &["--name", "--replace"] } else { &["--replace"] };
-            let a = Args::parse(cmd, args, flags, valued)?;
+            let valued: &[&'static str] = if op == Op::Import { &["--name"] } else { &[] };
+            let a = Args::parse_with(cmd, args, flags, valued, &["--replace"])?;
             let path = one(&a, cmd, "path")?;
             let arg = ops::PathArgs {
                 path,
                 plan: a.has("--plan"),
-                replace: a.values("--replace").map(str::to_owned).collect(),
+                replace: replace_of(&a),
                 name: a.value("--name").map(str::to_owned),
             };
             let r = perform(cx, if op == Op::Add { ops::Op::AddFile(arg) } else { ops::Op::Import(arg) })?;
@@ -341,5 +341,17 @@ pub(crate) fn marked(release: &Value) -> String {
         None => "-".into(),
         Some(v) if release["prerelease"] == true => format!("{v} [beta]"),
         Some(v) => v.to_owned(),
+    }
+}
+
+/// The `--replace` given: bare (any of the profile's mods), with ids (those), or none.
+pub(crate) fn replace_of(a: &Args) -> ops::Replace {
+    let ids: Vec<String> = a.values("--replace").map(str::to_owned).collect();
+    if a.has("--replace") {
+        ops::Replace::Any
+    } else if ids.is_empty() {
+        ops::Replace::Unset
+    } else {
+        ops::Replace::Only(ids)
     }
 }

@@ -218,7 +218,7 @@ tar = { version = "=0.4.46", default-features = false }
 # (modtool: a mod downloaded as a RAR or a 7z (GameBanana's files), and `mod add`/`mod import` of one, unpacked by
 # the builder, pure Rust; 7z's AES and the writer left out)
 rar-reader = "=0.1.0"
-sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
+sevenz-rust2 = { version = "=0.27.0", default-features = false }
 lzma-rs = "=0.3.0"
 png = "=0.18.1"
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "glyph-names"] }

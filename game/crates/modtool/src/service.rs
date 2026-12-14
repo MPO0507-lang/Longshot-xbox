@@ -19,7 +19,8 @@ use crate::download::{DOWNLOAD_MAX, ScratchDir};
 use crate::net::{Net, Watch};
 use crate::ops::{
     BetaArgs, Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, OrderArgs, PathArgs, Pick,
-    PinArgs, RefreshArgs, RemoveArgs, SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs, TagsArgs,
+    PinArgs, RefreshArgs, RemoveArgs, Replace, SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
+    TagsArgs,
 };
 use crate::profile::{self, Pin, Profile};
 use crate::repo::{self, Release, RepoMod};
@@ -1686,9 +1687,15 @@ pub(crate) fn folder_name(id: &str) -> String {
 /// was there kept until the new folder is in, and put back if it fails). A mod added again from its own folder in the
 /// profile is read whole before that folder moves. Nothing is left of the new folder on an error.
 pub(crate) fn write_files(files: &[(String, mod_store::Data)], to: &Path, sha256: &str) -> Result<(), OpError> {
+    stage_files(files, to, sha256)?.put()
+}
+
+/// [`write_files`]' folder beside `to`, written and checked, not yet in place.
+pub(crate) fn stage_files(files: &[(String, mod_store::Data)], to: &Path, sha256: &str) -> Result<Staged, OpError> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
     let tmp = build_core::fsx::temporary(to);
-    let filled = (|| -> Result<(), OpError> {
+    let staged = Staged::new(tmp.clone(), to);
+    (|| -> Result<(), OpError> {
         for (rel, data) in files {
             let p = tmp.join(rel);
             if let Some(parent) = p.parent() {
@@ -1725,13 +1732,47 @@ pub(crate) fn write_files(files: &[(String, mod_store::Data)], to: &Path, sha256
             ));
         }
         drop(back);
-        swap_in(&tmp, to, &|a, b| build_core::fsx::rename(a, b))
-    })();
-    if filled.is_err() {
-        writable(&tmp);
-        let _ = build_core::fsx::remove_tree(&tmp);
+        Ok(())
+    })()?;
+    Ok(staged)
+}
+
+/// A mod's new files written beside their place `to` (its folder, or its package's file) and checked, not yet there:
+/// [`Staged::put`] puts them in ([`swap_in`]); dropped first, they are removed.
+pub(crate) struct Staged {
+    tmp: Option<PathBuf>,
+    to: PathBuf,
+}
+
+impl Staged {
+    /// The files at `tmp` (removed when this is dropped unless put) for `to`.
+    pub(crate) fn new(tmp: PathBuf, to: &Path) -> Self {
+        Self { tmp: Some(tmp), to: to.to_path_buf() }
     }
-    filled
+
+    /// The files put in their place: what was there moved aside, then removed once they are in.
+    pub(crate) fn put(mut self) -> Result<(), OpError> {
+        let Some(tmp) = self.tmp.take() else { return Ok(()) };
+        let r = swap_in(&tmp, &self.to, &|a, b| build_core::fsx::rename(a, b));
+        if r.is_err() {
+            remove_staged(&tmp);
+        }
+        r
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(tmp) = self.tmp.take() {
+            remove_staged(&tmp);
+        }
+    }
+}
+
+fn remove_staged(p: &Path) {
+    writable(p);
+    let _ = build_core::fsx::remove_tree(p);
+    let _ = std::fs::remove_file(p);
 }
 
 /// The folder `new` put at `to`: what was at `to` moved aside first (never removed before the new one is in), `new`
@@ -1821,118 +1862,214 @@ fn present_hash(env: &Env<'_, '_>, dir: &Path, id: &str) -> Option<Option<String
 }
 
 fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
-    add_file_held(a, env, None, None)
+    let dir = env.profile_dir()?;
+    let scratch = ScratchDir::new(env.place().scratch())?;
+    let (m, keep) = read_add(Path::new(&a.path), env, scratch.path())?;
+    // (one only written down is not in the profile to the player: added with no --replace)
+    let checked = replaced_by(env, &dir, &m.id, None)?;
+    if a.plan {
+        let same = checked.as_ref().is_some_and(|h| h.as_deref() == Some(m.sha256.as_str()));
+        return Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaces": checked.is_some(),
+                         "same_content": same, "code": m.code, "permissions": m.permissions}));
+    }
+    refuse_replacing(&[(m.id.as_str(), checked.is_some())], &a.replace, false, "add")?;
+    let p = prepare_add(env, &dir, m, keep.as_deref(), checked, None)?;
+    drop(scratch);
+    let (mut out, _) = commit(env, &dir, vec![p])?;
+    Ok(out.remove(0))
 }
 
-/// [`add_file`] under the edit lock `held` when the caller holds it (else taken here): the check of the mod it would
-/// replace, the files' writing and the profile's under that one lock. `origin`: its GameBanana origin, written with its
-/// entry (its `sha256` the mod's), and said as the result's `gamebanana`.
-fn add_file_held(
-    a: &PathArgs,
-    env: &Env<'_, '_>,
-    held: Option<&profile::EditGuard>,
-    origin: Option<&crate::gamebanana::Origin>,
-) -> Result<Value, OpError> {
-    let path = Path::new(&a.path);
-    let dir = env.profile_dir()?;
-    let mods = dir.join("mods");
+/// The Longshot mod a file or folder `path` given to `mod add` holds, read (`scratch`: the op's own folder, which
+/// holds what it reads until it is written), and the package to keep as the profile's when it is kept as one.
+fn read_add(path: &Path, env: &Env<'_, '_>, scratch: &Path) -> Result<(ModBundle, Option<PathBuf>), OpError> {
     // (a .zip is unpacked into a folder of the profile's: its files may sit in a top folder, which a package may not)
     let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    // (the player's own disk: no limit of bytes but its room. A package is copied into a scratch folder of the cache
-    // once, and that copy is what is read, checked and kept: the file given may change meanwhile, a download or a
-    // build writing it again. Kept as a package only when the game's own reader takes it (its limits: entries, bytes
-    // unpacked); one past them is unpacked into a folder of the profile, as a .zip is. The scratch folder goes when
-    // the add is done)
-    let scratch = ScratchDir::new(env.place().scratch())?;
+    // (the player's own disk: no limit of bytes but its room. A package is copied into the op's scratch folder once,
+    // and that copy is what is read, checked and kept: the file given may change meanwhile, a download or a build
+    // writing it again. Kept as a package only when the game's own reader takes it (its limits: entries, bytes
+    // unpacked); one past them is unpacked into a folder of the profile, as a .zip is)
     // (a RAR or a 7z: unpacked into the scratch folder, and its mod's folder (its root, or its one top folder) added as
     // a folder is)
     let other = path.is_file()
         && matches!(crate::unpack::Format::of(path), Some(crate::unpack::Format::Rar | crate::unpack::Format::SevenZ));
-    let unpacked = if other {
-        let dir = crate::unpack::unpack(path, &scratch.path().join("unpacked"), env.cancelled)?;
-        Some(mod_root(&dir).ok_or_else(|| {
+    if other {
+        let dir = crate::unpack::unpack(path, &scratch.join("unpacked"), env.cancelled)?;
+        let root = mod_root(&dir).ok_or_else(|| {
             OpError::new("not_found", format!("{}: no mod.toml at its root or in its one top folder", path.display()))
-        })?)
-    } else {
-        None
-    };
-    let (m, keep) = if let Some(dir) = &unpacked {
-        (sources::read_folder(dir, None, env.cancelled)?, None)
-    } else if path.is_dir() {
-        (sources::read_folder(path, None, env.cancelled)?, None)
-    } else {
-        let staged = scratch.path().join("package");
-        copy_package(path, &staged)?;
-        let m = sources::read_package_file(
-            &staged,
-            &scratch.path().join("files"),
-            &own_package_limits(),
-            None,
-            env.cancelled,
-        )?;
-        // (kept as a package only when the profile's own reader of a package reads it as this mod: its content hash
-        // the same. A package in a top folder, or with files a mod never ships (tests, dot files), reads otherwise
-        // there, and one past the game's limits not at all: those are added as the folder, checked as it is written)
-        let as_package = !zip
-            && mod_store::PackageFiles::open(&staged, None)
-                .is_ok_and(|p| mod_store::ModFiles::hash(&p) == m.sha256.as_str());
-        (m, as_package.then_some(staged))
-    };
-    // (one only written down is not in the profile to the player: added with no --replace. Read under the profile's
-    // edit lock, held until the profile is written: what is replaced is what was checked)
-    let own;
-    let held = match held {
-        Some(h) => h,
-        None => {
-            own = profile::edit_lock(&dir)?;
-            &own
-        }
-    };
-    let copied = Profile::read(&dir)?.entry(&m.id).is_some_and(profile::Entry::copied);
-    let present = present_hash(env, &dir, &m.id).filter(|_| !copied);
-    let replaces = present.is_some();
-    let same = present.as_ref().is_some_and(|h| h.as_deref() == Some(m.sha256.as_str()));
-    if a.plan {
-        return Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaces": replaces,
-                         "same_content": same, "code": m.code, "permissions": m.permissions}));
+        })?;
+        return Ok((sources::read_folder(&root, None, env.cancelled)?, None));
     }
-    if replaces && !a.replace.contains(&m.id) {
-        return Err(OpError::refused(format!(
-            "{0} is in the profile already: add it with --replace {0} (its grants go unless its files are the same)",
-            m.id
-        )));
+    if path.is_dir() {
+        return Ok((sources::read_folder(path, None, env.cancelled)?, None));
     }
+    let staged = scratch.join("package");
+    copy_package(path, &staged)?;
+    let m = sources::read_package_file(
+        &staged,
+        &scratch.join("files"),
+        // (a package's own files: no package in it, as the game's reader takes none)
+        &content::archive::Limits { packages: false, ..crate::unpack::zip_limits() },
+        None,
+        env.cancelled,
+    )?;
+    let keep = (!zip && kept_as_package(&staged, &m)).then_some(staged);
+    Ok((m, keep))
+}
+
+/// Whether the package `path`, read as the mod `m`, is kept as the profile's package: when the profile's own reader
+/// of a package reads it as this mod, its content hash the same. A package in a top folder, or with files a mod never
+/// ships (tests, dot files), reads otherwise there, and one past the game's limits not at all: those are added as the
+/// folder, checked as it is written.
+fn kept_as_package(path: &Path, m: &ModBundle) -> bool {
+    mod_store::PackageFiles::open(path, None).is_ok_and(|p| mod_store::ModFiles::hash(&p) == m.sha256.as_str())
+}
+
+/// [`commit`]'s results, and the first mod that failed after some were put in (its id and why).
+type Committed = (Vec<Value>, Option<(String, OpError)>);
+
+/// One mod of an add, an import or a GameBanana install, its files written beside their place in the profile's
+/// `mods/` and checked, before the profile's edit lock is taken: [`commit`] puts it in under the lock.
+pub(crate) struct Prepared {
+    id: String,
+    /// Its place in the profile: `mods/<folder>` or `mods/<folder>.lsmod`.
+    rel: String,
+    staged: Staged,
+    sha256: String,
+    /// What it replaces as checked before its files were written ([`replaced_by`]): checked again under the lock.
+    checked: Option<Option<String>>,
+    /// The folder an import reads (`None`: a Longshot mod's).
+    src: Option<PathBuf>,
+    code: bool,
+    origin: Option<crate::gamebanana::Origin>,
+    /// Its result: `replaced`, `grants_dropped` and `gamebanana` are added when it is put in.
+    row: Value,
+}
+
+/// The Longshot mod `m` prepared ([`Prepared`]): its package `keep` copied as the profile's, else its files written
+/// as a folder. `checked`: what it replaces; `origin`: its GameBanana origin.
+fn prepare_add(
+    env: &Env<'_, '_>,
+    dir: &Path,
+    m: ModBundle,
+    keep: Option<&Path>,
+    checked: Option<Option<String>>,
+    origin: Option<crate::gamebanana::Origin>,
+) -> Result<Prepared, OpError> {
     env.check()?;
-    let rel = match &keep {
-        Some(staged) => {
+    let mods = dir.join("mods");
+    let (rel, staged) = match keep {
+        Some(package) => {
             let name = format!("{}.lsmod", folder_name(&m.id));
-            copy_package(staged, &mods.join(&name))?;
-            format!("mods/{name}")
+            (format!("mods/{name}"), stage_package(package, &mods.join(&name))?)
         }
         None => {
             let name = folder_name(&m.id);
             room_for(&mods, m.size)?;
-            write_files(&m.files, &mods.join(&name), &m.sha256)?;
-            format!("mods/{name}")
+            (format!("mods/{name}"), stage_files(&m.files, &mods.join(&name), &m.sha256)?)
         }
     };
-    drop(scratch);
+    let row = json!({"id": m.id, "version": m.version, "sha256": m.sha256, "code": m.code, "restart": m.code});
+    Ok(Prepared { id: m.id, rel, staged, sha256: m.sha256, checked, src: None, code: m.code, origin, row })
+}
+
+/// The emulator mod `src` (one of `found`, named `name`) prepared ([`Prepared`]): converted into a folder.
+fn prepare_import(
+    env: &Env<'_, '_>,
+    dir: &Path,
+    (src, name): (&Path, Option<&str>),
+    found: &[PathBuf],
+    checked: Option<Option<String>>,
+    origin: Option<crate::gamebanana::Origin>,
+) -> Result<Prepared, OpError> {
+    env.check()?;
+    let mut made = crate::import::convert(src, name)?;
+    // (a patch set found in this mod's folder is a mod of its own: its files are not this one's left out)
+    made.left_out.retain(|l| !found.iter().any(|f| f != src && f.starts_with(src) && src.join(l).starts_with(f)));
+    let (staged, sha256) = made.stage(&dir.join("mods").join(&made.folder))?;
+    // (code: ExeFS patches, which the next start builds in; restart: the game running must restart for it)
+    let row = json!({"id": made.id, "sha256": sha256, "left_out": made.left_out, "code": made.exefs,
+                     "restart": made.exefs});
+    Ok(Prepared {
+        rel: format!("mods/{}", made.folder),
+        id: made.id,
+        staged,
+        sha256,
+        checked,
+        src: Some(src.to_path_buf()),
+        code: made.exefs,
+        origin,
+        row,
+    })
+}
+
+/// The mods `items` put in place under the profile's edit lock, taken here: what each replaces checked again first
+/// (another program's change since: `busy`, nothing written), then each one's files swapped in and its entry (with its
+/// origin) written, its grants dropped when it replaced other files. The results, and the first that failed after
+/// some were put in (those stay; the rest are not put in). One failing first is the error.
+fn commit(env: &Env<'_, '_>, dir: &Path, items: Vec<Prepared>) -> Result<Committed, OpError> {
+    let held = profile::edit_lock(dir)?;
+    let mut off = Vec::with_capacity(items.len());
+    for it in &items {
+        if replaced_by(env, dir, &it.id, it.src.as_deref())? != it.checked {
+            return Err(OpError::new(
+                "busy",
+                format!("{}: the profile's mod of that id changed while this was written: nothing was written", it.id),
+            ));
+        }
+        // (an import of a mod of the profile's own that the player switched off stays off)
+        off.push(match &it.src {
+            Some(src) => switched_off(dir, src)?,
+            None => false,
+        });
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut code = false;
+    let mut failed = None;
+    for (it, off) in items.into_iter().zip(off) {
+        let (id, c) = (it.id.clone(), it.code);
+        match commit_one(dir, &held, it, off) {
+            Ok(r) => {
+                code |= c;
+                out.push(r);
+            }
+            Err(e) if out.is_empty() => return Err(e),
+            Err(e) => {
+                failed = Some((id, e));
+                break;
+            }
+        }
+    }
+    (env.events)(Event::ProfileChanged { code_changed: code });
+    Ok((out, failed))
+}
+
+fn commit_one(dir: &Path, held: &profile::EditGuard, it: Prepared, off: bool) -> Result<Value, OpError> {
+    let Prepared { id, rel, staged, sha256, checked, origin, mut row, .. } = it;
+    staged.put()?;
+    // (its GameBanana origin, when it has one, written with its entry: never a mod installed without it)
     let origin = origin.map(|o| {
-        serde_json::to_value(crate::gamebanana::Origin { sha256: m.sha256.clone(), ..o.clone() }).unwrap_or(Value::Null)
+        serde_json::to_value(crate::gamebanana::Origin { sha256: sha256.clone(), ..o }).unwrap_or(Value::Null)
     });
-    add_manual(&dir, held, &m.id, &rel, origin.as_ref())?;
-    // (a replace with other files: what the player granted the old mod is not the new one's)
-    let forgot = replaces && !same;
+    add_manual(dir, held, &id, &rel, origin.as_ref())?;
+    if off {
+        profile::edit_held(dir, held, |p| {
+            if let Some(e) = p.entry_mut(&id) {
+                e.set_on(false);
+            }
+            Ok(())
+        })?;
+    }
+    // (put over a mod of that id with other files: what the player granted the old mod is not the new one's)
+    let forgot = checked.as_ref().is_some_and(|h| h.as_deref() != Some(sha256.as_str()));
     if forgot {
-        forget_grants(&dir, held, &m.id)?;
+        forget_grants(dir, held, &id)?;
     }
-    (env.events)(Event::ProfileChanged { code_changed: m.code });
-    let mut r = json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaced": replaces,
-                       "grants_dropped": forgot, "code": m.code, "restart": m.code});
+    row["replaced"] = json!(checked.is_some());
+    row["grants_dropped"] = json!(forgot);
     if let Some(o) = origin {
-        r["gamebanana"] = o;
+        row["gamebanana"] = o;
     }
-    Ok(r)
+    Ok(row)
 }
 
 /// The folder of the mod an unpacked archive holds: the archive's root when it has `mod.toml`, else its one top folder
@@ -1948,34 +2085,29 @@ pub(crate) fn mod_root(dir: &Path) -> Option<PathBuf> {
     (one.file_type().is_ok_and(|t| t.is_dir()) && p.join(manifest).is_file()).then_some(p)
 }
 
-/// What the player's own package given to `mod add` may hold: as [`import_zip_limits`] (any number of bytes its disk
-/// has room for, each file at most `mod_store::FILE_MAX`, the ratio and the names checked).
-fn own_package_limits() -> content::archive::Limits {
-    import_zip_limits()
-}
-
-/// The package `from` copied to `to` in parts: to a file beside it, then renamed over it (refused first when its disk
+/// The package `from` copied to `to` in parts: to a file beside it, then put over it (refused first when its disk
 /// has no room; the copy removed when it fails).
 fn copy_package(from: &Path, to: &Path) -> Result<(), OpError> {
+    stage_package(from, to)?.put()
+}
+
+/// [`copy_package`]'s file beside `to`, copied, not yet in place.
+fn stage_package(from: &Path, to: &Path) -> Result<Staged, OpError> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
     let dir = to.parent().ok_or_else(|| fail(to, &"no folder above it"))?;
     std::fs::create_dir_all(dir).map_err(|e| fail(dir, &e))?;
     let len = std::fs::metadata(from).map_err(|e| fail(from, &e))?.len();
     room_for(dir, len)?;
     let tmp = build_core::fsx::temporary(to);
-    let copied = (|| -> std::io::Result<()> {
+    let staged = Staged::new(tmp.clone(), to);
+    (|| -> std::io::Result<()> {
         let mut src = std::fs::File::open(from)?;
         let mut out = std::fs::File::create_new(&tmp)?;
         std::io::copy(&mut src, &mut out)?;
         out.sync_all()
-    })();
-    match copied.and_then(|()| build_core::fsx::rename(&tmp, to)) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(fail(to, &e))
-        }
-    }
+    })()
+    .map_err(|e| fail(to, &e))?;
+    Ok(staged)
 }
 
 /// The trust file's acceptance, unsafe grants and confirmed origins of `id` dropped (its profile entry is gone or new).
@@ -2007,11 +2139,6 @@ fn forget_grants(dir: &Path, _held: &profile::EditGuard, id: &str) -> Result<(),
     Ok(())
 }
 
-/// What the player's own `.zip` given to `mod add` or `mod import` may hold ([`crate::unpack::zip_limits`]).
-fn import_zip_limits() -> content::archive::Limits {
-    crate::unpack::zip_limits()
-}
-
 fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let given = Path::new(&a.path);
     // (a .zip, a RAR or a 7z unpacked into a scratch folder of the cache with the archive rules, crate::unpack: this
@@ -2034,11 +2161,7 @@ fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         }
         let zip_name = |d: &Path| (unpacked.is_some() && d == root).then(|| stem.clone()).flatten();
         let name_of = |d: &Path| a.name.clone().or_else(|| zip_name(d));
-        if a.plan {
-            plan_found(env, &found, name_of)
-        } else {
-            import_found(env, &found, name_of, &a.replace, None, |_| None)
-        }
+        if a.plan { plan_found(env, &found, name_of) } else { import_found(env, &found, name_of, &a.replace, |_| None) }
     });
     drop(scratch);
     result
@@ -2071,31 +2194,11 @@ fn import_ids(found: &[PathBuf], name_of: &impl Fn(&Path) -> Option<String>) -> 
     Ok(ids)
 }
 
-/// Refused, naming each, when any of the mods `ids` (each with the folder it would be imported from, `None` for one
-/// added as a Longshot mod) would replace one of the profile's that `allowed` does not name: checked together under
-/// the profile's edit lock `_held` (which the caller keeps until the profile is written), before anything is written
+/// Refused, naming each, when any of the mods `ids` (each with whether it would replace one of the profile's) would
+/// replace one that `replace` does not let it (`unset`: what not saying means for the op), before anything is written
 /// (`verb`: the command the error tells the player to run again).
-fn refuse_replacing(
-    env: &Env<'_, '_>,
-    dir: &Path,
-    _held: &profile::EditGuard,
-    ids: &[(&str, Option<&Path>)],
-    allowed: &[String],
-    verb: &str,
-) -> Result<(), OpError> {
-    let mut taken = Vec::new();
-    for (id, src) in ids {
-        let replaces = match src {
-            Some(src) => import_replaces(env, dir, id, src)?.is_some(),
-            None => {
-                let copied = Profile::read(dir)?.entry(id).is_some_and(profile::Entry::copied);
-                !copied && present_hash(env, dir, id).is_some()
-            }
-        };
-        if replaces && !allowed.iter().any(|a| a == id) {
-            taken.push(*id);
-        }
-    }
+fn refuse_replacing(ids: &[(&str, bool)], replace: &Replace, unset: bool, verb: &str) -> Result<(), OpError> {
+    let taken: Vec<&str> = ids.iter().filter(|(id, r)| *r && !replace.allows(id, unset)).map(|(id, _)| *id).collect();
     if taken.is_empty() {
         return Ok(());
     }
@@ -2106,6 +2209,17 @@ fn refuse_replacing(
         taken.join(", "),
         again.join(" ")
     )))
+}
+
+/// The profile's mod `id` that a mod of that id would replace: its content hash as [`present_hash`] says it, or
+/// `None` when there is none to replace. One only written down as copied in is none; for an import from `src`, nor
+/// is the folder `src` itself ([`import_replaces`]).
+fn replaced_by(env: &Env<'_, '_>, dir: &Path, id: &str, src: Option<&Path>) -> Result<Option<Option<String>>, OpError> {
+    if let Some(src) = src {
+        return import_replaces(env, dir, id, src);
+    }
+    let copied = Profile::read(dir)?.entry(id).is_some_and(profile::Entry::copied);
+    Ok(present_hash(env, dir, id).filter(|_| !copied))
 }
 
 /// The profile's mod `id` that an import from `src` would replace: its content hash as [`present_hash`] says it, or
@@ -2149,73 +2263,33 @@ fn plan_found(
 }
 
 /// The emulator mods `found` imported into the profile's own `mods/`: refused, nothing written, when one would replace
-/// a mod of the profile ([`import_replaces`]) and `replace` is not given.
+/// a mod of the profile ([`import_replaces`]) that `replace` does not let it (not saying lets it, as `import` always
+/// did). Each is converted beside its place first; then all are put in together ([`commit`]).
 fn import_found(
     env: &Env<'_, '_>,
     found: &[PathBuf],
     name_of: impl Fn(&Path) -> Option<String>,
-    replace: &[String],
-    held: Option<&profile::EditGuard>,
+    replace: &Replace,
     origin_of: impl Fn(&Path) -> Option<crate::gamebanana::Origin>,
 ) -> Result<Value, OpError> {
     let dir = env.profile_dir()?;
-    let mods = dir.join("mods");
     // (every id before anything is written: two mods of one id would leave the last alone, both reported imported)
     let ids = import_ids(found, &name_of)?;
-    // (each checked before anything is written, under the profile's edit lock, held until the last mod's entry is
-    // written: what is replaced is what was checked. A profile that can't be read stops the import here)
-    let own;
-    let held = match held {
-        Some(h) => h,
-        None => {
-            own = profile::edit_lock(&dir)?;
-            &own
-        }
-    };
-    let pairs: Vec<(&str, Option<&Path>)> =
-        ids.iter().map(String::as_str).zip(found.iter().map(|p| Some(p.as_path()))).collect();
-    refuse_replacing(env, &dir, held, &pairs, replace, "import")?;
-    let mut out = Vec::new();
-    let mut code = false;
-    for src in found {
-        env.check()?;
-        let mut made = crate::import::convert(src, name_of(src).as_deref())?;
-        // (a patch set found in this mod's folder is a mod of its own: its files are not this one's left out)
-        made.left_out.retain(|l| !found.iter().any(|f| f != src && f.starts_with(src) && src.join(l).starts_with(f)));
-        let to = mods.join(&made.folder);
-        let before = present_hash(env, &dir, &made.id);
-        let replaced = before.is_some();
-        let off = switched_off(&dir, src)?;
-        let sha256 = made.write(&to)?;
-        // (its GameBanana origin, when it has one, written with its entry: never a mod installed without it)
-        let origin = origin_of(src).map(|o| {
-            serde_json::to_value(crate::gamebanana::Origin { sha256: sha256.clone(), ..o }).unwrap_or(Value::Null)
-        });
-        add_manual(&dir, held, &made.id, &format!("mods/{}", made.folder), origin.as_ref())?;
-        if off {
-            profile::edit_held(&dir, held, |p| {
-                if let Some(e) = p.entry_mut(&made.id) {
-                    e.set_on(false);
-                }
-                Ok(())
-            })?;
-        }
-        // (imported over a mod of that id with other files: what was granted it is not the new one's)
-        if before.is_some_and(|h| h.as_deref() != Some(sha256.as_str())) {
-            forget_grants(&dir, held, &made.id)?;
-        }
-        code |= made.exefs;
-        // (code: ExeFS patches, which the next start builds in; restart: the game running must restart for it;
-        // replaced: it took the place of the profile's mod of its id, an earlier import or the folder itself)
-        let mut r = json!({"id": made.id, "sha256": sha256, "left_out": made.left_out, "code": made.exefs,
-                           "restart": made.exefs, "replaced": replaced});
-        if let Some(o) = origin {
-            r["gamebanana"] = o;
-        }
-        out.push(r);
+    // (a profile that can't be read stops the import here)
+    let checked =
+        ids.iter().zip(found).map(|(id, src)| replaced_by(env, &dir, id, Some(src))).collect::<Result<Vec<_>, _>>()?;
+    let pairs: Vec<(&str, bool)> = ids.iter().map(String::as_str).zip(checked.iter().map(Option::is_some)).collect();
+    refuse_replacing(&pairs, replace, true, "import")?;
+    let mut items = Vec::with_capacity(found.len());
+    for (src, checked) in found.iter().zip(checked) {
+        let name = name_of(src);
+        items.push(prepare_import(env, &dir, (src, name.as_deref()), found, checked, origin_of(src))?);
     }
-    (env.events)(Event::ProfileChanged { code_changed: code });
-    Ok(Value::Array(out))
+    let (out, failed) = commit(env, &dir, items)?;
+    match failed {
+        Some((_, e)) => Err(e),
+        None => Ok(Value::Array(out)),
+    }
 }
 
 /// What every known profile pins of the store: the `<cache>/mods` kind's "in use" (its collect step keeps these,
@@ -2233,6 +2307,10 @@ pub fn collect(cx: &BuilderCx<'_>, pins: &[mod_store::Ref], dry_run: bool) -> Re
 
 fn store_gc(a: &GcArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let report = collect(env.cx, &store_pins(env.cx)?, a.dry_run)?;
+    // (GameBanana downloads a plan kept past their time: the next download reads none of them)
+    if !a.dry_run {
+        gamebanana::sweep_kept(env, gamebanana::KEPT_FOR);
+    }
     let removed: Vec<&str> = report.removed.iter().map(|r| r.hash.as_str()).collect();
     Ok(json!({"removed": removed, "freed": report.freed, "dry_run": a.dry_run}))
 }

@@ -105,18 +105,27 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
             out.result(r);
         }
         "install" => {
-            let a = Args::parse(&cmd, rest, &["--plan"], &["--mod", "--replace"])?;
+            let a = Args::parse_with(&cmd, rest, &["--plan"], &["--mod", "--sha256"], &["--replace"])?;
             let [m, f] = a.at_most(&cmd, 2)? else {
                 return Err(Error::Usage(
-                    "mod gamebanana install <mod> <file> [--mod ID] [--plan] [--replace ID]...".into(),
+                    "mod gamebanana install <mod> <file> [--mod ID] [--plan] [--replace [ID]]... [--sha256 ID=HASH]..."
+                        .into(),
                 ));
             };
+            let mut sha256 = std::collections::BTreeMap::new();
+            for v in a.values("--sha256") {
+                let (id, hash) = v
+                    .split_once('=')
+                    .ok_or_else(|| Error::Usage(format!("mod {cmd}: --sha256 takes ID=HASH, not {v}")))?;
+                sha256.insert(id.to_owned(), hash.to_owned());
+            }
             let op = GamebananaInstall {
                 mod_id: id(m, "mod")?,
                 file: id(f, "file")?,
                 id: a.value("--mod").map(str::to_owned),
                 plan: a.has("--plan"),
-                replace: a.values("--replace").map(str::to_owned).collect(),
+                replace: crate::cmd::install::replace_of(&a),
+                sha256,
             };
             let plan = op.plan;
             let r = perform(Op::GamebananaInstall(op))?;

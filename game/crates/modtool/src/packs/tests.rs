@@ -822,3 +822,144 @@ fn a_mod_the_player_removed_stays_removed_after_an_outage() {
         assert!(Profile::read(&pack).unwrap().entry("mooki/hud").is_none(), "still removed");
     });
 }
+
+/// `pack`'s entry `id`'s GameBanana origin, as `f` changes it (its JSON; `Null` takes it away).
+fn set_origin(pack: &Path, id: &str, f: impl FnOnce(&mut Value)) {
+    let list = pack.join("profile.json");
+    let mut v: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+    let e = v["mods"].as_array_mut().unwrap().iter_mut().find(|m| m["id"] == id).unwrap();
+    f(&mut e["gamebanana"]);
+    if e["gamebanana"].is_null() {
+        e.as_object_mut().unwrap().remove("gamebanana");
+    }
+    fs::write(&list, v.to_string()).unwrap();
+}
+
+#[test]
+fn an_update_carries_the_installed_origin_and_never_touches_a_row_the_player_kept() {
+    let (s, b) = setup("pack-gb-kept");
+    let dir = s.path().join("profile");
+    let net = std::rc::Rc::new(crate::net::FakeNet::default());
+    let hud = |v: &str| format!("id = \"mooki/hud\"\nname = \"Hud\"\nversion = \"{v}\"\n").into_bytes();
+    let (one, two) = (hud("1.0.0"), hud("1.0.1"));
+    let page = crate::gamebanana::tests::profile_page(5, "Hud", &[(7, "hud.zip", false), (8, "hud-2.zip", false)]);
+    crate::gamebanana::tests::serve_page(&net, &page);
+    for (file, m) in [(7, &one), (8, &two)] {
+        let zip = crate::zip::make([("Hud/mod.toml", m.as_slice())].into_iter()).unwrap();
+        net.serve(&format!("https://gamebanana.com/dl/{file}"), zip);
+    }
+    crate::net::with_test(net.clone(), || {
+        run(&b, &["gamebanana", "on"]);
+        run(&b, &["modpack", "new", "--name", "Hud Pack"]);
+        let mut author = FakeBuilder::new("pack-gb-kept-author");
+        author.profile_dir = Some(resolve(&dir, "local.hud-pack").unwrap());
+        author.output = OutputMode::Json;
+        run(&author, &["gamebanana", "on"]);
+        run(&author, &["gamebanana", "install", "5", "7"]);
+        let export = |v: &str| {
+            let f = s.path().join(format!("hud-{v}.lsmodpack"));
+            let out = f.to_str().unwrap().to_owned();
+            run(&b, &["modpack", "export", "local.hud-pack", "--id", "me/hud", "--version", v, "--out", &out]);
+            out
+        };
+        let (v1, v2) = (export("1.0.0"), export("1.0.1"));
+        // (the next release pins GameBanana's newer file)
+        run(&author, &["remove", "mooki/hud"]);
+        run(&author, &["gamebanana", "install", "5", "8"]);
+        let v3 = export("1.0.2");
+        run(&b, &["modpack", "install", &v1]);
+        let pack = resolve(&dir, "me.hud").unwrap();
+        let origin = || {
+            let e = Profile::read(&pack).unwrap().entry("mooki/hud").cloned().unwrap();
+            crate::gamebanana::Origin::of_entry(&e)
+        };
+        // (the installed origin names what the pin does not: an update keeping the pin carries it)
+        set_origin(&pack, "mooki/hud", |o| {
+            o["file_name"] = json!("hud.zip");
+            o["version"] = json!("2.0");
+            o["name"] = json!("Hud");
+        });
+        run(&b, &["gamebanana", "off"]);
+        run(&b, &["modpack", "update", &v2, "--pack", "me.hud"]);
+        let o = origin().expect("its origin");
+        assert_eq!(
+            (o.mod_id, o.file, o.file_name.as_str(), o.version.as_str(), o.name.as_str()),
+            (5, 7, "hud.zip", "2.0", "Hud")
+        );
+        // (the player changes the pack's copy and says it is no longer GameBanana's; the next release's other file
+        // is declined with --keep: the row, its files and its origin stay the player's)
+        fs::write(pack.join("mods/mooki~hud/extra.txt"), "mine").unwrap();
+        set_origin(&pack, "mooki/hud", |o| *o = Value::Null);
+        run(&b, &["gamebanana", "on"]);
+        let plan = run(&b, &["modpack", "plan", &v3, "--pack", "me.hud"]);
+        assert!(plan["conflicts"].as_array().unwrap().contains(&json!("mooki/hud")), "{plan}");
+        let kept = run(&b, &["modpack", "update", &v3, "--pack", "me.hud", "--keep", "mooki/hud"]);
+        assert_eq!(kept["missing"], json!([]), "{kept}");
+        assert!(Profile::read(&pack).unwrap().entry("mooki/hud").is_some(), "the kept row stays");
+        assert_eq!(fs::read(pack.join("mods/mooki~hud/extra.txt")).unwrap(), b"mine");
+        assert_eq!(fs::read(pack.join("mods/mooki~hud/mod.toml")).unwrap(), one, "not replaced by the newer file");
+        assert!(origin().is_none(), "the player's row is given no origin");
+    });
+}
+
+#[test]
+fn an_emulator_mod_exported_into_a_pack_installs_with_the_same_content_hash() {
+    let (s, b) = setup("pack-gb-emulator");
+    let dir = s.path().join("profile");
+    let net = std::rc::Rc::new(crate::net::FakeNet::default());
+    // (a mod in the emulators' layout, imported from a file named otherwise than GameBanana's mod, then adopted)
+    let zip = crate::zip::make([("romfs/UI/a.bin", &b"data"[..])].into_iter()).unwrap();
+    fs::write(s.path().join("Sprint Plus.zip"), &zip).unwrap();
+    crate::gamebanana::tests::serve_page(
+        &net,
+        &crate::gamebanana::tests::profile_page(9, "Better Sprint", &[(11, "sprint.zip", false)]),
+    );
+    net.serve("https://gamebanana.com/dl/11", zip);
+    crate::net::with_test(net.clone(), || {
+        run(&b, &["gamebanana", "on"]);
+        run(&b, &["modpack", "new", "--name", "Sprint Pack"]);
+        let source = resolve(&dir, "local.sprint-pack").unwrap();
+        let mut author = FakeBuilder::new("pack-gb-emulator-author");
+        author.profile_dir = Some(source.clone());
+        author.output = OutputMode::Json;
+        run(&author, &["gamebanana", "on"]);
+        let got = run(&author, &["import", s.path().join("Sprint Plus.zip").to_str().unwrap()]);
+        let id = got[0]["id"].as_str().or_else(|| got["mods"][0]["id"].as_str()).expect("its id").to_owned();
+        run(&author, &["gamebanana", "adopt", &id, "9", "11"]);
+        let theirs = Profile::read(&source).unwrap().entry(&id).cloned().unwrap();
+        let hash =
+            |folder: &Path, e: &Entry| b.with(|cx| profile::files_of(cx, folder, e).unwrap().files().hash().to_owned());
+        let theirs = hash(&source, &theirs);
+        let export = |v: &str| {
+            let f = s.path().join(format!("sprint-{v}.lsmodpack"));
+            let out = f.to_str().unwrap().to_owned();
+            run(&b, &["modpack", "export", "local.sprint-pack", "--id", "me/sprint", "--version", v, "--out", &out]);
+            out
+        };
+        let (v1, v2) = (export("1.0.0"), export("1.0.1"));
+        let a = content::archive::Archive::open(Path::new(&v1), Some(&format::limits(true))).unwrap();
+        let toml = (0..a.count()).find(|&i| a.name(i) == Some("modpack.toml")).map(|i| a.read(i, 1 << 20).unwrap());
+        let m = Manifest::parse(&toml.unwrap(), true).unwrap();
+        let pin = m.mods.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(
+            pin.gamebanana,
+            Some(format::GamebananaPin { mod_id: 9, file: 11, name: Some("Sprint Plus".into()) })
+        );
+        assert_eq!(pin.sha256, theirs, "the pin is the author's copy");
+        // (installed from the pack: fetched once, before the op's locks and used under them, converted under the
+        // pin's name, the same content hash)
+        let downloads = || net.log.lock().unwrap().iter().filter(|u| u.ends_with("/dl/11")).count();
+        let before = downloads();
+        let first = run(&b, &["modpack", "install", &v1]);
+        assert_eq!(first["missing"], json!([]), "{first}");
+        assert_eq!(downloads() - before, 1);
+        let pack = resolve(&dir, "me.sprint").unwrap();
+        let entry = Profile::read(&pack).unwrap().entry(&id).cloned().unwrap();
+        assert_eq!(hash(&pack, &entry), theirs);
+        // (and found installed as pinned: an update keeping the pin needs no GameBanana)
+        run(&b, &["gamebanana", "off"]);
+        let second = run(&b, &["modpack", "update", &v2, "--pack", "me.sprint"]);
+        assert_eq!(second["missing"], json!([]), "{second}");
+        assert!(Profile::read(&pack).unwrap().entry(&id).is_some());
+    });
+}
