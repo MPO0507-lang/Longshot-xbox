@@ -388,6 +388,12 @@ mod tests {
     /// More than any PC has: refused by the system on every try.
     const PB: usize = 1 << 50;
 
+    /// The value, unknown to the optimiser: on Linux `System` is libc's `malloc`, which LLVM knows, and a `malloc` whose
+    /// pointer is only tested for null is taken away and called not null (Windows' `HeapAlloc` is not).
+    fn opaque<T>(v: T) -> T {
+        core::hint::black_box(v)
+    }
+
     #[test]
     fn a_refused_allocation_goes_through_the_wait_to_the_out_of_memory_end() {
         // (the allocator's wiring: alloc, alloc_zeroed and realloc each reach the wait and its end; the end returns in a
@@ -399,16 +405,16 @@ mod tests {
         // SAFETY: non-zero layouts; the one pointer given is freed with its layout, the refused realloc having left it.
         unsafe {
             let before = ends();
-            assert!(a.alloc(huge).is_null());
+            assert!(opaque(a.alloc(opaque(huge))).is_null());
             assert!(ends() > before, "a refused alloc did not reach the out-of-memory end");
             let before = ends();
-            assert!(a.alloc_zeroed(huge).is_null());
+            assert!(opaque(a.alloc_zeroed(opaque(huge))).is_null());
             assert!(ends() > before, "a refused alloc_zeroed did not reach the out-of-memory end");
             let p = a.alloc(small);
             assert!(!p.is_null());
             p.write(9);
             let before = ends();
-            assert!(a.realloc(p, small, PB).is_null());
+            assert!(opaque(a.realloc(p, small, opaque(PB))).is_null());
             assert!(ends() > before, "a refused realloc did not reach the out-of-memory end");
             assert_eq!(*p, 9, "a refused realloc must leave the block as it was");
             a.dealloc(p, small);
@@ -421,13 +427,13 @@ mod tests {
         let huge = Layout::from_size_align(PB, 1).unwrap();
         let before = gave_up_here();
         // SAFETY: a non-zero layout; nothing is given, so nothing is freed.
-        assert!(no_wait(|| unsafe { Waiting.alloc(huge) }).is_null());
+        assert!(no_wait(|| opaque(unsafe { Waiting.alloc(opaque(huge)) })).is_null());
         assert_eq!(gave_up_here(), before, "in the scope a refusal reached the out-of-memory end");
         assert!(!NO_WAIT.get(), "the scope was left on");
         let nested = no_wait(|| no_wait(|| NO_WAIT.get()) && NO_WAIT.get());
         assert!(nested && !NO_WAIT.get(), "a nested scope must restore the outer one's state");
         // SAFETY: as above.
-        assert!(unsafe { Waiting.alloc(huge) }.is_null());
+        assert!(opaque(unsafe { Waiting.alloc(opaque(huge)) }).is_null());
         assert_eq!(gave_up_here(), before + 1, "outside the scope a refusal still waits and ends");
     }
 
