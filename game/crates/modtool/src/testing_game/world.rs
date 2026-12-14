@@ -178,6 +178,9 @@ pub struct World {
     pub rules_published: u32,
     /// Link's life component.
     link_life: u64,
+    /// His most life as the frame began, which the game's copy into `PlayerStatus.MaxLife` takes (see
+    /// `link_life_update`).
+    hearts_seen: Option<i32>,
     /// Link's player object (his components +0x358).
     link_player: u64,
     /// Link's skeleton, and whether his last update was skipped.
@@ -516,6 +519,7 @@ impl World {
             spawns: Vec::new(),
             play_ns: 0,
             life_table: 0,
+            hearts_seen: None,
             rules_published: 0,
             pickups: Vec::new(),
             saves: HashMap::new(),
@@ -902,9 +906,11 @@ impl World {
     /// after, `None` when he has none.
     pub fn damage_link(&mut self, hit: i32, from_player: bool) -> Option<(i32, i32)> {
         let old = i32::try_from(self.number(Self::LIFE)?).ok()?;
-        let max = self.number(Self::MAX_LIFE).and_then(|m| i32::try_from(m).ok());
+        // (his hearts from his component, where they are: the flag is a frame late after a write of them)
+        let held = self.link_life_param(Self::MAX_LIFE).and_then(Self::param).filter(|&m| m >= 1);
+        let max = held.or_else(|| self.number(Self::MAX_LIFE).and_then(|m| i32::try_from(m).ok()));
         let lc = self.link_life;
-        // (the component's parameters as his flags have them)
+        // (the component's parameters as his flags have them, his hearts as his component has them)
         host_sys::fake::write(read_u64(lc + la::LIFE_CURRENT.offset()) + 8, &old.to_le_bytes());
         host_sys::fake::write(read_u64(lc + la::LIFE_MAX.offset()) + 8, &max.unwrap_or(old).to_le_bytes());
         self.link_attacks(lc, from_player);
@@ -998,20 +1004,24 @@ impl World {
             host_sys::call::CallResult::default()
         });
         locations::set(Location::items_addOrRemove, change);
-        // the pickup window: the UI's screens (a holder of their manager), the manager's look-up of the window's
-        // screen by its key, and the event action that asks the window to show an item
+        // The UI's screen manager, the pickup window and the pause footer's guide methods.
         // (in a region of their own, as the animations' are: allocated with the world's, they moved every later fake
         // address, and the expressions and statues examples' animation and pose tests failed on main from #3615)
         PICKUP.with_borrow_mut(|p| *p = PickUp::default());
-        host_sys::fake::map(PICKUP_BASE, 0x2000);
-        let (screen, manager, holder, global, look, window) = (
-            PICKUP_BASE,
-            PICKUP_BASE + 0x1000,
-            PICKUP_BASE + 0x1010,
-            PICKUP_BASE + 0x1020,
-            PICKUP_BASE + 0x1030,
-            PICKUP_BASE + 0x1040,
+        host_sys::fake::map(UI_BASE, 0x2000);
+        let (screen, manager, holder, global, look, window, guides, guide) = (
+            UI_BASE,
+            UI_BASE + 0x1000,
+            UI_BASE + 0x1010,
+            UI_BASE + 0x1020,
+            UI_BASE + 0x1030,
+            UI_BASE + 0x1040,
+            UI_BASE + 0x1050,
+            UI_BASE + 0x1060,
         );
+        // The footer checks that both native guide calls exist. The fake screen never draws them.
+        locations::set(Location::saves_pauseGuides, guides);
+        locations::set(Location::saves_pauseGuide, guide);
         host_sys::fake::write_u64(holder, manager);
         host_sys::fake::write_u64(global, holder);
         locations::set(Location::saves_screenMgrRef, global);
@@ -1048,6 +1058,13 @@ impl World {
         self.make_pause();
         self.make_attach();
         self.make_anim();
+        // (the internal damage registrar: a hit written for an actor, Link's own defeat (`player.kill`) too, which the
+        // fake game takes from the life at the actor's update; in a region of its own, as the animation controllers and
+        // the pickup window are: the animation tests read the other fake addresses, and one more allocation among them
+        // moves those)
+        host_sys::fake::map(DAMAGE_BASE, 0x1000);
+        host_sys::fake::add_function(DAMAGE_BASE, |_| host_sys::call::CallResult::default());
+        locations::set(Location::actors_registerDamage, DAMAGE_BASE);
     }
 
     /// The models' units' material setter (`actors.setMaterialVisible`): a class whose slot +0x1c8 holds it, in
@@ -1625,6 +1642,10 @@ impl World {
                 host_sys::fake::write(text, &buf);
             }
         }
+        // (Link's life and most life: his life component's too, which the game copies into these flags each frame)
+        if let (FlagValue::Int(n), Some(at)) = (value, self.link_life_param(hash)) {
+            host_sys::fake::write(at + la::LIFE_PARAM_VALUE.offset(), &n.to_le_bytes());
+        }
         true
     }
 
@@ -2189,6 +2210,52 @@ impl World {
         self.actor_writes.push(serde_json::Value::Object(rec));
     }
 
+    /// The parameter of Link's life component that holds the flag `hash` (his life, his most life), `None` for any
+    /// other flag or before he is made.
+    fn link_life_param(&self, hash: u32) -> Option<u64> {
+        let at = match hash {
+            Self::LIFE => la::LIFE_CURRENT,
+            Self::MAX_LIFE => la::LIFE_MAX,
+            _ => return None,
+        };
+        (self.link_life != 0).then(|| read_u64(self.link_life + at.offset())).filter(|&p| p != 0)
+    }
+
+    /// Link's update as far as his life goes: the life and damage writes published for him made in his life component
+    /// (a life held to 1 to his most, as the site makes it; a hit taken from his life, down to 0), then the component
+    /// copied into his flags, as the game copies it each frame (a flag written alone goes back to it). His heart
+    /// containers are copied as they were when the frame began, so a write of them in the mods' phase reaches the flag
+    /// a frame late, as in the game (#3656's run, 2026-12-14: one frame after a write `PlayerStatus.MaxLife` read the
+    /// old value and his life component the new one).
+    fn link_life_update(&mut self) {
+        use game_core::actors::WriteKinds as K;
+        let (Some(life), Some(max)) = (self.link_life_param(Self::LIFE), self.link_life_param(Self::MAX_LIFE)) else {
+            return;
+        };
+        for (kind, is_life) in [(K::LIFE, true), (K::DAMAGE, false)] {
+            game_core::actors::fake_writes(self.link, Some(kind), &mut |e| {
+                let now = Self::param(life).unwrap_or(0);
+                let v = if is_life {
+                    e.value.clamp(1, Self::param(max).unwrap_or(0).max(1))
+                } else {
+                    now.saturating_sub(e.damage).max(0)
+                };
+                host_sys::fake::write(life + la::LIFE_PARAM_VALUE.offset(), &v.to_le_bytes());
+                true
+            });
+        }
+        let Some(most) = Self::param(max).filter(|&m| m >= 1) else { return };
+        let now = Self::param(life).unwrap_or(0);
+        self.set_number(Self::LIFE, now.into());
+        self.set_number(Self::MAX_LIFE, most.into());
+        // (the flag alone: his component keeps the new value, which the next frame's copy takes)
+        if let Some(seen) = self.hearts_seen.filter(|&m| m >= 1 && m != most)
+            && let Some((entry, _)) = self.entry(FlagKind::Int, Self::MAX_LIFE)
+        {
+            host_sys::fake::write(entry + FlagKind::Int.container().value, &seen.to_le_bytes());
+        }
+    }
+
     fn param(p: u64) -> Option<i32> {
         let v = host_sys::fake::read(p + la::LIFE_PARAM_VALUE.offset(), 4);
         Some(i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
@@ -2250,11 +2317,13 @@ impl World {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
             if self.link_here {
                 // (his writes: an air peak reset (always a write of its own) made as the site makes it, his y into his
-                //  life component and his fall start; the fake game takes no other write of his, which ages out, as
-                //  one his update never took)
+                //  life component and his fall start; his life and hits into his life component, which is then copied
+                //  into his flags; the fake game takes no other write of his, which ages out, as one his update never
+                //  took)
                 let link = self.link;
                 let reset = game_core::actors::WriteKinds::AIR_PEAK;
                 game_core::actors::fake_writes(link, Some(reset), &mut |_| game_core::player::reset_air_peak_of(link));
+                self.link_life_update();
                 use game_core::layout::pose as lpose;
                 host_sys::fake::write_u32(self.link + lpose::FRAME_FLAGS.offset(), 0);
                 Self::materials_update(self.link);
@@ -2311,6 +2380,7 @@ impl World {
         if self.link_here && self.mode != Mode::Paused {
             game_core::player::seen(self.link);
         }
+        self.hearts_seen = self.link_life_param(Self::MAX_LIFE).and_then(Self::param);
         self.texts_open();
         // (a pickup made between frames is the game's update's: seen at this frame's poll once the items are watched;
         // before then, added after the mods' phase, as the watch starts at the first poll)
@@ -2354,11 +2424,13 @@ const BASE_STATES: [&str; 3] = ["Idle", "Walk", "Roll"];
 
 /// Where the animation controllers and their texts live: a region of their own, so that no other fake address moves.
 const ANIM_BASE: u64 = 0x20_0000_0000;
-/// Where the pickup window's screen, its manager and the two functions live (make_items): a region of their own too.
-const PICKUP_BASE: u64 = 0x30_0000_0000;
+/// The UI's screens, manager and methods (make_items), kept separate from the world's actor allocations.
+const UI_BASE: u64 = 0x30_0000_0000;
 /// Where the models' units, their class and its material setter live (make_materials): a region of their own too, so
 /// the actors' addresses, and the order the actors' list first sees them in, are the same with them as without.
 const MATERIALS_BASE: u64 = 0x40_0000_0000;
+/// Where the damage registrar's fake function lives (`make_items`): a region of its own too.
+const DAMAGE_BASE: u64 = 0x60_0000_0000;
 
 thread_local! {
     static ANIM_MEM: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };

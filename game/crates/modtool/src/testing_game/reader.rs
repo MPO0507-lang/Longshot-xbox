@@ -51,8 +51,13 @@ struct Data {
     maps: BTreeMap<String, String>,
     /// What `read.mapFrame` answers, by map (`mapFrames`); each frame's `picture` a picture `<Image map>` shows.
     map_frames: BTreeMap<String, J>,
+    /// What `read.mapParam` answers, by page (`mapParams`): the maps file's pages.
+    map_params: BTreeMap<String, J>,
     /// The map icons `<Icon mapIcon>` shows (`mapIcons`).
     map_icons: Vec<String>,
+    /// What the game's packs say of its items, by actor (`items`: `{ alias?, bundle?, icon? }`; an actor not there
+    /// has no pack).
+    items: BTreeMap<String, J>,
     language: Option<String>,
     /// The content stage's texts (its outputs' `patches/texts-<code>-<n>.json`), over the game's.
     staged: BTreeMap<String, Archive>,
@@ -109,6 +114,12 @@ impl FakeReader {
         }
         if let Some(m) = a.get("mapFrames") {
             d.map_frames = obj_map(m, |f| f.is_object().then(|| f.clone()));
+        }
+        if let Some(m) = a.get("mapParams") {
+            d.map_params = obj_map(m, |f| f.is_object().then(|| f.clone()));
+        }
+        if let Some(m) = a.get("items") {
+            d.items = obj_map(m, |f| f.is_object().then(|| f.clone()));
         }
         if let Some(m) = a.get("mapIcons") {
             d.map_icons = m.as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
@@ -187,6 +198,10 @@ fn json_text(t: Option<String>) -> Option<String> {
 }
 
 impl ContentReader for FakeReader {
+    fn language(&self) -> String {
+        FakeReader::language(self)
+    }
+
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (ErrorClass, String)> {
         match job {
             ReadJob::Row { table, key } => {
@@ -208,6 +223,23 @@ impl ContentReader for FakeReader {
                 let code = self.code(language.as_deref())?;
                 let label = format!("{actor}_Name");
                 Ok(json_text(NAME_FILES.iter().find_map(|f| self.text_in(&code, f, &label, *tags))))
+            }
+            ReadJob::Item { language, actor } => {
+                // (as the game's: the name under the alias, else the actor; the icon the test says the game has)
+                let code = self.code(language.as_deref())?;
+                let Some(it) = self.lock().items.get(actor).cloned() else { return Ok(None) };
+                let alias = it.get("alias").and_then(J::as_str).filter(|a| *a != actor.as_str());
+                let named = |a: &str| self.text_in(&code, NAME_FILES[0], &format!("{a}_Name"), false);
+                let name = alias.and_then(named).or_else(|| named(actor));
+                let bundle: Vec<String> = it
+                    .get("bundle")
+                    .and_then(J::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.as_str().map(str::to_owned))
+                    .collect();
+                let icon = it.get("icon").and_then(J::as_str);
+                Ok(Some(content::read::item_json(name.as_deref(), icon, alias, &bundle)))
             }
             ReadJob::MapName { language, map, tags } => {
                 let code = self.code(language.as_deref())?;
@@ -260,6 +292,30 @@ impl ContentReader for FakeReader {
                 }
                 f.to_string()
             })),
+            ReadJob::MapParam { page } => {
+                // (as the game answers: the file it was read from, and no map screen's place, capture or dungeon
+                //  unless said; a page past the game's cap is its LimitError)
+                let Some(json) = self.lock().map_params.get(page).map(|p| {
+                    let mut p = p.clone();
+                    if let Some(o) = p.as_object_mut() {
+                        o.insert("page".into(), J::String(page.clone()));
+                        o.insert("file".into(), J::String(content::read::MAP_PARAM_FILE.into()));
+                        for k in ["menu", "capture", "dungeon"] {
+                            o.entry(k).or_insert(J::Null);
+                        }
+                    }
+                    p.to_string()
+                }) else {
+                    return Ok(None);
+                };
+                if json.len() > content::read::JSON {
+                    return Err((
+                        ErrorClass::Limit,
+                        format!("map page {page}: it is over {} KiB as JSON", content::read::JSON >> 10),
+                    ));
+                }
+                Ok(Some(json))
+            }
         }
     }
 }
