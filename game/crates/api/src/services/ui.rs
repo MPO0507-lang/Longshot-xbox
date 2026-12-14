@@ -1093,7 +1093,13 @@ mod tests {
         assert!(!open(&services));
         commit(&services, r#"[["create", 1, "Window", {}], ["mount", 1, "window", {}]]"#);
         assert!(open(&services), "mounted: open");
-        let close = Event { mod_serial: serial, node: 1, pause_visit: None, kind: game_ui::events::Kind::Close, payload: Payload::None };
+        let close = Event {
+            mod_serial: serial,
+            node: 1,
+            pause_visit: None,
+            kind: game_ui::events::Kind::Close,
+            payload: Payload::None,
+        };
         sink.0.lock().unwrap().push(close.clone());
         services.ui_frame_begin(&main, &mut RecordingScripts { calls: Vec::new() });
         assert!(!open(&services), "closed by the player");
