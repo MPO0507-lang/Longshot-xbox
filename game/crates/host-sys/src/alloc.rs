@@ -122,8 +122,9 @@ pub fn no_wait<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// A file read whole, for a caller with a fallback for a read refused at the commit limit: its buffer reserved (its
-/// size now) in a [`no_wait`] scope, refused an `OutOfMemory` error at once; the read after it out of the scope, so
-/// std's other allocations in it (a file that grew since) wait as anywhere rather than abort.
+/// size now) in a [`no_wait`] scope, refused an `OutOfMemory` error at once (from [`NO_WAIT_FROM`] bytes; a smaller
+/// one waits as anywhere, [`hands_back`]); the read after it out of the scope, so std's other allocations in it (a file
+/// that grew since) wait as anywhere rather than abort.
 ///
 /// # Errors
 ///
@@ -258,8 +259,8 @@ impl Hooks for Real {
 }
 
 /// `HOS_TEST_ALLOC_REFUSE=<text>` whose text is in [`WHAT`]: at the 600th present, one Rust allocation of 1 PB, refused
-/// on any PC, to see what a player sees at the commit limit (the wait, the line, the notice on Windows and the stop), as the
-/// renderer's switch does for its C++. Called once a present (`game_presented`): one atomic add when off.
+/// on any PC, to see what a player sees at the commit limit (the wait, the line, the notice on Windows and the stop), as
+/// the renderer's switch does for its C++. Called once a present (`game_presented`): one atomic add when off.
 pub fn refuse_test() {
     use core::sync::atomic::{AtomicU32, Ordering};
     static PRESENTS: AtomicU32 = AtomicU32::new(0);
