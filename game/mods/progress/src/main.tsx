@@ -1,8 +1,9 @@
 // The Progress window: what the save being played has done and what is left, as an atlas: the story and the areas on
 // the left (Link's first), each with its bar and one mark (done, or "here"), the area chosen on the right, its lines kind
 // by kind with each one's icon telling its state (the game's map icon in colour: feasible; grey: not yet; ticked: done),
-// and the line chosen in full below; or, the map tab (the window's Tabs: L and R), the game's own map of the area whole
-// with the same icons at their places, Link's arrow, and the line chosen marked on the spot. Its key (F2, or both
+// and the line chosen in full below with its mark on the spot; or, the map tab (the window's Tabs: L and R), the game's
+// own map of the area whole with the same icons at their places, Link's arrow, and the line chosen in full below with
+// the same mark. Its key (F2, or both
 // stick presses on a controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and
 // closes it; Esc, B or its close box closes it. Show (feasible now, what is left, all) and the rewards shown are kept
 // between openings. Sizes are the game's own px on its 1920x1080 screen:
@@ -181,7 +182,8 @@ const s = styles({
   point: { position: "absolute", size: { width: POINT, height: POINT }, borderRadius: POINT / 2, justifyContent: "center",
     alignItems: "center", border: 2, borderColor: "#00000000", hover: { background: "#f4efe633" }, focus: { borderColor: "$focus" } },
   pointOn: { background: "#e9b94959", borderColor: "$accent" },
-  // (a point marked on the spot: a dot of the marks' colour in its corner)
+  // (a line marked on the spot, on the map's point or the List's row: a dot of the marks' colour in its corner)
+  lineIcon: { size: { width: LINE_ICON, height: LINE_ICON }, flexShrink: 0 },
   pin: { position: "absolute", inset: { right: 0, bottom: 0 }, size: { width: 10, height: 10 }, borderRadius: 5,
     background: "#e9b949", border: 2, borderColor: "#1b140b" },
   pill: { position: "absolute", maxSize: { width: 420 }, padding: { left: 10, right: 10, top: 2, bottom: 2 }, borderRadius: 6,
@@ -355,6 +357,16 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
     if (states)
       Promise.all([areaMap(chosen), areaPlaces(c, chosen)]).catch(() => undefined);
   }, [chosen, adult, !!states]);
+  // (the area's places, for the List's marks on the spot: the same read as the map tab's, kept a run)
+  const [placed, setPlaced] = useState<{ key: string; places: ReadonlyMap<string, readonly Place[]> } | null>(null);
+  useEffect(() => {
+    let live = true;
+    areaPlaces(c, chosen).then((places) => live && setPlaced({ key: chosen, places }), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [chosen]);
+  const [, setMarks] = useState(0);
   const grouped = useMemo(() => states ? groups(c, states, chosen, kept.show, off) : [], [states, chosen, kept, off]);
   // (every other line shaded down the whole list, the kinds' headings left out of the count)
   const rows = useMemo(() => {
@@ -382,6 +394,9 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const sel = atRow >= 0 ? atRow : Math.max(0, Math.min(at.i, rows.length - 1));
   const pickRow = rows.findIndex((r, i) => i >= sel && "line" in r);
   const area = list.find((x) => x.key === chosen);
+  const markIn = (line: number) => markOf(c, states, chosen, placed?.key === chosen ? placed.places : null, line,
+    () => setMarks((n) => n + 1));
+  const pickedLine = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;
   return (
     <>
       <Head c={c} states={states} list={list} kept={kept} off={off} keep={keep} marks={marks} />
@@ -407,7 +422,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
               {kept.map ? null : <>
                 <Lines c={c} states={states} rows={rows} sel={sel} pickRow={pickRow} arrive={arrive} arrived={arrived}
                   onPick={(i, r) => setAt({ i, key: rowKey(r) })} />
-                {pickRow < 0 ? null : <Detail c={c} states={states} line={(rows[pickRow] as { line: number }).line} />}
+                {pickedLine < 0 ? null : <Detail c={c} states={states} line={pickedLine} mark={markIn(pickedLine)} />}
               </>}
             </Box>
             <Box style={s.panel}>
@@ -545,7 +560,10 @@ function Lines({ c, states, rows, sel, pickRow, arrive, arrived, onPick }: { c: 
             const v = cell(c, tx, line, st, { done: t("Done"), later: t("Later in the story") });
             return (
               <Box style={[s.line, r.alt ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
-                <LineIcon c={c} line={r.line} st={st} size={LINE_ICON} />
+                <Box style={s.lineIcon}>
+                  <LineIcon c={c} line={r.line} st={st} size={LINE_ICON} />
+                  {isMarked(line.id) ? <Box style={s.pin} /> : null}
+                </Box>
                 <Text style={[s.lineName, st === "done" ? s.muted : null]} maxLines={1}>{tx.name(line)}</Text>
                 {/* (no reward named: no chip, not an empty one) */}
                 {v.text ? <Text style={[s.chip, v.tone === "done" ? s.good : v.tone === "missing" ? s.danger : s.muted]}
@@ -591,7 +609,6 @@ interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string
 function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
   chosen: string; adult: boolean; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void;
   onPick: (line: number) => void }): UiNode {
-  const tx = textsNow();
   // (the map is Link's age's (shared.ts's areaMap): read, and shown, by the area and his age, which can change while a
   //  popped-out window shows the map)
   const g = gameState(), key = `${chosen}/${adult}`;
@@ -639,15 +656,8 @@ function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPi
     const l = c.lines[p.line];
     return floorOf(floors, l.placements, placeIn(l, here.places, maps)?.room) === floor - 1;
   }) : points;
-  const markable = picked && states[picked.line] !== "done" ? picked.line : -1;
-  const mark = (): void => {
-    if (markable < 0)
-      return;
-    const l = c.lines[markable];
-    // (the place its point shows)
-    toggleMark(l.id, (here && placeIn(l, here.places, maps)) ?? null, fullName(c, tx, l, named));
-    setMarks((n) => n + 1);
-  };
+  const mark = picked ? markOf(c, states, chosen, here?.places ?? null, picked.line, () => setMarks((n) => n + 1))
+    : null;
   if (!here || !frame)
     return (
       <Box style={s.mapBox}>
@@ -671,8 +681,7 @@ function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPi
             : null}
         </Box>
       </Box>
-      {picked ? <Detail c={c} states={states} line={picked.line}
-        mark={markable < 0 ? null : { on: isMarked(c.lines[markable].id), press: mark }} />
+      {picked ? <Detail c={c} states={states} line={picked.line} mark={mark} />
         : <Text style={[s.muted, s.note]}>{t("No line shown here has a place on this map.")}</Text>}
     </>
   );
@@ -788,8 +797,26 @@ function drawLink(d: Draw, angle: number | null): void {
   d.text(t("Link"), { x: LINK.x, y: LINK.y + 14, size: 15, weight: "bold", align: "center", color: "#9fd3ff", shadow: "#1b140b" });
 }
 
+/** The mark on the spot of `line`, the same in the List and on the map: at its place among `places` (the area's, read by
+ *  areaPlaces) in the maps of `chosen` for Link's age and the map he is in, the place its point shows; `changed` once
+ *  it is set or taken away. None for a line done or placed nowhere, unless it is marked (A then takes it away) */
+function markOf(c: Catalogue, states: State[], chosen: string, places: ReadonlyMap<string, readonly Place[]> | null,
+  line: number, changed: () => void): { on: boolean; press: () => void } | null {
+  const l = c.lines[line], on = isMarked(l.id), g = gameState();
+  const p = places ? placeIn(l, places, areaMaps(mapAreaOf(chosen), g.age === "adult", g.map ?? null)) : undefined;
+  if (!on && (states[line] === "done" || !p))
+    return null;
+  return {
+    on,
+    press: () => {
+      toggleMark(l.id, p ?? null, fullName(c, textsNow(), l, named));
+      changed();
+    },
+  };
+}
+
 /** The line chosen, in full, under the list: its icon, name, what it gives and needs, how to do it;
- *  on the map, its mark on the spot (A on its button, or a click) */
+ *  its mark on the spot (A on its button, or a click) */
 function Detail({ c, states, line, mark }: { c: Catalogue; states: State[]; line: number;
   mark?: { on: boolean; press: () => void } | null }): UiNode {
   const l = c.lines[line], tx = textsNow();
