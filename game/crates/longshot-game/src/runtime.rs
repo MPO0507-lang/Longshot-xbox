@@ -637,7 +637,6 @@ fn resolved(loader: &Loader, services: &Services) {
 pub fn frame(main: &MainThread, frame: u64) {
     let t = game_sites::cost::begin();
     // (a snapshot the game owes the renderer: before the mods' frame)
-    sysmod_save_slots::slots::power::observe_preview();
     let fog_moved = game_sites::cost_step!("settings_now", crate::settings_now::frame());
     with(main, |main, rt| {
         let now = host_sys::time::now_ns();

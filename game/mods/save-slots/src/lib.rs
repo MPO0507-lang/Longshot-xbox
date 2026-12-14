@@ -67,7 +67,16 @@ impl Mod for SaveSlots {
             what: "the system overlay's third guide slot".to_owned(),
             undo: Box::new(|_, _| game_core::layouts::remove_part_copy(menu::THIRD_GUIDE)),
         });
+        game_core::save_now::install(game_core::save_now::Slots {
+            choose: slots::power::choose_target,
+            submit: slots::power::submit,
+            refresh: slots::power::refresh,
+        });
         Ok(())
+    }
+
+    fn frame(&mut self, _cx: &mut ModCx<'_>) {
+        slots::power::observe_preview();
     }
 }
 

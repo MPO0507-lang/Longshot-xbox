@@ -111,11 +111,6 @@ pub extern "C" fn game_init() -> c_int {
     if STARTED.swap(true, Ordering::AcqRel) {
         return 0;
     }
-    game_core::save_now::install(game_core::save_now::Slots {
-        choose: sysmod_save_slots::slots::power::choose_target,
-        submit: sysmod_save_slots::slots::power::submit,
-        refresh: sysmod_save_slots::slots::power::refresh,
-    });
     game_core::engine::install(game_core::engine::Wiring { save_request: save_notes::request });
     install_native_engine();
     fog_palettes::install();
