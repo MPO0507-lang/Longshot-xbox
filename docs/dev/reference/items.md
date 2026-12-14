@@ -310,13 +310,11 @@ game's item is held inside another dungeon as above. The action reads its name b
 node first, as the count's site loads it (`[x19 + 0x30]`, the pointer's low two bits a tag, then its first word; x19 is
 the node from the action's entry to both sites, on build e0f3ccfa), and the named dungeon must be one the game has
 flags of. A take (a count below 1), a count it cannot read, or a dungeon the game has no flags of is not written: the
-action reads its own name throughout, and nothing is given or held. Should the count's site then see a count below 1,
-or the named dungeon not be given, the event's own name is put back there, after the action read the written one
-between the sites and before it reads the name again (`ldur x8, [x29, #-0x98]` after the count's site: the add's in
-the site's signature, the take's the same in the action's instructions); that is logged once (`rewards: the action's
-count read at its gift ...`), and only while the buffer still holds the game's item the gift wrote. Through
-`items.grant`, the give is the named dungeon's item (`items::gift_dungeon_given`): the grant reports it, at what moved,
-and the undo journal keeps it to take back. Once a dungeon's item was a gift, the gifts' table stays published (empty
+action reads its own name throughout, and nothing is given or held. If the later count rules out the give, the context is missing
+or the item cannot be given, the original name is restored only while the buffer still holds the replacement.
+The count mismatch is logged once. For `items.grant`, the undo journal keeps the named dungeon item and the
+amount added. The grant queue keeps the original request. A dungeon item has no pickup window.
+Once a dungeon's item was a gift, the gifts' table stays published (empty
 with no rule), so `rewards.giftCount` finishes a give `rewards.gift` wrote even when its rule went between the sites.
 A drop keeps its own item. A dungeon's item by Longshot's name of a dungeon the player's game has no `DungeonInfo` flag of (a typo,
 as `Item_Dungeon_SmallKey_ForestTempl`) is refused when it is added (`items::dungeon_known`), once the game's data is

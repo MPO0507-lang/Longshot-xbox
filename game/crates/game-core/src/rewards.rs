@@ -1947,7 +1947,7 @@ mod tests {
     fn a_dungeon_gift_in_place_of_another_item_is_decided_before_the_name_is_written() {
         // (#3924's review: the action reads its name between the two sites, so the game's item is written only for a
         // give that gives: not for an event that takes the item, whose count its node already holds, nor for a dungeon
-        // the game has no flags of. The put-back at the count's site stays for a count it could not read)
+        // the game has no flags of. An unreadable initial count leaves the original name alone.)
         let g = DungeonGame::new();
         let bomb = "Item_Bomb";
         let key = [gift_of(0, bomb, "Item_Dungeon_SmallKey_ForestTemple", 0)];

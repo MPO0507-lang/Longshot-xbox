@@ -3930,11 +3930,12 @@ changed.on(() => {
     assert.deepEqual(game.grants.map((g) => [g.item, g.count, g.state]), [["Item_Bomb", 1, "given"]]);
     assert.deepEqual([game.flag(held), game.flag(total)], [4, 6], "two keys added");
     await game.frames(195);
-    assert.deepEqual(game.pickUpWindows.map((w) => w.item), [], "a dungeon item has no pickup window");
+    const windows = game.pickUpWindows.map((w) => w.item);
     await game.turnOff();
     await game.frames(5);
     assert.deepEqual([game.flag(held), game.flag(total)], [2, 4], "only the gift taken back");
     assert.deepEqual(game.grants.map((g) => g.state), ["queued"], "the journal returned the grant");
+    assert.deepEqual(windows, [], "a dungeon item has no pickup window");
   }
 };"#,
     );
