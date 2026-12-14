@@ -113,6 +113,15 @@ TEST_CASE("an interrupted reusable journal write leaves a flushed busy marker") 
     CHECK(read_file(journal + ".pending") == "!BUSY");
 }
 
+TEST_CASE("a marker with trailing bytes is not reused") {
+    TempDir tmp;
+    const std::string journal = tmp / "longshot_prepare_journal.txt";
+    ScopedEnv env("JOURNAL", journal.c_str());
+    write_file(journal + ".pending", "LSJ1+!", 6);
+    CHECK(run_self("0:die").status == 9);
+    CHECK_FALSE(std::filesystem::exists(journal + ".pending"));
+}
+
 TEST_CASE("three runs write the same journal with either marker protocol") {
     for (const bool reuse : {false, true}) {
         TempDir tmp;

@@ -136,7 +136,7 @@ start, so the run puts each marker back one start (`vk_draw.cpp` `prepare_restar
 |---|---|---|
 | 0 | | Done |
 | 3, or 4 | | Given up, as before |
-| 7, incomplete line, or pending marker | | Given up without attributing the run |
+| 7, incomplete line, or a marker other than `LSJ1+` (empty, `!BUSY`, torn) | | Given up without attributing the run |
 | 6 | the entry its `t` line names | That program is the culprit, "timed out" |
 | died, or stopped for 15 minutes of silence | entries of one program | That program is the culprit ("crashed"; "timed out" after silence) |
 | | entries of several programs (several threads were compiling) | Started again with those as suspects; all driver calls are serialized so a subsequent death has only one call open |
