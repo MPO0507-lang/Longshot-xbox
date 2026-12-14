@@ -128,6 +128,10 @@ fn slug_of(label: &str) -> String {
 /// Returns `(Upscaler, is_native_aa)`.
 pub fn parse_upscaler_name(text: &str) -> Result<(Upscaler, bool), String> {
     let slug = slug_of(text.trim());
+    // Accept both historical choice_name("Game's own") = "game-s-own" and the "games-own" alias.
+    if slug == "games-own" {
+        return Ok((Upscaler::Game, false));
+    }
     for (i, sp) in UPSCALER_SPECS.iter().enumerate() {
         if sp.legacy_toml_name == slug {
             return Ok((upscaler_from_runtime(i as i64), false));
@@ -235,6 +239,11 @@ mod tests {
         assert_eq!(parse_upscaler_override("6").unwrap(), (Upscaler::Off, false));
         assert_eq!(parse_upscaler_override("off-no-upscaling").unwrap(), (Upscaler::Off, false));
         assert_eq!(parse_upscaler_override("10").unwrap(), (Upscaler::Mako, false));
+        // Historical Game's own slug ("game-s-own"), label ("Game's own"), and alias ("games-own") all parse cleanly.
+        assert_eq!(legacy_toml_name_for(Upscaler::Game, 12), "game-s-own");
+        assert_eq!(parse_upscaler_name("game-s-own").unwrap(), (Upscaler::Game, false));
+        assert_eq!(parse_upscaler_name("Game's own").unwrap(), (Upscaler::Game, false));
+        assert_eq!(parse_upscaler_name("games-own").unwrap(), (Upscaler::Game, false));
     }
 
     #[test]

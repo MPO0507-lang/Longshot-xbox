@@ -386,4 +386,23 @@ fn upscaler_coupled_native_aa_round_trips_toml_overrides_and_presets() {
     assert!(bad.is_empty(), "{bad:?}");
     assert!(o_dlaa_res.contains(&("dlss".to_owned(), "1".to_owned())), "{o_dlaa_res:?}");
     assert!(o_dlaa_res.contains(&("resolution".to_owned(), "8".to_owned())), "{o_dlaa_res:?}");
+
+    // F4: Lower-priority Native AA override (LONGSHOT_SET or --settings file) must NOT emit implied resolution=12
+    // when a higher-priority --set overrides dlss.
+    let (env_dlaa, _) = crate::run_set::parse("system/graphics:dlss=nvidia-dlaa");
+    let o_cli_wins = overrides(&s, &cli_off, &[], &env_dlaa, &mut bad);
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(o_cli_wins, vec![("dlss".to_owned(), "7".to_owned())], "losing env Native AA must not force 100%");
+
+    let tmp_settings = std::env::temp_dir().join(format!("longshot-f4-override-{}.toml", std::process::id()));
+    std::fs::write(&tmp_settings, "[\"system/graphics\"]\ndlss = \"nvidia-dlaa\"\n").expect("tmp settings");
+    let files = vec![tmp_settings.to_string_lossy().into_owned()];
+    let o_file_loses = overrides(&s, &cli_off, &files, &BTreeMap::new(), &mut bad);
+    let _ = std::fs::remove_file(&tmp_settings);
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(
+        o_file_loses,
+        vec![("dlss".to_owned(), "7".to_owned())],
+        "losing --settings Native AA must not force 100%"
+    );
 }

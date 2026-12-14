@@ -24,6 +24,7 @@
 #include "vk_fps.h"
 #include "vk_framegen.h"
 #include "vk_internal.h"
+#include "settings/module.h"   // (upscaler: the resolved upscaler that runs)
 #include "settings/options.h"
 #include "vk_paths.h"
 #include "vk_shader.h"
@@ -157,7 +158,7 @@ void read_machine(const char* version) {
 
 /// The settings a summary says: read at each one (the player may change them in play)
 void read_settings() {
-    machine.upscaler = upscaler_name(temporal_row());   // (as it runs: under Streamline a change can wait for the restart)
+    machine.upscaler = upscaler_name(upscaler(), effective_fixed_native_aa());   // (as it runs: includes fallback and fixed Native AA)
     machine.preset = preset_name(opts.preset);
     machine.fps_cap = frame_rate_cap_now();
     // (version 2 labels: the report's finding that nothing said how a frame was presented)

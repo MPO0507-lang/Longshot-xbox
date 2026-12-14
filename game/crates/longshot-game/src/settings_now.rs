@@ -299,14 +299,23 @@ impl DocOptions {
         let (mut read, mut set) = (Vec::new(), Vec::new());
         let mut launcher_forced_aa = false;
         let mut launcher_left_aa = false;
+        // Pre-check whether launcher.ini keeps a legacy Native AA choice that is still active in doc, so a
+        // resolution-only change in launcher.ini is recorded as its fallback without displacing Native AA.
+        let max_legacy_u = i64::try_from(host_sys::upscaler_legacy_codec::LEGACY_UPSCALER_COUNT - 1).unwrap_or(10);
+        let launcher_keeps_aa = launcher.value_text("dlss").is_some_and(|t| {
+            let raw = options_store::atoi(t.trim()).clamp(0, max_legacy_u);
+            let (engine, is_aa) = host_sys::upscaler_legacy_codec::decode_legacy_upscaler(raw);
+            let max_twelfth = host_sys::scale_twelfth::MAX_TWELFTH.to_string();
+            is_aa
+                && doc.value_text("dlss") == Some((engine as u8).to_string().as_str())
+                && doc.value_text("resolution") == Some(max_twelfth.as_str())
+        });
         for key in launcher.keys() {
             let (Some(d), Some(t)) = (self.decl(key), launcher.value_text(key)) else { continue };
             if d.native.codec == api::settings::Codec::Upscaler {
-                let max_legacy =
-                    i64::try_from(host_sys::upscaler_legacy_codec::LEGACY_UPSCALER_COUNT - 1).unwrap_or(10);
-                let raw = options_store::atoi(t.trim()).clamp(0, max_legacy);
+                let raw = options_store::atoi(t.trim()).clamp(0, max_legacy_u);
                 let raw_text = raw.to_string();
-                let was_raw = before.get(key).map(|s| options_store::atoi(s.trim()).clamp(0, max_legacy));
+                let was_raw = before.get(key).map(|s| options_store::atoi(s.trim()).clamp(0, max_legacy_u));
                 let was = was_raw.map(|n| n.to_string());
                 if was.as_ref() != Some(&raw_text) {
                     let (engine, is_aa) = host_sys::upscaler_legacy_codec::decode_legacy_upscaler(raw);
@@ -329,7 +338,7 @@ impl DocOptions {
                 let raw = options_store::atoi(t.trim()).clamp(0, max_legacy);
                 let raw_text = raw.to_string();
                 let was = before.get(key).map(|s| options_store::atoi(s.trim()).clamp(0, max_legacy).to_string());
-                if was.as_ref() != Some(&raw_text) {
+                if was.as_ref() != Some(&raw_text) && !launcher_keeps_aa {
                     let twelfth = host_sys::upscaler_legacy_codec::twelfth_from_legacy_resolution(raw);
                     doc.set(key, &twelfth.to_string());
                     set.push(key.to_owned());
@@ -2686,11 +2695,24 @@ fog_sky_scattering_percent = 150
         assert!(d.flush());
         drop(d);
 
-        // Switch launcher from DLAA (2) back to DLSS (1) while leaving resolution=3 unchanged.
-        std::fs::write(&launcher, "dlss=1\nresolution=3\n").expect("launcher DLSS + 67%");
+        // F5: Changing only launcher resolution (3 -> 4 = 50%) while launcher stays on DLAA (2) must keep DLAA (12)
+        // active and record the new scale as its fallback for when leaving Native AA.
+        std::fs::write(&launcher, "dlss=2\nresolution=4\n").expect("launcher DLAA + 50%");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        assert_eq!(d.snapshot().dlss, 1, "still dense Dlss");
+        assert_eq!(d.snapshot().resolution, 12, "inactive launcher resolution change must keep DLAA (12)");
+        assert!(d.flush());
+        drop(d);
+
+        // Switch launcher from DLAA (2) back to DLSS (1) while leaving resolution=4 unchanged.
+        std::fs::write(&launcher, "dlss=1\nresolution=4\n").expect("launcher DLSS + 50%");
         let d = DocOptions::open(Some(file), options_store::area_decls(), None, &[]);
         assert_eq!(d.snapshot().dlss, 1, "still dense Dlss");
-        assert_eq!(d.snapshot().resolution, 8, "leaving legacy Native AA restores launcher resolution=3 -> 67% (8)");
+        assert_eq!(
+            d.snapshot().resolution,
+            6,
+            "leaving legacy Native AA restores latest launcher resolution=4 -> 50% (6)"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

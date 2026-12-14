@@ -13,7 +13,17 @@ namespace mkwvk::upscaler_rows {
 
 /// The Upscaler row (opts.dlss, RX_VK_DLSS): dense 8-engine runtime enum matching `game/upscalers.toml` order.
 /// Native AA at 100% is `{engine, twelfth = 12}` rather than a separate upscaler enum value.
-enum { GAME = 0, DLSS = 1, FSR3 = 2, FSR4 = 3, XESS = 4, SGSR2 = 5, MAKO = 6, OFF = 7, kUpscalers = 8 };
+enum {
+    GAME = static_cast<int>(upscaler_spec::Upscaler::Game),
+    DLSS = static_cast<int>(upscaler_spec::Upscaler::Dlss),
+    FSR3 = static_cast<int>(upscaler_spec::Upscaler::Fsr3),
+    FSR4 = static_cast<int>(upscaler_spec::Upscaler::Fsr4),
+    XESS = static_cast<int>(upscaler_spec::Upscaler::Xess),
+    SGSR2 = static_cast<int>(upscaler_spec::Upscaler::Sgsr2),
+    MAKO = static_cast<int>(upscaler_spec::Upscaler::Mako),
+    OFF = static_cast<int>(upscaler_spec::Upscaler::Off),
+    kUpscalers = static_cast<int>(upscaler_spec::kUpscalerCount),
+};
 /// One bit per upscaler that can run here (1 << GAME and 1 << OFF always: the menu's upscalers_available())
 inline unsigned bit(int upscaler) { return 1u << upscaler; }
 inline const upscaler_spec::UpscalerSpec& spec_for(int upscaler) {

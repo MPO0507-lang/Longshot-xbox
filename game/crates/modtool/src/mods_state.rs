@@ -629,6 +629,49 @@ fn decode_name(d: &api::settings::SettingDecl, v: &toml::Value) -> Option<String
     Some((d.native.first + i64::try_from(i).ok()?).to_string())
 }
 
+impl TomlFile {
+    fn raw_upscaler(&self, tables: &toml::Table) -> Option<(host_sys::upscaler_spec::Upscaler, bool)> {
+        let v = tables.values().filter_map(toml::Value::as_table).find_map(|t| t.get("dlss"))?;
+        match v {
+            toml::Value::String(s) => host_sys::upscaler_legacy_codec::parse_upscaler_override(s).ok(),
+            toml::Value::Integer(n) => host_sys::upscaler_legacy_codec::parse_upscaler_override(&n.to_string()).ok(),
+            _ => None,
+        }
+    }
+
+    fn raw_resolution_twelfth(&self, tables: &toml::Table) -> i64 {
+        let Some(v) = tables.values().filter_map(toml::Value::as_table).find_map(|t| t.get("resolution")) else {
+            return 0;
+        };
+        match v {
+            toml::Value::Integer(n) => {
+                i64::from(host_sys::upscaler_legacy_codec::parse_resolution_override(&n.to_string()).unwrap_or(0))
+            }
+            toml::Value::String(s) => {
+                i64::from(host_sys::upscaler_legacy_codec::parse_resolution_override(s).unwrap_or(0))
+            }
+            _ => 0,
+        }
+    }
+
+    fn table_for(&self, tables: &toml::Table, key: &str) -> String {
+        tables
+            .iter()
+            .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
+            .find(|(_, t)| t.as_table().is_some_and(|t| t.contains_key(key)))
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| {
+                self.owners
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(key)
+                    .cloned()
+                    .or_else(|| self.native.get(key).map(|(id, _)| id.clone()))
+                    .unwrap_or_else(|| LINES.to_owned())
+            })
+    }
+}
+
 impl OptionsFile for TomlFile {
     fn pack(&self) -> Option<&api::settings::pack::PackSettings> {
         self.pack.as_ref()
@@ -636,6 +679,12 @@ impl OptionsFile for TomlFile {
 
     fn line(&self, key: &str) -> Option<String> {
         let tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        if key == "resolution"
+            && self.native.get("resolution").is_some_and(|(_, d)| d.native.codec == api::settings::Codec::Resolution)
+            && self.raw_upscaler(&tables).is_some_and(|(_, is_aa)| is_aa)
+        {
+            return Some(host_sys::scale_twelfth::MAX_TWELFTH.to_string());
+        }
         let v = tables
             .iter()
             .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
@@ -650,20 +699,54 @@ impl OptionsFile for TomlFile {
 
     fn set_line(&self, key: &str, text: &str) {
         let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = tables
-            .iter()
-            .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
-            .find(|(_, t)| t.as_table().is_some_and(|t| t.contains_key(key)))
-            .map(|(n, _)| n.clone());
-        let table = held.unwrap_or_else(|| {
-            self.owners
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(key)
-                .cloned()
-                .or_else(|| self.native.get(key).map(|(id, _)| id.clone()))
-                .unwrap_or_else(|| LINES.to_owned())
-        });
+        let codec = self.native.get(key).map(|(_, d)| d.native.codec);
+        if matches!(codec, Some(api::settings::Codec::Upscaler | api::settings::Codec::Resolution)) {
+            let (cur_u, cur_aa) =
+                self.raw_upscaler(&tables).unwrap_or((host_sys::upscaler_spec::Upscaler::Game, false));
+            let cur_res = if cur_aa {
+                i64::from(host_sys::scale_twelfth::MAX_TWELFTH)
+            } else {
+                self.raw_resolution_twelfth(&tables)
+            };
+            let (new_u, new_res) = if codec == Some(api::settings::Codec::Upscaler) {
+                (host_sys::upscaler_legacy_codec::upscaler_from_runtime(atoi(text)), cur_res)
+            } else {
+                (cur_u, atoi(text))
+            };
+            let dlss_val = toml::Value::String(
+                host_sys::upscaler_legacy_codec::legacy_toml_name_for(new_u, u8::try_from(new_res).unwrap_or(0))
+                    .to_owned(),
+            );
+            let res_val =
+                toml::Value::Integer(host_sys::upscaler_legacy_codec::legacy_resolution_from_twelfth(new_res));
+            let dlss_table = self.table_for(&tables, "dlss");
+            let res_table = self.table_for(&tables, "resolution");
+            let write_dlss = codec == Some(api::settings::Codec::Upscaler)
+                || tables
+                    .iter()
+                    .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
+                    .filter_map(|(_, t)| t.as_table())
+                    .any(|t| t.contains_key("dlss"));
+            if write_dlss
+                && let Some(t) =
+                    tables.entry(dlss_table).or_insert_with(|| toml::Value::Table(toml::Table::new())).as_table_mut()
+                && t.get("dlss") != Some(&dlss_val)
+            {
+                t.insert("dlss".to_owned(), dlss_val);
+                *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            }
+            let write_res = codec == Some(api::settings::Codec::Resolution) || cur_aa;
+            if write_res
+                && let Some(t) =
+                    tables.entry(res_table).or_insert_with(|| toml::Value::Table(toml::Table::new())).as_table_mut()
+                && t.get("resolution") != Some(&res_val)
+            {
+                t.insert("resolution".to_owned(), res_val);
+                *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            }
+            return;
+        }
+        let table = self.table_for(&tables, key);
         let t = tables.entry(table).or_insert_with(|| toml::Value::Table(toml::Table::new()));
         let Some(t) = t.as_table_mut() else { return };
         // (a toggle the game wrote as true or false stays one; any other line as the game writes one it does not know)
@@ -837,10 +920,32 @@ mod tests {
             "legacy amd-fsr-4-native-aa decodes to dense Fsr4 (3)",
         );
 
+        // Coupled codec: nvidia-dlaa implies resolution = 12, so changing dlss to XeSS keeps Native AA.
         f.set_line("dlss", "4");
         assert_eq!(f.line("dlss").as_deref(), Some("4"), "dense Xess (4) reads back as 4");
+        assert_eq!(f.line("resolution").as_deref(), Some("12"), "Native AA keeps 100%");
         assert!(f.save().unwrap());
         let t: toml::Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
-        assert_eq!(t["system/graphics"]["dlss"].as_str(), Some("intel-xess"), "dense Xess writes legacy toml name");
+        assert_eq!(
+            t["system/graphics"]["dlss"].as_str(),
+            Some("intel-xess-native-aa"),
+            "dense Xess at 100% writes legacy Native AA toml name"
+        );
+
+        // F6: nvidia-dlaa + stale resolution = 3 reads as 12 (100%); changing resolution to 8 (67%) must demote
+        // dlss on disk to nvidia-dlss so the game honors the new scale after reopening.
+        let p_coupled =
+            s.write("settings_coupled.toml", "[\"system/graphics\"]\ndlss = \"nvidia-dlaa\"\nresolution = 3\n");
+        let fc = TomlFile::open(&p_coupled, None);
+        assert_eq!(fc.line("dlss").as_deref(), Some("1"));
+        assert_eq!(fc.line("resolution").as_deref(), Some("12"), "nvidia-dlaa overrides stale resolution=3");
+        fc.set_line("resolution", "8");
+        assert!(fc.save().unwrap());
+        let tc: toml::Table = std::fs::read_to_string(&p_coupled).unwrap().parse().unwrap();
+        assert_eq!(tc["system/graphics"]["dlss"].as_str(), Some("nvidia-dlss"), "demoted from nvidia-dlaa");
+        assert_eq!(tc["system/graphics"]["resolution"].as_integer(), Some(3), "67% written as legacy 3");
+        let reopened = TomlFile::open(&p_coupled, None);
+        assert_eq!(reopened.line("dlss").as_deref(), Some("1"));
+        assert_eq!(reopened.line("resolution").as_deref(), Some("8"));
     }
 }

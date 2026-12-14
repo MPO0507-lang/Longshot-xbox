@@ -136,6 +136,9 @@ fn name_of(label: &str) -> String {
 fn choice_number(key: &str, name: &str) -> Option<i64> {
     if key == "dlss" {
         let slug = name_of(name);
+        if slug == "games-own" {
+            return Some(0);
+        }
         for entry in upscaler_entries() {
             if entry.legacy_toml_name == slug {
                 return Some(entry.legacy_ini_id);
@@ -246,6 +249,26 @@ fn output_text(values: &BTreeMap<String, String>) -> String {
     if extra.is_empty() { format!("{w}x{h}") } else { format!("{w}x{h} ({})", extra.join(", ")) }
 }
 
+fn parse_resolution_twelfth(raw: Option<&str>) -> u32 {
+    let Some(t) = raw.map(str::trim) else { return 0 };
+    if let Ok(n) = t.parse::<i64>() {
+        return usize::try_from(n).ok().and_then(|i| LEGACY_RES_TO_TWELFTH.get(i).copied()).unwrap_or(0);
+    }
+    match t.to_ascii_lowercase().as_str() {
+        "auto" => 0,
+        "33%" => 4,
+        "42%" => 5,
+        "50%" => 6,
+        "58%" => 7,
+        "67%" => 8,
+        "75%" => 9,
+        "83%" => 10,
+        "92%" => 11,
+        "100%" => 12,
+        _ => 0,
+    }
+}
+
 fn upscaler_text(values: &BTreeMap<String, String>) -> String {
     let entries = upscaler_entries();
     let up = int(values, "dlss");
@@ -261,8 +284,7 @@ fn upscaler_text(values: &BTreeMap<String, String>) -> String {
             }
         })
         .unwrap_or((&entries[0], false));
-    let v = int(values, "resolution");
-    let twelfth = usize::try_from(v).ok().and_then(|i| LEGACY_RES_TO_TWELFTH.get(i).copied()).unwrap_or(0);
+    let twelfth = parse_resolution_twelfth(values.get("resolution").map(String::as_str));
     if is_legacy_aa || (twelfth == 12 && entry.native_aa_label.is_some()) {
         let native_name = if let Some(aa_slug) = entry.legacy_native_aa_toml_name.as_deref() {
             match aa_slug {
@@ -635,6 +657,14 @@ mod tests {
         assert_eq!(upscaler_text(&ini(&[("dlss", "8")])), "Intel XeSS Native AA, Native");
         let xess_toml = toml_lines("[\"system/graphics\"]\ndlss = \"intel-xess-native-aa\"\n").expect("TOML");
         assert_eq!(upscaler_text(&xess_toml), "Intel XeSS Native AA, Native");
+        let pct_toml = toml_lines(
+            "[\"system/graphics\"]\ndlss = \"nvidia-dlss\"\nresolution = \"67%\"\noutput_res = \"3840x2160\"\n",
+        )
+        .expect("TOML");
+        assert_eq!(upscaler_text(&pct_toml), "NVIDIA DLSS, Quality 67% (2560x1440)");
+        let native_pct_toml =
+            toml_lines("[\"system/graphics\"]\ndlss = \"nvidia-dlss\"\nresolution = \"100%\"\n").expect("TOML");
+        assert_eq!(upscaler_text(&native_pct_toml), "NVIDIA DLAA, Native");
         assert_eq!(upscaler_text(&ini(&[])), "Game's own, Auto (dynamic)");
         assert_eq!(framegen_hdr_text(&ini(&[("frame_generation", "2"), ("hdr", "9")])), "2x / Off");
     }

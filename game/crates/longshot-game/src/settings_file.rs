@@ -471,6 +471,10 @@ pub struct Read {
     /// The key an older file's Compact menu key chose, where this one holds its number ([`old_choice`]): for the
     /// profile's own file to take. The lines hold the number, which in a file of the run's own is the digit key.
     pub old_compact_menu_key: Option<&'static str>,
+    /// Whether a legacy Native AA upscaler name in this file implied `resolution = 12`.
+    pub forced_native_aa: bool,
+    /// Explicit `resolution` value present in this file before `forced_native_aa` overrode it, if any.
+    pub explicit_resolution: Option<String>,
 }
 
 /// The number a slider that was a choice (`legacyChoice`) holds for its old line `old`'s value `v`: the option's name the
@@ -593,6 +597,8 @@ pub(crate) fn read_profile(text: &str, schema: &Schema, inactive: Option<&mut Ta
         }
     }
     out.doc = OptionsDoc::parse(&lines);
+    out.explicit_resolution = out.doc.value_text("resolution").map(str::to_owned);
+    out.forced_native_aa = forced_native_aa;
     if forced_native_aa {
         out.doc.set("resolution", &host_sys::scale_twelfth::MAX_TWELFTH.to_string());
     }
@@ -619,19 +625,21 @@ pub fn overrides(
     bad: &mut Vec<String>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    let put = |out: &mut Vec<(String, String)>, line: &str, text: String| {
+    let put = |out: &mut Vec<(String, String)>, line: &str, text: String| -> bool {
         if !out.iter().any(|(l, _)| l == line) {
             out.push((line.to_owned(), text));
+            true
+        } else {
+            false
         }
     };
     let mut deferred_cli: Vec<(String, String)> = Vec::new();
     for ((id, key), value) in cli {
-        for (i, (l, t)) in one_value(schema, id, key, value, bad).into_iter().enumerate() {
-            if i == 0 {
-                put(&mut out, &l, t);
-            } else {
-                deferred_cli.push((l, t));
-            }
+        let mut pairs = one_value(schema, id, key, value, bad).into_iter();
+        if let Some((l, t)) = pairs.next()
+            && put(&mut out, &l, t)
+        {
+            deferred_cli.extend(pairs);
         }
     }
     for (l, t) in deferred_cli {
@@ -641,12 +649,28 @@ pub fn overrides(
         match std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| read(&t, schema)) {
             Ok(r) => {
                 bad.extend(r.dropped.into_iter().map(|d| format!("{f}: {d}")));
+                // Apply `dlss` before `resolution` so an implied Native AA `resolution = 12` is only used when
+                // this file's `dlss` actually won over higher-priority overrides.
+                let dlss_won = r
+                    .doc
+                    .value_text("dlss")
+                    .filter(|_| !r.from_preset.iter().any(|p| p == "dlss"))
+                    .is_some_and(|t| put(&mut out, "dlss", t.to_owned()));
                 for k in r.doc.keys() {
+                    if k == "dlss" {
+                        continue;
+                    }
                     // (the file's own lines: a preset it names sets its own line, never the player's tuned ones)
                     if let Some(t) = r.doc.value_text(k)
                         && !r.from_preset.iter().any(|p| p == k)
                         && schema.owner(k).is_some_and(|o| o.decl.is_some())
                     {
+                        if k == "resolution" && r.forced_native_aa && !dlss_won {
+                            if let Some(explicit) = r.explicit_resolution.as_ref() {
+                                put(&mut out, k, explicit.clone());
+                            }
+                            continue;
+                        }
                         put(&mut out, k, t.to_owned());
                     }
                 }
@@ -656,12 +680,11 @@ pub fn overrides(
     }
     let mut deferred_env: Vec<(String, String)> = Vec::new();
     for ((id, key), value) in env {
-        for (i, (l, t)) in one_value(schema, id, key, value, bad).into_iter().enumerate() {
-            if i == 0 {
-                put(&mut out, &l, t);
-            } else {
-                deferred_env.push((l, t));
-            }
+        let mut pairs = one_value(schema, id, key, value, bad).into_iter();
+        if let Some((l, t)) = pairs.next()
+            && put(&mut out, &l, t)
+        {
+            deferred_env.extend(pairs);
         }
     }
     for (l, t) in deferred_env {

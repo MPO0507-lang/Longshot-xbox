@@ -9,24 +9,26 @@
 /// The Upscaler row's canonical dense values (`game/upscalers.toml` order): Game's own, DLSS, FSR 3.1, FSR 4,
 /// XeSS, Snapdragon GSR 2, MAKO Scaler, Off. Native AA at 100% is `{engine, twelfth = 12}`.
 pub mod up {
+    use host_sys::upscaler_spec::{UPSCALER_COUNT, Upscaler};
+
     /// The game's own network.
-    pub const GAME: i64 = 0;
+    pub const GAME: i64 = Upscaler::Game as i64;
     /// NVIDIA DLSS.
-    pub const DLSS: i64 = 1;
+    pub const DLSS: i64 = Upscaler::Dlss as i64;
     /// AMD FSR 3.1.
-    pub const FSR3: i64 = 2;
+    pub const FSR3: i64 = Upscaler::Fsr3 as i64;
     /// AMD FSR 4.
-    pub const FSR4: i64 = 3;
+    pub const FSR4: i64 = Upscaler::Fsr4 as i64;
     /// Intel XeSS.
-    pub const XESS: i64 = 4;
+    pub const XESS: i64 = Upscaler::Xess as i64;
     /// Snapdragon GSR 2.
-    pub const SGSR2: i64 = 5;
+    pub const SGSR2: i64 = Upscaler::Sgsr2 as i64;
     /// MAKO's spatial upscaler.
-    pub const MAKO: i64 = 6;
+    pub const MAKO: i64 = Upscaler::Mako as i64;
     /// No upscaler.
-    pub const OFF: i64 = 7;
+    pub const OFF: i64 = Upscaler::Off as i64;
     /// How many.
-    pub const COUNT: i64 = 8;
+    pub const COUNT: i64 = UPSCALER_COUNT as i64;
 }
 
 fn spec_for(u: i64) -> &'static host_sys::upscaler_spec::UpscalerSpec {

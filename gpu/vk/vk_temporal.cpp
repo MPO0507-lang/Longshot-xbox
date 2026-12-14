@@ -1560,10 +1560,11 @@ bool stretch_record(VkCommandBuffer cmd, VkImageView in_view, const Texture* out
 }
 
 /// (the FPS counter's footer, upscale_route.h) An engine or Off's stretch recorded the picture: rw x rh of the 3D into ow x oh
-static void route_drawn(upscale_route::Route route, int engine, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh) {
+static void route_drawn(upscale_route::Route route, int engine, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh,
+                        bool native_aa = false) {
     if (!upscale_route::wanted()) return;
     upscale_route::Sample r;
-    r.route = route, r.engine = engine, r.in_w = rw, r.in_h = rh, r.out_w = ow, r.out_h = oh;
+    r.route = route, r.engine = engine, r.native_aa = native_aa, r.in_w = rw, r.in_h = rh, r.out_w = ow, r.out_h = oh;
     upscale_route::publish(r);
 }
 
@@ -2082,7 +2083,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         if (route_told(s, engine.e, true))
             logf("vk: NVIDIA DLAA draws before the game's bloom and tone map: %ux%u, at program %016llx", rw, rh,
                  (unsigned long long)key);
-        route_drawn(upscale_route::Route::Engine, mode, rw, rh, rw, rh);
+        route_drawn(upscale_route::Route::Engine, mode, rw, rh, rw, rh, true);
         return true;
     }
     if (s.reason) logf("vk: %s draws the upscale again (frame %llu)", engine.e->name, (unsigned long long)now);
@@ -2094,7 +2095,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     if (route_told(s, engine.e, false))
         logf("vk: %s draws the game's upscale: %ux%u -> %ux%u%s", name_of(mode), rw, rh, ow, oh,
              show_motion ? " (its motion shown)" : "");
-    route_drawn(upscale_route::Route::Engine, mode, rw, rh, ow, oh);
+    route_drawn(upscale_route::Route::Engine, mode, rw, rh, ow, oh, native);
     return true;
 }
 }  // namespace

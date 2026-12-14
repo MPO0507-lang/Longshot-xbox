@@ -89,9 +89,10 @@ function ResolutionRow({ d, s, style, focus }: RowProps) {
 
 function DrsMinRow({ d, s, style, focus }: RowProps) {
   const dlssRow = useRow("dlss");
+  const runningUpscaler = useStatusOf((st) => st.runningUpscaler);
   if (!dlssRow)
     return <ChoiceRow d={d} s={s} style={style} focus={focus} go={() => {}} />;
-  const upscaler = dlssRow.value;
+  const upscaler = runningUpscaler ?? dlssRow.value;
   const stops = drsMinStops(upscaler);
   const labels = textsOf(d, stops).map((text, i) => withNote(d, s, stops[i]!, text));
   const { values, options, index } = drsMinChoices(d, upscaler, s.value, s, labels);

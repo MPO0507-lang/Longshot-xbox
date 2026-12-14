@@ -237,6 +237,7 @@ struct State {
     // picture. Then the feature takes HDR colour, linear, with its own exposure, and the chain does not clamp it: hdr())
     bool feature_hdr = false;
     bool feature_aa = false;
+    bool feature_want_aa = false;
     uint64_t features_made = 0;      // (how many times: a feature made again in play costs a stall, so each says why)
     // (the preset, output and HDR a creation failed for: not tried again each frame, but once any of them changes, so the
     // menu's DLSS rows bring DLSS back without a restart. Out of video memory is often temporary, so that one is tried
@@ -1393,7 +1394,7 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     const bool aa = dlss_checks::dlaa_feature(full, native_aa, prefer_scaled);
     if (s.feature && s.feature_ow == ow && s.feature_oh == oh && rw <= s.feature_rw && rh <= s.feature_rh &&
         rw >= s.min_rw && rh >= s.min_rh && s.feature_preset == retained_preset &&
-        s.feature_hdr == hdr && s.feature_aa == aa && !other_mode && !other_size) {
+        s.feature_hdr == hdr && s.feature_want_aa == aa && !other_mode && !other_size) {
         s.feature_model = model;
         return *in_w = s.feature_rw, *in_h = s.feature_rh, 1;
     }
@@ -1409,8 +1410,8 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     else if (s.feature_preset != retained_preset)
         snprintf(why, sizeof why, "preset %c, was %c (the DLSS model row)", upscaler_rows::preset_letter(retained_preset),
                  upscaler_rows::preset_letter(s.feature_preset));
-    else if (aa && !s.feature_aa) snprintf(why, sizeof why, "the native anti-aliasing mode was selected");
-    else if (!aa && s.feature_aa) snprintf(why, sizeof why, "leaving native anti-aliasing for scaled mode");
+    else if (aa && !s.feature_want_aa) snprintf(why, sizeof why, "the native anti-aliasing mode was selected");
+    else if (!aa && s.feature_want_aa) snprintf(why, sizeof why, "leaving native anti-aliasing for scaled mode");
     else if (other_mode) snprintf(why, sizeof why, "the Render resolution row asks for another quality mode");
     else if (other_size)
         snprintf(why, sizeof why, "the largest render size is %ux%u now, was %ux%u (the Render resolution row)", largest_w,
@@ -1557,6 +1558,7 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     s.feature_hdr = hdr;
     dlss_checks::retry::made(s.refusal);
     s.feature_aa = mode == NVSDK_NGX_PerfQuality_Value_DLAA;
+    s.feature_want_aa = aa;
     feature_quality.store(quality, std::memory_order_relaxed);
     s.features_made++;
     logf("vk: NVIDIA DLSS: feature create size %ux%u (%s), input resources %ux%u", create_w, create_h,

@@ -92,9 +92,9 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // resolution draws it under the Upscaler, not snapped to the fixed ladder)
     ("drsMin.w", &["value", "status.pictureSize", "dlss"]),
     ("drsMin.h", &["value", "status.pictureSize", "dlss"]),
-    // (1 when Dynamic res. min.'s saved floor is clamped by the active upscaler, and its structured hint text)
-    ("drsMin.clamped", &["value", "dlss"]),
-    ("drsMin.clampedHint", &["value", "dlss"]),
+    // (1 when Dynamic res. min.'s saved floor is clamped by the running upscaler, and its structured hint text)
+    ("drsMin.clamped", &["value", "status.pictureSize", "dlss"]),
+    ("drsMin.clampedHint", &["value", "status.pictureSize", "dlss"]),
     // (1 when the active upscaler supports neural rendering, from UpscalerSpec)
     ("upscaler.supportsNr", &["dlss"]),
     // (a text: the row's own line with why DLSS, FSR 4 and XeSS are not offered, each after it)
@@ -264,7 +264,11 @@ impl Ctx<'_> {
     fn drs_min_pair(&self) -> Option<(&'static host_sys::upscaler_spec::UpscalerSpec, u8, u8)> {
         let &saved = usize::try_from(self.value).ok().and_then(|v| DRS_MIN_TWELFTHS.get(v))?;
         let saved = u8::try_from(saved).ok()?;
-        let idx = usize::try_from((self.setting)("dlss").unwrap_or(0)).unwrap_or(0);
+        let idx = self
+            .status
+            .and_then(|s| (s.running_upscaler > 0).then(|| usize::from(s.running_upscaler - 1)))
+            .or_else(|| usize::try_from((self.setting)("dlss").unwrap_or(0)).ok())
+            .unwrap_or(0);
         let spec =
             host_sys::upscaler_spec::UPSCALER_SPECS.get(idx).unwrap_or(&host_sys::upscaler_spec::UPSCALER_SPECS[0]);
         let eff = host_sys::upscaler_spec::effective_drs_min_twelfth(spec, i64::from(saved));

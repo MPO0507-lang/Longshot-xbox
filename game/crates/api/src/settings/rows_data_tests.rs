@@ -776,6 +776,22 @@ fn drs_min_clamped_hint_explains_saved_to_effective_floor() {
     for opt in 0..=5 {
         assert_eq!(a.hint(&d, "drs_min_scale", opt), None, "FSR 4 supports option {opt}");
     }
+
+    // F3: When selected upscaler (XeSS = 4) falls back to Game's own (running_upscaler = 1), clamp hint and pixel
+    // notes must follow the running engine (Game's own clamps 42% -> 50%).
+    a.settings.insert("dlss", 4);
+    a.s.running_upscaler = 1; // Game's own + 1
+    a.s.picture_size = [3840, 2160];
+    assert_eq!(
+        a.hint(&d, "drs_min_scale", 1),
+        Some(with(super::facts::DRS_MIN_CLAMPED_HINT, vec![json!(42), json!(50), t("Game's own"), json!(42)])),
+        "XeSS fallback to Game's own clamps 42% to 50%"
+    );
+    assert_eq!(
+        a.note(&d, "drs_min_scale", 1),
+        Some(with("%dx%d", vec![json!(1920), json!(1080)])),
+        "XeSS fallback to Game's own shows 50% size (1920x1080)"
+    );
 }
 
 /// Every `Names::text()` template key (including `DRS_MIN_CLAMPED_HINT`) has a non-empty translation across all 13

@@ -1146,6 +1146,7 @@ pub fn status_json(s: Option<&host_sys::settings_link::LsRendererStatus>) -> J {
             "levels": s.map_or([0, 0], |s| [s.mic_levels[0].clamp(0, 1000), s.mic_levels[1].clamp(0, 1000)]),
         },
         "upscaler": s.and_then(|s| upscaler_id(s.upscaler)),
+        "runningUpscaler": s.and_then(|s| (s.running_upscaler > 0).then(|| s.running_upscaler - 1)),
         "menuOpen": host_sys::settings_link::menu_open(),
     })
 }

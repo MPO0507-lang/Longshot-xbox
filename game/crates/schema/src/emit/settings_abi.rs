@@ -336,6 +336,11 @@ mod tests {
             layout_hash(&[field("resolution", "resolution")]),
             "resolution wire-encoding change must invalidate LS_SETTINGS_LAYOUT"
         );
+        assert_ne!(
+            layout_hash(&[field("dlss", "int")]),
+            layout_hash(&[field("dlss", "upscaler")]),
+            "upscaler wire-encoding change must invalidate LS_SETTINGS_LAYOUT"
+        );
         let h = header(&[size, gpu, field("vsync", "int")]);
         assert!(h.contains("int32_t output_res_w;"));
         assert!(h.contains("char gpu_device_id[LS_SETTINGS_ID_BYTES];"));

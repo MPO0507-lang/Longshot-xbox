@@ -24,6 +24,7 @@ struct Sample {
     Route route = Route::Network;
     int engine = upscaler_rows::GAME;   // (Route::Engine: the upscaler that drew, upscaler_rows' numbering)
     bool fxaa = false;                  // (Route::StandIn: FXAA on its input)
+    bool native_aa = false;             // (Route::Engine: fixed 100% Native AA mode vs scaled feature at 100%)
     uint32_t in_w = 0, in_h = 0, out_w = 0, out_h = 0;
 };
 
@@ -106,7 +107,7 @@ inline void footer_lines(const Sample* s, int upscaler, int resolution, std::str
         break;
     }
     if (native) {
-        out[1] = label + engine_name(s->engine, true);
+        out[1] = label + engine_name(s->engine, s->native_aa);
         return;
     }
     const char* stop = stop_name(s->engine, share);
