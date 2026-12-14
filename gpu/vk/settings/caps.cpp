@@ -16,7 +16,11 @@ namespace {
 void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, cap, name.c_str()); }
 /// Gameplay upscaling path for `Game's own` on this GPU (shared with vk_shader.cpp / vk_draw.cpp).
 game_upscale_policy::Path game_upscale_path() {
+    if (!dev.coopmat_ready.load(std::memory_order_acquire)) return game_upscale_policy::Path::Native;
     const uint64_t key = game_upscale_policy::gameplay_key_for_resolution(effective_resolution_id());
+    static const bool no_f16 = env_on("RX_VK_NO_F16");
+    static const char* const env_network_keep = getenv("RX_VK_NETWORK_KEEP");
+    static const char* const env_taau_keys = getenv("RX_VK_TAAU_KEYS");
     game_upscale_policy::Inputs in{};
     in.native_mma = dev.native_mma;
     in.mma_software = Shader::Backend::SPIRV::mma_software;
@@ -24,11 +28,11 @@ game_upscale_policy::Path game_upscale_path() {
     in.mma_wmma16 = Shader::Backend::SPIRV::mma_wmma16;
     in.wmma16_fits = !program_software_known(key);
     in.cached_left_out = program_left_out_known(key);
-    in.no_f16 = env_on("RX_VK_NO_F16");
+    in.no_f16 = no_f16;
     in.shader_f16 = dev.vk12.shaderFloat16;
     in.push_descriptor = dev.push_descriptor && vkCmdPushDescriptorSetKHR != nullptr;
-    in.env_network_keep = getenv("RX_VK_NETWORK_KEEP");
-    in.env_taau_keys = getenv("RX_VK_TAAU_KEYS");
+    in.env_network_keep = env_network_keep;
+    in.env_taau_keys = env_taau_keys;
     return game_upscale_policy::classify(key, in);
 }
 }  // namespace

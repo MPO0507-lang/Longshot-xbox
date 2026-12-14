@@ -100,7 +100,6 @@ static std::mutex left_out_mu;
 static std::unordered_set<uint64_t> left_out_keys;
 static bool left_out_loaded = false;
 static std::string left_out_path();
-static bool loaded_program_wmma16_software(uint64_t key);
 static FILE* left_out_open(const std::string& path, bool append) {
 #ifdef _WIN32
     const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
@@ -127,7 +126,7 @@ static bool left_out_known(uint64_t key) {
     return left_out_keys.count(key) != 0;
 }
 bool program_left_out_known(uint64_t key) {
-    if (!dev.device || !dev.props.vendorID || !host) return false;
+    if (!dev.coopmat_ready.load(std::memory_order_acquire) || !dev.device || !dev.props.vendorID || !host) return false;
     return left_out_known(key);
 }
 static void left_out_remember(uint64_t key) {
@@ -141,10 +140,10 @@ static void left_out_remember(uint64_t key) {
 }
 // (a kept network whose WMMA16 fit failed runs the software multiplies, and its program is cached like any other: a cache hit does not
 // pass the fit check again, so its key is remembered in this file as its complement, apart from the keys left out; if the key file
-// is absent for a seeded cache, any already-loaded compute variant is also checked against Wmma16Fits)
+// is absent for a seeded cache, program_note_loaded() checks compute cooperative-matrix programs once on cache load against Wmma16Fits)
 bool program_software_known(uint64_t key) {
-    if (!dev.device || !dev.props.vendorID || !host) return false;
-    return left_out_known(~key) || loaded_program_wmma16_software(key);
+    if (!dev.coopmat_ready.load(std::memory_order_acquire) || !dev.device || !dev.props.vendorID || !host) return false;
+    return left_out_known(~key);
 }
 static void software_remember(uint64_t key) { left_out_remember(~key); }
 }
@@ -1858,7 +1857,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 gate.shader_f16 = dev.vk12.shaderFloat16;
                 if (game_upscale_policy::network_left_out(kept_one, gate)) throw std::runtime_error(network_left_out);
                 // (kept on the software multiplies, and the program cache's hit skips this fit check: remember it when saved)
-                p.wmma16_software = !gate.wmma16_fits;
+                p.wmma16_software |= !gate.wmma16_fits;
             }
             // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
             const auto& wg = t->program.workgroup_size;
@@ -3236,40 +3235,23 @@ void program_created_forget(uint64_t serial) {
     created_codes.erase(serial);
 }
 // (longshot) When longshot_left_out_*.bin has no record for a kept network (e.g. a program cache seeded from the shader store
-// into a fresh game folder), check any loaded compute cooperative-matrix variant against Wmma16Fits and remember it if it runs in software.
-static bool loaded_program_wmma16_software(uint64_t key) {
-    if (!Shader::Backend::SPIRV::mma_wmma16 || Shader::Backend::SPIRV::mma_software) return false;
-    struct Probe {
-        std::array<uint32_t, 3> wg;
-        uint32_t shared_memory;
-        bool uses_int8, uses_int16;
-    };
-    std::vector<Probe> probes;
-    {
-        std::lock_guard lk(shader_mu);
-        const auto it = programs.find(key);
-        if (it == programs.end()) return false;
-        for (const auto& p : it->second) {
-            if (!p || !p->ready.load(std::memory_order_acquire) || p->failed || !p->compute || p->stages.empty()) continue;
-            const Shader::Info& info = p->stages[0].info;
-            if (!info.uses_cooperative_matrix) continue;
-            probes.push_back({p->workgroup, p->shared_memory, info.uses_int8, info.uses_int16});
-        }
-    }
-    for (const Probe& pr : probes) {
-        Shader::IR::Program ir{};
-        ir.stage = Shader::Stage::Compute;
-        ir.workgroup_size = pr.wg;
-        ir.shared_memory_size = pr.shared_memory;
-        ir.info.uses_int8 = pr.uses_int8;
-        ir.info.uses_int16 = pr.uses_int16;
-        const uint64_t threads = uint64_t(pr.wg[0]) * pr.wg[1] * pr.wg[2];
-        if (!Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(threads), ir)) {
-            software_remember(key);
-            return true;
-        }
-    }
-    return false;
+// into a fresh game folder), check a compute cooperative-matrix program once on cache load against Wmma16Fits and remember it
+// if it runs in software. Checking on load keeps program_software_known() off shader_mu and allocation-free on repeat polls.
+void program_note_loaded(const Program& p) {
+    if (!dev.coopmat_ready.load(std::memory_order_acquire)) return;
+    if (!Shader::Backend::SPIRV::mma_wmma16 || Shader::Backend::SPIRV::mma_software) return;
+    if (p.failed || !p.compute || p.stages.empty()) return;
+    const Shader::Info& info = p.stages[0].info;
+    if (!info.uses_cooperative_matrix) return;
+    if (left_out_known(~p.key)) return;
+    Shader::IR::Program ir{};
+    ir.stage = Shader::Stage::Compute;
+    ir.workgroup_size = p.workgroup;
+    ir.shared_memory_size = p.shared_memory;
+    ir.info.uses_int8 = info.uses_int8;
+    ir.info.uses_int16 = info.uses_int16;
+    const uint64_t threads = uint64_t(p.workgroup[0]) * p.workgroup[1] * p.workgroup[2];
+    if (!Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(threads), ir)) software_remember(p.key);
 }
 int64_t shader_translated() {
     return st_translated.load();

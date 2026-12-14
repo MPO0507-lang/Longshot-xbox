@@ -15,20 +15,61 @@ namespace gup = mkwvk::game_upscale_policy;
 namespace ur = mkwvk::upscaler_rows;
 using Path = gup::Path;
 
-// vk_shader.cpp's key file and save/prepare commit paths, over stubs
+// vk_shader.cpp's key file and save/prepare/load commit paths, over stubs
 static std::string g_file;
 static std::string left_out_path() { return g_file; }
-static struct { void* device = reinterpret_cast<void*>(1); struct { unsigned vendorID = 1; } props; } dev;
+static struct {
+  std::atomic<bool> coopmat_ready{true};
+  void* device = reinterpret_cast<void*>(1);
+  struct { unsigned vendorID = 1; } props;
+} dev;
 static void* host = reinterpret_cast<void*>(1);
-static std::unordered_set<uint64_t> g_loaded_software_keys;
-static bool loaded_program_wmma16_software(uint64_t key);
 #include "cut/game_upscale_key_file.inc"
 
-static bool loaded_program_wmma16_software(uint64_t key) {
-  if (!g_loaded_software_keys.count(key)) return false;
-  software_remember(key);
-  return true;
+namespace Shader {
+enum class Stage { Compute };
+struct Info {
+  bool uses_cooperative_matrix = false;
+  bool uses_int8 = false;
+  bool uses_int16 = false;
+};
+namespace IR {
+struct Program {
+  Stage stage = Stage::Compute;
+  std::array<uint32_t, 3> workgroup_size{1, 1, 1};
+  uint32_t shared_memory_size = 0;
+  Info info;
+};
+}   // namespace IR
+struct Profile {};
+namespace Backend::SPIRV {
+static bool mma_wmma16 = true;
+static bool mma_software = false;
+static bool g_wmma16_fits = true;
+static int g_wmma16_fit_calls = 0;
+static bool Wmma16Fits(const Profile&, const IR::Program&) {
+  g_wmma16_fit_calls++;
+  return g_wmma16_fits;
 }
+}   // namespace Backend::SPIRV
+}   // namespace Shader
+
+static const Shader::Profile& profile_pinned(uint64_t) {
+  static const Shader::Profile p{};
+  return p;
+}
+struct Stage {
+  Shader::Info info;
+};
+struct Program {
+  uint64_t key = 0;
+  bool compute = true;
+  bool failed = false;
+  std::array<uint32_t, 3> workgroup{32, 1, 1};
+  uint32_t shared_memory = 0;
+  std::vector<Stage> stages;
+};
+#include "cut/game_upscale_note_loaded.inc"
 
 struct MockProgram {
   uint64_t key = 0;
@@ -59,7 +100,15 @@ static SeedResult run_seed_commit(std::vector<Try>& kept, std::unordered_set<uin
 }
 
 // (a new run: nothing read yet, as at the start of the process)
-static void restart() { left_out_keys.clear(), left_out_loaded = false, g_loaded_software_keys.clear(); }
+static void restart() {
+  left_out_keys.clear();
+  left_out_loaded = false;
+  dev.coopmat_ready.store(true, std::memory_order_release);
+  Shader::Backend::SPIRV::mma_wmma16 = true;
+  Shader::Backend::SPIRV::mma_software = false;
+  Shader::Backend::SPIRV::g_wmma16_fits = true;
+  Shader::Backend::SPIRV::g_wmma16_fit_calls = 0;
+}
 
 static Path path(int resolution, const gup::Inputs& in) { return gup::classify(gup::gameplay_key_for_resolution(resolution), in); }
 // (a card that runs the game's network where the console does: an RTX; push descriptors, shader float16)
@@ -222,13 +271,55 @@ TEST_CASE("a kept network saved by shader preparation is reported as software mu
   CHECK(status() == Path::Software);
   restart();
   CHECK(status() == Path::Software);
-  // Seeded program cache copied into a fresh game folder without longshot_left_out_*.bin: once loaded, the fallback check
-  // detects the software-multiply program and remembers it for subsequent launches.
+  // Seeded program cache copied into a fresh game folder without longshot_left_out_*.bin: program_note_loaded checks
+  // Wmma16Fits once on cache load (zero Wmma16Fits work on repeat program_software_known() status polls).
   g_file = (dir.path / "seeded_folder_left_out.bin").string();
   restart();
   CHECK(status() == Path::Native);
-  g_loaded_software_keys.insert(key);
+  Program loaded_fit;
+  loaded_fit.key = gup::kGameplay75Key;
+  loaded_fit.stages.push_back(Stage{{true, false, false}});
+  Shader::Backend::SPIRV::g_wmma16_fits = true;
+  program_note_loaded(loaded_fit);
+  CHECK(Shader::Backend::SPIRV::g_wmma16_fit_calls == 1);
+  for (int i = 0; i < 8; i++) CHECK(!program_software_known(gup::kGameplay75Key));
+  CHECK(Shader::Backend::SPIRV::g_wmma16_fit_calls == 1);
+
+  Program loaded_sw;
+  loaded_sw.key = key;
+  loaded_sw.stages.push_back(Stage{{true, false, false}});
+  Shader::Backend::SPIRV::g_wmma16_fits = false;
+  Shader::Backend::SPIRV::g_wmma16_fit_calls = 0;
+  program_note_loaded(loaded_sw);
+  CHECK(Shader::Backend::SPIRV::g_wmma16_fit_calls == 1);
+  // A second cached variant of the same key short-circuits via left_out_known(~key) without re-running Wmma16Fits.
+  program_note_loaded(loaded_sw);
+  CHECK(Shader::Backend::SPIRV::g_wmma16_fit_calls == 1);
   CHECK(status() == Path::Software);
-  restart();   // clears g_loaded_software_keys too; the remembered key file now answers without the loaded program
+  CHECK(Shader::Backend::SPIRV::g_wmma16_fit_calls == 1);
+  restart();   // the remembered key file now answers without reloading or re-checking Wmma16Fits
   CHECK(status() == Path::Software);
+  CHECK(Shader::Backend::SPIRV::g_wmma16_fit_calls == 0);
+}
+
+TEST_CASE("status queries before coopmat_init completes do not latch left_out_loaded against the wrong path") {
+  const TempDir dir;
+  const std::string real_file = (dir.path / "real_left_out.bin").string();
+  const std::string early_file = (dir.path / "early_pre_coopmat.bin").string();
+  const uint64_t key = gup::kGameplay100Key;
+  g_file = real_file;
+  restart();
+  software_remember(key);
+  // Simulate a fresh launch where fill_renderer_status polls before coopmat_init() finishes.
+  restart();
+  g_file = early_file;
+  dev.coopmat_ready.store(false, std::memory_order_release);
+  CHECK(!program_left_out_known(key));
+  CHECK(!program_software_known(key));
+  CHECK(!left_out_loaded);
+  // Once coopmat_init() finishes and left_out_path() resolves to the final device path, the real key file loads.
+  g_file = real_file;
+  dev.coopmat_ready.store(true, std::memory_order_release);
+  CHECK(program_software_known(key));
+  CHECK(!program_left_out_known(key));
 }
