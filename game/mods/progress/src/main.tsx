@@ -387,11 +387,13 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
         <Text style={s.emptyText}>{t("Load a save to see what you have done and what is left to find.")}</Text>
       </Box>
     );
-  // (the row chosen, the same for the List and the line shown in full: the one chosen, or on a kind's heading the
-  //  first line under it)
+  // (the row chosen, the same for the List and the line shown in full: a line, the one chosen or the first from its
+  //  place; a kind's heading only the list's first, the player's way out above it, the line shown the first under it)
   const atRow = rows.findIndex((r) => rowKey(r) === at.key);
-  const sel = atRow >= 0 ? atRow : Math.max(0, Math.min(at.i, rows.length - 1));
-  const pickRow = rows.findIndex((r, i) => i >= sel && "line" in r);
+  const want = atRow >= 0 ? atRow : Math.max(0, Math.min(at.i, rows.length - 1));
+  const lineFrom = (from: number): number => rows.findIndex((r, i) => i >= from && "line" in r);
+  const sel = atRow === 0 || lineFrom(want) < 0 ? want : lineFrom(want);
+  const pickRow = lineFrom(sel);
   const area = list.find((x) => x.key === chosen);
   const markIn = (line: number) => markOf(c, states, chosen, placed?.key === chosen ? placed.places : null, line);
   const pickedLine = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;
@@ -419,7 +421,12 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             <Box style={s.panel}>
               {kept.map ? null : <>
                 <Lines c={c} states={states} rows={rows} sel={sel} pickRow={pickRow} arrive={arrive} arrived={arrived}
-                  onPick={(i, r) => setAt({ i, key: rowKey(r) })} />
+                  onPick={(i, r) => {
+                    // (a kind's heading is no stop: the line past it, the way the cursor went; the first heading is,
+                    //  on the way up out of the list)
+                    const j = "line" in r || i === 0 ? i : i > sel ? i + 1 : i - 1;
+                    setAt({ i: j, key: rowKey(rows[j] ?? r) });
+                  }} />
                 {pickedLine < 0 ? null : <Detail c={c} states={states} line={pickedLine} mark={markIn(pickedLine)} />}
               </>}
             </Box>

@@ -1076,6 +1076,51 @@ export default {
     assert.ok(under().startsWith(CLIFF), "still the line chosen: " + under().slice(0, 200));
   },
 
+  // (on a kind's heading, the line under it stayed lit and shown: a press seemed lost, the next one moved on)
+  "the D-pad walks the List's lines, past the kinds' headings, the first heading left the way out above": async (game, assert) => {
+    valley(game);
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    game.setSetting("progress_marks", false);
+    await game.frames(1);
+    await pressKey(game);
+    game.ui.activate("All");
+    await drawn(game);
+    const lines = (): UiTreeNode => game.ui.find({ focusKey: "lines" });
+    const sel = (): number => lines().props?.selected as number;
+    assert.equal(sel(), 1, "the first line chosen, not the heading over it");
+    // (Down, as the List steps it: one row on; over a heading, two)
+    const steps: number[] = [];
+    for (let k = 0; k < 40; k++) {
+      const was = sel();
+      try {
+        game.ui.change(lines(), was + 1);
+      } catch {
+        break;
+      }
+      await game.frames(3);
+      steps.push(sel() - was);
+      if (sel() - was === 2)
+        break;
+    }
+    assert.equal(steps[steps.length - 1], 2, `a heading passed in one press: ${steps}`);
+    assert.ok(steps.every((d) => d === 1 || d === 2), `${steps}`);
+    // (Up: back over it in one press too)
+    const past = sel();
+    game.ui.change(lines(), past - 1);
+    await game.frames(3);
+    assert.equal(sel(), past - 2, "Up over the heading in one press");
+    // (from the first line, Up reaches the first heading: the next Up leaves the list for the controls above)
+    for (let k = 0; k < 40 && sel() > 1; k++) {
+      game.ui.change(lines(), sel() - 1);
+      await game.frames(3);
+    }
+    assert.equal(sel(), 1);
+    game.ui.change(lines(), 0);
+    await game.frames(3);
+    assert.equal(sel(), 0, "the first heading, on the way out");
+  },
+
   "the line shown in full is the List's, when a filter leaves fewer lines than the place chosen": async (game, assert) => {
     valley(game);
     await catalogueRead(game);
@@ -1087,9 +1132,10 @@ export default {
     await drawn(game);
     // (the area's last line chosen: one not feasible yet)
     const lines = (): UiTreeNode => game.ui.find({ focusKey: "lines" });
+    // (Down, as the List steps it: one row past the line chosen)
     for (let k = 1, was = 0; k < 300; k++) {
       try {
-        game.ui.change(lines(), k);
+        game.ui.change(lines(), was + 1);
       } catch {
         break;
       }
