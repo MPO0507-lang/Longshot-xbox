@@ -17,7 +17,10 @@ using namespace dlss_meshcap;
 
 TEST_CASE("the arena: the draw arguments, two counters, the trash, the map, run A's slots, run B's slots, in that order") {
     const Layout l = layout(4096, 8192);
-    CHECK(kCounterA == kDrawArgs + 1);   // (run A's counter is the upscale's instance count)
+    CHECK(kInstances == kDrawArgs + 1);  // (the draw's instance count, written by the count pass)
+    CHECK(kCounterA != kInstances);      // (run A's counter is not it: it can pass max_slots)
+    CHECK(kCounterA >= kStats + kStatWords);
+    CHECK(kCounterA < kTrash);
     CHECK(kCounterB > kDrawArgs + 3);    // (run B's is past the draw arguments)
     CHECK(kCounterB < kTrash);
     CHECK(l.map == kTrash + kTrashWords);
@@ -107,6 +110,9 @@ TEST_CASE("the counts: after run B's counter, before the trash; their shader's p
     CHECK(declarations(count, "uniform P {", "} pc;") ==
           std::vector<std::string>{"uint64_t arena", "uint slots_a, slots_b, map, max_slots", "float half_w, half_h", "float limit", "uint pad"});
     CHECK(src_has(count, "const uint kStats = 5u;"));
+    CHECK(src_has(count, "const uint kInstances = 1u, kCounterA = 14u;"));
+    CHECK(kInstances == 1u);
+    CHECK(kCounterA == 14u);
     CHECK(src_has(count, "const uint kHead = 4u, kCorners = 96u, kSlotWordsA = kHead + kCorners * 5u, kSlotWordsB = kHead + kCorners * 4u;"));
 }
 
@@ -131,6 +137,77 @@ TEST_CASE("the copies of c4 and c5 and their sets: a ring as long as the chain's
     CHECK(src_has(chain, "const int ring = (int)dlss_meshcap::ring_of(frame), was = (int)dlss_meshcap::ring_before(frame), at = (int)(frame & 1);"));
 }
 
+TEST_CASE("the upscale draws no more slots than the arena has, and reads nothing outside it (BeanBot F2)") {
+    // (a workgroup counts in run A's counter whether a slot was left for it or not: the draw takes it held to max_slots)
+    CHECK(instances(0, 8192) == 0u);
+    CHECK(instances(300, 8192) == 300u);
+    CHECK(instances(8192, 8192) == 8192u);
+    CHECK(instances(20000, 8192) == 8192u);
+    static_assert(instances(9000, kLayout.max_slots) == kLayout.max_slots);
+    // (the count pass writes it from run A's counter, invocation 0 alone; it runs before the draw, with a barrier for
+    // the draw's indirect read)
+    const std::string count = read_repo_file("gpu/vk/shaders/dlss_meshcap_count.comp");
+    CHECK(src_has(count, "const uint slots = min(a.w[kCounterA], pc.max_slots);"));
+    CHECK(src_has(count, "if (i == 0u) a.w[kInstances] = slots;"));
+    CHECK(src_has(count, "if (key >= pc.slots_a - pc.map) {"));
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    const size_t pass = src_at(chain, "vkCmdDispatch(cmd, (dlss_meshcap::kLayout.max_slots + 63) / 64, 1, 1);");
+    const size_t barrier = chain.find("VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);", pass);
+    const size_t draw = chain.find("vkCmdDrawIndirect(cmd, s.meshcap_arenas[at].buffer, dlss_meshcap::kDrawArgs * 4, 1,", pass);
+    REQUIRE(pass != std::string::npos);
+    CHECK(barrier < draw);
+    CHECK(draw != std::string::npos);
+    // (the upscale's shader bounds the instance, the key and the partner by the arena's layout)
+    const std::string vert = read_repo_file("gpu/vk/shaders/dlss_meshcap.vert");
+    CHECK(src_has(vert, "const uint max_slots = (pc.slots_b - pc.slots_a) / kSlotWordsA, map_size = pc.slots_a - pc.map;"));
+    CHECK(src_has(vert, "if (uint(gl_InstanceIndex) >= max_slots) return;"));
+    CHECK(src_has(vert, "if (tri >= min(primitives, kCorners) || key >= map_size) return;"));
+    CHECK(src_has(vert, "if (b1 == 0u || b1 > max_slots) return;"));
+    CHECK((kLayout.slots_b - kLayout.slots_a) / kSlotWordsA == kLayout.max_slots);
+    CHECK(kLayout.slots_a - kLayout.map == kLayout.max_tasks * kMeshPerTask);
+}
+
+TEST_CASE("the runs are drawn only when the engine's history is the frame just before (BeanBot F6)") {
+    CHECK(history_fits(true, 41, 42));
+    CHECK(!history_fits(true, 40, 42));   // (an upscale left out: history two frames old, run B's constants one)
+    CHECK(!history_fits(false, 41, 42));
+    CHECK(!history_fits(true, 0, 1));
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    CHECK(src_has(chain, "if (used && dlss_meshcap::history_fits(history, last, frame) && dlss_math::reprojection(cam.current, before, reproject)) {"));
+}
+
+TEST_CASE("the review's corrections in the chain and the draw recording (BeanBot F1, F4, F7, F8 on #4044)") {
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp"), draw = read_repo_file("gpu/vk/vk_draw.cpp");
+    const std::string make = src_block(chain, "bool make_meshcap(State& s) {");
+    // (F1) the arena is a transfer source: its first words are copied out for the status line
+    CHECK(src_has(make, "VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |"));
+    CHECK(src_has(chain, "vkCmdCopyBuffer(cmd, s.meshcap_arenas[at].buffer, h.buffer, 1, &region);"));
+    // (F8) a failure part way lets go of what was made: the arenas, the copies, the pool, the layouts, the pipelines
+    const size_t no = src_at(make, "const auto no = [&](const char* why) {"), said = make.find("the captured programs keep the motion under them", no);
+    REQUIRE(no != std::string::npos);
+    for (const char* gone : {"if (a.buffer) destroy_buffer(a.buffer, a.memory), a = {};", "if (c.buffer) destroy_buffer(c.buffer, c.memory), c = {};",
+                             "vkDestroyDescriptorPool(dev.device, s.meshcap_pool, nullptr)", "set(s.meshcap_set);",
+                             "pipe(s.meshcap_draw), layout(s.meshcap_layout), set(s.meshcap_draw_set);",
+                             "pipe(s.meshcap_count), layout(s.meshcap_count_layout), set(s.meshcap_count_set);"}) {
+        const size_t at = make.find(gone, no);
+        CHECK(at != std::string::npos);
+        CHECK(at < said);
+    }
+    // (F4) the mesh patch is given the lanes a subgroup is known to hold: 32 where the stage is pinned, a fixed size, else 0
+    const std::string lanes = src_block(draw, "static uint32_t mesh_capture_lanes() {");
+    CHECK(src_has(lanes, "if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT)) return 0;"));
+    CHECK(src_has(lanes, "if (pins_32(VK_SHADER_STAGE_MESH_BIT_EXT)) return 32;"));
+    CHECK(src_has(draw, "mesh_capture_spirv::patch_mesh(code, patched, &no, mesh_capture_lanes())"));
+    // (F7) a program translated in this run keeps its stages for its copy; one whose code is not to be had yet is
+    // tried again, not refused for good
+    const std::string variant = src_block(draw, "static Program* mesh_capture_variant(const Program& plain) {");
+    CHECK(src_at(variant, "temporal_meshcap_stage_code(plain.key, plain.variant, k, code)") < src_at(variant, "program_cache_stage_code(plain, k, code)"));
+    CHECK(src_at(variant, "retry_at[id] = frame + kRetry;") < src_at(variant, "std::unique_ptr<Program>& slot = made[id];"));
+    CHECK(src_has(read_repo_file("gpu/vk/vk_rt_scene.cpp"),
+                  "if (p.mesh && !p.fallback && spirv.size() == p.stages.size()) temporal_meshcap_translated(p.key, p.variant, spirv);"));
+    CHECK(src_has(chain, "if (!temporal_meshcap_program(key)) return;"));
+}
+
 TEST_CASE("the guard's limit: RX_VK_DLSS_MESHCAP_LIMIT in render pixels, else 6") {
     CHECK(limit_of(nullptr) == kLimit);
     CHECK(limit_of("") == kLimit);
@@ -152,10 +229,11 @@ TEST_CASE("a program's runs: listed, native mesh shaders, one draw, into the sce
 
 TEST_CASE("the chain and the draw recording hang the mesh capture where the others are") {
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp"), chain = read_repo_file("gpu/vk/vk_temporal.cpp");
-    CHECK(src_has(chain, "const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion);"));
+    CHECK(src_has(chain, "const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion, fg_last);"));
+    // (each path gives the frame its history is from, as to turf_motion)
     // (in the engines' path, after the turf's: the first is frame generation's inputs' path)
     const size_t turf = src_at(chain, "const int turfed = turf_motion(cmd, cam, previous, rw, rh, dview, motion, seen);");
-    CHECK(chain.find("const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion);", turf) != std::string::npos);
+    CHECK(chain.find("const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion, seen);", turf) != std::string::npos);
     CHECK(src_has(chain, "if (show_motion && (actors || captured || turfed || meshed)) {"));
     // (both of the indirect mesh draws' calls are followed by the runs)
     size_t n = 0;

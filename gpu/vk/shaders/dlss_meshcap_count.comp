@@ -5,7 +5,8 @@
 // kStats): one invocation a slot of run A. Whether it has a partner in run B, whether their counts agree, and how far each
 // corner moved between the two runs in render pixels (both runs are in this frame's clip space: that is the blade's own
 // move, the wind's and the push's, with no camera in it), in four classes and the largest. Atomics into the arena's
-// words kStats.. (cleared with the arena)
+// words kStats.. (cleared with the arena). And the upscale's instance count: run A's counter held to max_slots (a
+// workgroup counts whether a slot was left for it or not), written by invocation 0 alone into a word no other reads
 layout(local_size_x = 64) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
 layout(push_constant) uniform P {
@@ -18,6 +19,7 @@ layout(push_constant) uniform P {
 
 const uint kHead = 4u, kCorners = 96u, kSlotWordsA = kHead + kCorners * 5u, kSlotWordsB = kHead + kCorners * 4u;
 const uint kStats = 5u;   // (+0 slots, +1 no partner, +2 counts differ, +3 paired, +4..+7 corners under 1, 4, 16 px and over, +8 the largest x 16)
+const uint kInstances = 1u, kCounterA = 14u;   // (dlss_meshcap.h: the draw's instance count, run A's counter)
 
 vec4 corner(Words a, uint at, uint c) {
     const uint q = at + kHead + c * 4u;
@@ -27,10 +29,13 @@ vec4 corner(Words a, uint at, uint c) {
 void main() {
     Words a = Words(pc.arena);
     const uint i = gl_GlobalInvocationID.x;
-    if (i >= min(a.w[1], pc.max_slots)) return;
+    const uint slots = min(a.w[kCounterA], pc.max_slots);
+    if (i == 0u) a.w[kInstances] = slots;
+    if (i >= slots) return;
     atomicAdd(a.w[kStats], 1u);
     const uint sa = pc.slots_a + i * kSlotWordsA;
     const uint key = a.w[sa], vertices = min(a.w[sa + 1u], kCorners);
+    if (key >= pc.slots_a - pc.map) { atomicAdd(a.w[kStats + 1u], 1u); return; }   // (past the map: no partner to look up)
     const uint b1 = a.w[pc.map + key];
     if (b1 == 0u || b1 > pc.max_slots) { atomicAdd(a.w[kStats + 1u], 1u); return; }
     const uint sb = pc.slots_b + (b1 - 1u) * kSlotWordsB;

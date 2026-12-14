@@ -44,10 +44,16 @@ uint turf_mix(uint h) {
     return h;
 }
 
-// A root's first slot and its tag (never 0)
-void turf_key(vec3 root, out uint slot, out uint tag) {
+// A slot's first word: its blade's tag (kTagBits), or 0 when empty. kShared: a second blade had the same tag (two roots
+// in one place of the grid, or two hashes alike); the slot's direction is the first one's alone, and no blade is paired
+// with it in the next frame (dlss_turf_keys.comp, dlss_turf.vert)
+const uint kTagBits = 0x7fffffffu, kShared = 0x80000000u;
+
+// A root's first slot and its tag (never 0, its top bit clear), by its kind too (pc.type): the frame's pools share one
+// table, and a blade and a ribbon on one root are two entries, not one shared slot
+void turf_key(vec3 root, uint kind, out uint slot, out uint tag) {
     const ivec3 q = ivec3(floor(clamp(root * kGrid, vec3(-2.0e9), vec3(2.0e9))));
-    const uint h = turf_mix(uint(q.x) ^ turf_mix(uint(q.y) ^ turf_mix(uint(q.z) ^ 0x9e3779b9u)));
+    const uint h = turf_mix(uint(q.x) ^ turf_mix(uint(q.y) ^ turf_mix(uint(q.z) ^ (0x9e3779b9u + kind))));
     slot = h & (turf_slots() - 1u);
-    tag = turf_mix(h ^ 0x7f4a7c15u) | 1u;
+    tag = (turf_mix(h ^ 0x7f4a7c15u) & kTagBits) | 1u;
 }

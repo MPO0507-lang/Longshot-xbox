@@ -32,12 +32,17 @@ void main() {
     gl_Position = vec4(0.0, 0.0, 0.0, -1.0);   // (nothing: its triangle dropped)
     before = vec4(0.0);
     Words a = Words(pc.arena);
+    // (the arena's bounds, from its layout: max_slots slots of each run between slots_a and slots_b and after it, and
+    // the map from map to slots_a. The count pass holds the instance count to max_slots; these keep every read inside
+    // the arena whatever a slot holds)
+    const uint max_slots = (pc.slots_b - pc.slots_a) / kSlotWordsA, map_size = pc.slots_a - pc.map;
+    if (uint(gl_InstanceIndex) >= max_slots) return;
     const uint sa = pc.slots_a + uint(gl_InstanceIndex) * kSlotWordsA;
     const uint key = a.w[sa], vertices = a.w[sa + 1u], primitives = a.w[sa + 2u];
     const uint tri = uint(gl_VertexIndex) / 3u, k = uint(gl_VertexIndex) % 3u;
-    if (tri >= min(primitives, kCorners)) return;
+    if (tri >= min(primitives, kCorners) || key >= map_size) return;
     const uint b1 = a.w[pc.map + key];
-    if (b1 == 0u) return;
+    if (b1 == 0u || b1 > max_slots) return;
     const uint sb = pc.slots_b + (b1 - 1u) * kSlotWordsB;
     if (a.w[sb] != key || a.w[sb + 1u] != vertices || a.w[sb + 2u] != primitives) return;
     // (the guard: every corner of the triangle, so its three vertices decide alike: one that moved more than pc.limit

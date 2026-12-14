@@ -15,14 +15,21 @@
 
 namespace dlss_meshcap {
 
-/// The arena, in words: the upscale's draw arguments (run A's counter in their instance count), run B's counter, the
-/// trash (where a workgroup with no slot writes), the map, run A's slots, run B's slots
-constexpr uint32_t kDrawArgs = 0, kCounterA = 1, kCounterB = 4, kTrash = 16, kTrashWords = 512, kMap = kTrash + kTrashWords;
+/// The arena, in words: the upscale's draw arguments, run B's counter, the status line's counts, run A's counter, the
+/// trash (where a workgroup with no slot writes), the map, run A's slots, run B's slots. The draw's instance count is not
+/// run A's counter: a workgroup counts there whether a slot was left for it or not, so the counter can pass max_slots.
+/// The count pass (shaders/dlss_meshcap_count.comp) writes the instance count as run A's counter held to max_slots
+constexpr uint32_t kDrawArgs = 0, kInstances = kDrawArgs + 1, kCounterB = 4, kCounterA = 14, kTrash = 16, kTrashWords = 512,
+                   kMap = kTrash + kTrashWords;
 /// The status line's counts (shaders/dlss_meshcap_count.comp), after run B's counter: the slots, those with no partner,
 /// those whose counts differ, those paired, their corners that moved under 1, 4 and 16 pixels and more between the runs,
 /// and the largest move x 16
 constexpr uint32_t kStats = 5, kStatWords = 9;
-static_assert(kStats + kStatWords <= kTrash, "the counts are before the trash");
+static_assert(kStats + kStatWords <= kCounterA && kCounterA < kTrash, "the counts, then run A's counter, before the trash");
+static_assert(kCounterB > kDrawArgs + 3 && kCounterB < kStats, "run B's counter after the draw arguments");
+
+/// The instance count the upscale draws: run A's slots, never more than the arena has
+constexpr uint32_t instances(uint32_t counter_a, uint32_t max_slots) { return counter_a < max_slots ? counter_a : max_slots; }
 constexpr uint32_t kCorners = 96, kHead = 4;
 constexpr uint32_t kSlotWordsA = kHead + kCorners * 4 + kCorners;   // (the header, the corners, a word of indices a triangle)
 constexpr uint32_t kSlotWordsB = kHead + kCorners * 4;
@@ -106,6 +113,11 @@ constexpr uint32_t kRing = 6;
 /// A frame's slot of the ring, and the frame before's
 constexpr uint32_t ring_of(uint64_t frame) { return (uint32_t)(frame % kRing); }
 constexpr uint32_t ring_before(uint64_t frame) { return (uint32_t)((frame + kRing - 1) % kRing); }
+
+/// Whether this frame's runs can be drawn: run B took the constants of the frame just before (frame - 1), so the
+/// engine's history must be that frame (history; last: the frame it is from). An upscale left out makes the history two
+/// frames old, and run B's blades would be moved by one frame against the camera of the one before
+constexpr bool history_fits(bool history, uint64_t last, uint64_t frame) { return history && last != 0 && last + 1 == frame; }
 
 /// A program's capture runs only when its draw is one draw (no count buffer of several), its task count can be had, and
 /// the frame before has copies of this program's c4 and c5

@@ -41,11 +41,11 @@ constexpr uint32_t kArena = 0, kC4 = 1, kC5 = 2, kParams = 3;   // (its bindings
 constexpr uint32_t kTaskWord = 799;   // (the payload word the task's number goes in)
 constexpr uint32_t kMeshPerTask = 32; // (the mesh workgroups a task launches at most: the game's EmitMeshTasks min(n, 32))
 constexpr uint32_t kSlotHead = 4, kCorners = 96;   // (a slot: its header, then 96 corners of 4 words; run A then 96 words of indices)
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;   // (2: the arena's writes are atomic stores; a workgroup must fit one subgroup)
 
 namespace detail {
 enum : uint32_t {
-    OpName = 5, OpEntryPoint = 15, OpTypeVoid = 19, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23,
+    OpName = 5, OpEntryPoint = 15, OpExecutionMode = 16, OpCapability = 17, OpTypeVoid = 19, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23,
     OpTypeArray = 28, OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32, OpConstant = 43, OpFunction = 54,
     OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72,
     OpCompositeExtract = 81, OpBitcast = 124, OpIAdd = 128, OpIMul = 132, OpLogicalAnd = 167, OpSelect = 169, OpIEqual = 170,
@@ -60,7 +60,8 @@ enum : uint32_t {
 constexpr uint32_t kMagic = 0x07230203, kMeshExt = 5365, kTaskExt = 5364, kBuiltIn = 11, kBinding = 33, kDescriptorSet = 34,
                    kBlock = 2, kArrayStride = 6, kOffset = 35, kPosition = 0, kWorkgroupId = 26, kLocalInvocationId = 27,
                    kTriangleIndices = 5296, kInput = 1, kUniform = 2, kStorageBuffer = 12, kPayload = 5402, kScopeDevice = 1,
-                   kScopeSubgroup = 3, kPhysicalStorageBuffer = 5349, kImage = 11;
+                   kScopeSubgroup = 3, kPhysicalStorageBuffer = 5349, kImage = 11, kLocalSize = 17, kGroupNonUniformBallot = 64,
+                   kVersion13 = 0x10300;
 
 struct Out {
     std::vector<uint32_t>& w;
@@ -72,7 +73,9 @@ struct Out {
 
 /// What both patches read of a module
 struct Scan {
-    uint32_t bound = 0;
+    uint32_t bound = 0, version = 0;
+    uint32_t lanes = 0;     // (its workgroup's invocations, LocalSize x * y * z; 0: none given)
+    bool ballot = false;    // (it declares GroupNonUniformBallot, which OpGroupNonUniformBroadcast needs)
     size_t entry_at = 0, first_function = 0, last_decorate_end = 0;
     uint32_t model = 0;
     uint32_t u32 = 0, f32 = 0, boolean = 0, u32x3 = 0;
@@ -95,7 +98,7 @@ struct Scan {
 inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
     const size_t n = in.size();
     if (n < 6 || in[0] != kMagic) return why = "not SPIR-V", false;
-    s.bound = in[3];
+    s.bound = in[3], s.version = in[1];
     std::unordered_map<uint32_t, uint32_t> variable_type;   // (variable -> its pointer type)
     std::unordered_map<uint32_t, uint32_t> ptr_type;        // (a pointer's id -> its type: variables, chains, by address)
     std::unordered_map<uint32_t, uint32_t> int_width;       // (an integer type -> its width; signed in bit 8)
@@ -114,6 +117,12 @@ inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
         switch (code) {
         case OpName:
             if (count >= 3) s.names[a[1]] = std::string(reinterpret_cast<const char*>(&a[2]), strnlen(reinterpret_cast<const char*>(&a[2]), (count - 2) * 4));
+            break;
+        case OpCapability:
+            if (count == 2 && a[1] == kGroupNonUniformBallot) s.ballot = true;
+            break;
+        case OpExecutionMode:
+            if (count == 6 && a[2] == kLocalSize) s.lanes = a[3] * a[4] * a[5];
             break;
         case OpEntryPoint:
             if (s.entry_at) return why = "more than one entry point", false;
@@ -232,6 +241,24 @@ inline void copy_instruction(const std::vector<uint32_t>& in, size_t at, Scan& s
     if (const auto h = s.harmless.find(at); h != s.harmless.end()) out[first + 6] = constant(s, types, h->second);
 }
 
+/// The entry point at `at` with the ids `add` put at the end of its interface: those the patch adds (always), and,
+/// from SPIR-V 1.4 on, where the interface must name every global the entry point uses, the ones the patch reads that
+/// the module's own code may not use (`if_used`: each one not named there yet)
+inline void entry_with(const std::vector<uint32_t>& in, size_t at, const Scan& s, std::initializer_list<uint32_t> add,
+                       std::initializer_list<uint32_t> if_used, std::vector<uint32_t>& out) {
+    const uint32_t count = in[at] >> 16;
+    std::vector<uint32_t> more(add);
+    if (s.version >= 0x10400)
+        for (const uint32_t v : if_used) {
+            bool named = false;
+            for (uint32_t k = 3; k < count; k++) named |= in[at + k] == v;
+            if (v && !named) more.push_back(v);
+        }
+    out.push_back((count + (uint32_t)more.size()) << 16 | (in[at] & 0xffffu));
+    out.insert(out.end(), in.begin() + (ptrdiff_t)at + 1, in.begin() + (ptrdiff_t)(at + count));
+    out.insert(out.end(), more.begin(), more.end());
+}
+
 /// The id of a u32 constant, made in `types` when the module has none
 inline uint32_t constant(Scan& s, Out& types, uint32_t v) {
     if (const auto it = s.u32_constant.find(v); it != s.u32_constant.end()) return it->second;
@@ -274,7 +301,8 @@ inline bool patch_task(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
             o.op(OpAccessChain, {s.payload_u32, p, s.payload, word});
             o.op(OpStore, {p, x});
         }
-        copy_instruction(in, at, s, ty, out);
+        if (at == s.entry_at) entry_with(in, at, s, {}, {s.workgroup_id, s.payload}, out);   // (what the store reads)
+        else copy_instruction(in, at, s, ty, out);
         at += count;
     }
     out[3] = s.bound;
@@ -283,8 +311,13 @@ inline bool patch_task(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
 
 /// in: a mesh module (the translator's: its outputs through Position and PrimitiveTriangleIndicesEXT arrays indexed by the
 /// vertex or primitive, its constant buffers named c0, c3, c4 ...). out: the same with c4 and c5 read from our set, and
-/// what it draws copied into the arena (true). Else out is left alone and *why says what was missing
-inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, const char** why = nullptr) {
+/// what it draws copied into the arena (true). Else out is left alone and *why says what was missing.
+/// subgroup_lanes: the lanes the device's subgroups are known to hold in a mesh stage (vk_draw.cpp mesh_capture_variant:
+/// 32 where the stage is pinned to 32, the fixed size where the device has one, else 0). The workgroup's slot is taken
+/// by its lane 0 and handed to the others by a subgroup broadcast, so a workgroup with more lanes than one subgroup holds
+/// is refused: its later subgroups would write into another workgroup's slot
+inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, const char** why = nullptr,
+                       uint32_t subgroup_lanes = 32) {
     using namespace detail;
     const char* dummy;
     const char*& reason = why ? *why : dummy;
@@ -292,6 +325,8 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
     if (!scan(in, s, reason)) return false;
     if (s.model != kMeshExt) return reason = "not a mesh module", false;
     if (s.set_mesh_outputs.size() != 1) return reason = "not one OpSetMeshOutputsEXT", false;
+    if (!s.lanes || s.lanes > subgroup_lanes) return reason = "its workgroup may be more than one subgroup", false;
+    if (s.version < kVersion13) return reason = "SPIR-V before 1.3: no subgroup operations", false;
     if (!s.position || !s.indices || !s.workgroup_id || !s.local_id || !s.payload || !s.payload_u32 || !s.f32 || !s.boolean)
         return reason = "no Position, triangle indices, ids, payload, float or bool", false;
     std::unordered_set<uint32_t> c4, c5;
@@ -349,14 +384,17 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
     out.reserve(n + types.size() + copies.size() * 12 + 256);
     Out o{out};
     out.insert(out.end(), in.begin(), in.begin() + 5);
+    if (!s.ballot) o.op(OpCapability, {kGroupNonUniformBallot});   // (the broadcast's; capabilities come first)
+    // (every write into the arena is an atomic store, relaxed: the header and the map are written alike by all the
+    // workgroup's lanes, and a workgroup with no slot writes into the trash beside others. Atomic stores do not race,
+    // and the game's code gets no branch)
+    const auto store = [&](uint32_t pointer, uint32_t value) { o.op(OpAtomicStore, {pointer, cdevice, c0, value}); };
     uint32_t pos_base = 0, idx_base = 0;
     for (size_t at = 5; at < n;) {
         const uint32_t count = in[at] >> 16, code = in[at] & 0xffff;
         if (at == s.first_function) out.insert(out.end(), types.begin(), types.end());
         if (at == s.entry_at) {   // (SPIR-V 1.4 on: every global the entry point uses is in its interface)
-            out.push_back((count + 2) << 16 | code);
-            out.insert(out.end(), in.begin() + at + 1, in.begin() + at + count);
-            out.push_back(arena), out.push_back(params);
+            entry_with(in, at, s, {arena, params}, {s.workgroup_id, s.local_id, s.payload}, out);
         } else if (code == OpDecorate && count == 4 && (c4.count(in[at + 1]) || c5.count(in[at + 1])) &&
                    (in[at + 2] == kDescriptorSet || in[at + 2] == kBinding)) {
             // (c4 and c5 read from our copies: set kSet, bindings kC4 and kC5)
@@ -408,7 +446,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
                 const uint32_t at_i = s.bound++, p = s.bound++;
                 o.op(OpIAdd, {s.u32, at_i, base, cparam[i]});
                 o.op(OpAccessChain, {sb_u32, p, arena, c0, at_i});
-                o.op(OpStore, {p, h[i]});
+                store(p, h[i]);
             }
             // (run B: key -> slot + 1 in the map)
             const uint32_t writes = s.bound++, ok_map = s.bound++, mk = s.bound++, mat = s.bound++, mp = s.bound++,
@@ -419,7 +457,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
             o.op(OpSelect, {s.u32, mat, ok_map, mk, prm[kTrash]});
             o.op(OpIAdd, {s.u32, plus, slot, c1});
             o.op(OpAccessChain, {sb_u32, mp, arena, c0, mat});
-            o.op(OpStore, {mp, plus});
+            store(mp, plus);
             // (the corners from the header's end; the indices after them, run A only, else into the trash)
             const uint32_t run_a = s.bound++, ok_idx = s.bound++, ib = s.bound++, tb = s.bound++;
             pos_base = s.bound++, idx_base = s.bound++;
@@ -441,7 +479,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
                 o.op(OpIAdd, {s.u32, i, pos_base, mc});
                 o.op(OpBitcast, {s.u32, bits, value});
                 o.op(OpAccessChain, {sb_u32, p, arena, c0, i});
-                o.op(OpStore, {p, bits});
+                store(p, bits);
             } else {                   // (a triangle: its three indices in a word, 8 bits each)
                 const uint32_t x = s.bound++, y = s.bound++, z = s.bound++, ys = s.bound++, zs = s.bound++, xy = s.bound++,
                                xyz = s.bound++, i = s.bound++, p = s.bound++;
@@ -454,7 +492,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
                 o.op(OpBitwiseOr, {s.u32, xyz, xy, zs});
                 o.op(OpIAdd, {s.u32, i, idx_base, c.indices[0]});
                 o.op(OpAccessChain, {sb_u32, p, arena, c0, i});
-                o.op(OpStore, {p, xyz});
+                store(p, xyz);
             }
         }
         if (at == s.last_decorate_end) {

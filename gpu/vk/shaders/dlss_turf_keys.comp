@@ -11,7 +11,8 @@ layout(std430, binding = 1) readonly buffer Header { uint w[]; } head;   // (its
 layout(std430, binding = 2) buffer Now { uint w[]; } now;                // (this frame's table)
 layout(std430, binding = 3) readonly buffer Then { uint w[]; } then;     // (the frame before's)
 // (the work buffer: words 0-15 the counts (0 records, 1 in reach, 2 kept, 3 no room, 4 found in the frame before's table,
-// 5 of those with another direction), words 16 on four words a pool: its draw's arguments)
+// 5 of those with another direction, 6 sharing a slot's tag with another blade), words 16 on four words a pool: its
+// draw's arguments)
 layout(std430, binding = 4) buffer Work { uint w[]; } work;
 
 void main() {
@@ -30,14 +31,15 @@ void main() {
     if (pc.reach > 0.0 && distance(root, pc.eye_now) > pc.reach) return;
     atomicAdd(work.w[1], 1u);
     uint slot, tag;
-    turf_key(root, slot, tag);
+    turf_key(root, pc.type, slot, tag);
     const uint mask = turf_slots() - 1u;
     if ((pc.mode & 2u) != 0u) {
         for (uint k = 0u; k < kProbes; k++) {
             const uint s = ((slot + k) & mask) * 4u;
             const uint t = then.w[s];
             if (t == 0u) break;
-            if (t != tag) continue;
+            if ((t & kTagBits) != tag) continue;
+            if ((t & kShared) != 0u) break;   // (shared: not paired, dlss_turf.vert)
             atomicAdd(work.w[4], 1u);
             if (any(notEqual(uvec3(then.w[s + 1u], then.w[s + 2u], then.w[s + 3u]), lean))) atomicAdd(work.w[5], 1u);
             break;
@@ -46,10 +48,16 @@ void main() {
     for (uint k = 0u; k < kProbes; k++) {
         const uint s = ((slot + k) & mask) * 4u;
         const uint was = atomicCompSwap(now.w[s], 0u, tag);
-        // (the slot is this blade's; one with the same tag is a blade on the same root: one direction for both)
-        if (was != 0u && was != tag) continue;
-        now.w[s + 1u] = lean.x, now.w[s + 2u] = lean.y, now.w[s + 3u] = lean.z;
-        atomicAdd(work.w[2], 1u);
+        if (was == 0u) {   // (the slot is this blade's: it alone writes the direction)
+            now.w[s + 1u] = lean.x, now.w[s + 2u] = lean.y, now.w[s + 3u] = lean.z;
+            atomicAdd(work.w[2], 1u);
+            return;
+        }
+        if ((was & kTagBits) != tag) continue;
+        // (a blade with the same tag has the slot: the slot is marked shared, and neither blade is paired in the next
+        // frame. Its direction stays the first blade's, never words of two)
+        atomicOr(now.w[s], kShared);
+        atomicAdd(work.w[6], 1u);
         return;
     }
     atomicAdd(work.w[3], 1u);

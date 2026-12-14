@@ -200,6 +200,24 @@ TEST_CASE("the stages' push constants are dlss_turf::Push's, and their table is 
     CHECK(src_has(keys, "work.w[a] = count * (pc.type == 1u ? 12u : 3u)"));
     CHECK(src_has(vert, "const uint per = pc.type == 1u ? 12u : 3u;"));
     CHECK(dlss_turf::kWorkBytes == (16u + 4u * dlss_turf::kPoolsMost) * 4u);
+    // (BeanBot F5) one writer a slot: the blade whose compare-swap found it empty writes the direction; a second blade
+    // with the same tag marks the slot shared and writes nothing, and neither the next frame's draw nor its count pairs
+    // a shared slot. The key has the blade's kind: the pools share the table
+    CHECK(src_has(shared, "const uint kTagBits = 0x7fffffffu, kShared = 0x80000000u;"));
+    CHECK(src_has(shared, "tag = (turf_mix(h ^ 0x7f4a7c15u) & kTagBits) | 1u;"));
+    CHECK(src_has(shared, "void turf_key(vec3 root, uint kind, out uint slot, out uint tag) {"));
+    for (const std::string* text : {&keys, &vert}) {
+        CHECK(src_has(*text, "turf_key(root, pc.type, slot, tag);"));
+        CHECK(src_has(*text, "if ((t & kTagBits) != tag) continue;"));
+        CHECK(src_has(*text, "if ((t & kShared) != 0u) break;"));
+    }
+    const size_t take = src_at(keys, "if (was == 0u) {"), write = src_at(keys, "now.w[s + 1u] = lean.x, now.w[s + 2u] = lean.y, now.w[s + 3u] = lean.z;");
+    const size_t other = src_at(keys, "if ((was & kTagBits) != tag) continue;"), mark = src_at(keys, "atomicOr(now.w[s], kShared);");
+    REQUIRE(take != std::string::npos);
+    CHECK(take < write);
+    CHECK(write < other);   // (the only write of a direction is in the empty slot's branch)
+    CHECK(other < mark);
+    CHECK(keys.find("now.w[s + 1u] =", write + 1) == std::string::npos);
 }
 
 TEST_CASE("a pool's push constants: the frame before's values, or this frame's when there is none to pair with") {

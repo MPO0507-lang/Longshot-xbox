@@ -12443,17 +12443,33 @@ static void turf_motion_note(const dlss_turf::Known& known, const Program& p, co
     temporal_turf_note(t);
 }
 
+/// (longshot, #1449) The lanes a subgroup of a native mesh stage is known to hold, for the mesh capture's patch (its
+/// workgroup's slot goes from lane 0 to the others by a subgroup broadcast: mesh_capture_spirv::patch_mesh refuses a
+/// workgroup larger than this). 32 where build_graphics pins the stage to 32 (pin_subgroup), the device's size where it
+/// has one fixed size, else 0: no capture. None without subgroup operations in mesh stages
+static uint32_t mesh_capture_lanes() {
+    if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT)) return 0;
+    if (pins_32(VK_SHADER_STAGE_MESH_BIT_EXT)) return 32;
+    const bool fixed = dev.subgroup_min ? dev.subgroup_min == dev.subgroup_max : dev.subgroup_size == dev.subgroup_max;
+    return fixed ? dev.subgroup_size : 0;
+}
+
 /// (longshot, #1449) The mesh capture's patched copy of a program (mesh_capture_spirv.h: its task stage keeps its
 /// workgroup's number in the payload, its mesh stage reads c4 and c5 from set 1 and writes what it draws into the arena),
-/// made once from the SPIR-V the program cache keeps, as vk_rt_lit.cpp makes its lit variants. Null: not to be had (said
-/// once a program)
+/// made once from its stages' SPIR-V: as translated in this run (temporal_meshcap_stage_code), else as the program
+/// cache keeps it (as vk_rt_lit.cpp makes its lit variants). Null: not to be had. A program whose SPIR-V is not to be
+/// had yet (translated in this run before its record was saved, or a cache form that keeps none) is tried again after
+/// kRetry frames, as rt_emit's lit programs are; one the patch refuses stays refused (said once a program)
 static Program* mesh_capture_variant(const Program& plain) {
     static std::mutex mu;
     static std::unordered_map<uint64_t, std::unique_ptr<Program>> made;   // (by key and variant; a null: refused for good)
+    static std::unordered_map<uint64_t, uint64_t> retry_at;               // (the frame a program's code is looked for again)
+    constexpr uint64_t kRetry = 120;
     const uint64_t id = (plain.key * 0x9e3779b97f4a7c15ull) ^ (plain.variant + 0x6d65736863617031ull);
     std::lock_guard lk(mu);
     if (const auto it = made.find(id); it != made.end()) return it->second.get();
-    std::unique_ptr<Program>& slot = made[id];
+    const uint64_t frame = texture_frame_no();
+    if (const auto r = retry_at.find(id); r != retry_at.end() && frame < r->second) return nullptr;
     const char* why = nullptr;
     auto v = std::make_unique<Program>();
     if (plain.failed || plain.compute || plain.fallback || !plain.mesh || !temporal_meshcap_set_layout()) why = "not a mesh program, or no set 1";
@@ -12461,16 +12477,21 @@ static Program* mesh_capture_variant(const Program& plain) {
     for (size_t k = 0; k < plain.stages.size() && !why; k++) {
         const Stage& st = plain.stages[k];
         std::vector<uint32_t> code, patched;
-        if (!program_cache_stage_code(plain, k, code)) {
-            why = "a stage's SPIR-V not in the program cache";
-            break;
+        if (!temporal_meshcap_stage_code(plain.key, plain.variant, k, code) && !program_cache_stage_code(plain, k, code)) {
+            for (Stage& made_st : v->stages)
+                if (made_st.module) vkDestroyShaderModule(dev.device, made_st.module, nullptr);
+            if (!retry_at.count(id))
+                logf("vk: upscaler: mesh capture: program %016llx: its SPIR-V is not to be had yet; tried again every %llu frames",
+                     (unsigned long long)plain.key, (unsigned long long)kRetry);
+            retry_at[id] = frame + kRetry;
+            return nullptr;   // (not kept as refused: a later try may find it)
         }
         const char* no = nullptr;
         if (st.vk_stage == VK_SHADER_STAGE_TASK_BIT_EXT) {
             if (!mesh_capture_spirv::patch_task(code, patched, &no)) why = no;
             else code.swap(patched), task = true;
         } else if (st.vk_stage == VK_SHADER_STAGE_MESH_BIT_EXT) {
-            if (!mesh_capture_spirv::patch_mesh(code, patched, &no)) why = no;
+            if (!mesh_capture_spirv::patch_mesh(code, patched, &no, mesh_capture_lanes())) why = no;
             else code.swap(patched), mesh = true;
         }
         if (why) break;
@@ -12480,6 +12501,7 @@ static Program* mesh_capture_variant(const Program& plain) {
         if (!v->stages.back().module) why = "a module not made";
     }
     if (!why && (!task || !mesh)) why = "no task or no mesh stage";
+    std::unique_ptr<Program>& slot = made[id];   // (from here kept: made, or refused for good)
     if (why) {
         for (Stage& st : v->stages)
             if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);

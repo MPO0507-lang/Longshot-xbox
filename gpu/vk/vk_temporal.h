@@ -180,6 +180,13 @@ bool temporal_meshcap_on();
 bool temporal_meshcap_program(uint64_t program);
 /// The set 1 of the patched copies (null: none can be made)
 VkDescriptorSetLayout temporal_meshcap_set_layout();
+/// A mesh program translated in this run (vk_rt_scene.cpp scene_program_translated, for every translated program): a
+/// listed one keeps its stages' SPIR-V here, for its patched copy (vk_draw.cpp mesh_capture_variant). The program cache
+/// has a stage only once the program's record is saved, and none in some of its forms (a compressed record without the
+/// shader store); #3997's vertex capture keeps its stages the same way
+void temporal_meshcap_translated(uint64_t key, uint64_t variant, const std::vector<std::vector<uint32_t>>& spirv);
+/// A kept stage's SPIR-V (false: none kept for it)
+bool temporal_meshcap_stage_code(uint64_t key, uint64_t variant, size_t stage, std::vector<uint32_t>& spirv);
 /// At the program's draw: this frame's c4 and c5 as the draw reads them, kept for the next frame. True: the runs can be
 /// recorded now, run A with set *a and run B with set *b (the frame before had this program's copies, and this
 /// frame's arena is clean); one program's draw a frame

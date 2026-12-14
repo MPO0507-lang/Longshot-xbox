@@ -446,7 +446,7 @@ struct State {
     // (since the last status line: the frames the pass ran in, the pools it took and drew, the frames with no table of
     // the frame before to pair with, and the sums of the frames' counts as dlss_turf_keys.comp counts them)
     uint64_t turf_frames = 0, turf_pools = 0, turf_drawn = 0, turf_unpaired = 0, turf_off_scene = 0;
-    uint64_t turf_sum[6]{}, turf_read = 0;
+    uint64_t turf_sum[7]{}, turf_read = 0;
     // (longshot, #1449) the mesh capture (dlss_meshcap.h; temporal_meshcap_runs, meshcap_motion): set 1 of the captured
     // programs' variants, two arenas (one a frame, by its parity: cleared at the upscale for their next frame), a ring of
     // dlss_meshcap::kRing frames' copies of c4 and c5 with the runs' parameters, two descriptor sets a ring slot (run A,
@@ -1632,7 +1632,7 @@ int turf_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, uin
         if (c.buffer) {
             invalidate_mapped(c.memory, dlss_turf::kCountWords * 4);
             const uint32_t* w = (const uint32_t*)c.map;
-            for (int k = 0; k < 6; k++) s.turf_sum[k] += w[k];
+            for (int k = 0; k < 7; k++) s.turf_sum[k] += w[k];
             s.turf_read++;
         } else if (!create_buffer_cached(dlss_turf::kCountWords * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, c.buffer, c.memory, &c.map)) {
             c = {};
@@ -1648,11 +1648,11 @@ int turf_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, uin
         const double n = s.turf_read ? (double)s.turf_read : 1.0;
         logf("vk: upscaler: turf motion: in the last %llu frames %llu pools taken, %llu drawn, %llu frames with no frame before to "
              "pair with, %llu pools drawn into another depth target than the scene's; a frame's blades: %.0f in the pools, %.0f in "
-             "reach, %.0f kept (%.0f had no room in the table), %.0f found in the frame before's table, %.0f of those leaning "
-             "another way",
+             "reach, %.0f kept (%.0f had no room in the table, %.0f shared a slot's tag with another and are not paired), %.0f "
+             "found in the frame before's table, %.0f of those leaning another way",
              (unsigned long long)kCaptureTell, (unsigned long long)s.turf_pools, (unsigned long long)s.turf_drawn,
              (unsigned long long)s.turf_unpaired, (unsigned long long)s.turf_off_scene, s.turf_sum[0] / n, s.turf_sum[1] / n,
-             s.turf_sum[2] / n, s.turf_sum[3] / n, s.turf_sum[4] / n, s.turf_sum[5] / n);
+             s.turf_sum[2] / n, s.turf_sum[3] / n, s.turf_sum[6] / n, s.turf_sum[4] / n, s.turf_sum[5] / n);
         s.turf_pools = s.turf_drawn = s.turf_unpaired = s.turf_off_scene = s.turf_read = 0;
         for (auto& v : s.turf_sum) v = 0;
     }
@@ -1757,7 +1757,20 @@ const MeshcapList& meshcap_list() {
 bool make_meshcap(State& s) {
     if (s.meshcap_tried) return s.meshcap_ready;
     s.meshcap_tried = true;
+    // (a failure part way lets go of what was made before it: the capture is off for good then, and holds nothing)
     const auto no = [&](const char* why) {
+        const auto pipe = [](VkPipeline& p) { if (p) vkDestroyPipeline(dev.device, p, nullptr), p = VK_NULL_HANDLE; };
+        const auto layout = [](VkPipelineLayout& l) { if (l) vkDestroyPipelineLayout(dev.device, l, nullptr), l = VK_NULL_HANDLE; };
+        const auto set = [](VkDescriptorSetLayout& l) { if (l) vkDestroyDescriptorSetLayout(dev.device, l, nullptr), l = VK_NULL_HANDLE; };
+        pipe(s.meshcap_count), layout(s.meshcap_count_layout), set(s.meshcap_count_set);
+        pipe(s.meshcap_draw), layout(s.meshcap_layout), set(s.meshcap_draw_set);
+        for (auto& c : s.meshcap_copies)
+            if (c.buffer) destroy_buffer(c.buffer, c.memory), c = {};
+        for (auto& a : s.meshcap_arenas)
+            if (a.buffer) destroy_buffer(a.buffer, a.memory), a = {};
+        if (s.meshcap_pool) vkDestroyDescriptorPool(dev.device, s.meshcap_pool, nullptr), s.meshcap_pool = VK_NULL_HANDLE;   // (its sets with it)
+        for (auto& r : s.meshcap_sets) r[0] = r[1] = VK_NULL_HANDLE;
+        set(s.meshcap_set);
         logf("vk: upscaler: mesh capture: %s: the captured programs keep the motion under them", why);
         return false;
     };
@@ -1784,8 +1797,10 @@ bool make_meshcap(State& s) {
     if (vkAllocateDescriptorSets(dev.device, &ai, &s.meshcap_sets[0][0]) != VK_SUCCESS) return no("its descriptor sets were not made");
     const uint64_t bytes = dlss_meshcap::kLayout.words * 4;
     for (auto& a : s.meshcap_arenas) {
+        // (transfer source: its first words are copied out for the status line, meshcap_motion)
         if (!create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                             VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                   a.buffer, a.memory))
             return no("no memory for its arenas");
         a.address = device_address({a.buffer, 0, bytes, 0});
@@ -1831,9 +1846,11 @@ static void meshcap_clear(VkCommandBuffer cmd, State& s, int i) {
 
 /// The frame's captured runs drawn into the motion image over the passes before (dlss_meshcap.vert): run A's slots with
 /// run B's of the same key, B's corners through the reprojection (cam: this frame's camera; before: the frame before's
-/// without its jitter). Then every arena used is cleared for its next frame. history: the engine has the frame before.
+/// without its jitter). Then every arena used is cleared for its next frame. history: the engine has the frame before;
+/// last: the frame it is from (run B's constants are the frame just before's: dlss_meshcap::history_fits).
 /// With the chain's lock held, after turf_motion. Returns the arenas drawn
-int meshcap_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, uint32_t rw, uint32_t rh, VkImageView dview, bool history) {
+int meshcap_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, uint32_t rw, uint32_t rh, VkImageView dview, bool history,
+                   uint64_t last) {
     State& s = st();
     if (!s.meshcap_ready) return 0;
     const uint64_t frame = texture_frame_no();
@@ -1841,7 +1858,7 @@ int meshcap_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, 
     const int at = (int)(frame & 1);
     float reproject[16];
     const bool used = !s.meshcap_clean[at] && s.meshcap_used[at] == frame;
-    if (used && history && dlss_math::reprojection(cam.current, before, reproject)) {
+    if (used && dlss_meshcap::history_fits(history, last, frame) && dlss_math::reprojection(cam.current, before, reproject)) {
         State::Upload& u = s.meshcap_uploads[s.meshcap_upload_at];
         s.meshcap_upload_at = (s.meshcap_upload_at + 1) % (int)(sizeof s.meshcap_uploads / sizeof s.meshcap_uploads[0]);
         if (u.buffer || create_buffer_cached(dlss_actor::kHeadWords * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, u.buffer, u.memory, &u.map)) {
@@ -1873,8 +1890,10 @@ int meshcap_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, 
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.meshcap_count);
                 vkCmdPushConstants(cmd, s.meshcap_count_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof c, &c);
                 vkCmdDispatch(cmd, (dlss_meshcap::kLayout.max_slots + 63) / 64, 1, 1);
-                stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                              VK_ACCESS_2_TRANSFER_READ_BIT);
+                // (its counts, copied out next, and the draw's instance count, read by the draw below)
+                stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
                 State::Upload& h = s.meshcap_stats[s.meshcap_stats_at];
                 s.meshcap_stats_at = (s.meshcap_stats_at + 1) % (int)(sizeof s.meshcap_stats / sizeof s.meshcap_stats[0]);
                 if (h.buffer) {
@@ -1914,7 +1933,7 @@ int meshcap_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, 
             w[1].pImageInfo = &ii;
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.meshcap_layout, 0, 2, w);
             vkCmdPushConstants(cmd, s.meshcap_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
-            // (instances: run A's slots, as its counter left them in the draw's arguments)
+            // (instances: run A's slots, the count pass's dlss_meshcap::instances of run A's counter)
             vkCmdDrawIndirect(cmd, s.meshcap_arenas[at].buffer, dlss_meshcap::kDrawArgs * 4, 1, sizeof(VkDrawIndirectCommand));
             vkCmdEndRendering(cmd);
             drawn = 1;
@@ -2732,6 +2751,31 @@ bool temporal_meshcap_program(uint64_t program) {
     return false;
 }
 
+namespace {
+// (the listed mesh programs translated in this run, by key and variant: their stages' SPIR-V. A few at most: the list
+// names few programs, and a program is translated once a variant)
+std::mutex meshcap_fresh_mu;
+std::unordered_map<uint64_t, std::vector<std::vector<uint32_t>>> meshcap_fresh;
+constexpr size_t kMeshcapFresh = 16;
+uint64_t meshcap_fresh_id(uint64_t key, uint64_t variant) { return (key * 0x9e3779b97f4a7c15ull) ^ (variant + 0x6d65736863617031ull); }
+}   // namespace
+
+void temporal_meshcap_translated(uint64_t key, uint64_t variant, const std::vector<std::vector<uint32_t>>& spirv) {
+    if (!temporal_meshcap_program(key)) return;
+    const uint64_t id = meshcap_fresh_id(key, variant);
+    std::lock_guard lk(meshcap_fresh_mu);
+    if (meshcap_fresh.size() >= kMeshcapFresh && !meshcap_fresh.count(id)) return;
+    meshcap_fresh[id] = spirv;
+}
+
+bool temporal_meshcap_stage_code(uint64_t key, uint64_t variant, size_t stage, std::vector<uint32_t>& spirv) {
+    std::lock_guard lk(meshcap_fresh_mu);
+    const auto it = meshcap_fresh.find(meshcap_fresh_id(key, variant));
+    if (it == meshcap_fresh.end() || stage >= it->second.size() || it->second[stage].empty()) return false;
+    spirv = it->second[stage];
+    return true;
+}
+
 VkDescriptorSetLayout temporal_meshcap_set_layout() {
     State& s = st();
     std::lock_guard lk(s.mu);
@@ -2976,7 +3020,7 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
     const int actors = actor_motion(cmd, cam, previous, rw, rh, dview, motion, fg_last);
     const int captured = capture_motion(cmd, cam, rw, rh, dview, motion, fg_last);   // (longshot, #1449)
     const int turfed = turf_motion(cmd, cam, previous, rw, rh, dview, motion, fg_last);   // (longshot, #1449: the turf's blades)
-    const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion);   // (longshot, #1449: the short blades)
+    const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion, fg_last);   // (longshot, #1449: the short blades)
     if (actors || captured || turfed || meshed) full_barrier(cmd);
     const bool taken = motion && fsr3_inputs::take_motion(cmd, s.motion.image, rw, rh);
     if (!s.fg_told && taken) {
@@ -3280,7 +3324,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     // (longshot, #1449: the simulated turf's blades over all three, each paired with itself by its root)
     const int turfed = turf_motion(cmd, cam, previous, rw, rh, dview, motion, seen);
     // (longshot, #1449: the captured mesh programs' runs, the short blades' wind)
-    const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion);
+    const int meshed = meshcap_motion(cmd, cam, previous, rw, rh, dview, motion, seen);
     if (actors || captured || turfed || meshed)
         stage_barrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
