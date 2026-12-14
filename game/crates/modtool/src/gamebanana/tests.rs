@@ -188,3 +188,20 @@ fn the_switch_is_off_until_turned_on() {
     std::fs::write(dir.path().join("mods/gamebanana.json"), "{\"v\": 2, \"on\": true}").unwrap();
     assert!(!s.on(), "a file of another format is off");
 }
+
+#[test]
+fn an_upload_name_drops_gamebananas_suffix_and_extension() {
+    for (name, kept) in [
+        ("hero_manual_guarding_lb_35db6.zip", "hero_manual_guarding_lb"),
+        ("hero_manual_guarding_76439.zip", "hero_manual_guarding"),
+        ("hero_sword_deflecting_rb_69442.zip", "hero_sword_deflecting_rb"),
+        ("Better_Sprint_A0B1C.7z", "better_sprint"),
+        ("hud_v2.zip", "hud_v2"),
+        ("hud_1234.zip", "hud_1234"),
+        ("hud_12345x.zip", "hud_12345x"),
+        ("_35db6.zip", "_35db6"),
+        ("plain", "plain"),
+    ] {
+        assert_eq!(upload_name(name), kept, "{name}");
+    }
+}

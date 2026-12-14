@@ -257,7 +257,9 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
             Found::Emulator(p, name) => {
                 let present = present_hash(env, &dir, &it.id).is_some();
                 if a.plan {
-                    json!({"id": it.id, "replaces": present, "code": crate::import::convert(p, name.as_deref())?.exefs})
+                    // (the content hash it would have: a mod pack pins it without installing it)
+                    let made = crate::import::convert(p, name.as_deref())?;
+                    json!({"id": it.id, "replaces": present, "code": made.exefs, "sha256": made.hash()?})
                 } else {
                     if present && !a.replace {
                         return Err(OpError::refused(format!(
@@ -302,8 +304,8 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
     Ok(json!({"mod": d.id, "name": d.name, "file": file.json(), "plan": a.plan, "mods": out}))
 }
 
-/// `gamebanana_updates`: each mod of the profile from GameBanana whose mod there has files newer than the one it
-/// came from (`files`, newest first), or no longer offers it (`gone`); `error` when its page could not be read.
+/// `gamebanana_updates`: each mod of the profile from GameBanana whose file has updates there (`files`, newest first:
+/// [`Details::updates_of`]), or is no longer offered (`gone`); `error` when its page could not be read.
 pub(crate) fn updates(env: &Env<'_, '_>) -> Result<Value, OpError> {
     switch_of(env).require()?;
     let p = Profile::read(&env.profile_dir()?)?;
@@ -313,10 +315,7 @@ pub(crate) fn updates(env: &Env<'_, '_>) -> Result<Value, OpError> {
         env.check()?;
         let row = match page(env, o.mod_id) {
             Ok(d) => {
-                let mut newer: Vec<&gb::File> =
-                    d.files.iter().filter(|f| !f.archived && f.id > o.file && f.installable()).collect();
-                newer.sort_by_key(|f| std::cmp::Reverse(f.id));
-                let gone = d.file(o.file).is_err();
+                let (newer, gone) = d.updates_of(o.file, &o.file_name);
                 if newer.is_empty() && !gone {
                     continue;
                 }

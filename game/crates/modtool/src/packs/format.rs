@@ -32,6 +32,8 @@ pub(super) struct Member {
     pub repo: Option<String>,
     pub key: Option<String>,
     pub bundled: Option<String>,
+    // (left out when none, as the TOML export leaves it: a pin of a source or a bundle reads as it did before)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gamebanana: Option<GamebananaPin>,
 }
 
@@ -44,6 +46,7 @@ pub(super) struct GamebananaPin {
     #[serde(rename = "mod")]
     pub mod_id: u64,
     pub file: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 

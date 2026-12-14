@@ -104,6 +104,22 @@ impl Converted {
 
     /// Its files streamed into new files under `dir` (writable, whatever the source's attributes: `fs::copy` keeps a
     /// read-only one on Windows), then its `mod.toml`.
+    /// The content hash [`Self::write`] would give its folder, read from the files where they are (nothing written):
+    /// a plan's, so a mod pack can pin an emulator mod it has not installed.
+    pub fn hash(&self) -> Result<String, OpError> {
+        use content::archive::Digest as _;
+        let mut buf = vec![0u8; 1 << 16];
+        let mut digests: Vec<(&str, String)> = Vec::with_capacity(self.files.len() + 1);
+        for (rel, from) in &self.files {
+            if crate::files::ships(rel) {
+                let (h, _) = crate::hash::of_file(from, &mut buf).map_err(|e| fail(from, e))?;
+                digests.push((rel, h));
+            }
+        }
+        digests.push((api::manifest::file::NAME, format!("{:x}", content::archive::Sha256::digest(&self.manifest))));
+        Ok(mods_stamp::tree_hash_of_digests(digests.iter().map(|(r, h)| (*r, h.as_str()))))
+    }
+
     fn copy_into(&self, dir: &Path) -> Result<(), OpError> {
         for (rel, from) in &self.files {
             let p = dir.join(rel);

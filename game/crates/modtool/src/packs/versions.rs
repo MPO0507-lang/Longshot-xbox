@@ -144,13 +144,21 @@ pub(super) fn validate(cx: &BuilderCx<'_>, m: &Manifest, mods: &[ModManifest], a
     Ok(())
 }
 
-pub(super) fn check(cx: &BuilderCx<'_>, p: &Package, a: &Args) -> Result<()> {
+/// `modpack check`'s look at the pack's mods: each pin's manifest found (bundled, under `--mod-dir`, or the builder's
+/// own) and matched, then the set checked as a profile resolves it. Its answer: the GameBanana pins left unchecked
+/// (`--mod-dir` with no `mod.toml` for one: the index can't hold GameBanana's files), the rest checked without them.
+pub(super) fn check(cx: &BuilderCx<'_>, p: &Package, a: &Args) -> Result<Vec<String>> {
     let mut mods = Vec::new();
+    let mut unchecked = Vec::new();
     for pin in &p.manifest.mods {
         let m = if let Some(m) = p.bundled.get(&pin.id) {
             m.clone()
         } else if let Some(root) = a.value("--mod-dir") {
             let path = Path::new(root).join(&pin.id).join(&pin.version).join("mod.toml");
+            if pin.gamebanana.is_some() && !path.is_file() {
+                unchecked.push(pin.id.clone());
+                continue;
+            }
             api::manifest::parse_toml(&read(&path)?, api::manifest::Reader::Player).map_err(failed)?
         } else {
             let e = Entry::new(&pin.id, &pin.pin(), pin.on);
@@ -163,10 +171,12 @@ pub(super) fn check(cx: &BuilderCx<'_>, p: &Package, a: &Args) -> Result<()> {
         p.validate_member(&m)?;
         mods.push(m);
     }
-    if mods.len() == p.manifest.mods.len() {
-        validate(cx, &p.manifest, &mods, a)?;
+    if mods.len() + unchecked.len() == p.manifest.mods.len() {
+        let mut rest = p.manifest.clone();
+        rest.mods.retain(|m| !unchecked.contains(&m.id));
+        validate(cx, &rest, &mods, a)?;
     }
-    Ok(())
+    Ok(unchecked)
 }
 
 pub(super) fn fits(cx: &BuilderCx<'_>, dir: &Path, a: &Args, words: &[String]) -> Result<Value> {

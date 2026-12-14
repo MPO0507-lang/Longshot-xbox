@@ -619,6 +619,13 @@ fn a_gamebanana_mod_travels_as_a_pin_its_hash_checked_and_a_file_gone_is_missing
         assert_eq!(m.mods[0].gamebanana, Some(format::GamebananaPin { mod_id: 5, file: 7, name: None }));
         assert_eq!(m.mods[0].sha256, hash);
         assert!(m.mods[0].bundled.is_none());
+        // (the index's check: no manifest of GameBanana's mods under --mod-dir, so the pin is left unchecked and
+        // said; its JSON as its TOML, no null name)
+        let none = s.path().join("index-mods");
+        fs::create_dir_all(&none).unwrap();
+        let checked = run(&b, &["modpack", "check", out, "--check-index", "--mod-dir", none.to_str().unwrap()]);
+        assert_eq!(checked["unchecked"], json!(["mooki/hud"]), "{checked}");
+        assert_eq!(checked["mods"][0]["gamebanana"], json!({"mod": 5, "file": 7}), "{checked}");
         // (installed: downloaded, checked, written into the pack's own mods/; the cache's copy gone)
         let plan = run(&b, &["modpack", "plan", out]);
         assert_eq!(plan["missing"], json!([]), "{plan}");

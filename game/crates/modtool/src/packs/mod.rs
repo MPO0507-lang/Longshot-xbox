@@ -128,8 +128,12 @@ pub(crate) fn run(command: &str, args: &[OsString], cx: &BuilderCx<'_>, out: &mu
         "fits" => versions::fits(cx, &dir, &a, words)?,
         "check" => {
             let p = disk::file(Path::new(arg()?), a.has("--check-index"))?;
-            versions::check(cx, &p, &a)?;
-            p.summary()
+            let unchecked = versions::check(cx, &p, &a)?;
+            let mut v = p.summary();
+            if !unchecked.is_empty() {
+                v["unchecked"] = json!(unchecked);
+            }
+            v
         }
         "search" | "show" => catalog::search(cx, &a, words, verb == "show")?,
         "list" => catalog::list(cx, &dir, &a, out)?,

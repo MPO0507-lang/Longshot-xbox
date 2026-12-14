@@ -150,11 +150,16 @@ fn a_rar_of_packages_installs_each_or_the_one_asked_for() {
 #[test]
 fn a_7z_of_an_emulator_mod_is_named_after_its_gamebanana_mod() {
     let w = World::new("gb-7z");
-    let archive = sevenz(&[("romfs/UI/a.bin", b"data")], |_| {});
+    let archive = sevenz(&[("romfs/UI/a.bin", b"data"), ("romfs/UI/.hidden", b"x"), ("cheats/c.txt", b"c")], |_| {});
     w.offer(9, "Better Sprint", &[(11, "sprint.7z", archive)]);
+    let plan = w.install(9, 11, None, true, false).expect("a plan");
+    assert!(w.profile().entry("local/better-sprint").is_none(), "a plan installs nothing");
     let r = w.install(9, 11, None, false, false).expect("imported");
     assert_eq!(r["mods"][0]["id"], "local/better-sprint", "{r}");
     assert_eq!(r["mods"][0]["kind"], "import");
+    // (the plan says the content hash the import gives: a pack pins the mod without installing it)
+    assert_eq!(plan["mods"][0]["sha256"], r["mods"][0]["sha256"], "{plan} {r}");
+    assert!(r["mods"][0]["sha256"].as_str().is_some_and(|h| h.len() == 64), "{r}");
     let e = w.profile().entry("local/better-sprint").cloned().expect("in the profile");
     assert_eq!(crate::gamebanana::Origin::of_entry(&e).unwrap().named.as_deref(), Some("Better Sprint"));
 }
@@ -173,24 +178,50 @@ fn a_file_of_no_mod_an_archived_one_or_another_kind_is_refused() {
 }
 
 #[test]
-fn updates_name_newer_files_and_files_gone() {
+fn updates_are_a_newer_upload_of_the_same_file_or_the_one_file_that_replaced_it() {
     let w = World::new("gb-updates");
     let m = manifest("mooki/hud", "1.0.0");
-    w.offer(5, "Hud", &[(7, "hud.zip", zip(&[("mod.toml", &m)]))]);
-    w.install(5, 7, None, false, false).expect("installed");
+    // (GameBanana's own names: a mod's files are often variants, each with a random suffix of five hex digits)
+    w.offer(746156, "Guarding", &[(1927637, "hero_manual_guarding_lb_35db6.zip", zip(&[("mod.toml", &m)]))]);
+    w.install(746156, 1927637, None, false, false).expect("installed");
     assert_eq!(w.cli(Op::GamebananaUpdates(GamebananaUpdates {})), json!([]));
-    serve_page(
-        &w.net,
-        &profile_page(5, "Hud", &[(7, "hud.zip", false), (20, "hud2.zip", false), (3, "old.zip", false)]),
-    );
+    let variants = [
+        (1927644, "hero_sword_deflecting_f894e.zip", false),
+        (1927643, "hero_sword_deflecting_rb_69442.zip", false),
+        (1927642, "hero_sword_deflecting_lb_4c356.zip", false),
+        (1927638, "hero_manual_guarding_76439.zip", false),
+        (1927639, "hero_manual_guarding_rb_9e969.zip", false),
+        (1927637, "hero_manual_guarding_lb_35db6.zip", false),
+    ];
+    serve_page(&w.net, &profile_page(746156, "Guarding", &variants));
+    assert_eq!(w.cli(Op::GamebananaUpdates(GamebananaUpdates {})), json!([]), "variants are not updates");
+    // (the same file uploaded again: its suffix new, its id higher; an older upload of it is not newer)
+    let mut again = variants.to_vec();
+    again.push((1927700, "hero_manual_guarding_lb_0a1f2.zip", false));
+    again.push((1927600, "hero_manual_guarding_lb_99999.zip", false));
+    again.push((1927701, "HERO_Manual_Guarding_LB.zip", false));
+    serve_page(&w.net, &profile_page(746156, "Guarding", &again));
     let u = w.cli(Op::GamebananaUpdates(GamebananaUpdates {}));
     assert_eq!(u[0]["id"], "mooki/hud", "{u}");
-    assert_eq!(u[0]["files"].as_array().unwrap().len(), 1);
-    assert_eq!(u[0]["files"][0]["file"], 20);
+    let files: Vec<&Value> = u[0]["files"].as_array().unwrap().iter().map(|f| &f["file"]).collect();
+    assert_eq!(files, [&json!(1927701), &json!(1927700)], "{u}");
     assert_eq!(u[0]["gone"], false);
-    serve_page(&w.net, &profile_page(5, "Hud", &[(7, "hud.zip", true)]));
+    // (the installed file gone and one file left: that one replaced it, whatever its name)
+    serve_page(
+        &w.net,
+        &profile_page(
+            746156,
+            "Guarding",
+            &[(1927637, "hero_manual_guarding_lb_35db6.zip", true), (1927800, "guarding_v2_abcde.zip", false)],
+        ),
+    );
     let u = w.cli(Op::GamebananaUpdates(GamebananaUpdates {}));
     assert_eq!(u[0]["gone"], true, "{u}");
+    assert_eq!(u[0]["files"][0]["file"], 1927800, "{u}");
+    // (gone, and several files left: none of them is called its update)
+    serve_page(&w.net, &profile_page(746156, "Guarding", &variants[..5]));
+    let u = w.cli(Op::GamebananaUpdates(GamebananaUpdates {}));
+    assert_eq!((&u[0]["gone"], &u[0]["files"]), (&json!(true), &json!([])), "{u}");
 }
 
 #[test]

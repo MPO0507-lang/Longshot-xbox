@@ -258,6 +258,21 @@ pub fn installable(name: &str) -> bool {
         })
 }
 
+/// The name a file keeps from one upload to the next: GameBanana's own suffix (`_` and five hex digits, which it
+/// adds to every file it stores) and the extension taken off, in lower case. `hero_manual_guarding_lb_35db6.zip`:
+/// `hero_manual_guarding_lb`.
+#[must_use]
+pub fn upload_name(name: &str) -> String {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let stem = match stem.rsplit_once('_') {
+        Some((head, tail)) if !head.is_empty() && tail.len() == 5 && tail.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            head
+        }
+        _ => stem,
+    };
+    stem.to_ascii_lowercase()
+}
+
 /// One mod's page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Details {
@@ -292,6 +307,28 @@ impl Details {
                 format!("{}: GameBanana no longer offers the file {id} of {} (it may be archived)", self.name, self.id),
             )
         })
+    }
+
+    /// The files that update the file `id` (named `name` when it was installed; empty: as the page names it), newest
+    /// first, and whether that file is gone (archived or no longer listed). A mod's files are often variants of one
+    /// another, not versions: a newer file is a later upload of the same file ([`upload_name`], a higher id), or,
+    /// the file gone, the one file the mod offers in its place. Only files a mod is shared as count.
+    #[must_use]
+    pub fn updates_of(&self, id: u64, name: &str) -> (Vec<&File>, bool) {
+        let gone = self.file(id).is_err();
+        let name = if name.is_empty() { self.files.iter().find(|f| f.id == id).map_or("", |f| &f.name) } else { name };
+        let current: Vec<&File> = self.files.iter().filter(|f| !f.archived && f.installable()).collect();
+        let mut newer: Vec<&File> = if !name.is_empty() {
+            let same = upload_name(name);
+            current.iter().copied().filter(|f| f.id > id && upload_name(&f.name) == same).collect()
+        } else {
+            Vec::new()
+        };
+        if newer.is_empty() && gone && current.len() == 1 {
+            newer = current;
+        }
+        newer.sort_by_key(|f| std::cmp::Reverse(f.id));
+        (newer, gone)
     }
 
     /// What the `gamebanana_details` op answers.
