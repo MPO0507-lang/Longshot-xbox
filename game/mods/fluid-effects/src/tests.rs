@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use api::ModId;
 use api::disk::MemDisk;
+use api::journal::{Ask, FlagKind, UndoGame};
 use api::manifest::{Reader, file, parse};
 use api::perms::Grants;
 use api::services::Services;
@@ -107,8 +108,7 @@ fn the_two_settings_keep_their_saved_keys_and_default_off() {
     }
 }
 
-#[test]
-fn the_live_setting_stops_and_resumes_a_valid_manager() {
+fn game_memory() -> Arc<Memory> {
     locations::reset();
     let memory = Arc::new(Memory::default());
     memory.set_pointer(ROOT_SLOT, ROOT);
@@ -116,7 +116,12 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     memory.set_pointer(layout::MANAGER.addr(EFFECTS).unwrap(), MANAGER);
     memory.set_pointer(MANAGER, MANAGER_VTABLE);
     memory.put(layout::ENABLED.addr(MANAGER).unwrap(), &[1]);
+    memory
+}
 
+#[test]
+fn the_live_setting_stops_and_resumes_a_valid_manager() {
+    let memory = game_memory();
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::new(MemDisk::new()));
     services.set_hosts(Hosts { memory: Some(memory.clone()), ..Hosts::default() });
@@ -161,6 +166,163 @@ fn the_live_setting_stops_and_resumes_a_valid_manager() {
     memory.put(layout::ENABLED.addr(REPLACEMENT).unwrap(), &[0]);
     fluid.frame(&mut cx);
     assert_eq!(memory.enabled(REPLACEMENT), 0, "a completed resume is applied once");
+}
+
+// Exercise the deferred undo pass too. A stale write can survive stop and land in the next frame.
+impl UndoGame for &Memory {
+    fn memory_read(&mut self, addr: u64, len: usize) -> Option<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        self.copy_out(addr, &mut bytes).then_some(bytes)
+    }
+
+    fn memory_write(&mut self, addr: u64, bytes: &[u8]) -> bool {
+        self.copy_in(addr, bytes)
+    }
+
+    fn flag_value(&mut self, _: u32, _: FlagKind) -> Option<i64> {
+        unreachable!()
+    }
+    fn flag_write(&mut self, _: u32, _: FlagKind, _: i64) -> bool {
+        unreachable!()
+    }
+    fn items_ready(&mut self) -> bool {
+        false
+    }
+    fn items_held(&mut self, _: &str) -> u32 {
+        unreachable!()
+    }
+    fn items_take(&mut self, _: &str, _: u32) -> Ask {
+        unreachable!()
+    }
+    fn items_give(&mut self, _: &str, _: u32) -> Ask {
+        unreachable!()
+    }
+    fn placement_value(&mut self, _: u64) -> Option<bool> {
+        unreachable!()
+    }
+    fn placement_write(&mut self, _: u64, _: bool) -> bool {
+        unreachable!()
+    }
+}
+
+fn unload_after(change: impl FnOnce(&Memory, &mut FluidEffects, &mut ModCx<'_>)) -> Arc<Memory> {
+    unload_with(change, |_, _| {})
+}
+
+fn unload_with(
+    change: impl FnOnce(&Memory, &mut FluidEffects, &mut ModCx<'_>),
+    before_unload: impl FnOnce(&mut Services, &MainThread),
+) -> Arc<Memory> {
+    let memory = game_memory();
+    locations::set(Location::fluidEffects_root, ROOT_SLOT);
+    locations::set(Location::fluidEffects_managerVtable, MANAGER_VTABLE);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::new(MemDisk::new()));
+    services.set_hosts(Hosts { memory: Some(memory.clone()), ..Hosts::default() });
+    let (id, grants) = start_fluid_mod(&mut services, &main);
+    let mut cx = services.cx(&main, &id, grants.clone());
+    let mut fluid = FluidEffects::default();
+    fluid.start(&mut cx).unwrap();
+    fluid.simulation_off = true;
+    fluid.frame(&mut cx);
+    assert_eq!(memory.enabled(MANAGER), 0);
+    change(&memory, &mut fluid, &mut cx);
+    before_unload(&mut services, &main);
+    fluid.stop(&mut services.cx(&main, &id, grants));
+    services.mod_stopped(&main, &id);
+    services.journal.get_mut().frame(&main, 1, &mut memory.as_ref());
+    memory
+}
+
+#[test]
+fn unloading_leaves_a_replaced_manager_and_the_reused_allocation_alone() {
+    let memory = unload_after(|mem, _, _| {
+        mem.set_pointer(layout::MANAGER.addr(EFFECTS).unwrap(), REPLACEMENT);
+        mem.set_pointer(REPLACEMENT, MANAGER_VTABLE);
+        mem.put(layout::ENABLED.addr(REPLACEMENT).unwrap(), &[0]);
+    });
+    assert_eq!(memory.enabled(MANAGER), 0, "the old address is no longer the current manager");
+    assert_eq!(memory.enabled(REPLACEMENT), 0, "the mod never changed the replacement");
+    let reused = unload_after(|mem, _, _| mem.set_pointer(MANAGER, 0));
+    assert_eq!(reused.enabled(MANAGER), 0, "the same address now holds a different class");
+    let returned = unload_after(|mem, fluid, cx| {
+        mem.set_pointer(ROOT_SLOT, 0);
+        fluid.frame(cx);
+        mem.set_pointer(ROOT_SLOT, ROOT);
+    });
+    assert_eq!(returned.enabled(MANAGER), 0, "an observed lifetime gap invalidates the old undo");
+}
+
+#[test]
+fn unloading_restores_only_the_current_manager_while_it_still_holds_the_mods_value() {
+    assert_eq!(unload_after(|_, _, _| {}).enabled(MANAGER), 1);
+    let changed = unload_after(|mem, _, _| mem.put(layout::ENABLED.addr(MANAGER).unwrap(), &[2]));
+    assert_eq!(changed.enabled(MANAGER), 2);
+    let memory = unload_after(|mem, fluid, cx| {
+        mem.set_pointer(layout::MANAGER.addr(EFFECTS).unwrap(), REPLACEMENT);
+        mem.set_pointer(REPLACEMENT, MANAGER_VTABLE);
+        mem.put(layout::ENABLED.addr(REPLACEMENT).unwrap(), &[1]);
+        fluid.frame(cx);
+        assert_eq!(mem.enabled(REPLACEMENT), 0);
+    });
+    assert_eq!(memory.enabled(REPLACEMENT), 1);
+    assert_eq!(memory.enabled(MANAGER), 0);
+}
+
+#[test]
+fn unloading_cannot_undo_a_completed_resume_into_reused_memory() {
+    let memory = unload_after(|mem, fluid, cx| {
+        mem.set_pointer(layout::MANAGER.addr(EFFECTS).unwrap(), REPLACEMENT);
+        mem.set_pointer(REPLACEMENT, MANAGER_VTABLE);
+        mem.put(layout::ENABLED.addr(REPLACEMENT).unwrap(), &[0]);
+        fluid.simulation_off = false;
+        fluid.frame(cx);
+        assert_eq!(mem.enabled(REPLACEMENT), 1);
+        mem.set_pointer(REPLACEMENT, 0);
+    });
+    assert_eq!(memory.enabled(REPLACEMENT), 1);
+}
+
+#[test]
+fn a_completed_resume_does_not_leave_a_stop_for_unload() {
+    let memory = unload_after(|mem, fluid, cx| {
+        fluid.simulation_off = false;
+        fluid.frame(cx);
+        assert_eq!(mem.enabled(MANAGER), 1);
+    });
+    assert_eq!(memory.enabled(MANAGER), 1);
+    let stopped_by_game = unload_after(|mem, fluid, cx| {
+        fluid.simulation_off = false;
+        fluid.frame(cx);
+        mem.put(layout::ENABLED.addr(MANAGER).unwrap(), &[0]);
+    });
+    assert_eq!(stopped_by_game.enabled(MANAGER), 0);
+}
+
+#[test]
+fn a_failed_reapply_cannot_claim_a_later_stop_by_the_game() {
+    let memory = unload_after(|mem, fluid, cx| {
+        mem.put(layout::ENABLED.addr(MANAGER).unwrap(), &[1]);
+        mem.fail_write.store(true, Ordering::Relaxed);
+        fluid.frame(cx);
+        assert_eq!(mem.enabled(MANAGER), 1);
+        mem.put(layout::ENABLED.addr(MANAGER).unwrap(), &[0]);
+    });
+    assert_eq!(memory.enabled(MANAGER), 0);
+}
+
+#[test]
+fn a_loaded_playthrough_cannot_inherit_the_old_managers_undo() {
+    let memory = unload_with(
+        |_, _, _| {},
+        |services, main| {
+            let old = services.storage.get_mut().save_serial();
+            services.storage.get_mut().notes().note(api::storage::Note::Read(1));
+            services.save_frame(main, 1, Some(false));
+            assert_ne!(services.storage.get_mut().save_serial(), old);
+        },
+    );
+    assert_eq!(memory.enabled(MANAGER), 0);
 }
 
 struct HookSink;
