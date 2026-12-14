@@ -11055,37 +11055,10 @@ bool fallback_pipelines_ready(Program& p) {
         if (serial) jobs_push_serial(std::move(build), failed);
         else jobs_push(std::move(build), true, nullptr, failed);
     }
-    // (longshot) Bound replay-thread waits for fresh fallback compute builds on Steam Deck (or when RX_VK_FALLBACK_WAIT_MS
-    // is explicitly set): a 2 ms per-frame budget on Deck catches warm cache hits without hitching 50+ ms on cold compiles.
-    // Non-Deck GPUs keep the original 50 ms per-draw wait, and draws with guest-memory side effects (writes_memory) always
-    // keep the full 50 ms per-draw wait so side-effecting draws are not skipped early.
-    struct FallbackWaitCfg {
-        bool budgeted;
-        int cap_ms;
-    };
-    static const FallbackWaitCfg wait_cfg = []() -> FallbackWaitCfg {
-        const char* e = getenv("RX_VK_FALLBACK_WAIT_MS");
-        if (e && *e) return {true, std::clamp(atoi(e), 0, 500)};
-        if (dev.policy.gpu_clock_adapt) return {true, 2};
-        return {false, 50};
-    }();
-    static thread_local uint64_t wait_frame = ~0ull;
-    static thread_local int64_t wait_budget_us = 0;
-    const bool use_budget = wait_cfg.budgeted && !writes_memory(p);
-    const uint64_t frame = texture_frame_no();
-    if (frame != wait_frame) wait_frame = frame, wait_budget_us = (int64_t)wait_cfg.cap_ms * 1000;
-    const int64_t limit_us = use_budget ? wait_budget_us : 50000;
-    if (fresh && limit_us > 0) {
-        const auto t0 = std::chrono::steady_clock::now();
-        const auto limit = std::chrono::microseconds(limit_us);
-        while (p.compute_state.load(std::memory_order_acquire) != 2 &&
-               std::chrono::steady_clock::now() - t0 < limit)
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
-        if (use_budget) {
-            const int64_t spent = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-            wait_budget_us = std::max<int64_t>(0, wait_budget_us - spent);
-        }
-    }
+    const auto t0 = std::chrono::steady_clock::now();
+    while (fresh && p.compute_state.load(std::memory_order_acquire) != 2 &&
+           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
     if (p.compute_state.load(std::memory_order_acquire) != 2) {
         static std::atomic<int> told{0};
         if (told++ < 40) logf_at(log_debug, "vk: fallback draw of %016llx left out: its compute pipelines are still compiling", (unsigned long long)p.key);
