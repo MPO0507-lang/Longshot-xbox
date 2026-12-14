@@ -95,7 +95,6 @@
 #define RT_HOME_CLOCK 1   // (the guard's clocks: QueryThreadCycleTime and the idle counts are in the TSC's units on x86, measured 20-21 Nov)
 #endif
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
-#include "vk_perf.h"   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE, RX_VK_BENCH_AB)
 #include "settings/settings.h"   // (settings_start: the hidden settings read once below)
 #include "present_depth.h"
 #include "present_pace.h"   // (the present pacer without frame generation: presenter_loop)
@@ -863,7 +862,6 @@ void gpu_time_collect(Recording& r) {
     ts_pending[r.slot] = false;
     uint64_t t[2] = {0, 0};
     const bool read = vkGetQueryPoolResults(dev.device, ts_pool, 2 * r.slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
-    perf_part_done(r.slot, read ? t[0] : 0, read ? t[1] : 0);   // (PerfInstr T1, RX_VK_GPU_TIMELINE: the part on the GPU's timeline)
     if (!read) return fo_collect(r, nullptr);
     if (t[1] <= t[0]) return fo_collect(r, nullptr);
     const int64_t ns = (int64_t)((t[1] - t[0]) * (double)dev.props.limits.timestampPeriod);
@@ -1347,7 +1345,6 @@ Recording& begin_recording(uint64_t value) {
     up_rec = &r;
     gpu_time_begin(r);
     gprof_begin_recording(r.slot, r.cmd, r.upload);
-    perf_part_begin(r.slot, r.cmd);   // (PerfInstr T1)
     r.value = value;
     r.part = ++rec_part_next;
     memory_recording_part(r.part);
@@ -1473,7 +1470,6 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         if (seq && batch_on()) map_recording();
         return post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun});
     }
-    perf_part_submit(r.slot);   // (PerfInstr T1: the part's submit on the CPU's clock)
     std::lock_guard lk(dev.present_mu);   // (one queue: submits and presents take turns)
     if (batch_on()) {
         // (NVIDIA Reflex: the batch is tagged with the game frame its first command buffer belongs to, read here. A batch that
@@ -1515,7 +1511,6 @@ void part_submit(const PartSubmit& s) {
     if (s.upload_begun && vkEndCommandBuffer(r.upload) == VK_ERROR_DEVICE_LOST) device_lost();
     if (vkEndCommandBuffer(r.cmd) == VK_ERROR_DEVICE_LOST) device_lost();
     if (gtl_on()) gtl_submit_ns[r.slot] = gtl_now();   // (RX_VK_GPU_TIMELINE: the submit's own time, here, not the part's end)
-    perf_part_submit(r.slot);   // (PerfInstr T1: the part's submit on the CPU's clock)
     VkSemaphoreSubmitInfo signals[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
     uint32_t nsig = 0;
     if (s.signal_value) {
@@ -2619,7 +2614,6 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
-    perf_lines::OpScope perf_op_scope;   // (PerfInstr L1: a pass end after the replay names no op of it)
     // (RX_VK_FALLBACK_OVERLAP: a GPU that never batches the fallback's draws, mesh shaders' or a mixed one's, asks nothing an op)
     static const bool batches = fallback_batch_able();
     static const bool plan_on = part_plan_mode() != 0;   // (RX_VK_PART_PLAN)
@@ -2642,7 +2636,6 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         bool split_after = false;   // (RX_VK_READBACK_EARLY: an update of uniforms the CPU reads back: its part ends after it)
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
-        if (perf_lines::lines()) [[unlikely]] draw_perf_op(s, h.op, a, avail);   // (PerfInstr L1, L4: RX_VK_PERF_LINES)
         // (the part's end maybe_split asked for: here, right before a draw with a vertex stage that will be recorded, so that
         // the next part begins with it and not with a mesh draw or a dispatch)
         if (part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
@@ -3116,10 +3109,7 @@ void maybe_split(VkCommandBuffer& cmd) {
     const bool can_split = rec_cur && rec_parts + 1 < kMaxParts && !dump_on();
     const int index = mode == 5 && can_split && rec_parts >= 2 && part_work + 1 >= kPartMin
         ? feedback_index(rec_cur->part, rec_parts) : rec_parts;
-    // (PerfInstr B1: RX_VK_BENCH_AB=chunk:<n> gives the bench's B arm a part length of its own)
-    const int64_t bench = perf_lines::bench_b("chunk") ? perf_lines::g_bench_ab_value : 0;
-    const int64_t need = bench > 0 ? bench
-                                   : part_adaptive_fast::part_threshold(index, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
+    const int64_t need = part_adaptive_fast::part_threshold(index, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
@@ -3387,7 +3377,6 @@ void split_part(VkCommandBuffer& cmd) {
     // (asked for in another command buffer of the submission: what maybe_split refuses is refused here too, and it asks
     // again at the next draw it would cut after)
     if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
-    perf_lines::why(perf_lines::PassEnd::PartSplit);
     if (fallback_batch_pending()) fallback_batch_flush(cmd);   // (RX_VK_FALLBACK_OVERLAP: its draws go out in this part)
     end_pass(cmd);
     // (a part's end does not write the stream's uniform updates recorded so far into guest memory, nor start a new window
@@ -3468,7 +3457,6 @@ VkCommandBuffer admission_handoff(size_t ub_end = SIZE_MAX) {
     const auto t0 = std::chrono::steady_clock::now();
     Recording& old = *rec_cur;
     const VkCommandBuffer cmd = old.cmd;
-    perf_lines::why(perf_lines::PassEnd::Handoff);
     end_pass(cmd);
     // (the uniform updates before this place: only those up to ub_end, a caller's bound; the rest go into guest memory at their
     // own recording's end)
@@ -3568,7 +3556,7 @@ std::vector<CapturedSubmit> frame_submits;
 uint64_t frame_first_value = 0;
 std::atomic<uint64_t> replayed_hold{0};             // (0: none)
 
-void bench_replay(const CapturedSubmit& submit, Texture* hash_tex = nullptr) {
+void bench_replay(const CapturedSubmit& submit) {
     const uint64_t value = pushed.load();   // (reached already: no slot waits on it)
     rec_value_now = value;
     ub_first_of_recording = ub_updates.size();
@@ -3587,40 +3575,15 @@ void bench_replay(const CapturedSubmit& submit, Texture* hash_tex = nullptr) {
         }
     Recording& r = *rec_cur;
     rec_cur = nullptr;
-    perf_lines::why(perf_lines::PassEnd::RecordingEnd);
     end_pass(r.cmd);
     flush_ub_updates(r.cmd);
     memory_end_submission(r.cmd, r.part);
     full_barrier(r.cmd);
-    if (hash_tex) perf_bench_copy(hash_tex, r.cmd);   // (PerfInstr B1: the window texture after the frame, read once it is done)
     submit_recording(r, false);
     rec_close();
 }
 
-/// (PerfInstr B1) every recording's GPU time read now (the device idle: all of them done)
-void gpu_time_collect_all() {
-    for (Recording& r : recordings) gpu_time_collect(r);
-}
-
-/// (PerfInstr B1) A block of the bench's replays: CPU and GPU medians, and the window texture's hashes in runs
-void bench_block(const char* arm, const std::vector<double>& ms, const std::vector<double>& gpu, const std::vector<uint64_t>& hashes,
-                 int from, int to) {
-    std::vector<double> c(ms.begin() + from, ms.begin() + to), g(gpu.begin() + from, gpu.begin() + to);
-    std::sort(c.begin(), c.end()), std::sort(g.begin(), g.end());
-    std::string runs;
-    for (int i = from; i < to;) {
-        int j = i;
-        while (j < to && hashes[j] == hashes[i]) j++;
-        char b[48];
-        snprintf(b, sizeof b, " %016llx x%d", (unsigned long long)hashes[i], j - i);
-        runs += b;
-        i = j;
-    }
-    logf("vk: bench: %s, replays %d-%d: CPU median %.2f ms, GPU median %.2f ms (min %.2f, max %.2f); the window texture's hash after "
-         "each, in runs (0: not hashed):%s", arm, from + 1, to, c[c.size() / 2], g[g.size() / 2], g.front(), g.back(), runs.c_str());
-}
-
-void bench_frame(int64_t presents, const nvn_tex* shown) {
+void bench_frame(int64_t presents) {
     static int64_t at = -2;
     static int times = 50;
     if (at == -2) {
@@ -3631,38 +3594,24 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
         }
     }
     if (at < 0 || presents + 1 != at || frame_submits.empty()) return;
-    // (PerfInstr B1, RX_VK_BENCH_AB=<name>[:<value>]: the replays in three blocks, A, B, A again, B with the change under test asked
-    // for (perf_lines::bench_b: pass_barrier, dedupe_off, chunk:<n>). Each replay's GPU time, and the window texture's hash after it)
-    const bool ab = perf_lines::g_bench_ab[0] != 0;
-    const int block = ab ? std::max(2, times / 3) : times;
-    if (ab) times = 3 * block;
-    Texture* tex = shown ? texture_for_present(shown) : nullptr;
     replayed_hold = std::max<uint64_t>(1, frame_first_value - 1);
     int64_t draws0 = 0, sk = 0, di = 0, pl = 0;
     draw_stats(&draws0, &sk, &di, &pl);
-    std::vector<double> ms, gpu;
-    std::vector<uint64_t> hashes;
+    std::vector<double> ms;
     int64_t prof0[PROF_COUNT];
     prof_full++;   // (every phase timed, not one draw in eight: the A/B differences are small)
     std::memcpy(prof0, prof_ns, sizeof prof0);
     const size_t ub_before = ub_updates.size();
     queue_flush();
-    vkDeviceWaitIdle(dev.device);
-    gpu_time_collect_all();   // (the frame's own recordings: not the replays')
     for (int i = 0; i < times; i++) {
-        perf_bench(true, ab && i >= block && i < 2 * block);
+        vkDeviceWaitIdle(dev.device);
         ub_updates.resize(ub_before);   // (the last time's uniform updates are written: as if pruned)
         ub_active_recompute();
-        const int64_t g0 = st_gpu_ns;
         const auto t0 = std::chrono::steady_clock::now();
-        for (size_t k = 0; k < frame_submits.size(); k++) bench_replay(frame_submits[k], k + 1 == frame_submits.size() ? tex : nullptr);
+        for (const auto& h : frame_submits) bench_replay(h);
         ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-        vkDeviceWaitIdle(dev.device);
-        gpu_time_collect_all();
-        gpu.push_back((st_gpu_ns - g0) / 1e6);
-        hashes.push_back(perf_bench_read());
     }
-    perf_bench(false, false);
+    vkDeviceWaitIdle(dev.device);
     prof_full--;
     int64_t draws1 = 0;
     draw_stats(&draws1, &sk, &di, &pl);
@@ -3683,26 +3632,6 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
         n += snprintf(line + n, sizeof line - n, " %s %.2f%s", names[i], (prof_ns[i] - prof0[i]) / (double)times / 1e6,
                       i + 1 < PROF_COUNT ? "," : "");
     logf("%s", line);
-    if (!ab) {   // (PerfInstr B1)
-        bench_block("every replay", ms, gpu, hashes, 0, times);
-        return;
-    }
-    char arm[64];
-    snprintf(arm, sizeof arm, "B (RX_VK_BENCH_AB=%s%s)", perf_lines::g_bench_ab, perf_lines::g_bench_ab_value ? " with its value" : "");
-    bench_block("A", ms, gpu, hashes, 0, block);
-    bench_block(arm, ms, gpu, hashes, block, 2 * block);
-    bench_block("A again", ms, gpu, hashes, 2 * block, 3 * block);
-    const perf_lines::Verdict v = perf_lines::bench_verdict({hashes.begin(), hashes.begin() + block},
-                                                            {hashes.begin() + block, hashes.begin() + 2 * block},
-                                                            {hashes.begin() + 2 * block, hashes.end()});
-    logf("vk: bench: RX_VK_BENCH_AB=%s: %s", perf_lines::g_bench_ab,
-         v == perf_lines::Verdict::Exact     ? "exact on this frame: B's window texture is A's, bit for bit (each block's last two "
-                                               "replays agree, and A's two blocks end alike)"
-         : v == perf_lines::Verdict::Differs ? "NOT exact on this frame: B's window texture differs from A's, each block repeating "
-                                               "on its own"
-         : v == perf_lines::Verdict::NoRepeat ? "no verdict: a block's last two replays differ, or A's two blocks end apart (the "
-                                                "frame's output feeds its next replay's input, or the game wrote memory meanwhile)"
-                                              : "no verdict: the window texture could not be hashed (its format, samples or memory)");
 }
 
 /// A slow submit (over 15 ms): what took its time, logged (60 of them). The stalls in it are exact (PROF, PROF_EXACT); the
@@ -4139,7 +4068,6 @@ void finish_recording(uint64_t value) {
     (void)value;
     Recording& r = *rec_cur;
     rec_cur = nullptr;
-    perf_lines::why(perf_lines::PassEnd::RecordingEnd);
     end_pass(r.cmd);
     flush_ub_updates(r.cmd);
     memory_end_submission(r.cmd, r.part);
@@ -4213,7 +4141,6 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         submit_memory_work(value);
     }
     if (burst_open && rec_cur) {   // (the burst's recording goes on: what the piece before did, done first)
-        perf_lines::why(perf_lines::PassEnd::RecordingEnd);
         end_pass(rec_cur->cmd);
         full_barrier(rec_cur->cmd, "barrier (a burst's next submit start)");
         use_queue_state(queue);
@@ -5485,8 +5412,6 @@ void invalidate(uint64_t gpu, uint64_t size) {
             static std::atomic<int64_t> calls{0}, waited{0}, ns{0};
             const auto w0 = std::chrono::steady_clock::now();
             bool w = false;
-            const int64_t w0_asleep = perf_lines::lines() ? perf_poll_asleep() : 0;   // (PerfInstr L5: the present poll's sleep clock)
-            bool waited_value = false, waited_part = false, waited_held = false;   // (PerfInstr L5: what the wait was for)
             const uint64_t f0 = fence(), c0 = completed();
             const bool behind0 = replay_behind();
             static const bool no_catchup = env_on("RX_VK_READBACK_NO_CATCHUP");   // (A/B: recorded work only)
@@ -5601,7 +5526,6 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 const bool parted = unforced && part && whole <= completed() && !in_place_after &&
                                     wait_recorded_part(part, UINT64_MAX, &ok);
                 if (!parted && !part) in_place++;   // (pages written in place (no mirror: part 0): the whole submission waited for)
-                waited_value = true, waited_part = parted, waited_held = in_place_after;
                 if (!parted && !(unforced && wait_recorded(v, UINT64_MAX, &ok))) {
                     if (unforced && replay_behind()) wait_queue_empty();   // (not recorded whole: as before)
                     if (behind) readback_fell_back();
@@ -5614,8 +5538,6 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 waited++;
                 const int64_t d = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
                 ns += d;
-                if (perf_lines::lines())   // (PerfInstr L5: RX_VK_PERF_LINES)
-                    perf_readback(perf_lines::wait_kind(waited_value, waited_part, part, waited_held), d, w0_asleep);
                 static std::atomic<int> logged{0};
                 const bool line = log_each && presents_now > 4000 && logged++ < 300;
                 if (line)
@@ -6491,7 +6413,6 @@ void log_frame_stats() {
         }
         l_gpu = st_gpu_ns, st_gpu_max_ns = 0;
         gprof_report(120);
-        perf_report_line(presents);   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE)
         l_d = d, l_sk = sk, l_di = di, l_pass = passes, l_sub = st_submits, l_up = up, l_upb = upb, l_bar = st_barriers;
         l_ubu = st_ub_updates, l_ubo = st_ub_overlays, l_wait = st_wait_ns;
         fps_t = now, fps_n = 0;
@@ -7242,7 +7163,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     VkImage headless_fx = VK_NULL_HANDLE;   // the output effects' picture at the capture pixel grid, reused by both screenshot routes
     {
         std::lock_guard lk(replay_mu);
-        bench_frame(presents, t);
+        bench_frame(presents);
         SlowWatch slow("present");
         frame_submits.clear();
         release_rebound();   // (the programs this frame's binds named after their release: note_rebound)
@@ -7339,7 +7260,6 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;
-        perf_frame_end(st_barriers);   // (PerfInstr T1: the frame's CPU side; its present's own recording is its last part)
         rec::note_frame();   // (RX_VK_RECORDER_PARTS: the recorder's stats line, a frame)
         new_refuse_test(presents);
         if (ab_running()) st_mc_frames[std::clamp(mesh_conv_mode(), 0, 2)]++;   // (RX_VK_MESH_CONV's A/B: the frame's side)
@@ -11014,7 +10934,6 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     HT_SCOPE("rx present (game thread)");
 #endif
     gf_note_present();
-    perf_present_called();   // (PerfInstr T1: the game's present call, after its poll for the frame's GPU work)
     programs_presented();   // (the programs' life: whether the game is in a load)
     FpsRender fr;
     if (!async_on()) {
