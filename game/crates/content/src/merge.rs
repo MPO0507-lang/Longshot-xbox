@@ -121,6 +121,11 @@ pub trait Rom {
     fn game_list(&self, rel: &str) -> Option<Vec<(String, bool)>>;
     /// A game file's size, `None` when the game has none.
     fn game_size(&self, rel: &str) -> Option<u64>;
+    /// What tells this game's RomFS from another's without reading a file: the game's build (a game update changes it,
+    /// whatever sizes its files keep). Empty by default (one game only).
+    fn game_build(&self) -> String {
+        String::new()
+    }
     /// A host file (a mod's, or one made in the cache) read whole, decoded when `zs`; `None` when it cannot be.
     fn host(&self, path: &Path, zs: bool) -> Option<Vec<u8>>;
     /// A host file's size, `None` when it is not a file. The default reads the file; a host that can say the size
@@ -218,6 +223,9 @@ impl Rom for HostRom {
     }
     fn game_size(&self, rel: &str) -> Option<u64> {
         host_sys::romfs::stat(&host_sys::romfs::case(rel)?)
+    }
+    fn game_build(&self) -> String {
+        host_sys::info::build_id().to_ascii_lowercase()
     }
     fn game_original(&self, rel: &str) -> Option<Vec<u8>> {
         let spelled = host_sys::romfs::case(rel)?;

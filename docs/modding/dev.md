@@ -118,6 +118,11 @@ file until the next start, which is offered too.
 While the Mods tab's order or a waiting switch differs from the start's, the layers stay as they are: a mod switched on
 waits, one switched off or removed is still served (the tab says so), and both apply once the list is as it was.
 
+A switch that changes a file a content module below the mod read ([ordered
+reads](content.md#in-the-content-module-ordered-reads)) waits for the next start too, as what that module declared was
+made of the file as it was: a mod switched on is not served, and a mod switched off keeps the layers as they are (other
+switches wait with it). The log names the module and the file; the tab offers **Restart now**.
+
 ## Texture packs
 
 A folder mod with the `gfx.textures` permission has its `textures/` folder watched: a change there, or a switch of the
@@ -176,7 +181,9 @@ What it does not do while the game runs, each said in the log and on the Mods ta
 - **A file that needs a larger entry in the resource size table** than the table the game read at the start (it reads
   it once): one that grew past what the game sized it for, or a new file. It keeps its old bytes until the next start,
   which makes the table again. Changing a value without growing the file (a number, a name of the same length) applies
-  on next load; adding keys, rows or text does not until the restart.
+  on next load; adding keys, rows or text does not until the restart. A content module below that read the file
+  ([ordered reads](content.md#in-the-content-module-ordered-reads)) keeps what it declared before, and its outputs,
+  until then too, and so does every reading module below it.
 - **A move in the Mods tab since the start**, or a switch that waits for a start: the layers are the start's, so changes
   wait for the next start until the list is as it was.
 - A packed mod (`.lsmod`) changed in place and a mod's `mod.toml` are as at the start.

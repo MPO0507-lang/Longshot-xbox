@@ -530,6 +530,9 @@ impl api::loader::LayersHost for HotLayers {
     fn rom(&self) -> &dyn content::merge::Rom {
         self.rom.as_ref()
     }
+    fn stage_rom(&self) -> Arc<dyn content::merge::Rom> {
+        Arc::clone(&self.rom) as Arc<dyn content::merge::Rom>
+    }
     fn sizes(&self) -> Option<&dyn content::restbl::SizeHost> {
         Some(&content::restbl::HostSizes)
     }

@@ -18,8 +18,26 @@ pub trait Served {
     fn file(&self, rel: &str) -> Option<Rc<Vec<u8>>>;
     /// Whether a file is served at `rel`.
     fn exists(&self, rel: &str) -> bool;
-    /// `Banc/`'s folders: the game's own and those only a mod's layer has.
-    fn banc_folders(&self) -> Result<Vec<String>, String>;
+    /// A folder as served: each entry's name and whether it is a folder, the game's own first and then those only a
+    /// mod's layer has (of two spellings, the first). `None` when neither the game nor a layer has it.
+    fn folder(&self, dir: &str) -> Option<Vec<(String, bool)>>;
+}
+
+/// `Banc/`'s folders as served: the game's own and those only a mod's layer has.
+pub fn banc_folders(s: &dyn Served) -> Result<Vec<String>, String> {
+    let list = s.folder("Banc").ok_or("the game's Banc/ folder cannot be listed")?;
+    Ok(list.into_iter().filter(|(_, is_dir)| *is_dir).map(|(n, _)| n).collect())
+}
+
+/// The tables as served (`RSDB/<name>.rstbl.byml.zs`): the game's own and those a mod's layer adds, a new table or a
+/// newer version of one, as the merge serves them. What [`table_file`] chooses from, for both readers.
+pub fn table_files(s: &dyn Served) -> Vec<String> {
+    s.folder("RSDB")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(n, is_dir)| !is_dir && n.ends_with(".rstbl.byml.zs"))
+        .map(|(n, _)| format!("RSDB/{n}"))
+        .collect()
 }
 
 /// The file of `name` among `list` (`"<dir>/<name>.Product.<n>..."`, `<dir>` of any depth), the last by its name where
@@ -46,7 +64,7 @@ pub fn table_file(tables: &[String], table: &str) -> Result<String, Failure> {
 /// A map's placement files: its `Dynamic` and `Static`, each in the first `Banc/` folder that has it, with the layer
 /// each answers as (`dynamic`, `static`). Empty when the map has neither.
 pub fn map_files(s: &dyn Served, map: &str) -> Result<Vec<(&'static str, String)>, Failure> {
-    let folders = s.banc_folders().map_err(|why| (ErrorClass::Host, format!("map {map}: {why}")))?;
+    let folders = banc_folders(s).map_err(|why| (ErrorClass::Host, format!("map {map}: {why}")))?;
     Ok([("Dynamic", "dynamic"), ("Static", "static")]
         .into_iter()
         .filter_map(|(layer, name)| {

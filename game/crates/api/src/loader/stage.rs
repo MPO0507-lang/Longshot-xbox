@@ -247,6 +247,8 @@ impl Loader {
     ) -> usize {
         self.scan();
         let mut added = 0;
+        // (one pass: each module's view reads the patch folders the views above it read from the pass)
+        self.view_pass = Some(Arc::default());
         for i in 0..self.rows.len() {
             let r = &self.rows[i];
             if !r.is_manifest()
@@ -262,6 +264,7 @@ impl Loader {
                 added += 1;
             }
         }
+        self.view_pass = None;
         added
     }
 
@@ -436,7 +439,8 @@ impl Loader {
         let mut view_of = |l: &mut Loader| -> Rc<StageView> {
             Rc::clone(view.get_or_insert_with(|| {
                 let sources: Vec<_> = (0..i).filter_map(|j| l.layer_source(j)).collect();
-                Rc::new(StageView::new(Arc::clone(rom), Arc::clone(&l.cfg.disk), &sources))
+                let pass = l.view_pass.clone().unwrap_or_default();
+                Rc::new(StageView::in_pass(Arc::clone(rom), Arc::clone(&l.cfg.disk), &sources, pass))
             }))
         };
         // (the declarations: the plan made before of the same files, else the content module run now)

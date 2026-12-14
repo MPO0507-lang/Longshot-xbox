@@ -545,6 +545,12 @@ pub struct Loader {
     pins_missing: Vec<String>,
     /// The content stage's declarations, each mod's, for the runtime's services ([`Loader::start`]).
     content_kept: Vec<(ModId, content::plan::Content)>,
+    /// The patch folders the views of the staging pass under way read, shared by its modules (`None`: no pass, a view
+    /// reads its own).
+    view_pass: Option<Arc<view::PassPatches>>,
+    /// The mods switched off while the game runs whose files stay served, since a content module below read them, as
+    /// the log said once ([`Loader::hot_files`]).
+    held_for_readers: Vec<String>,
     /// The game's tree schema was looked at this run (made, or found made: the content stage's).
     schema_checked: bool,
     /// What hot reload's rebuild of the layers needs of the game ([`Loader::set_layers_host`]).
@@ -1208,6 +1214,8 @@ impl Loader {
             removed_later: Vec::new(),
             pins_missing: Vec::new(),
             content_kept: Vec::new(),
+            view_pass: None,
+            held_for_readers: Vec::new(),
             schema_checked: false,
             layers_host: None,
             rebuilding: None,
@@ -1741,7 +1749,16 @@ impl Loader {
 
     /// Where row `i`'s layer comes from (see [`Loader::layer_sources`]); `None` when it does not load.
     fn layer_source(&mut self, i: usize) -> Option<LayerSource> {
-        if !self.loads(&self.rows[i].id) || self.rows[i].gone {
+        if !self.loads(&self.rows[i].id) {
+            return None;
+        }
+        self.row_source(i)
+    }
+
+    /// [`Loader::layer_source`] whether or not the row loads now (a mod switched off whose files are still served):
+    /// `None` when its folder is gone.
+    fn row_source(&mut self, i: usize) -> Option<LayerSource> {
+        if self.rows[i].gone {
             return None;
         }
         let r = &self.rows[i];

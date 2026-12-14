@@ -6,7 +6,8 @@
 //! file, reads it once (a table indexed by key, a text archive's message files read as asked), and answers with the
 //! value's JSON text.
 //!
-//! - **Rows**: `RSDB/<table>.Product.<n>.rstbl.byml.zs`, the highest `<n>` the RomFS has.
+//! - **Rows**: `RSDB/<table>.Product.<n>.rstbl.byml.zs`, the highest `<n>` served: the game's tables and those the
+//!   mods' layers add (a new table, or a newer version of one), found as the content stage's ordered reads find them.
 //! - **Texts**: `Mals/<code>.Product.<n>.sarc.zs`, the archive of the language asked (the game's own when none is).
 //!   An actor's name is the label `<actor>_Name` in the pouch's, the enemies' or the people's message file; a map's
 //!   place name is its name's label (its tails `_MQ`, `_Alternative`, `_Child`, `_Adult` taken off) in
@@ -70,7 +71,7 @@ struct Entry {
 struct Cache {
     files: BTreeMap<String, Entry>,
     tick: u64,
-    /// `RSDB/` and `Mals/` of the RomFS, listed the first time.
+    /// `RSDB/` as served and `Mals/` of the RomFS, listed the first time.
     tables: Option<Vec<String>>,
     archives: Option<Vec<String>>,
     /// The mods' layers' fingerprint the files were read under (`content::layers::Layers::fingerprint`).
@@ -166,16 +167,18 @@ pub fn place_stem(map: &str) -> &str {
     }
 }
 
-/// `Banc/`'s folders as the RomFS has them: the game's own and those only a mod's layer has.
-fn banc_folders() -> Result<Vec<String>, String> {
-    let own = host_sys::romfs::list("Banc").ok_or("the game's Banc/ folder cannot be listed")?;
-    let mut out: Vec<String> = own.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
-    for e in content::layers::LAYERS.dir_extras("Banc", None) {
-        if e.is_dir && !out.contains(&e.name) {
-            out.push(e.name);
+/// A RomFS folder as the layers serve it: the game's own entries, then those only a mod's layer has (of two spellings,
+/// the first). `None` when neither has it.
+fn served_folder(dir: &str) -> Option<Vec<(String, bool)>> {
+    let mut out: Option<Vec<(String, bool)>> =
+        host_sys::romfs::list(dir).map(|own| own.into_iter().map(|e| (e.name, e.is_dir)).collect());
+    for e in content::layers::LAYERS.dir_extras(dir, None) {
+        let out = out.get_or_insert_with(Vec::new);
+        if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&e.name)) {
+            out.push((e.name, e.is_dir));
         }
     }
-    Ok(out)
+    out
 }
 
 /// The RomFS as the layers serve it, for what `content.read` shares with the content stage's reads
@@ -190,8 +193,8 @@ impl Served for Layered {
     fn exists(&self, rel: &str) -> bool {
         served_exists(rel)
     }
-    fn banc_folders(&self) -> Result<Vec<String>, String> {
-        banc_folders()
+    fn folder(&self, dir: &str) -> Option<Vec<(String, bool)>> {
+        served_folder(dir)
     }
 }
 
@@ -299,7 +302,7 @@ impl RomfsReader {
     fn row(&self, table: &str, key: &str) -> Result<Option<String>, Failure> {
         let rel = {
             let mut c = self.lock();
-            let tables = c.tables.get_or_insert_with(|| listing("RSDB", ".rstbl.byml.zs"));
+            let tables = c.tables.get_or_insert_with(|| served::table_files(&Layered));
             served::table_file(tables, table)?
         };
         Ok(self
@@ -322,7 +325,7 @@ impl RomfsReader {
             return Some(t);
         }
         // (the folder its Dynamic or Static file is in: a boss's room is in its place's)
-        match banc_folders() {
+        match served::banc_folders(&Layered) {
             Ok(folders) => {
                 let b = folders.iter().find(|b| {
                     ["Dynamic", "Static"].iter().any(|l| served_exists(&format!("Banc/{b}/{map}_{l}.bcett.byml.zs")))
@@ -548,6 +551,44 @@ mod tests {
         assert_eq!(c.files.len(), 2, "the same layers: kept");
         c.follow(2);
         assert!(c.files.is_empty() && c.archives.is_none(), "a file and a failure alike read again");
+    }
+
+    /// A table only a mod's layer adds, and a newer version of a game's table a layer ships, are read by name, as the
+    /// content stage's `rowSync` reads them (`api::loader::tests`' `a_table_a_mod_above_adds_is_read_by_both_readers`).
+    #[test]
+    fn a_table_a_mods_layer_adds_is_read() {
+        use content::byml::{Dict, Document, Node};
+        let table = |rows: &[&str]| {
+            let rows = rows
+                .iter()
+                .map(|r| {
+                    let mut d = Dict::new();
+                    d.insert("__RowId", Node::string(r));
+                    Node::Dict(d)
+                })
+                .collect();
+            Document { big_endian: false, version: 7, root: Some(Node::Array(rows)) }.write().unwrap()
+        };
+        host_sys::fake::reset();
+        host_sys::fake::put_romfs("RSDB/ActorInfo.Product.100.rstbl.byml.zs", &table(&["Enemy_Octorok"]));
+        let dir = std::env::temp_dir().join(format!("longshot-reader-tables-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut b = content::layers::LAYERS.builder();
+        for (rel, rows) in [
+            ("RSDB/ModTable.Product.100.rstbl.byml.zs", &["Mod_Row"][..]),
+            ("RSDB/ActorInfo.Product.110.rstbl.byml.zs", &["Enemy_Octorok", "Enemy_Keese"][..]),
+        ] {
+            let file = dir.join(rel.rsplit('/').next().unwrap());
+            let bytes = table(rows);
+            std::fs::write(&file, &bytes).unwrap();
+            b.add(&content::layers::key(rel), &file, rel, bytes.len() as u64, 1, false, 1);
+        }
+        b.publish();
+        let r = RomfsReader::default();
+        let row = |table: &str, key: &str| r.read(&ReadJob::Row { table: table.into(), key: key.into() }).unwrap();
+        assert!(row("ModTable", "Mod_Row").is_some(), "a table only the layer has");
+        assert!(row("ActorInfo", "Enemy_Keese").is_some(), "the layer's newer version");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

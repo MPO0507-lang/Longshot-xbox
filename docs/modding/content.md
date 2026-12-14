@@ -917,8 +917,8 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   whose parameters have that key, `actor` those of that actor (`Obj_GossipStone_A_01`). `null` when there is no such
   map. This is how a randomizer or a tracker learns the
   game's checks from the player's own game at run time, with no table of ids in the mod. Each call reads the files
-  again: read a map once. A map's placements are at most 8 MiB as JSON: past it the read is `LimitError` (read fewer,
-  with `param` or `actor`), and a map file that cannot be read is `HostError`; either way none of that map is given. The
+  again: read a map once. The placements are handed over in parts as they are read; a placement over 256 KiB as JSON
+  is `LimitError`, and a map file that cannot be read is `HostError`; either way none of that map is given. The
   placements are made into values in your mod's heap (64 MB): a very large map that
   does not fit there is `LimitError` too, its values let go. A
   placement whose `Translate` is not three numbers, or whose id is 0, is left out.
@@ -1069,7 +1069,8 @@ such a pack is refused), a path through another file a component names, trees an
 
 Your content module reads the game's data at the call with **`read.placementsSync(map, { param, actor })`**,
 **`read.rowSync(table, key)`** and **`read.mapParamSync(page)`**. They take the same arguments, give the same values
-and have the same limits as `placements`, `row` and `mapParam`, and need `content.read` too. A change made from the
+and have the same limits as `placements`, `row` and `mapParam` (but `placementsSync` gives one answer: see below), and
+need `content.read` too. A change made from the
 player's own game, at the first start, with nothing kept from an earlier session:
 
 ```ts
@@ -1097,9 +1098,8 @@ for (const p of read.placementsSync("KokiriForest_Child", { param: "Drop__DropAc
   folder's listing. At the next start the plan is used, and your module not run, only while every one of them would
   read the same, and while `content.read` is granted as it was (an optional one granted or taken back runs it again).
   A mod above yours that changed a file you read, or put in a file you looked for, runs your module again; a change of
-  a file you did not read, or of a mod below yours, does not. A game update that changes a file you read runs it again
-  only when the file's size changed: after an update, delete `modcache/content/plans/` in the game folder to be sure.
-  The log says which file:
+  a file you did not read, or of a mod below yours, does not. A game update runs it again: the plan keeps the game's
+  build too. The log says which file:
 
   ```text
   mods: me/arrows: content: Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs, which its module read, reads otherwise now: its module runs again
@@ -1107,7 +1107,13 @@ for (const p of read.placementsSync("KokiriForest_Child", { param: "Drop__DropAc
 
   A module that reads more than 8192 files keeps no plan: it runs at every start.
 - **Hot reload.** A change in a folder mod's files while the game runs ([hot reload](dev.md#files-content-and-patches))
-  runs your module again when yours is below that mod and read a file the change touched.
+  runs your module again when yours is below that mod and read a file the change touched. When that file keeps its old
+  bytes until the next start (it needs a larger entry in the resource size table), what your module made of the new
+  one waits with it: your declarations and outputs from before stay. A mod above yours switched on or off while the
+  game runs that changes a file you read waits for the next start; your module is not run again for a switch.
+- **One answer.** `placementsSync` gives a map's placements as one value, at most 8 MiB as JSON together: past it the
+  read is `LimitError` (read fewer, with `param` or `actor`). Your entry's `placements` hands them over in parts as
+  they are read, with no such limit on the whole (your mod's heap still bounds it).
 - **The cost.** Only when your module runs: a table is read and decompressed once for the run (some 2 MB), other
   files (a map's two, the maps file some 120 KiB) each time they are read, the last few kept, before the game starts,
   and counted in your module's time (1 s of CPU). A start that keeps the plan reads no game file, only the sizes of the
