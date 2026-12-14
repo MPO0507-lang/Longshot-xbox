@@ -46,6 +46,8 @@ void fx_go_on(void);
 long fx_lock_waits(void);
 void fx_yield(void) { std::this_thread::yield(); }
 void fx_present(void);
+void fx_bufs(uint64_t k);
+void fx_call(uint64_t h, void (*during)(void));
 uint64_t fx_inline_hw(void);
 const uint8_t *fx_draws(int copy, uint64_t *direct, uint64_t *inlined, uint64_t first, uint64_t second);
 const uint8_t *fx_pause_stack(uint64_t page);
@@ -254,6 +256,46 @@ int submit_own_case(const char *k) {
         fx_free_dead();
         CHECK(fx_frees == 1, "FAIL: %d blocks let go after the replay passed the recording's submission, 1 wanted", fx_frees);
         if (!fails) std::printf("PASS: %s: a released recording is let go once the replay passed its own submission\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "release-resolving")) {   // (released while a resubmit reads its arrays, before it takes its token)
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        fx_submit(r);
+        own(replay_job(0), 1, "the first submission");
+        fx_bufs(2);   // (the buffers alone: the resubmit's look at the arrays reads them, before its token)
+        std::thread writer([] { fx_pause_next_read(); fx_submit(r); });
+        for (int t = 0; t < 20000 && !fx_paused_now(); t++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(fx_paused_now(), "FAIL: the resubmit did not reach its look at the buffer array");
+        fx_release(r);   // (another thread's AddControlMemory over it, and a walk: the replay passed its last submission)
+        fx_free_dead();
+        const int early = fx_frees;
+        fx_go_on();
+        writer.join();
+        CHECK(early == 0, "FAIL: own: the released recording was let go while a resubmit read it before taking its token (%d "
+              "let go): the resubmit walks a block the pool hands out again", early);
+        CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+        if (fails) return 1;
+        const State s = replay_job(1);
+        CHECK(s.tex[1][0] == 0x101 && s.bufs[0].address == 0x20000, "FAIL: own: the resubmit replays handle %#llx and range %#llx, "
+              "its submit's were 0x101 and 0x20000", (unsigned long long)s.tex[1][0], (unsigned long long)s.bufs[0].address);
+        fx_free_dead();
+        CHECK(fx_frees == 1, "FAIL: %d blocks let go after the replay passed the resubmit, 1 wanted", fx_frees);
+        if (!fails) std::printf("PASS: %s: a recording released during a resubmit's look at it is let go after its replay\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "release-called")) {   // (released while CallCommands copies it into the caller)
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        fx_call(r, [] { fx_release(r); fx_free_dead(); });   // (another thread's AddControlMemory over it, and a walk)
+        CHECK(fx_frees == 0, "FAIL: own: the called recording was let go between CallCommands' check of it and its copy into "
+              "the caller: the call copies a block the pool hands out again");
+        if (fails) return 1;
+        fx_free_dead();
+        CHECK(fx_frees == 1, "FAIL: %d blocks let go after the call, 1 wanted", fx_frees);
+        if (!fails) std::printf("PASS: %s: a recording released during a call of it is let go after the copy\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "release-pushed")) {   // (released right after the push, the replay past it, before the submit marks)

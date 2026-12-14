@@ -128,7 +128,13 @@ static void pool_put(void *b, unsigned cls) { (void)b, (void)cls; fx_frees++; }
 static uint64_t held_count(void);   /* (the held submits come after the copies in this file) */
 #include "cut/nvn_own_types.inc"
 static cmd_rec host_rec;
-static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
+void (*fx_host_then)(void);   /* (a case's, once: another thread's at the next cmd_host, inline_recording's between its check and its copy) */
+static cmd_rec *cmd_host(nvn_cmd *o) {
+    (void)o;
+    void (*f)(void) = __atomic_exchange_n(&fx_host_then, (void (*)(void))0, __ATOMIC_SEQ_CST);
+    if (f) f();
+    return &host_rec;
+}
 static SRWLOCK cmd_lock = SRWLOCK_INIT;   /* (recording_lists': the one command buffer, slot 1) */
 static uint32_t cmd_next = 2;
 static cmd_rec *cmd_slot(uint32_t s) { return s == 1 ? &host_rec : NULL; }
@@ -149,6 +155,10 @@ void fx_open(void) {
     fx_mem = (uint8_t *)calloc(1, WINDOW);
     if (!fx_mem) exit(4);
     fx_watched = &resolve_lock;
+}
+void fx_bufs(uint64_t k) {   /* (the game rewrites its buffer array alone: the ranges of fx_arrays(k), the handles kept) */
+    NVNbufferRange *r = (NVNbufferRange *)(fx_mem + BUFS_G);
+    r[0].address = 0x10000 * k, r[0].size = 0x40 * k, r[1].address = 0x10000 * k + 0x100, r[1].size = 0x80 * k;
 }
 nvn_prog *fx_prog(void) { return (nvn_prog *)(fx_mem + PROG_G); }
 void fx_arrays(uint64_t k) {   /* (the game fills its arrays: two handles and two ranges, of the value k) */
@@ -240,6 +250,17 @@ void fx_submit(uint64_t h) {   /* (the game's nvnQueueSubmitCommands of one hand
     memcpy(fx_mem + LIST_G, &h, 8);
     c.x[0] = QUEUE_G, c.x[1] = 1, c.x[2] = LIST_G;
     n_nvnQueueSubmitCommands(&c, NULL);
+}
+void fx_call(uint64_t h, void (*during)(void)) {   /* (the game's nvnCommandBufferCallCommands of one handle, in a new recording;
+                                                      during: fx_host_then for the call) */
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = CMD_G;
+    n_nvnCommandBufferBeginRecording(&c, NULL);
+    fx_host_then = during;
+    memcpy(fx_mem + LIST_G, &h, 8);
+    c.x[1] = 1, c.x[2] = LIST_G;
+    n_nvnCommandBufferCallCommands(&c, NULL);
 }
 void fx_submit_twice(uint64_t h) {   /* (one nvnQueueSubmitCommands naming the recording twice) */
     Ctx c;
