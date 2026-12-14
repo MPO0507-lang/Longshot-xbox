@@ -12,9 +12,19 @@ std::vector<FreeBuf> cap_free;
 uint64_t cap_free_bytes, used, budget;
 bool budget_known = true;
 unsigned probes;
+namespace rec {
+inline uint64_t completed_mark() { return 0; }
+struct RetiredCompleted { explicit RetiredCompleted(uint64_t) {} };
+}  // namespace rec
 std::vector<unsigned> destroyed;
+unsigned destroys_unlocked = 0;
 bool allocation_in_vram(bool device_local) { return device_local; }
-void destroy_buffer(unsigned buffer, bool) { destroyed.push_back(buffer); }
+void destroy_buffer(unsigned buffer, bool) {
+    // cap_free_mu must NOT be held during destroy_buffer so game threads are never stalled.
+    std::unique_lock lk(cap_free_mu, std::try_to_lock);
+    if (lk.owns_lock()) ++destroys_unlocked;
+    destroyed.push_back(buffer);
+}
 void logf(const char*, ...) {}
 bool system_heap_usage(uint64_t* usage, uint64_t* limit) { return ++probes, *usage = used, *limit = budget, budget_known; }
 #include "cut/radv_import_headroom.inc"
@@ -43,6 +53,7 @@ TEST_CASE("room made before a large RADV import") {
     used += MB;
     radv_import_headroom(64 * MB);
     CHECK((cap_free.size() == 1 && destroyed.back() == 5));
+    CHECK(destroys_unlocked == destroyed.size());
     const std::string f = src_block(read_repo_file("gpu/vk/vk_memory.cpp"), "bool import_dma_buf(");
     CHECK(src_at(f, "radv_import_headroom(hi - lo);") < src_at(f, "!import_dma_buf_pieces("));
 }

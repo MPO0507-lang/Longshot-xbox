@@ -37,11 +37,11 @@ inline Why choose(const Facts& f) {
 }
 inline bool on(Why w) { return w == ON_SWITCH || w == ON_DEFAULT; }
 
-/// RX_VK_LATE_DEFER (env), with the pools' mirrors and whether the early reads are on
-inline bool defer(const char* env, bool mirrors, bool early) {
+/// RX_VK_LATE_DEFER (env), with the pools' mirrors, whether the early reads are on, and whether the render thread is on
+inline bool defer(const char* env, bool mirrors, bool early, bool render_thread = false) {
     if (mirrors) return false;
     if (env) return !env_value_off(env);
-    return early;
+    return early || render_thread;
 }
 
 } // namespace readback_early

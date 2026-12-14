@@ -354,6 +354,12 @@ uint64_t st_miss[(int)target_pool::Miss::count], st_small_gap_pct, st_pool_trim_
 std::atomic<uint64_t> dead_pooled_n{0};   // (render targets' images in the dead queue on their way to the pool)
 uint64_t st_pool_put, st_pool_idle_out;   // (TEST, local, the trace's pool columns: put back; of the destroyed, those gone for idleness)
 uint8_t pool_pressure = 0;   // 0: normal, 1: pressed (>90%, halve pool), 2: critical (>97%, flush pool)
+bool pool_linux_cap = false; // (RX_VK_UMA_PRESSURE_POOL: moderate Linux UMA pressure caps the pool instead of flushing it to 0)
+bool pool_vram_short = false;
+bool uma_pressure_pool_on() {
+    static const bool v = env_on_or("RX_VK_UMA_PRESSURE_POOL", 1);
+    return v;
+}
 bool compact_on() {   // (longshot: the textures in a pool of their own, compacted: compact_step. On unless RX_VK_COMPACT=0)
     static const bool v = vram_compact::enabled(getenv("RX_VK_COMPACT"));
     return v;
@@ -496,6 +502,7 @@ void pool_live_add(uint64_t key, int d) {
 bool pool_held(const Pooled& p) {
     if (!pool_dynamic_hold()) return false;
     const uint64_t wait = pool_wait(p);
+    if (pool_linux_cap) return false;
     return wait > pool_idle_base && !target_pool::idle_out(frame_no, p.since, wait);
 }
 bool pool_take(uint64_t key, VkImage& image, VmaAllocation& allocation, std::unordered_map<uint64_t, VkImageView>& views) {
@@ -644,10 +651,11 @@ size_t pool_trim() {
                                                             dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     std::lock_guard lk(pool_mu);
     const uint64_t full_cap = pool_cap();
-    const uint64_t cap = (pool_pressure >= 2) ? 0 : (pool_pressure == 1) ? (full_cap / 2) : full_cap;
+    const uint64_t cap = target_pool::pressure_cap(full_cap, pool_pressure, pool_linux_cap);
+    const uint64_t trim_idle = target_pool::pressure_idle(idle, pool_linux_cap);
     const size_t most = (pool_pressure > 0) ? 64 : 16;
     size_t n = 0;
-    pool_idle_base = idle;
+    pool_idle_base = trim_idle;
     if (pool_dynamic_hold()) {   // (the dynamic hold: once a present, each shape's alive count into its window)
         static uint64_t ticked = UINT64_MAX;
         if (ticked != frame_no) {
@@ -693,7 +701,7 @@ size_t pool_trim() {
     auto at = pool_by_age.begin();
     while (at != pool_by_age.end() && n < most) {
         Pooled& oldest = *at;
-        if (pool_bytes <= cap && !target_pool::idle_out(frame_no, oldest.since, idle)) break;
+        if (pool_bytes <= cap && !target_pool::idle_out(frame_no, oldest.since, trim_idle)) break;
         if (pool_bytes <= cap && pool_held(oldest)) {
             ++at;
             continue;
@@ -711,7 +719,7 @@ size_t pool_trim() {
         ++n;
     }
     for (auto t = taken_by_size.begin(); t != taken_by_size.end();)
-        t = target_pool::idle_out(frame_no, t->second, idle) ? taken_by_size.erase(t) : std::next(t);
+        t = target_pool::idle_out(frame_no, t->second, trim_idle) ? taken_by_size.erase(t) : std::next(t);
     return n;
 }
 
@@ -4979,7 +4987,8 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     } else if (!(pool_key && (pool_take(pool_key, x.image, x.allocation, x.views) || pool_take_memory(need, x.image, x.allocation))) &&
                // (longshot, RX_VK_TARGET_REUSE_MEMORY) one of the pooled kind on an allocation of its size class, so the next of
                // a slightly different size takes it: not while the pool is pressed (halved or given back), where its room costs most)
-               !(pool_key && reuse_memory_level() >= 2 && pool_pressure == 0 &&
+               !(pool_key && reuse_memory_level() >= 2 &&
+                 target_pool::size_classes_allowed(pool_pressure, pool_linux_cap && !pool_vram_short) &&
                  create_image_in_class(need, x.image, x.allocation)) &&
                !create_image(ci, x.image, x.allocation, false, as_target && !is_bc(x.format) && !is_astc(x.format), false, &need) &&
                // (a compressed image refused: made again without its raw attachment usage, then without its raw storage
@@ -5254,6 +5263,54 @@ bool texture_uploads_recorded() {
     memory_table_flush();   // (vk_memory.cpp: the page table's changes, after this recording's mirror copies)
     if (up_used) full_barrier(up_cmd);   // (before the recording that reads them)
     return up_used;
+}
+
+bool fallback_narrow_barriers_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_FALLBACK_BARRIERS");
+        return !e || atoi(e) != 0;
+    }();
+    return on;
+}
+namespace {
+std::atomic<int64_t> st_stage_barriers{0};
+} // namespace
+int64_t stage_barriers_made() { return st_stage_barriers.load(std::memory_order_relaxed); }
+bool barrier_cmd_is(VkCommandBuffer cmd) { return cmd == last_barrier_cmd; }
+uint64_t barrier_last_epoch() { return last_barrier_epoch; }
+bool barrier_or_frag_clean(VkCommandBuffer cmd) {
+    return (cmd == last_barrier_cmd && work_epoch == last_barrier_epoch) ||
+           (cmd == last_frag_cmd && work_epoch == last_frag_epoch);
+}
+void note_pass_start_clean(VkCommandBuffer cmd) {
+    if (!fallback_narrow_barriers_on()) return;
+    if (cmd != last_barrier_cmd) return;
+    other_work_since_barrier = false;
+    last_frag_cmd = cmd;
+    last_frag_epoch = work_epoch;
+}
+void stage_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                   VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access, const char* why) {
+    if (!fallback_narrow_barriers_on()) {
+        full_barrier(cmd, why ? why : "barrier (other)");
+        return;
+    }
+    static const bool dedupe_off = env_on("RX_VK_BARRIER_DEDUPE_OFF");
+    if (!dedupe_off && cmd == last_barrier_cmd && work_epoch == last_barrier_epoch) {
+        st_barriers_left_out.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    st_stage_barriers.fetch_add(1, std::memory_order_relaxed);
+    GprofSpan gp(cmd, why ? why : "barrier (stage)");
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask = src_stage;
+    b.srcAccessMask = src_access;
+    b.dstStageMask = dst_stage;
+    b.dstAccessMask = dst_access;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1;
+    d.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
 }
 
 void texture_transition_layout(VkCommandBuffer cmd, Texture* tex, VkImageLayout target, bool discard) {
@@ -6679,7 +6736,10 @@ bool flush_finish(Flush& f, bool gpu_ok) {
         }
         publish();
         log_kept();
-        if (f.buf) destroy_buffer(f.buf, f.alloc);
+        if (f.buf) {
+            rec::RetiredCompleted retired(rec::completed_mark());
+            destroy_buffer(f.buf, f.alloc);
+        }
         return ok;
     }
     if (ok) {
@@ -6706,7 +6766,10 @@ bool flush_finish(Flush& f, bool gpu_ok) {
         publish();
         log_kept();
     }
-    if (f.buf) destroy_buffer(f.buf, f.alloc);
+    if (f.buf) {
+        rec::RetiredCompleted retired(rec::completed_mark());
+        destroy_buffer(f.buf, f.alloc);
+    }
     return ok;
 }
 /// A batch of write-backs: one submission and one wait for all of them
@@ -6812,7 +6875,10 @@ void drawn_writeback_finish() {
             // (drawn or uploaded over since the copy, or another image drawn over its storage: the copy is not its content)
             if (!ts[i] || !f.t->gpu_written || f.t->only_cleared || f.t->last_written != batch.was[i].last_written ||
                 (other[i] && other[i] >= f.t->last_written)) {
-                if (f.buf) destroy_buffer(f.buf, f.alloc);
+                if (f.buf) {
+                    rec::RetiredCompleted retired(rec::completed_mark());
+                    destroy_buffer(f.buf, f.alloc);
+                }
                 dropped++;
                 continue;
             }
@@ -7448,8 +7514,11 @@ void compact_step(uint64_t completed) {
     if (!compact_on()) return;
     if (compact.in_pass) {
         if (compact.value > completed) return;   // (the GPU has not run the copies yet)
-        for (VkImageView v : compact.old_views) vkDestroyImageView(dev.device, v, nullptr);
-        for (VkImage i : compact.old_images) vkDestroyImage(dev.device, i, nullptr);   // (their memory is VMA's: the pass's end frees it)
+        {
+            rec::RetiredCompleted retired(rec::completed_mark());
+            for (VkImageView v : compact.old_views) vkDestroyImageView(dev.device, v, nullptr);
+            for (VkImage i : compact.old_images) vkDestroyImage(dev.device, i, nullptr);   // (their memory is VMA's: the pass's end frees it)
+        }
         compact.old_views.clear(), compact.old_images.clear();
         compact.in_pass = false;
         uint64_t freed = 0;
@@ -8067,13 +8136,19 @@ void retire_finish() {
                                                         alive ? t->last_frame : 0, alive ? t->last_written : 0,
                                                         alive && t->released, other[i]);
         if (s == evict_retire::Step::Remapped || s == evict_retire::Step::Gone) {   // (its staging buffer only)
-            if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);
+            if (r.f.buf) {
+                rec::RetiredCompleted retired(rec::completed_mark());
+                destroy_buffer(r.f.buf, r.f.alloc);
+            }
             (s == evict_retire::Step::Remapped ? remapped : lost_gone)++;
             continue;
         }
         t->retiring = false;
         if (s == evict_retire::Step::Cancel) {   // (live again: its image has the texels)
-            if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);
+            if (r.f.buf) {
+                rec::RetiredCompleted retired(rec::completed_mark());
+                destroy_buffer(r.f.buf, r.f.alloc);
+            }
             cancelled++;
             continue;
         }
@@ -8082,7 +8157,10 @@ void retire_finish() {
             ok = flush_finish(r.f, true);   // (frees its staging buffer)
             (ok ? done : failed)++, wrote += ok;
         } else {   // (Stale: its write-back would put old texels over the other image's memory)
-            if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);
+            if (r.f.buf) {
+                rec::RetiredCompleted retired(rec::completed_mark());
+                destroy_buffer(r.f.buf, r.f.alloc);
+            }
             stale++;
         }
         const bool lost = evict_reason::texels_lost(t->gpu_written, false, ok);
@@ -8187,7 +8265,10 @@ void texture_frame(uint64_t completed) {
             const bool recent = burst_s && !pool_pressure && now_t - it->used_at < std::chrono::seconds(burst_s);
             const uint64_t allowed = recent ? std::max<uint64_t>(keep, 256ull << 20) : keep;
             if (idle && (it->size > kArena || kept + it->size > allowed || (stale && kept + it->size > kArena * 2) || linux_entered_pressure)) {
-                destroy_buffer(it->buffer, it->allocation);
+                {
+                    rec::RetiredCompleted retired(rec::completed_mark());
+                    destroy_buffer(it->buffer, it->allocation);
+                }
                 it = arenas.erase(it);
                 continue;
             }
@@ -8422,6 +8503,8 @@ void texture_frame(uint64_t completed) {
     static mem_account::Arbiter arbiter;
     const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);
     pool_pressure = (uint8_t)asked.level;   // (target pool: halve at >90%, flush at >97%)
+    pool_linux_cap = false;
+    pool_vram_short = asked.level > 0;
     compact.pressed = known && vram_compact::pressed(used, allowed);   // (longshot, RX_VK_COMPACT: by the driver's own count)
     // (and near the allowance the pools that keep memory only to use it again are asked for it, in their order, before the
     // textures: what they let go of comes off the excess the 90% rule takes from the cache, so a texture the game is using
@@ -8562,7 +8645,13 @@ void texture_frame(uint64_t completed) {
                     if (igpu) {
                         budget = std::min(budget, held);
                         rule_budget = std::min(rule_budget, held);
-                        pool_pressure = 2;   // (the hold on an iGPU: the pool given back, as before)
+                        if (!uma_pressure_pool_on() ||
+                            linux_pressure::is_critical(cached_avail, cached_swap, avail_res, commit_res, cached_has_swap)) {
+                            pool_pressure = 2;   // (the hold on an iGPU: the pool given back, as before)
+                        } else {
+                            pool_linux_cap = true;
+                            if (pool_pressure < 1) pool_pressure = 1;
+                        }
                         compact.pressed = true;
                         if (compact.next_check > frame_no + vram_compact::rest(true))
                             compact.next_check = frame_no + vram_compact::rest(true);
@@ -8607,7 +8696,10 @@ void texture_frame(uint64_t completed) {
                  (unsigned long long)st_pool_reused, (unsigned long long)st_pool_made, (unsigned long long)st_pool_destroyed,
                  (unsigned long long)st_pool_resized, reuse_memory_level(),
                  (unsigned long long)st_pool_stolen, (unsigned long long)pool_n, (unsigned long long)(pool_bytes >> 20),
-                 pool_cap() ? (pool_pressure >= 2 ? ", VRAM critical: given back" : pool_pressure == 1 ? ", VRAM short: halved" : "") : " (RX_VK_TARGET_POOL_MB=0)");
+                 pool_cap() ? (pool_pressure >= 2 ? ", VRAM critical: given back"
+                               : pool_linux_cap   ? ", Linux RAM pressure: capped"
+                               : pool_pressure == 1 ? ", VRAM short: halved" : "")
+                            : " (RX_VK_TARGET_POOL_MB=0)");
             if (reuse_memory_on()) {
                 using target_pool::Miss;
                 const auto n = [](Miss m) { return (unsigned long long)st_miss[(int)m]; };

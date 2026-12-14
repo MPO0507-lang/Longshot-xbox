@@ -119,6 +119,11 @@ static VkResult vmaEndDefragmentationPass(VmaAllocator, VmaDefragmentationContex
 static void vmaEndDefragmentation(VmaAllocator, VmaDefragmentationContext, VmaDefragmentationStats* s) { *s = {}; }
 static VkResult vmaBindImageMemory(VmaAllocator, VmaAllocation, VkImage) { return VK_SUCCESS; }
 
+namespace rec {
+inline uint64_t completed_mark() { return 0; }
+struct RetiredCompleted { explicit RetiredCompleted(uint64_t) {} };
+}  // namespace rec
+
 #include "cut/vma_compaction.inc"
 
 #include "cut/vma_reaper.inc"

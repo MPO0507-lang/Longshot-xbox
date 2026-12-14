@@ -24,6 +24,7 @@ struct Program {
 };
 struct DescWriter {
     std::vector<VkWriteDescriptorSet> writes;
+    std::vector<uint8_t> tpl_data;
     bool unbindable_image = false;
 };
 struct Dev {
@@ -55,6 +56,24 @@ struct Push {
 };
 std::vector<Push> g_pushes;
 int g_legacy_binds = 0;
+int g_tpl_pushes = 0;
+bool g_cmd_fast = false;
+bool cmd_fast_on() { return g_cmd_fast; }
+struct DescTemplate {
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkDescriptorUpdateTemplate set_tpl = VK_NULL_HANDLE;
+    VkDescriptorUpdateTemplate push_tpl[2]{};
+    size_t data_bytes = 0;
+};
+DescTemplate g_desc_tpl{};
+const DescTemplate* desc_template_for(const Program&) { return g_desc_tpl.data_bytes ? &g_desc_tpl : nullptr; }
+void pack_template_data(const DescWriter&, uint8_t* dst) {
+    if (g_desc_tpl.data_bytes) std::memset(dst, 0x5A, g_desc_tpl.data_bytes);
+}
+namespace rec { inline size_t g_template_bytes = 0; }
+void vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer, VkDescriptorUpdateTemplate, VkPipelineLayout, uint32_t, const void*) {
+    ++g_tpl_pushes;
+}
 void vkCmdPushDescriptorSetKHR(VkCommandBuffer cmd, VkPipelineBindPoint, VkPipelineLayout layout, uint32_t, uint32_t n,
                                const VkWriteDescriptorSet* w) {
     g_pushes.push_back({cmd, layout, std::vector<VkWriteDescriptorSet>(w, w + n)});
@@ -363,5 +382,27 @@ TEST_CASE("pass_targets_eq over n, depth and size") {
     ac[3] = fake_handle<VkImageView>(998);
     EXPECT(pass_targets_eq(pc, 1, d, 1280, 720, ac, 1, d, 1280, 720));
     EXPECT(!pass_targets_eq(pc, 4, d, 1280, 720, ac, 4, d, 1280, 720));
+}
+TEST_CASE("bind_descriptors_lean uses template push on full push when cmd_fast is on") {
+    using namespace mkwvk;
+    pushed()[0] = Pushed{};
+    g_pushes.clear();
+    g_tpl_pushes = 0;
+    g_cmd_fast = true;
+    const VkCommandBuffer cmd = fake_handle<VkCommandBuffer>(0x99);
+    Program p;
+    p.layout = fake_handle<VkPipelineLayout>(0x77);
+    g_desc_tpl.layout = p.layout;
+    g_desc_tpl.push_tpl[0] = fake_handle<VkDescriptorUpdateTemplate>(0x88);
+    g_desc_tpl.data_bytes = 64;
+    WriteSet ws(4);
+    EXPECT(bind_descriptors_lean(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p));
+    EXPECT(g_tpl_pushes == 1 && g_pushes.empty());
+    // Delta push after template full push still pushes only the changed write
+    ws.bufs[2].offset += 64;
+    EXPECT(bind_descriptors_lean(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p));
+    EXPECT(g_tpl_pushes == 1 && g_pushes.size() == 1);
+    g_cmd_fast = false;
+    g_desc_tpl = {};
 }
 } // namespace

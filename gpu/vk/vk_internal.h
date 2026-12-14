@@ -421,6 +421,7 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n);
 struct SubmittedRead { uint64_t gpu; void* dst; uint64_t n; };
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count);   // (pools_mu once for all of them)
 bool pools_mirrored();   // (vk_memory.cpp mirror_on: the buffer pools have VRAM mirrors)
+bool deck_render_thread_ok();   // (vk_memory.cpp: Steam Deck APU on Linux, measured safe and fast with Auto render thread)
 bool memory_sparse_wait(VkSemaphoreSubmitInfo* w);   // (vk_memory.cpp, RX_VK_MIRROR_SPARSE: a submission's wait for the sparse binds; dev.present_mu held)
 VkResult memory_sparse_bind(const VkBindSparseInfo& si, bool idle, uint64_t* signaled);   // (vk_memory.cpp: a sparse texture's binds on that timeline; takes dev.present_mu)
 void memory_sparse_done(uint64_t value);   // (vk_memory.cpp: the CPU waits until the binds' timeline reaches it)

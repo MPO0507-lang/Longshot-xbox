@@ -68,6 +68,7 @@
 #include "vk_xfer.h"
 #include "vk_present_rect.h"
 #include "vk_present_trace.h"
+#include "batch_inflight.h"
 
 #include "vk_internal.h"
 #include "ubo_ssbo_fast.h"
@@ -454,7 +455,8 @@ const bool rec_thread_hook = (::mkwvk::rec::g_thread_start_hook = [] {
 #endif
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     const char* pin = getenv("RX_VK_RECORDER_PIN");
-    if (!pin || !*pin) return;
+    if (!pin) pin = dev.policy.gpu_clock_adapt ? "next" : nullptr;
+    if (!pin || !*pin || env_value_off(pin) || !strcmp(pin, "none")) return;
     const uint64_t reserved = host && host->reserved_cpus ? host->reserved_cpus() : 0;
     uint64_t m = 0;
     if (!strcmp(pin, "next")) m = reserved ? reserved >> __builtin_popcountll(reserved) : 0;
@@ -636,9 +638,19 @@ uint64_t completed() {
 /// next wait or present while the GPU sat idle, and with serial replay the game waits for it mid-frame (take_capture's late
 /// pages), so the GPU would start cold just as it was waited for. ~10 flushes a frame of ~3.7 command buffers each: batching
 /// still groups the submits while the GPU is busy
+uint32_t batch_inflight_min() {
+    static const uint32_t v = [] {
+        const uint32_t m = batch_inflight::parse(getenv("RX_VK_BATCH_INFLIGHT"));
+        if (m != batch_inflight::kDefault)
+            logf("vk: batched submits in-flight floor %u (RX_VK_BATCH_INFLIGHT)", (unsigned)m);
+        return m;
+    }();
+    return v;
+}
 bool batch_gpu_idle() {
     uint64_t done = 0;
-    return vkGetSemaphoreCounterValue(dev.device, batch_tl, &done) == VK_SUCCESS && done >= batch_flushed;
+    return vkGetSemaphoreCounterValue(dev.device, batch_tl, &done) == VK_SUCCESS &&
+           batch_inflight::should_flush(done, batch_flushed, batch_inflight_min());
 }
 bool batch_on() {
     static const bool on = [] {
@@ -737,7 +749,8 @@ uint64_t time_left(uint64_t timeout_ns, uint64_t spent) { return timeout_ns == U
 // batching is there to avoid. RX 7800 XT, RADV, Kokiri: 525 -> 67 poll flushes per 120 presents, 38 -> 42.5 fps; issues
 // 413, 528)
 void queue_flush_poll() {
-    static const int64_t us = settings_start().batch_poll_us > 0 ? settings_start().batch_poll_us - 1 : 2000;   // (0 Auto, else n + 1)
+    static const int64_t us = settings_start().batch_poll_us > 0 ? settings_start().batch_poll_us - 1
+                                                                 : (dev.policy.gpu_clock_adapt ? 8000 : 2000);   // (0 Auto, else n + 1)
     if (!pend_held.load(std::memory_order_acquire)) return;   // (nothing held: nothing to send, the mutex not taken)
     rec::Settled settled;   // (RX_VK_RECORDER_PARTS: a poll sends what is held, and waits for no part the recorder has yet to hold)
     std::lock_guard lk(dev.present_mu);
@@ -6042,12 +6055,13 @@ void log_frame_stats() {
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;
             barrier_stats(&made, &left);
-            static int64_t l_relaxed, l_game_frag;
-            const int64_t relaxed = pass_barriers_relaxed(), game_frag = game_barriers_relaxed();
+            static int64_t l_relaxed, l_game_frag, l_stage;
+            const int64_t relaxed = pass_barriers_relaxed(), game_frag = game_barriers_relaxed(), stage = stage_barriers_made();
             logf("vk: a frame: %.1f full barriers recorded, %.1f left out (nothing recorded since the one before), %.1f pass starts "
-                 "and %.1f of the game's barriers ordered in their fragment stages only (draw passes after draw passes)",
-                 (made - l_made) / 120.0, (left - l_left) / 120.0, (relaxed - l_relaxed) / 120.0, (game_frag - l_game_frag) / 120.0);
-            l_made = made, l_left = left, l_relaxed = relaxed, l_game_frag = game_frag;
+                 "and %.1f of the game's barriers ordered in their fragment stages only (draw passes after draw passes), %.1f narrow stage barriers",
+                 (made - l_made) / 120.0, (left - l_left) / 120.0, (relaxed - l_relaxed) / 120.0, (game_frag - l_game_frag) / 120.0,
+                 (stage - l_stage) / 120.0);
+            l_made = made, l_left = left, l_relaxed = relaxed, l_game_frag = game_frag, l_stage = stage;
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
             std::lock_guard lk(st_barrier_flags_mu);
             for (const auto& [bits, n] : st_barrier_flags) {
@@ -8002,6 +8016,19 @@ int present_slots_for(int framegen, bool two_sets) {
 // never, the queue finishes nothing, and the GPU hang watch ends the game. So the acquire signals
 // acquire_fence; a copy goes to the queue only once the image is free; an image not free in kImageFreeNs is held (frames are
 // not shown meanwhile, the game goes on) and looked at again, without waiting, at each present until it is
+// (longshot, RX_VK_PRESENT_SETTLED_WAITS) Present-side WSI acquires and swapchain/copy fence waits/resets touch no recorder
+// command buffer or guest resource; settling recorder parts before them stalled present_image behind unrelated active frames.
+static bool present_settled_waits_on() {
+    static const bool v = env_on_or("RX_VK_PRESENT_SETTLED_WAITS", 1);
+    return v;
+}
+struct PresentSettled {
+    const bool on = present_settled_waits_on();
+    PresentSettled() { if (on) rec::t_settled++; }
+    ~PresentSettled() { if (on) rec::t_settled--; }
+    PresentSettled(const PresentSettled&) = delete;
+    PresentSettled& operator=(const PresentSettled&) = delete;
+};
 static VkFence acquire_fence = VK_NULL_HANDLE;
 static VkSemaphore acquire_semaphore = VK_NULL_HANDLE;
 struct RetiredAcquire { VkFence fence; VkSemaphore semaphore; };
@@ -8082,11 +8109,15 @@ static bool image_free(uint64_t timeout_ns) {
     {
         const gpu_wait_stats::Exclude pacing;   // (the display's pace, not the GPU's work: not counted as a GPU wait)
         FpsRtWait rt_image(-1);   // (on the render thread, for RX_VK_RT_HOME=1's guard: its own wait, as the present's fence)
+        PresentSettled settled;
         r = vkWaitForFences(dev.device, 1, &acquire_fence, VK_TRUE, timeout_ns);
     }
     if (r == VK_ERROR_DEVICE_LOST) device_lost();
     if (r != VK_SUCCESS) return false;   // (VK_TIMEOUT: not yet)
-    if (vkResetFences(dev.device, 1, &acquire_fence) == VK_ERROR_DEVICE_LOST) device_lost();
+    {
+        PresentSettled settled;
+        if (vkResetFences(dev.device, 1, &acquire_fence) == VK_ERROR_DEVICE_LOST) device_lost();
+    }
     return true;
 }
 // (fences held_image_drop let go unsignaled: the presentation engine may still signal them, so they are neither reset nor
@@ -8122,6 +8153,7 @@ static bool acquire_fence_ready() {
     if (acquire_fence) return true;
     for (auto& retired : retired_acquires) {
         if (!retired.fence) continue;
+        PresentSettled settled;
         if (vkWaitForFences(dev.device, 1, &retired.fence, VK_TRUE, 0) != VK_SUCCESS) continue;
         if (vkResetFences(dev.device, 1, &retired.fence) != VK_SUCCESS) continue;
         acquire_fence = retired.fence;
@@ -8133,10 +8165,14 @@ static bool acquire_fence_ready() {
         VkResult r;
         {
             const gpu_wait_stats::Exclude pacing;   // (a look, no wait: not counted as a GPU wait)
+            PresentSettled settled;
             r = vkWaitForFences(dev.device, 1, &was, VK_TRUE, 0);
         }
         if (r != VK_SUCCESS) continue;   // (not signaled yet; a lost device: the next wait that meets it says so)
-        if (vkResetFences(dev.device, 1, &was) != VK_SUCCESS) continue;
+        {
+            PresentSettled settled;
+            if (vkResetFences(dev.device, 1, &was) != VK_SUCCESS) continue;
+        }
         fences_let_go.erase(it);
         acquire_fence = was;
         return true;
@@ -8169,7 +8205,7 @@ static VkSemaphore take_retired_acquire() {
     next %= retired_acquires.size();
     const auto it = retired_acquires.begin() + next;
     if (it->fence) {
-        const VkResult ready = vkWaitForFences(dev.device, 1, &it->fence, VK_TRUE, 0);
+        const VkResult ready = [&] { PresentSettled settled; return vkWaitForFences(dev.device, 1, &it->fence, VK_TRUE, 0); }();
         if (ready == VK_ERROR_DEVICE_LOST) device_lost();
         if (ready != VK_SUCCESS) { ++next; return VK_NULL_HANDLE; }
         if (fences_let_go.size() < 8) fences_let_go.push_back(it->fence);
@@ -8304,7 +8340,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // (rt_fence, for RX_VK_RT_HOME=1's guard: the wait is its own, not time lost; kind -1 sums it in the waits alone, not in
     // the counter's render lane, which has it as the GPU wait from fps_wait below. A hold that starts in it is not seen, as
     // in a recording slot's wait. In a lambda, so that its scope is the wait alone)
-    const VkResult copy_ready = [&] { FpsRtWait rt_fence(-1); return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX); }();
+    const VkResult copy_ready = [&] { FpsRtWait rt_fence(-1); PresentSettled settled; return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX); }();
     if (copy_ready == VK_ERROR_DEVICE_LOST) device_lost();
     if (copy_ready != VK_SUCCESS) return;
     if (f.retired_acquire) {
@@ -8336,7 +8372,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     const int64_t image_t0 = image_count ? fps_clock() : 0;
     // (rt_acquire: on the render thread, for RX_VK_RT_HOME=1's guard, an acquire that waits for an image is its own wait, as
     // the present's fence)
-    if (!was_held) { FpsRtWait rt_acquire(-1); res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, acquire_semaphore, acquire_fence, &index); }
+    if (!was_held) { FpsRtWait rt_acquire(-1); PresentSettled settled; res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, acquire_semaphore, acquire_fence, &index); }
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     res = exclusive_lost_as_out_of_date(res, "acquire");   // (Alt+Tab: made again)
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
@@ -8414,7 +8450,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         if (was_held && told) told = false, logf("vk: the window's image was given back: frames are shown again");
     }
     ui::popouts_fence_done(f.done);
-    if (vkResetFences(dev.device, 1, &f.done) == VK_ERROR_DEVICE_LOST) device_lost();
+    { PresentSettled settled; if (vkResetFences(dev.device, 1, &f.done) == VK_ERROR_DEVICE_LOST) device_lost(); }
     if (vkResetCommandPool(dev.device, f.pool, 0) == VK_ERROR_DEVICE_LOST) device_lost();
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;

@@ -5756,7 +5756,10 @@ void tex_desc_memo_begin_recording() {
 VkSampler tex_desc_zero_sampler(bool is_depth) { return sampler_for(0, is_depth, false); }
 
 bool program_ubo_delta_safe(const Program& p) {
-    if (p.stages.size() > 8) return false;
+    const int8_t cached = p.ubo_delta_safe.load(std::memory_order_relaxed);
+    if (cached >= 0) return cached != 0;
+    bool ok = true;
+    if (p.stages.size() > 8) ok = false;
     auto bad_tex = [](const auto& list) {
         for (const auto& d : list) {
             if (d.cbuf_index >= 3 || d.handle_program != ~0U) return true;
@@ -5766,20 +5769,25 @@ bool program_ubo_delta_safe(const Program& p) {
         return false;
     };
     for (const Stage& st : p.stages) {
-        if (st.nvn_stage == 5 || st.nvn_stage < 0 || st.nvn_stage >= 8) return false;
+        if (!ok) break;
+        if (st.nvn_stage == 5 || st.nvn_stage < 0 || st.nvn_stage >= 8) { ok = false; break; }
         const Shader::Info& info = st.info;
-        if (info.native_global_bounds) return false;
+        if (info.native_global_bounds) { ok = false; break; }
         for (const auto& d : info.storage_buffers_descriptors) {
             if (d.is_written || d.cbuf_index >= 3 || (d.cbuf_index == 0 && d.cbuf_offset == 0xff0) ||
-                Shader::IsSimTurfStorage(d))
-                return false;
+                Shader::IsSimTurfStorage(d)) {
+                ok = false;
+                break;
+            }
         }
-        if (bad_tex(info.texture_buffer_descriptors) || bad_tex(info.image_buffer_descriptors) ||
-            bad_tex(info.texture_descriptors))
-            return false;
-        if (!info.image_descriptors.empty()) return false;
+        if (!ok || bad_tex(info.texture_buffer_descriptors) || bad_tex(info.image_buffer_descriptors) ||
+            bad_tex(info.texture_descriptors) || !info.image_descriptors.empty()) {
+            ok = false;
+            break;
+        }
     }
-    return true;
+    p.ubo_delta_safe.store(ok ? 1 : 0, std::memory_order_relaxed);
+    return ok;
 }
 
 void build_descriptors(const NvnState& s, const Program& p) {
@@ -6985,7 +6993,18 @@ bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Pr
         }
         {
             FINE_SCOPE(FT_PUSHCALL);
-            vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)wr.writes.size(), wr.writes.data());
+            const bool is_compute = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
+            const DescTemplate* dt = cmd_fast_on() ? desc_template_for(p) : nullptr;
+            const VkDescriptorUpdateTemplate push_tpl = dt ? dt->push_tpl[is_compute] : VK_NULL_HANDLE;
+            if (push_tpl && dt->data_bytes) {
+                wr.tpl_data.resize(dt->data_bytes);
+                pack_template_data(wr, wr.tpl_data.data());
+                rec::g_template_bytes = dt->data_bytes;
+                vkCmdPushDescriptorSetWithTemplateKHR(cmd, push_tpl, p.layout, 0, wr.tpl_data.data());
+                rec::g_template_bytes = 0;
+            } else {
+                vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)wr.writes.size(), wr.writes.data());
+            }
         }
         ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size();
         pushed_words_store(ps, wr.writes);
@@ -10480,11 +10499,14 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     regions.resize(n);
     for (uint32_t i = 0; i < n; i++) regions[i] = {args.offset + (uint64_t)i * stride + 4 * word, off + (uint64_t)i * mesh_conv::kRecord, 4};
     if (mode >= 1 && mesh_ring_filled.load(std::memory_order_acquire)) {
-        // (y and z are 1 already: the copy alone, ordered after what wrote the counts and before the draw by full barriers. The
-        // pass the draw opens right after starts with nothing recorded since the second: its barrier is left out)
+        // (y and z are 1 already: the copy alone, ordered after what wrote the counts by a full barrier and before the draw's
+        // indirect read by a narrow transfer->draw_indirect barrier; pass_start_barrier is clean because only mesh_ring changed)
         full_barrier(cmd, "barrier (before an indirect mesh draw's arguments)");
         vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions.data());
-        full_barrier(cmd, "barrier (after an indirect mesh draw's arguments)");
+        stage_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+                      "barrier (after an indirect mesh draw's arguments)");
+        note_pass_start_clean(cmd);
     } else {
         VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
@@ -10531,8 +10553,10 @@ void mesh_conv_begin_recording() {
     fallback_slot_reap();   // (slot payloads outgrown, or left by a thread that ended, once their recordings completed)
 }
 } // namespace
-/// (vk_replay.cpp) RX_VK_MESH_CONV=2 on a GPU with mesh shaders: the replay scans after each barrier of the game's
-bool mesh_conv_batching() { return mesh_mode >= 2 && dev.mesh_shader && !mesh_args_rewrite(); }
+/// (vk_replay.cpp) RX_VK_MESH_CONV=2 on native mesh shaders or compute fallback: the replay scans after each barrier of the game's
+bool mesh_conv_batching() {
+    return mesh_mode >= 2 && (dev.mesh_shader || dev.mesh_fallback || dev.task_mesh_fallback) && !mesh_args_rewrite();
+}
 /// this recording's RX_VK_MESH_CONV (the recording thread's)
 int mesh_conv_mode() { return mesh_mode; }
 /// (vk_replay.cpp, right after a barrier of the game's: the pass ended, a full barrier recorded) The indirect mesh draws up to
@@ -10579,7 +10603,10 @@ void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n
         vkCmdCopyBuffer(cmd, c.args.buffer, mesh_ring, c.n, regions.data());
         mesh_batch.e.push_back({c.op, c.off, c.start});
     }
-    full_barrier(cmd, "barrier (after the indirect mesh draws' arguments)");
+    stage_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+                  "barrier (after the indirect mesh draws' arguments)");
+    note_pass_start_clean(cmd);
     mesh_batch.cmd = cmd;
     st_mc[kMcBatches].fetch_add(1, std::memory_order_relaxed);
     st_mc[kMcBatchItems].fetch_add((int64_t)copies.size(), std::memory_order_relaxed);
@@ -11028,10 +11055,27 @@ bool fallback_pipelines_ready(Program& p) {
         if (serial) jobs_push_serial(std::move(build), failed);
         else jobs_push(std::move(build), true, nullptr, failed);
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    while (fresh && p.compute_state.load(std::memory_order_acquire) != 2 &&
-           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
-        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    // (longshot) Bound replay-thread waits for fresh fallback compute builds per frame: 50 ms covers NVIDIA's compiles,
+    // whereas on RADV/AMD/Intel a cache miss exceeds 50 ms and would stall the frame 50-100+ ms only to skip the draw
+    // anyway. A 2 ms per-frame default on non-NVIDIA catches fast pipeline-cache hits without hitching on cold compiles.
+    static const int wait_cap_ms = [] {
+        const int def = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY ? 50 : 2;
+        const int v = env_int("RX_VK_FALLBACK_WAIT_MS", def);
+        return std::clamp(v, 0, 500);
+    }();
+    static thread_local uint64_t wait_frame = ~0ull;
+    static thread_local int64_t wait_budget_us = 0;
+    const uint64_t frame = texture_frame_no();
+    if (frame != wait_frame) wait_frame = frame, wait_budget_us = (int64_t)wait_cap_ms * 1000;
+    if (fresh && wait_budget_us > 0) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto limit = std::chrono::microseconds(wait_budget_us);
+        while (p.compute_state.load(std::memory_order_acquire) != 2 &&
+               std::chrono::steady_clock::now() - t0 < limit)
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        const int64_t spent = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        wait_budget_us = std::max<int64_t>(0, wait_budget_us - spent);
+    }
     if (p.compute_state.load(std::memory_order_acquire) != 2) {
         static std::atomic<int> told{0};
         if (told++ < 40) logf_at(log_debug, "vk: fallback draw of %016llx left out: its compute pipelines are still compiling", (unsigned long long)p.key);
@@ -11235,6 +11279,7 @@ TLS_OBJECT(fallback_computes, std::vector<FallbackCompute>)   // (the batch's co
 TLS_OBJECT(fallback_kept, FallbackCompute)   // (fallback_keep's, for the batch to take)
 thread_local VkBuffer fallback_batch_records = VK_NULL_HANDLE;   // (set while a batched draw is drawn at the batch's end)
 thread_local bool fallback_no_batch = false;   // (a draw made again alone, its compute not kept: fallback_record refused it)
+thread_local uint64_t shader_write_barrier_epoch = UINT64_MAX;   // (last_barrier_epoch when a writes_memory draw last ran)
 std::atomic<int64_t> st_fb_batched{0}, st_fb_batches{0}, st_fb_alone{0};
 
 /// The descriptors draw() built (dw()), copied to outlive the next draw's: false where one is not copied as is
@@ -11407,7 +11452,10 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         f->dropped_cleared = true;
     }
     fallback_draw_records = f->records;
-    full_barrier(cmd);
+    stage_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                  VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+                  "barrier (fallback header)");
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
     push_constants(cmd, p, nullptr, d.first_task);
     size_t stages[2] = {p.stages.size(), p.stages.size()};
@@ -11442,12 +11490,22 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     };
     if (p.fallback_task) {
         if (!send(stages[0], false)) return false;
-        full_barrier(cmd);
+        stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+                      "barrier (fallback mesh)");
         if (!send(stages[1], true)) return false;
     } else {
         if (!send(stages[0], true)) return false;
     }
-    full_barrier(cmd);   // (the records and the draw's command, which the draw reads as indirect arguments)
+    stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+                  VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  "barrier (fallback draw)");   // (the records and the draw's command, which the draw reads as indirect arguments)
+    if (!writes_memory(p)) note_pass_start_clean(cmd);
     fallback_warp_counters(cmd, *f);
     if (p.fallback_task) fallback_dropped(cmd);
     if (rt::on()) rt::scene_fallback_recorded(cmd, p);   // (the ray tracing scene's capture of these records, if asked: outside the pass)
@@ -12940,6 +12998,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     // (RX_VK_MESH_CONV=2: a draw that may write memory comes before the batch's later draws: their counts are read again)
     if (mesh_batch.live() && writes_memory(p)) mesh_batch_drop();
+    if (writes_memory(p)) shader_write_barrier_epoch = barrier_last_epoch();
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
     if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
     if (p.fallback && d.mesh && fallback_batch_records) {
@@ -17353,7 +17412,18 @@ void fallback_batch_flush(VkCommandBuffer cmd) {
     end_pass(cmd);
     {
         GprofSpan span(cmd, "fallback batch");   // (RX_VK_PASS_TIMING: the batch's compute as one span)
-        full_barrier(cmd);   // (each slice's last draw has read it)
+        const bool narrow = fallback_narrow_barriers_on();
+        const bool prev_other = other_work_since_barrier;
+        const bool prev_shader_write = barrier_cmd_is(cmd) && shader_write_barrier_epoch == barrier_last_epoch();
+        const bool clean_prev = narrow && !prev_other && !prev_shader_write && barrier_cmd_is(cmd);
+        const bool pass_already_clean = narrow && !prev_other && barrier_or_frag_clean(cmd);
+        // (each slice's last draw has read it: DRAW_INDIRECT + VERTEX_SHADER + prior COMPUTE/TRANSFER; no CB/DB or PS stall)
+        stage_barrier(cmd,
+                      VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                      VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                      "barrier (fallback batch reset)");
         static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 8);
         bool tasks = false;
         for (size_t i = 0; i < run.size(); i++) {   // (each slice's header, as fallback_record's)
@@ -17365,7 +17435,21 @@ void fallback_batch_flush(VkCommandBuffer cmd) {
             tasks |= c.task != VK_NULL_HANDLE;
             frame_overlap_op(true);   // (as push_constants counts fallback_record's: its compute reads the game's memory)
         }
-        full_barrier(cmd);
+        // (batched compute stages never sample images/textures and never write game memory: no CB/DB flush needed)
+        if (clean_prev) {
+            stage_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+                          "barrier (fallback batch header)");
+        } else {
+            stage_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                          VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_UNIFORM_READ_BIT |
+                          VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+                          "barrier (fallback batch header)");
+        }
         const auto stage = [&](const FallbackCompute& c, bool mesh) {
             const VkPipeline pl = mesh ? c.mesh : c.task;
             if (!pl) return;
@@ -17382,10 +17466,22 @@ void fallback_batch_flush(VkCommandBuffer cmd) {
         };
         if (tasks) {
             for (size_t i = 0; i < run.size(); i++) stage(comps[i], false);
-            full_barrier(cmd);
+            stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+                          "barrier (fallback batch mesh)");
         }
         for (size_t i = 0; i < run.size(); i++) stage(comps[i], true);
-        full_barrier(cmd);   // (the records and the draws' commands, which the draws read as indirect arguments)
+        // (the records and the draws' commands, which the draws read as indirect arguments)
+        stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                      VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+                      VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                      "barrier (fallback batch draw)");
+        if (pass_already_clean) note_pass_start_clean(cmd);
+        else if (narrow) other_work_since_barrier = prev_other;
         descriptors_disturbed();   // (what this pushed and bound is not what the next draw's caches think)
     }
     for (FallbackPending& e : run) {

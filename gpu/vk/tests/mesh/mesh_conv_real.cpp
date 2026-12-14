@@ -11,8 +11,11 @@ using VkDeviceAddress = uint64_t;
 constexpr VkBuffer VK_NULL_HANDLE = 0;
 constexpr int VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 = 1, VK_STRUCTURE_TYPE_DEPENDENCY_INFO = 2;
 constexpr int VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT = 1, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT = 2;
-constexpr int VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT = 4, VK_ACCESS_2_MEMORY_WRITE_BIT = 1;
-constexpr int VK_ACCESS_2_TRANSFER_READ_BIT = 2, VK_ACCESS_2_TRANSFER_WRITE_BIT = 4, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT = 8;
+constexpr int VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT = 4, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT = 8;
+constexpr int VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT = 16, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT = 32;
+constexpr int VK_ACCESS_2_MEMORY_WRITE_BIT = 1, VK_ACCESS_2_TRANSFER_READ_BIT = 2, VK_ACCESS_2_TRANSFER_WRITE_BIT = 4;
+constexpr int VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT = 8, VK_ACCESS_2_SHADER_READ_BIT = 16, VK_ACCESS_2_SHADER_WRITE_BIT = 32;
+constexpr int VK_ACCESS_2_UNIFORM_READ_BIT = 64;
 constexpr int VK_PIPELINE_BIND_POINT_COMPUTE = 1, VK_SHADER_STAGE_COMPUTE_BIT = 1;
 struct VkMemoryBarrier2 { int type; int srcStageMask = 0, srcAccessMask = 0, dstStageMask = 0, dstAccessMask = 0; };
 struct VkDependencyInfo { int type; int memoryBarrierCount = 0; VkMemoryBarrier2* pMemoryBarriers = nullptr; };
@@ -58,6 +61,9 @@ void end_pass(VkCommandBuffer) {}
 struct GprofSpan { GprofSpan(VkCommandBuffer, const char*) {} };
 #define PROF_EXACT() ((void)0)
 void full_barrier(VkCommandBuffer, const char* = nullptr) {}
+void stage_barrier(VkCommandBuffer, uint64_t, uint64_t, uint64_t, uint64_t, const char* = nullptr) {}
+void note_pass_start_clean(VkCommandBuffer) {}
+bool writes_memory(const Program&) { return false; }
 void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}
 struct Fill { VkBuffer buffer; uint64_t offset, size; uint32_t data; };
 std::vector<Fill> fills;

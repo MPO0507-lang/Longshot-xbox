@@ -38,6 +38,7 @@ ls_test(same_bind SOURCES same_bind.cpp CUTS same_bind WARN)
 ls_test(split_ub_flush SOURCES split_ub_flush.cpp CUTS split_ub_decision NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk")
 ls_test(skip_tail_wait SOURCES skip_tail_wait.cpp NO_DOCTEST CUTS skip_tail_before_draw skip_tail_note skip_tail_on skip_tail_wait
         FLAGS -O1 -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter WARN)
+ls_test(batch_inflight SOURCES batch_inflight.cpp INCLUDES "${REPO}/gpu/vk" WARN)
 ls_test(slow_frame_limit SOURCES slow_frame_limit.cpp NO_DOCTEST CUTS slow_frame_log WARN)
 ls_test(status_line SOURCES status_line.cpp WARN)
 # (batch 25-26: a submission in parts maps to its last part, #997; real occlusion counts and their switch)

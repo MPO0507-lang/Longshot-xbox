@@ -1255,8 +1255,9 @@ AddrOrigins Origins(const IR::Value& root) {
             o.load = true;
         } else {
             const size_t first{first_arg(op)};
-            const bool joins{op == IR::Opcode::Phi || first == 1};
-            bool cbuf_only{}, from_memory{};
+            const bool joins{op == IR::Opcode::Phi ||
+                             (first == 1 && !(inst->Arg(1).IsImmediate() && inst->Arg(2).IsImmediate()))};
+            bool cbuf_only{}, has_cbuf{}, from_memory{}, mem_only{};
             o.branch = joins;
             for (size_t i = first; i < inst->NumArgs(); ++i) {
                 const IR::Value arg{inst->Arg(i)};
@@ -1270,57 +1271,17 @@ AddrOrigins Origins(const IR::Value& root) {
                 const AddrOrigins& side{it->second};
                 o.cbuf |= side.cbuf, o.load |= side.load, o.branch |= side.branch, o.split |= side.split;
                 cbuf_only |= side.cbuf && !side.load;
+                has_cbuf |= side.cbuf;
                 from_memory |= side.load;
+                mem_only |= side.load && !side.cbuf;
             }
-            o.split |= joins && cbuf_only && from_memory;
+            o.split |= joins && ((cbuf_only && from_memory) || (has_cbuf && mem_only));
         }
         g_origins.emplace(inst, o);
         walking.erase(inst);
         stack.pop_back();
     }
     return g_origins[top];
-}
-/// (longshot, from Lichii b8d81e20) Whether an address is a select or phi of which one input is a pointer loaded from memory: Ocarina's foliage
-/// placement records are read from c0[12] or from *c0[12]. Tracked to the constant buffer pointer alone, the loaded path read out of bounds
-/// as zeros, the near-leaf pass wrote NaN positions, and trees had no leaves. Such a load stays global: the backend's page table reads it
-bool MixesLoadedPointer(const IR::Value& value) {
-    if (value.IsImmediate()) {
-        return false;
-    }
-    std::vector<const IR::Inst*> todo{value.InstRecursive()};
-    std::unordered_set<const IR::Inst*> seen;
-    bool merge{}, loaded{};
-    while (!todo.empty() && seen.size() < 96) {
-        const IR::Inst* const inst{todo.back()};
-        todo.pop_back();
-        if (!seen.insert(inst).second) {
-            continue;
-        }
-        switch (inst->GetOpcode()) {
-        case IR::Opcode::Phi:
-        case IR::Opcode::SelectU32:
-        case IR::Opcode::SelectU64:
-            merge = true;
-            break;
-        case IR::Opcode::LoadStorage32:
-        case IR::Opcode::LoadStorage64:
-        case IR::Opcode::LoadStorage128:
-        case IR::Opcode::LoadGlobal32:
-        case IR::Opcode::LoadGlobal64:
-        case IR::Opcode::LoadGlobal128:
-            loaded = true;
-            continue;   // (what it loads from is another matter)
-        default:
-            break;
-        }
-        for (size_t i = 0; i < inst->NumArgs(); ++i) {
-            const IR::Value arg{inst->Arg(i)};
-            if (!arg.IsImmediate()) {
-                todo.push_back(arg.InstRecursive());
-            }
-        }
-    }
-    return merge && loaded;
 }
 
 thread_local bool g_follow_stage = false;   // (longshot: the program being translated is compute, where the page table is)
@@ -1367,6 +1328,11 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
         .alignment = 16,
     };
     const Bias* const bias{g_nvn2_compute_ssbo_base ? &compute_bias : &nvn_bias};
+    // (longshot) Only treat a compute address as mixing a memory-loaded pointer when a
+    // memory load reaches the high 32-bit half of the 64-bit pointer (e.g. Ocarina's foliage
+    // c0[12] vs *c0[12]), not when a 32-bit loaded array index is added to a constant-buffer
+    // SSBO base inside a loop (which forced volumetric/clustered lighting onto the page table).
+    const AddrOrigins high_origins{Origins(low_addr_info->high)};
     {
         // (only where the page table is: compute. A graphics stage reads such a load as 0, and that blanked every menu text)
         const IR::Opcode op{inst.GetOpcode()};
@@ -1380,8 +1346,9 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
                          op == IR::Opcode::GlobalAtomicCompareExchange32};
         // (RX_VK_FOLLOW_STORES=1: the writes too. Off: they made the culling count but drew no leaves, and a GPU faulted in it, #132)
         static const bool no_store{!env_on("RX_VK_FOLLOW_STORES")};
-        if (g_follow_stage && (load || (store && !no_store)) && MixesLoadedPointer(low_addr_info->value)) {
-            return;   // (left global: MixesLoadedPointer)
+        if (g_follow_stage && (load || (store && !no_store)) &&
+            high_origins.load && (high_origins.branch || !high_origins.cbuf)) {
+            return;   // (left global: high half mixes or comes from a loaded pointer)
         }
     }
     const IR::U32 low_addr{low_addr_info->value};
@@ -1507,7 +1474,8 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
         // 51183fe750d5d0c8...) took float constants for a buffer address ("storage buffer NOT bound (reads zeros)", c5+0x60),
         // read zeros and drew the plants without colour (white/sky-blue "mirror" ferns, glowing flowers). Left to the run-time
         // search
-        if (storage_buffer->index != 0 && g_graphics_stage && Origins(inst.Arg(0)).load) {
+        if (storage_buffer->index != 0 &&
+            ((g_graphics_stage && origins.load) || (g_follow_stage && high_origins.load))) {
             leave_global();
             return;
         }

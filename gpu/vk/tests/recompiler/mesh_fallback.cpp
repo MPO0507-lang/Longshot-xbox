@@ -169,14 +169,14 @@ TEST_CASE("the draw dispatches, shares and aligns the records") {
                   "the count of meshlets left out starts again at 0 in a grown payload");
     CHECK_MESSAGE(src_has(record_flat, "vkCmdFillBuffer(cmd, f->payload, at, 4, 0);"),
                   "the count of meshlets left out is not zeroed when a thread's first payload is first used");
-    // (the carry between the draw's two full barriers, beside the header's fills: after the last draw that wrote the one
-    // outgrown, and before this draw's task stage adds to it)
+    // (the carry between the draw's first full barrier and its post-header stage barrier, beside the header's fills: after the
+    // last draw that wrote the one outgrown, and before this draw's task stage adds to it)
     const size_t first_barrier = record_flat.find("full_barrier(cmd);");
     const size_t carry = record_flat.find("vkCmdCopyBuffer(cmd, outgrown->payload");
     const size_t second_barrier = first_barrier == std::string::npos ? std::string::npos
-                                                                      : record_flat.find("full_barrier(cmd);", first_barrier + 1);
+                                                                      : record_flat.find("stage_barrier(cmd,", first_barrier + 1);
     CHECK_MESSAGE((second_barrier != std::string::npos && first_barrier < carry && carry < second_barrier),
-                  "the count's carry is not between the draw's two full barriers");
+                  "the count's carry is not between the draw's header barriers");
     CHECK_MESSAGE(src_has(record_flat, "if (p.fallback_task) fallback_dropped(cmd);"), "the count of meshlets left out is never read");
     // (VMA 3.3.0's per-buffer API; VmaAllocationCreateInfo has no alignment member)
     const std::string vma = flat(read_repo_file("gpu/vk/vk_vma.cpp"));

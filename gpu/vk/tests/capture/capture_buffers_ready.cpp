@@ -96,6 +96,10 @@ static void cap_note_arena_given_back(uint64_t bytes) {
     given_back += bytes;
     arena_cv.notify_all();
 }
+namespace rec {
+inline uint64_t completed_mark() { return 0; }
+struct RetiredCompleted { explicit RetiredCompleted(uint64_t) {} };
+}  // namespace rec
 #include "cut/cap_arena_pressure.inc"
 #include "cut/cap_free_queue.inc"
 #include "cut/cap_spares.inc"
