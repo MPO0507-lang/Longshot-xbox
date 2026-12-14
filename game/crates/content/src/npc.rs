@@ -612,6 +612,46 @@ mod tests {
         assert_eq!(r["users"][0]["actor"], "Npc_Walker");
     }
 
+    #[test]
+    fn rail_points_are_read_as_numbers_and_users_are_of_rails_that_exist() {
+        let act = crate::patch::flag_hash(b"Action1");
+        let point = |h: u64, at: Node, extra: Vec<(&str, Node)>| {
+            let mut f = vec![("Hash", Node::UInt64(h)), ("Translate", at)];
+            f.extend(extra);
+            dict(f)
+        };
+        let rail = dict(vec![
+            ("Gyaml", Node::string("Guide")),
+            ("Hash", Node::UInt64(7)),
+            (
+                "Points",
+                Node::Array(vec![
+                    // (three unsigned coordinates are numbers; a number that is a schedule's hash stays a number)
+                    point(1, Node::Array(vec![Node::UInt(1), Node::UInt(2), Node::UInt(3)]), vec![("Kind", Node::UInt(act))]),
+                    // (four elements, or one that is no number, is no position)
+                    point(2, Node::Array(vec![Node::Float(1.0), Node::Float(2.0), Node::Float(3.0), Node::Float(4.0)]), vec![]),
+                    point(3, Node::Array(vec![Node::Float(1.0), Node::string("x"), Node::Float(3.0)]), vec![]),
+                ]),
+            ),
+        ]);
+        let walker = |hash: u64, to: u64| {
+            dict(vec![
+                ("Gyaml", Node::string("Npc_Walker")),
+                ("Hash", Node::UInt64(hash)),
+                ("Rails", Node::Array(vec![dict(vec![("Dst", Node::UInt64(to))])])),
+            ])
+        };
+        let st = bytes(dict(vec![("Actors", Node::Array(vec![walker(0x10, 7), walker(0x11, 99)])), ("Rails", Node::Array(vec![rail]))]));
+        let j = json(&rails_json(&[("static", &st)]).unwrap());
+        let r = &j[0];
+        assert_eq!(r["points"][0]["position"], serde_json::json!([1.0, 2.0, 3.0]));
+        assert_eq!(r["points"][0]["params"]["Kind"], act);
+        assert!(r["points"][1]["position"].is_null() && r["points"][2]["position"].is_null());
+        let users = r["users"].as_array().unwrap();
+        assert_eq!(users.len(), 1, "the walker of a rail the map lacks is no user: {users:?}");
+        assert_eq!(users[0]["id"], "0000000000000010");
+    }
+
     /// A check run by hand on the player's own game's files (nothing of the game is in the repository): with
     /// `LONGSHOT_NPC_DATA` naming a folder holding the decompressed `Component/AIScheduleParam/` and `Banc/KokiriForest/`
     /// files, `cargo test -p content --lib -- --ignored the_players`. Each schedule reads with its default state first and
