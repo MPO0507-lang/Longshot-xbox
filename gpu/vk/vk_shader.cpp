@@ -100,6 +100,7 @@ static std::mutex left_out_mu;
 static std::unordered_set<uint64_t> left_out_keys;
 static bool left_out_loaded = false;
 static std::string left_out_path();
+static bool loaded_program_wmma16_software(uint64_t key);
 static FILE* left_out_open(const std::string& path, bool append) {
 #ifdef _WIN32
     const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
@@ -137,11 +138,13 @@ static void left_out_remember(uint64_t key) {
         fwrite(&key, sizeof key, 1, f);
         fclose(f);
     }
-}// (a kept network whose WMMA16 fit failed runs the software multiplies, and its program is cached like any other: a cache hit does not
-// pass the fit check again, so its key is remembered in this file as its complement, apart from the keys left out)
+}
+// (a kept network whose WMMA16 fit failed runs the software multiplies, and its program is cached like any other: a cache hit does not
+// pass the fit check again, so its key is remembered in this file as its complement, apart from the keys left out; if the key file
+// is absent for a seeded cache, any already-loaded compute variant is also checked against Wmma16Fits)
 bool program_software_known(uint64_t key) {
     if (!dev.device || !dev.props.vendorID || !host) return false;
-    return left_out_known(~key);
+    return left_out_known(~key) || loaded_program_wmma16_software(key);
 }
 static void software_remember(uint64_t key) { left_out_remember(~key); }
 }
@@ -1783,7 +1786,8 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         // (an allocation refused in the translation fails this program (NewNothrow), rather than wait 5 s in the renderer's
         // new_handler and stop the game: a bad shader can ask for a size no PC has)
         const NewNothrow nothrow;
-        if (!forced && left_out_known(p.key)) throw std::runtime_error(network_left_out);
+        const bool trial = forced && !forced->want.empty();   // (an answer seed_compute tries: it may well not translate)
+        if (!trial && left_out_known(p.key)) throw std::runtime_error(network_left_out);
         if (driver_faulted_program(p.key)) throw std::runtime_error("the driver faulted on this program before: not asked of it again");
         Shader::Backend::Bindings bindings{};
         int questions = 0;
@@ -1853,8 +1857,8 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 gate.no_f16 = env_on("RX_VK_NO_F16");
                 gate.shader_f16 = dev.vk12.shaderFloat16;
                 if (game_upscale_policy::network_left_out(kept_one, gate)) throw std::runtime_error(network_left_out);
-                // (kept on the software multiplies, and the program cache's hit skips this fit check: remember it for the menu's status)
-                if (!gate.wmma16_fits && !forced) software_remember(p.key);
+                // (kept on the software multiplies, and the program cache's hit skips this fit check: remember it when saved)
+                p.wmma16_software = !gate.wmma16_fits;
             }
             // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
             const auto& wg = t->program.workgroup_size;
@@ -1987,14 +1991,17 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
         if (seed_capture) *seed_capture = std::move(kept);
-        else program_cache_save(p, kept);
+        else {
+            if (p.wmma16_software) software_remember(p.key);
+            program_cache_save(p, kept);
+        }
     } catch (const std::exception& e) {
         p.failed = true;
         const bool trial = forced && !forced->want.empty();   // (an answer seed_compute tries: it may well not translate)
         if (!trial) st_failed++;
         // (a network left out on purpose is a trace line, counted apart: the dozen of them on every AMD card took the 30 lines a failure gets)
         if (!strcmp(e.what(), network_left_out)) {
-            if (!forced) left_out_remember(p.key);
+            if (!trial) left_out_remember(p.key);
             if (!trial && st_left_out++ < kFailNamed) logf_at(log_trace, "vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
         } else if (!trial && st_not_translated++ < kFailNamed) logf("vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
     }
@@ -2911,6 +2918,7 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
     }
     r.capped = kept.size() >= cap;
     for (Try& t : kept) {
+        if (t.p->wmma16_software) software_remember(t.p->key);
         if (variants.insert(t.p->variant).second) {
             program_cache_save(*t.p, t.spirv), r.variants++;
             if (made) made(*t.p);
@@ -3226,6 +3234,42 @@ uint64_t program_created_key(uint64_t serial, const uint32_t vattr[16], const ui
 void program_created_forget(uint64_t serial) {
     std::lock_guard lk(created_mu);
     created_codes.erase(serial);
+}
+// (longshot) When longshot_left_out_*.bin has no record for a kept network (e.g. a program cache seeded from the shader store
+// into a fresh game folder), check any loaded compute cooperative-matrix variant against Wmma16Fits and remember it if it runs in software.
+static bool loaded_program_wmma16_software(uint64_t key) {
+    if (!Shader::Backend::SPIRV::mma_wmma16 || Shader::Backend::SPIRV::mma_software) return false;
+    struct Probe {
+        std::array<uint32_t, 3> wg;
+        uint32_t shared_memory;
+        bool uses_int8, uses_int16;
+    };
+    std::vector<Probe> probes;
+    {
+        std::lock_guard lk(shader_mu);
+        const auto it = programs.find(key);
+        if (it == programs.end()) return false;
+        for (const auto& p : it->second) {
+            if (!p || !p->ready.load(std::memory_order_acquire) || p->failed || !p->compute || p->stages.empty()) continue;
+            const Shader::Info& info = p->stages[0].info;
+            if (!info.uses_cooperative_matrix) continue;
+            probes.push_back({p->workgroup, p->shared_memory, info.uses_int8, info.uses_int16});
+        }
+    }
+    for (const Probe& pr : probes) {
+        Shader::IR::Program ir{};
+        ir.stage = Shader::Stage::Compute;
+        ir.workgroup_size = pr.wg;
+        ir.shared_memory_size = pr.shared_memory;
+        ir.info.uses_int8 = pr.uses_int8;
+        ir.info.uses_int16 = pr.uses_int16;
+        const uint64_t threads = uint64_t(pr.wg[0]) * pr.wg[1] * pr.wg[2];
+        if (!Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(threads), ir)) {
+            software_remember(key);
+            return true;
+        }
+    }
+    return false;
 }
 int64_t shader_translated() {
     return st_translated.load();

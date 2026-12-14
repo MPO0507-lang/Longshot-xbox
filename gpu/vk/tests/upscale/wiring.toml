@@ -17,5 +17,5 @@ why = "the effective resolution is host DRS's stop while it runs, else the saved
 
 [[rule]]
 file = "gpu/vk/vk_shader.cpp"
-has = ["if (!gate.wmma16_fits && !forced) software_remember(p.key);", "if (game_upscale_policy::network_left_out(kept_one, gate))"]
-why = "a kept network that fails the WMMA16 fit check is remembered for the next run, whose program cache hit does not check it"
+has = ["p.wmma16_software = !gate.wmma16_fits;", "if (game_upscale_policy::network_left_out(kept_one, gate))", "if (t.p->wmma16_software) software_remember(t.p->key);", "loaded_program_wmma16_software(key)"]
+why = "a kept network that fails the WMMA16 fit check is remembered by both runtime translation and shader preparation, and re-checked on loaded cached programs if the key file is absent"
