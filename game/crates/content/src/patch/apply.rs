@@ -22,8 +22,9 @@ const NO_RAIL: Why = "the file has no rail of that hash";
 
 /// The ops of `uses` applied to `doc`, in order. An op that does not apply (its path is not there, a value that does
 /// not fit) is left out, and said in [`Applied::failures`]. A `"where"` op is resolved on the document as the ops before
-/// it left it, each match applied as an op of its own ([`Applied::resolved`]); one that matches nothing is said in
-/// [`Applied::unmatched`], one whose matches would take its patch past [`OPS`] ops is a failure, none of it applied.
+/// it left it, each match applied as an op of its own ([`Applied::resolved`], which keeps the matches that applied);
+/// one that matches nothing is said in [`Applied::unmatched`], one whose matches would take its patch past [`OPS`] ops
+/// is a failure, none of it applied.
 pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
     let mut out = Applied::default();
     for (u, used) in uses.iter().enumerate() {
@@ -42,41 +43,53 @@ pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
         let mut room = OPS.saturating_sub(p.ops.iter().filter(|o| o.select.is_none()).count());
         let mut ops = Vec::with_capacity(p.ops.len());
         for (k, op) in p.ops.iter().enumerate() {
-            let found = match expand(doc, p, op) {
+            if op.select.is_none() {
+                match apply_op(doc, p, op) {
+                    Ok(()) => out.applied += 1,
+                    Err(why) => out.failures.push(OpFailure { patch: u, op: k, why: why.to_owned() }),
+                }
+                ops.push(bare(op));
+                continue;
+            }
+            // (at most one past the room: enough to know the op is over it, and no more held)
+            let found = match matches(doc, p, op, room.saturating_add(1)) {
                 Ok(found) => found,
                 Err(why) => {
                     out.failures.push(OpFailure { patch: u, op: k, why: why.to_owned() });
                     continue;
                 }
             };
-            let Some(found) = found else {
-                match apply_op(doc, p, op) {
-                    Ok(()) => out.applied += 1,
-                    Err(why) => out.failures.push(OpFailure { patch: u, op: k, why: why.to_owned() }),
-                }
-                ops.push(op.clone());
-                continue;
-            };
             if found.is_empty() {
                 out.unmatched.push((u, k));
                 continue;
             }
             if found.len() > room {
-                let why = format!("its \"where\" matches {}: the patch would be over {OPS} ops", found.len());
+                let why =
+                    format!("its \"where\" matches more than the {room} ops left: the patch would be over {OPS} ops");
                 out.failures.push(OpFailure { patch: u, op: k, why });
                 continue;
             }
             room -= found.len();
-            for one in &found {
-                match apply_op(doc, p, one) {
-                    Ok(()) => out.applied += 1,
+            // (one op keyed in turn as each match; its value shared by every match that applies)
+            let mut one = bare(op);
+            for (key, hash) in found {
+                // (the path as written: the key in place of its first part, "*")
+                one.path = format!("{}{}", key.replace('~', "~0").replace('/', "~1"), &op.path[1..]);
+                one.parts[0].clone_from(&key);
+                one.key = Some(key);
+                one.hash = hash;
+                match apply_op(doc, p, &one) {
+                    Ok(()) => {
+                        out.applied += 1;
+                        ops.push(one.clone());
+                    }
+                    // (a match that did not apply writes nothing: no conflict is read from it)
                     Err(why) => {
                         let why = format!("at {}: {why}", one.key.as_deref().unwrap_or_default());
                         out.failures.push(OpFailure { patch: u, op: k, why });
                     }
                 }
             }
-            ops.extend(found);
         }
         out.resolved.push(Some(Patch {
             target: p.target.clone(),
@@ -91,54 +104,91 @@ pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
     out
 }
 
+/// `op` as a resolved patch keeps it: what applying and [`super::conflicts`] read, with no `"where"` and no plain-JSON
+/// value (its value, as written, shared).
+fn bare(op: &PatchOp) -> PatchOp {
+    PatchOp {
+        op: op.op,
+        path: op.path.clone(),
+        parts: op.parts.clone(),
+        value: None,
+        value_type: op.value_type,
+        flag: op.flag,
+        key: op.key.clone(),
+        hash: op.hash,
+        rail: op.rail,
+        link: op.link,
+        from: op.from.clone(),
+        select: None,
+        relative: op.relative,
+        raw: op.raw.clone(),
+    }
+}
+
 // ---- "where": an op for each row, placement or rail it matches
 
-/// `op`'s matches in `doc` as it is, each the op keyed as if written out (in the file's order); `None` for an op
-/// without `"where"`.
-fn expand(doc: &Document, p: &Patch, op: &PatchOp) -> Result<Option<Vec<PatchOp>>, Why> {
-    let Some(sel) = &op.select else { return Ok(None) };
+/// The rows, placements or rails `op`'s `"where"` matches in `doc` as it is, in the file's order, at most `cap` of
+/// them: each by the key and hash a keyed op names it by. Only the one a keyed op reaches is matched: the first of its
+/// key or hash (a rail's not 0). A map without `Actors` or `Rails` has none to match.
+fn matches(doc: &Document, p: &Patch, op: &PatchOp, cap: usize) -> Result<Vec<(String, u64)>, Why> {
+    let Some(sel) = &op.select else { return Ok(Vec::new()) };
     let root = doc.root.as_ref();
     let column = p.column.as_deref().unwrap_or("__RowId");
     let items = match p.kind {
-        PatchKind::Rows => root.and_then(Node::as_array).ok_or("the file is not a table (an array of rows)")?,
-        PatchKind::Placements => root
-            .filter(|r| r.as_dict().is_some())
-            .ok_or("the file is not a map's placements (a dictionary of Actors)")?
-            .get("Actors")
-            .and_then(Node::as_array)
-            .ok_or("the file has no Actors array")?,
-        PatchKind::Rails => root
-            .filter(|r| r.as_dict().is_some())
-            .ok_or("the file is not a map's (a dictionary with its Rails)")?
-            .get("Rails")
-            .and_then(Node::as_array)
-            .ok_or("the file has no Rails array")?,
+        PatchKind::Rows => {
+            root.and_then(Node::as_array).map(Vec::as_slice).ok_or("the file is not a table (an array of rows)")?
+        }
+        PatchKind::Placements => map_list(
+            root,
+            "Actors",
+            "the file is not a map's placements (a dictionary of Actors)",
+            "the file has no Actors array",
+        )?,
+        PatchKind::Rails => map_list(
+            root,
+            "Rails",
+            "the file is not a map's (a dictionary with its Rails)",
+            "the file has no Rails array",
+        )?,
         _ => return Err("only rows, placements and rails are found by \"where\""),
     };
     let mut out = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut seen_hashes = std::collections::HashSet::new();
     for item in items.iter().filter(|i| i.as_dict().is_some()) {
         let (key, hash, name) = if p.kind == PatchKind::Rows {
             // (a row without a key of text: no op can name it)
             let Some(key) = row_key(item, column).and_then(|k| std::str::from_utf8(k).ok()) else { continue };
+            if !seen_keys.insert(key) {
+                continue;
+            }
             (key.to_owned(), 0, Some(key.as_bytes()))
         } else {
-            // (no placement's id is 0; a link never leads to the placement itself)
-            let Some(h) = place_hash(item).filter(|h| *h != 0 && op.link != Some(*h)) else { continue };
+            // (no rail's id is 0; a link never leads to the placement itself)
+            let Some(h) = place_hash(item) else { continue };
+            if !seen_hashes.insert(h) || (p.kind == PatchKind::Rails && h == 0) || op.link == Some(h) {
+                continue;
+            }
             (format!("0x{h:016x}"), h, item.get("Gyaml").and_then(Node::as_bytes))
         };
         if !selects(sel, item, name) {
             continue;
         }
-        let mut one = op.clone();
-        one.select = None;
-        // (the path as written: the key in place of its first part, "*")
-        one.path = format!("{}{}", key.replace('~', "~0").replace('/', "~1"), &op.path[1..]);
-        one.parts[0].clone_from(&key);
-        one.key = Some(key);
-        one.hash = hash;
-        out.push(one);
+        out.push((key, hash));
+        if out.len() >= cap {
+            break;
+        }
     }
-    Ok(Some(out))
+    Ok(out)
+}
+
+/// A map's list of `key`: none when the map has no such key, `Err` when the root is no map (`not_map`) or the value is no
+/// array (`not_list`).
+fn map_list<'d>(root: Option<&'d Node>, key: &str, not_map: Why, not_list: Why) -> Result<&'d [Node], Why> {
+    match root.filter(|r| r.as_dict().is_some()).ok_or(not_map)?.get(key) {
+        None => Ok(&[]),
+        Some(n) => n.as_array().map(Vec::as_slice).ok_or(not_list),
+    }
 }
 
 /// Whether `item` (its name `name`) is one `sel` matches.
@@ -176,19 +226,18 @@ fn node_at<'n>(n: &'n Node, parts: &[String]) -> Option<&'n Node> {
     parts.iter().try_fold(n, |n, part| n.child(child_at(n, part)?))
 }
 
-/// Whether the node is the value: a number by its value (as a float holds it, for a float; exactly, for an integer),
-/// text by its bytes, an array item for item, an object by each of its keys.
+/// Whether the node is the value: a number by its value (as a float holds it, for a float; exactly as written, for an
+/// integer: [`Num::whole`]), text by its bytes, an array item for item, an object by each of its keys.
 fn same(n: &Node, v: &Value) -> bool {
     match (n, v) {
         (Node::Null, Value::Null) => true,
         (Node::Bool(a), Value::Bool(b)) => a == b,
         (Node::Float(f), Value::Num(x)) => *f == x.value as f32,
         (Node::Bool(_), Value::Num(_)) => false,
-        (_, Value::Num(x)) => match (int_value(n), x.int) {
-            (Some(a), Some((neg, m))) => a == if neg { -i128::from(m) } else { i128::from(m) },
-            // (written with a fraction or an exponent: a whole value equals the integer it is)
-            (Some(a), None) => x.value.fract() == 0.0 && x.value.abs() < 1.8e19 && x.value as i128 == a,
-            (None, _) => n.as_f64() == Some(x.value),
+        // (an integer equals the whole number the text is exactly, however written; never the double it rounds to)
+        (_, Value::Num(x)) => match int_value(n) {
+            Some(a) => x.whole == Some(a),
+            None => n.as_f64() == Some(x.value),
         },
         (_, Value::Str(s)) => n.as_bytes() == Some(s.as_bytes()),
         (Node::Array(a), Value::Arr(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
@@ -233,7 +282,7 @@ fn apply_op(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
             let root = doc.root.as_mut().ok_or("the document is empty")?;
             match op.relative {
                 Some(rel) => relative_at(root, &op.parts, rel),
-                None => apply_at(root, op.op, &op.parts, op.raw.as_ref(), op.value_type),
+                None => apply_at(root, op.op, &op.parts, op.raw.as_deref(), op.value_type),
             }
         }
     }
@@ -478,7 +527,7 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
             if let Some(rel) = op.relative {
                 return relative_at(&mut table[at], &op.parts[1..], rel);
             }
-            return apply_at(&mut table[at], OpKind::Set, &op.parts[1..], op.raw.as_ref(), op.value_type);
+            return apply_at(&mut table[at], OpKind::Set, &op.parts[1..], op.raw.as_deref(), op.value_type);
         }
         OpKind::Add => {}
     }
@@ -495,10 +544,10 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
             *name = Node::string(key);
         }
         // (each path of "set": set where the row has it, else added; no "set": the copy as it is)
-        if let Some(Value::Obj(set)) = &op.raw {
+        if let Some(Value::Obj(set)) = op.raw.as_deref() {
             for (path, v) in set {
                 let parts = split_path(path).map_err(|_| "out of memory")?;
-                if let Some(rel) = super::relative(&v.to_json()) {
+                if let Some(rel) = super::relative(v) {
                     relative_at(&mut row, &parts, rel)?;
                     continue;
                 }
@@ -509,7 +558,7 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
         }
         row
     } else {
-        convert(op.raw.as_ref().ok_or(WRONG)?, kind::DICT)?
+        convert(op.raw.as_deref().ok_or(WRONG)?, kind::DICT)?
     };
     // (its key column: the op's key)
     if let Some(d) = row.as_dict_mut() {
@@ -588,20 +637,29 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
             }
             let a = &mut actors[at];
             // (the game leaves a placement's Rotate or Scale out at its default: a set of one makes it, and so
-            // does a relative change of one of its numbers, which starts from that default)
+            // does a relative change of one of its numbers, which starts from that default: changed apart, and put
+            // in only once the change applied)
             if let Some(key) = op.parts.get(1).filter(|k| FLOAT_ARRAYS.contains(&k.as_str()))
                 && (op.parts.len() == 2
-                    || (op.relative.is_some() && op.parts.len() == 3 && matches!(op.parts[2].as_str(), "0" | "1" | "2")))
+                    || (op.relative.is_some()
+                        && op.parts.len() == 3
+                        && matches!(op.parts[2].as_str(), "0" | "1" | "2")))
                 && a.get(key).is_none()
                 && let Some(d) = a.as_dict_mut()
             {
                 let zero = if key == "Scale" { 1.0 } else { 0.0 };
-                d.insert(key.as_bytes(), Node::Array(vec![Node::Float(zero); 3]));
+                let mut made = Node::Array(vec![Node::Float(zero); 3]);
+                if let Some(rel) = op.relative {
+                    relative_at(&mut made, &op.parts[2..], rel)?;
+                    d.insert(key.as_bytes(), made);
+                    return Ok(());
+                }
+                d.insert(key.as_bytes(), made);
             }
             if let Some(rel) = op.relative {
                 return relative_at(a, &op.parts[1..], rel);
             }
-            apply_at(a, OpKind::Set, &op.parts[1..], op.raw.as_ref(), op.value_type)?;
+            apply_at(a, OpKind::Set, &op.parts[1..], op.raw.as_deref(), op.value_type)?;
             if op.parts.len() == 2 && FLOAT_ARRAYS.contains(&op.parts[1].as_str()) {
                 floats(a, &op.parts[1]);
             }
@@ -611,7 +669,7 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
             if found.is_some() {
                 return Err("the file has a placement of that hash already");
             }
-            let mut a = convert(op.raw.as_ref().ok_or(WRONG)?, kind::DICT)?;
+            let mut a = convert(op.raw.as_deref().ok_or(WRONG)?, kind::DICT)?;
             for key in FLOAT_ARRAYS {
                 floats(&mut a, key);
             }
@@ -695,7 +753,7 @@ fn apply_rail(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
             let r = &mut rails[at];
             match op.relative {
                 Some(rel) => relative_at(r, &op.parts[1..], rel)?,
-                None => apply_at(r, OpKind::Set, &op.parts[1..], op.raw.as_ref(), op.value_type)?,
+                None => apply_at(r, OpKind::Set, &op.parts[1..], op.raw.as_deref(), op.value_type)?,
             }
             rail_types(r);
             Ok(())
@@ -704,7 +762,7 @@ fn apply_rail(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
             if found.is_some() {
                 return Err("the file has a rail of that hash already");
             }
-            let mut r = convert(op.raw.as_ref().ok_or(WRONG)?, kind::DICT)?;
+            let mut r = convert(op.raw.as_deref().ok_or(WRONG)?, kind::DICT)?;
             rail_types(&mut r);
             r.as_dict_mut().ok_or(WRONG)?.set("Hash", Node::UInt64(op.hash));
             rails.push(r);
@@ -921,7 +979,7 @@ fn apply_flag64(root: &mut Dict, op: &PatchOp) -> Result<(), Why> {
     let sfi = sfi.unwrap_or(0);
     let e = entry(vec![
         ("Hash", Node::UInt64(op.hash)),
-        ("ResetTypeValue", Node::Int(reset_of(op.raw.as_ref()))),
+        ("ResetTypeValue", Node::Int(reset_of(op.raw.as_deref()))),
         ("SaveFileIndex", Node::Int(sfi)),
     ]);
     list.insert(place, e);
@@ -968,7 +1026,7 @@ fn apply_flag(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
         }
     }
     let list = list_of(data, flag.list(), "the file's list of that kind is not an array")?;
-    let o = op.raw.as_ref();
+    let o = op.raw.as_deref();
     let dflt = o.and_then(|o| o.get("default"));
     let mut fields: Vec<(&str, Node)> = Vec::new();
     let def = match flag {
@@ -1031,6 +1089,7 @@ mod tests {
         let p = Patch::parse(patch.as_bytes()).unwrap();
         apply(d, &[PatchUse { patch: &p, layer: 1 }])
     }
+    const NOT_A_NUMBER_WHY: &str = "the value there is not a number ($add and $mul change numbers)";
     fn whys(a: &Applied) -> Vec<&str> {
         a.failures.iter().map(|f| f.why.as_str()).collect()
     }
@@ -1585,7 +1644,10 @@ mod tests {
         let mut d = three();
         let a = run(&mut d, &patch(super::OPS - 2));
         assert_eq!(a.applied, 0);
-        assert_eq!(a.failures.last().unwrap().why, "its \"where\" matches 3: the patch would be over 10000 ops");
+        assert_eq!(
+            a.failures.last().unwrap().why,
+            "its \"where\" matches more than the 2 ops left: the patch would be over 10000 ops"
+        );
         assert_eq!(y(&actors(&d)[0]), &Node::Float(0.0), "none of it applied");
     }
 
@@ -1706,6 +1768,123 @@ mod tests {
         assert!(!same(&Node::Int64(-1), &v("18446744073709551615")));
         assert!(same(&Node::Int(1000), &v("1e3")), "a whole value written with an exponent");
         assert!(!same(&Node::Int(1), &v("1.5")));
+        // (written with a fraction or an exponent: the value the text is, not the double it rounds to)
+        assert!(same(&Node::UInt64(9_007_199_254_740_993), &v("9007199254740993.0")));
+        assert!(!same(&Node::UInt64(9_007_199_254_740_992), &v("9007199254740993.0")));
+        assert!(same(&Node::UInt64(u64::MAX), &v("1.8446744073709551615e19")), "a whole u64 with an exponent");
+        assert!(!same(&Node::UInt64(1), &v("1.0000000000000000001")));
+    }
+
+    #[test]
+    fn a_where_removes_only_the_row_its_large_number_names() {
+        let row = |k: &str, id: u64| dict(vec![("__RowId", Node::string(k)), ("Id", Node::UInt64(id))]);
+        let mut d = doc(Node::Array(vec![row("A", 9_007_199_254_740_992), row("B", 9_007_199_254_740_993)]));
+        let a = run(
+            &mut d,
+            r#"{"target": "t", "rows": [{"op": "remove", "where": {"fields": {"Id": 9007199254740993.0}}}]}"#,
+        );
+        assert_eq!(a.applied, 1);
+        let t = d.root.unwrap();
+        assert_eq!(row_key(&t.as_array().unwrap()[0], "__RowId"), Some(&b"A"[..]));
+    }
+
+    #[test]
+    fn a_relative_change_by_a_large_whole_number_is_exact() {
+        let mut d = doc(dict(vec![("Big", Node::Int64(9_007_199_254_740_993))]));
+        let a = run(
+            &mut d,
+            r#"{"target": "t", "ops": [{"op": "set", "path": "Big", "value": {"$add": -9007199254740993}}]}"#,
+        );
+        assert_eq!(a.applied, 1);
+        assert_eq!(d.root.unwrap().get("Big"), Some(&Node::Int64(0)), "not 1, as through a double");
+        // (a copied row's "set" too)
+        let mut d = doc(Node::Array(vec![dict(vec![("__RowId", Node::string("A")), ("Id", Node::UInt64(1))])]));
+        let a = run(
+            &mut d,
+            r#"{"target": "t", "rows": [{"op": "add", "key": "B", "from": "A", "set": {"Id": {"$add": 9007199254740993}}}]}"#,
+        );
+        assert_eq!(a.applied, 1);
+        assert_eq!(d.root.unwrap().as_array().unwrap()[1].get("Id"), Some(&Node::UInt64(9_007_199_254_740_994)));
+    }
+
+    #[test]
+    fn a_relative_change_that_fails_makes_no_default_transform() {
+        let mut d = doc(dict(vec![("Actors", Node::Array(vec![pot(0x1, "Obj_Pot", 0.0, None)]))]));
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "placements": [
+              {"op": "set", "hash": "0x1", "path": "Scale/1", "value": {"$mul": 1e300}},
+              {"op": "set", "hash": "0x1", "path": "Rotate", "value": {"$add": 1}}]}"#,
+        );
+        assert_eq!(whys(&a), ["the change would not make a number", NOT_A_NUMBER_WHY]);
+        assert!(actors(&d)[0].get("Scale").is_none(), "no Scale made for a change that did not apply");
+        assert!(actors(&d)[0].get("Rotate").is_none());
+    }
+
+    #[test]
+    fn a_where_match_that_fails_is_no_conflict() {
+        let counted = |h: u64, count: Node| {
+            dict(vec![
+                ("Gyaml", Node::string("Obj_Pot")),
+                ("Hash", Node::UInt64(h)),
+                ("Dynamic", dict(vec![("Count", count)])),
+            ])
+        };
+        let mut d =
+            doc(dict(vec![("Actors", Node::Array(vec![counted(0x1, Node::Int(2)), counted(0x2, Node::string("x"))]))]));
+        let all = Patch::parse(
+            br#"{"target": "m", "placements": [
+              {"op": "set", "where": {"actor": "Obj_Pot"}, "path": "Dynamic/Count", "value": {"$add": 1}}]}"#,
+        )
+        .unwrap();
+        let two = Patch::parse(
+            br#"{"target": "m", "placements": [{"op": "set", "hash": "0x2", "path": "Dynamic/Count", "value": "y"}]}"#,
+        )
+        .unwrap();
+        let uses = [PatchUse { patch: &all, layer: 1 }, PatchUse { patch: &two, layer: 2 }];
+        let a = apply(&mut d, &uses);
+        assert_eq!(whys(&a), [format!("at 0x0000000000000002: {NOT_A_NUMBER_WHY}")]);
+        let ops = &a.resolved[0].as_ref().unwrap().ops;
+        assert_eq!(ops.len(), 1, "only the match that applied");
+        assert_eq!(ops[0].hash, 0x1);
+        assert!(super::super::conflicts(&a.checked(&uses)).is_empty());
+    }
+
+    #[test]
+    fn a_where_on_a_map_without_actors_or_rails_matches_nothing() {
+        for kind in ["placements", "rails"] {
+            let name = if kind == "rails" { "gyaml" } else { "actor" };
+            let mut d = doc(dict(vec![("Other", Node::Int(1))]));
+            let a = run(
+                &mut d,
+                &format!(r#"{{"target": "m", "{kind}": [{{"op": "remove", "where": {{"{name}": "X"}}}}]}}"#),
+            );
+            assert_eq!((a.applied, a.failures.len(), a.unmatched.as_slice()), (0, 0, &[(0, 0)][..]), "{kind}");
+        }
+        let mut d = doc(dict(vec![("Actors", Node::Int(1))]));
+        let a = run(&mut d, r#"{"target": "m", "placements": [{"op": "remove", "where": {"actor": "X"}}]}"#);
+        assert_eq!(whys(&a), ["the file has no Actors array"], "another value there is still refused");
+    }
+
+    #[test]
+    fn a_where_matches_as_a_hash_names() {
+        // (a placement of hash 0, as a keyed op reaches it; of two of one hash, the first, which a keyed op changes)
+        let mut d = doc(dict(vec![(
+            "Actors",
+            Node::Array(vec![
+                pot(0x0, "Obj_Pot", 1.0, None),
+                pot(0x5, "Obj_Rock", 2.0, None),
+                pot(0x5, "Obj_Pot", 3.0, None),
+            ]),
+        )]));
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "placements": [{"op": "set", "where": {"actor": "Obj_Pot"}, "path": "Translate/1", "value": 9}]}"#,
+        );
+        assert_eq!(a.applied, 1);
+        let ys: Vec<&Node> = actors(&d).iter().map(y).collect();
+        assert_eq!(ys, [&Node::Float(9.0), &Node::Float(2.0), &Node::Float(3.0)]);
+        assert_eq!(a.resolved[0].as_ref().unwrap().ops[0].path, "0x0000000000000000/Translate/1");
     }
 
     #[test]

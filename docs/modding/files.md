@@ -360,23 +360,28 @@ key). Each field given must match; a `*` in a name stands for any run of charact
 ```
 
 A value matches by its value (`2` matches a float 2.0), text by its text, an array item for item, an object by the keys
-it gives. The op applies to each match, in the file's order, as if it were written out with that row's key or that
-placement's or rail's hash; the ops before it (of the same patch, and of the mods above) are applied already, so it sees
-a placement an earlier op added. Each match counts as one op toward the file's 10000: an op whose matches would take the
-file past that applies to none of them, and the log says so. A `where` that matches nothing is no error: the log names
-it (`op 1's "where" matches nothing in <file>`).
+it gives. An int matches the whole number written exactly, however it is written: `9007199254740993.0` matches that
+int64 only, never its neighbour a double rounds it to. The op applies to each match, in the file's order, as if it were
+written out with that row's key or that placement's or rail's hash; the ops before it (of the same patch, and of the
+mods above) are applied already, so it sees a placement an earlier op added. Only what such an op reaches can match:
+the first row of a key, the first placement or rail of a hash (a placement of hash 0 too; a rail's is never 0). Each
+match counts as one op toward the file's 10000: an op whose matches would take the file past that applies to none of
+them, and the log says so. A `where` that matches nothing is no error, nor is one on a map without `Actors` or `Rails`:
+the log names it (`op 1's "where" matches nothing in <file>`).
 
 **Relative values**: a `set`'s value `{ "$add": n }` or `{ "$mul": n }` (one of them, `n` a number) changes the number
 at the path: plus `n`, or times `n`. It works in `ops`, `rows` (also in a copied row's `"set"`), `placements` and
 `rails`. The number keeps its type: an int is rounded to the nearest (half away from zero) and clamped to its type's
-range (an int64 or uint64 changed by a whole `n` exactly, past 2^53 too), a float stays a float; `type` is not given
-beside it. A path the file lacks, a value there that is not a number, or a float's result past its range (`$mul: 1e300`)
-does not apply, and the log names it; one number of a placement's `Translate`, `Rotate` or `Scale` it lacks
-(`Scale/1`) is the exception: the array is made at the game's default first (`[1, 1, 1]` for `Scale`, else zeros),
-as a `set` of the whole makes it, and the change starts from there.
+range, a float stays a float; `type` is not given beside it. An int changed by a whole `n` is changed exactly, by the
+`n` written (`{ "$add": -9007199254740993 }` takes 9007199254740993 to 0), past 2^53 too. A path the file lacks, a value
+there that is not a number, or a float's result past its range (`$mul: 1e300`) does not apply, and the log names it;
+one number of a placement's `Translate`, `Rotate` or `Scale` it lacks (`Scale/1`) is the exception: the change starts
+from the game's default (`[1, 1, 1]` for `Scale`, else zeros), and the array is made, as a `set` of the whole makes
+it, once the change applies.
 
 **Conflicts** are read from what the ops do once a `where` is worked out: a `where` that sets a placement another mod sets
-by its hash is a conflict as two hashes are. A relative value applies on top of what the mods above wrote there: two mods'
+by its hash is a conflict as two hashes are. A match the op did not apply to (its path is not there, its value not a
+number) wrote nothing, and is no conflict. A relative value applies on top of what the mods above wrote there: two mods'
 `$add` on one path both apply (4, then `$add: 2`, then `$mul: 3`, makes 18), and a `$add` below a mod's `set` adds to its
 value; neither is a conflict. A `set` below a relative value wins, and is named as a conflict.
 

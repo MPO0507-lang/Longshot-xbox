@@ -59,9 +59,13 @@
 //! **Deferred ops.** A `set` or `remove` of `"rows"`, `"placements"` or `"rails"` may name `"where"` (a [`Select`]) in
 //! place of its key or hash: the rows, placements or rails it matches, found as the op is applied, on the file as the
 //! ops before it (this patch's, and the patches of the mods above) left it. Each match is an op of its own, keyed as if
-//! written out, and counts toward [`OPS`]; [`Applied::resolved`] gives the patch so, which is what [`conflicts`] compares.
+//! written out (the one a keyed op reaches: the first of its key or hash), and counts toward [`OPS`];
+//! [`Applied::resolved`] gives the patch so, with the matches that applied, which is what [`conflicts`] compares. A map
+//! without `Actors` or `Rails` has none to match. A number of a `"where"` equals an integer by the whole number its
+//! text is exactly (`value::Num::whole`).
 //! A `set`'s value `{"$add": x}` or `{"$mul": x}` (a [`Relative`]) changes the number there, in every kind but texts,
-//! flags and flows: the number keeps its type (an integer rounded, as [`Relative::change`] says).
+//! flags and flows: the number keeps its type (an integer rounded, as [`Relative::change`] says; changed by a whole `x`
+//! exactly as written, [`Operand`]).
 //!
 //! **JSON.** The file is checked by [`strict_json`] (the C's rules, limits and wording, by
 //! [`strict_json::Rules::CONTENT`]), then read once more to keep how each number was written (the `value` module).
@@ -75,6 +79,7 @@ pub(crate) mod value;
 pub use apply::apply;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::byml::Node;
 use crate::json::Json;
@@ -237,7 +242,7 @@ pub struct PatchOp {
     /// A set's value as a relative change of the number there (`{"$add": x}`, `{"$mul": x}`).
     pub relative: Option<Relative>,
     /// The value with its numbers as written, what applying reads.
-    pub(crate) raw: Option<value::Value>,
+    pub(crate) raw: Option<Arc<value::Value>>,
 }
 
 /// A `"where"`: which rows, placements or rails of the file a set or remove changes. Each one given must match.
@@ -410,8 +415,9 @@ pub struct Applied {
     pub failures: Vec<OpFailure>,
     /// The `"where"` ops that matched nothing, as (use, op): no failure, said in the log.
     pub unmatched: Vec<(usize, usize)>,
-    /// Each use's patch with its `"where"` ops made the ops of their matches (`None`: it has none, it is as given).
-    /// What [`conflicts`] compares, by [`Applied::checked`]. Empty from an applier that takes no `"where"`.
+    /// Each use's patch with its `"where"` ops made the ops of their matches that applied (`None`: it has none, it is
+    /// as given); its ops keep no plain-JSON `value`, only what applying and [`conflicts`] read. What [`conflicts`]
+    /// compares, by [`Applied::checked`]. Empty from an applier that takes no `"where"`.
     pub resolved: Vec<Option<Patch>>,
 }
 
@@ -519,7 +525,7 @@ fn flow_conflicts(uses: &[PatchUse<'_>], max: u64, checks: &mut u64, out: &mut V
     let mut by_layer: BTreeMap<i32, Last<'_>> = BTreeMap::new();
     for (u, used) in uses.iter().enumerate().filter(|(_, x)| x.patch.kind == PatchKind::Flow) {
         for o in &used.patch.ops {
-            let Some(raw) = o.raw.as_ref().filter(|r| r.get("op").and_then(Value::as_str) == Some("params")) else {
+            let Some(raw) = o.raw.as_deref().filter(|r| r.get("op").and_then(Value::as_str) == Some("params")) else {
                 continue;
             };
             let (Some(event), Some(Value::Obj(set))) = (o.key.as_deref(), raw.get("set")) else { continue };
@@ -580,9 +586,32 @@ fn same_effect(a: &PatchOp, b: &PatchOp) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Relative {
     /// `{"$add": x}`: the value plus x.
-    Add(f64),
+    Add(Operand),
     /// `{"$mul": x}`: the value times x.
-    Mul(f64),
+    Mul(Operand),
+}
+
+/// A relative change's number as the patch wrote it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Operand {
+    /// Its value, as a double holds it.
+    pub value: f64,
+    /// The whole number it is exactly, however it is written (`9007199254740993`, `1e3`), when it is one and fits an
+    /// `i128`: what an integer is changed by, as `value` can round it.
+    pub whole: Option<i128>,
+}
+
+impl From<f64> for Operand {
+    /// The double `x`: whole when it has no fraction (a double's whole value is exact).
+    fn from(x: f64) -> Operand {
+        Operand { value: x, whole: (x.fract() == 0.0 && x.abs() < 1e38).then_some(x as i128) }
+    }
+}
+
+impl From<i128> for Operand {
+    fn from(x: i128) -> Operand {
+        Operand { value: x as f64, whole: Some(x) }
+    }
 }
 
 /// Why [`Relative::change`] leaves a value as it was.
@@ -591,15 +620,17 @@ const NOT_A_NUMBER: &str = "the value there is not a number ($add and $mul chang
 impl Relative {
     /// The number `n` changed. It keeps its type: an integer is rounded to the nearest (half away from zero) and kept
     /// inside its type's range (clamped to its least or greatest), exactly in integer arithmetic when `x` is a whole
-    /// number (so an int64 past 2^53 keeps its low bits). `Err` with the reason when `n` is not a number, or the result
-    /// would not be one: not a number, or past a float's range (`$mul: 1e300` of a float).
+    /// number (so an int64 past 2^53 keeps its low bits, and a whole `x` past 2^53 is the one written). `Err` with the
+    /// reason when `n` is not a number, or the result would not be one: not a number, or past a float's range
+    /// (`$mul: 1e300` of a float).
     pub fn change(self, n: &mut Node) -> Result<(), &'static str> {
         const NO_NUMBER: &str = "the change would not make a number";
         if matches!(n, Node::Bool(_)) {
             return Err(NOT_A_NUMBER);
         }
-        let x = match self {
-            Relative::Add(x) | Relative::Mul(x) => x,
+        let (x, mul) = match self {
+            Relative::Add(x) => (x, false),
+            Relative::Mul(x) => (x, true),
         };
         // (an integer: its value and its type's least and greatest)
         let int: Option<(i128, i128, i128)> = match *n {
@@ -610,24 +641,18 @@ impl Relative {
             Node::Float(_) | Node::Double(_) => None,
             _ => return Err(NOT_A_NUMBER),
         };
-        // (an integer changed by a whole number: exact. Both fit 64 bits, so neither sum nor product leaves an i128)
+        // (an integer changed by a whole number: exact. Past an i128 is past every type's range, on the side of the
+        // result's sign)
         if let Some((v, lo, hi)) = int
-            && x.fract() == 0.0
-            && x.abs() < 9.2e18
+            && let Some(w) = x.whole
         {
-            let x = x as i128;
-            let r = match self {
-                Relative::Add(_) => v + x,
-                Relative::Mul(_) => v * x,
-            };
-            set_int(n, r.clamp(lo, hi));
+            let r = if mul { v.checked_mul(w) } else { v.checked_add(w) };
+            let neg = if mul { (v < 0) != (w < 0) } else { w < 0 };
+            set_int(n, r.unwrap_or(if neg { i128::MIN } else { i128::MAX }).clamp(lo, hi));
             return Ok(());
         }
         let v = n.as_f64().ok_or(NOT_A_NUMBER)?;
-        let r = match self {
-            Relative::Add(x) => v + x,
-            Relative::Mul(x) => v * x,
-        };
+        let r = if mul { v * x.value } else { v + x.value };
         if !r.is_finite() {
             return Err(NO_NUMBER);
         }
@@ -640,10 +665,10 @@ impl Relative {
                 *f = r;
             }
             Node::Double(d) => *d = r,
-            // (`as` saturates: past an i128 is past every type's range)
+            // (`round` is half away from zero, in one step; `as` saturates: past an i128 is past every type's range)
             _ => {
                 let (_, lo, hi) = int.unwrap_or_default();
-                set_int(n, ((r.abs() + 0.5).trunc().copysign(r) as i128).clamp(lo, hi));
+                set_int(n, (r.round() as i128).clamp(lo, hi));
             }
         }
         Ok(())
@@ -661,13 +686,14 @@ fn set_int(n: &mut Node, v: i128) {
     }
 }
 
-/// `j` as a relative change (`{"$add": x}` or `{"$mul": x}`, a number), `None` when it is not one.
-#[must_use]
-pub fn relative(j: &Json) -> Option<Relative> {
-    let [(key, Json::Number(x))] = j.as_object()? else { return None };
+/// `v` as a relative change (`{"$add": x}` or `{"$mul": x}`, a number, kept as written), `None` when it is not one.
+pub(crate) fn relative(v: &Value) -> Option<Relative> {
+    let Value::Obj(m) = v else { return None };
+    let [(key, Value::Num(x))] = m.as_slice() else { return None };
+    let x = Operand { value: x.value, whole: x.whole };
     match key.as_str() {
-        "$add" => Some(Relative::Add(*x)),
-        "$mul" => Some(Relative::Mul(*x)),
+        "$add" => Some(Relative::Add(x)),
+        "$mul" => Some(Relative::Mul(x)),
         _ => None,
     }
 }
@@ -737,37 +763,72 @@ mod tests {
 
     #[test]
     fn relative_changes() {
-        let j = |s: &str| crate::json::parse(s.as_bytes()).unwrap();
-        assert_eq!(relative(&j(r#"{"$add": 2}"#)), Some(Relative::Add(2.0)));
-        assert_eq!(relative(&j(r#"{"$mul": 0.5}"#)), Some(Relative::Mul(0.5)));
+        let j = |s: &str| value::read(s.as_bytes()).unwrap();
+        assert_eq!(relative(&j(r#"{"$add": 2}"#)), Some(Relative::Add(Operand::from(2.0))));
+        assert_eq!(relative(&j(r#"{"$mul": 0.5}"#)), Some(Relative::Mul(Operand::from(0.5))));
         assert_eq!(relative(&j(r#"{"$mul": "x"}"#)), None);
         assert_eq!(relative(&j(r#"{"$add": 1, "$mul": 2}"#)), None);
         assert_eq!(relative(&j("3")), None);
+        // (a whole operand past 2^53 kept as written, not as the double it rounds to)
+        let whole = |s: &str| match relative(&j(s)) {
+            Some(Relative::Add(x)) => x.whole,
+            _ => None,
+        };
+        assert_eq!(whole(r#"{"$add": -9007199254740993}"#), Some(-9_007_199_254_740_993));
+        assert_eq!(whole(r#"{"$add": -9007199254740993.0}"#), Some(-9_007_199_254_740_993));
+        assert_eq!(whole(r#"{"$add": 0.5}"#), None);
+    }
+
+    #[test]
+    fn a_relative_change_by_a_large_whole_number_is_exact() {
+        let changed = |mut n: Node, r: Relative| r.change(&mut n).map(|()| n);
+        let big: i64 = 9_007_199_254_740_993;
+        let by = |x: i128| Relative::Add(Operand::from(x));
+        assert_eq!(changed(Node::Int64(big), by(-i128::from(big))), Ok(Node::Int64(0)));
+        assert_eq!(changed(Node::UInt64(0), by(u64::MAX.into())), Ok(Node::UInt64(u64::MAX)));
+        assert_eq!(changed(Node::Int64(-1), by(u64::MAX.into())), Ok(Node::Int64(i64::MAX)), "the true bound");
+        // (past an i128: clamped on the result's side)
+        let huge = Relative::Mul(Operand::from(1e37));
+        assert_eq!(changed(Node::UInt64(1 << 62), huge), Ok(Node::UInt64(u64::MAX)));
+        assert_eq!(changed(Node::Int64(-5), huge), Ok(Node::Int64(i64::MIN)));
+        assert_eq!(changed(Node::Int(-1 << 30), Relative::Mul(Operand::from(-1e37))), Ok(Node::Int(i32::MAX)));
+    }
+
+    #[test]
+    fn a_relative_change_rounds_once() {
+        let changed = |mut n: Node, r: Relative| r.change(&mut n).map(|()| n);
+        // (0.49999999999999994 + 0.5 is 1.0 in a double: rounding by adding a half made it 1)
+        assert_eq!(changed(Node::Int(0), Relative::Add(Operand::from(0.5_f64.next_down()))), Ok(Node::Int(0)));
+        assert_eq!(changed(Node::Int(0), Relative::Add(Operand::from(-0.5))), Ok(Node::Int(-1)));
+        assert_eq!(changed(Node::Int(1), Relative::Add(Operand::from(1.5))), Ok(Node::Int(3)));
     }
 
     #[test]
     fn a_relative_change_keeps_the_type_and_its_range() {
         let changed = |mut n: Node, r: Relative| r.change(&mut n).map(|()| n);
         // (an int rounded half away from zero, clamped to its type)
-        assert_eq!(changed(Node::Int(5), Relative::Mul(0.5)), Ok(Node::Int(3)));
-        assert_eq!(changed(Node::Int(-5), Relative::Mul(0.5)), Ok(Node::Int(-3)));
-        assert_eq!(changed(Node::Int(i32::MAX), Relative::Add(1.0)), Ok(Node::Int(i32::MAX)));
-        assert_eq!(changed(Node::UInt(3), Relative::Add(-5.0)), Ok(Node::UInt(0)));
+        assert_eq!(changed(Node::Int(5), Relative::Mul(Operand::from(0.5))), Ok(Node::Int(3)));
+        assert_eq!(changed(Node::Int(-5), Relative::Mul(Operand::from(0.5))), Ok(Node::Int(-3)));
+        assert_eq!(changed(Node::Int(i32::MAX), Relative::Add(Operand::from(1.0))), Ok(Node::Int(i32::MAX)));
+        assert_eq!(changed(Node::UInt(3), Relative::Add(Operand::from(-5.0))), Ok(Node::UInt(0)));
         // (64 bits past 2^53: exact by a whole number, the true bounds)
         let big = (1i64 << 60) + 1;
-        assert_eq!(changed(Node::Int64(big), Relative::Add(2.0)), Ok(Node::Int64(big + 2)));
-        assert_eq!(changed(Node::Int64(big), Relative::Mul(-1.0)), Ok(Node::Int64(-big)));
-        assert_eq!(changed(Node::Int64(i64::MAX - 1), Relative::Add(5.0)), Ok(Node::Int64(i64::MAX)));
-        assert_eq!(changed(Node::Int64(i64::MIN + 1), Relative::Mul(4.0)), Ok(Node::Int64(i64::MIN)));
-        assert_eq!(changed(Node::UInt64(u64::MAX - 3), Relative::Add(1.0)), Ok(Node::UInt64(u64::MAX - 2)));
-        assert_eq!(changed(Node::UInt64(u64::MAX - 3), Relative::Mul(2.0)), Ok(Node::UInt64(u64::MAX)));
-        assert_eq!(changed(Node::UInt64(1 << 62), Relative::Mul(1e200)), Ok(Node::UInt64(u64::MAX)));
-        assert_eq!(changed(Node::UInt64(7), Relative::Add(-1e19)), Ok(Node::UInt64(0)));
+        assert_eq!(changed(Node::Int64(big), Relative::Add(Operand::from(2.0))), Ok(Node::Int64(big + 2)));
+        assert_eq!(changed(Node::Int64(big), Relative::Mul(Operand::from(-1.0))), Ok(Node::Int64(-big)));
+        assert_eq!(changed(Node::Int64(i64::MAX - 1), Relative::Add(Operand::from(5.0))), Ok(Node::Int64(i64::MAX)));
+        assert_eq!(changed(Node::Int64(i64::MIN + 1), Relative::Mul(Operand::from(4.0))), Ok(Node::Int64(i64::MIN)));
+        assert_eq!(
+            changed(Node::UInt64(u64::MAX - 3), Relative::Add(Operand::from(1.0))),
+            Ok(Node::UInt64(u64::MAX - 2))
+        );
+        assert_eq!(changed(Node::UInt64(u64::MAX - 3), Relative::Mul(Operand::from(2.0))), Ok(Node::UInt64(u64::MAX)));
+        assert_eq!(changed(Node::UInt64(1 << 62), Relative::Mul(Operand::from(1e200))), Ok(Node::UInt64(u64::MAX)));
+        assert_eq!(changed(Node::UInt64(7), Relative::Add(Operand::from(-1e19))), Ok(Node::UInt64(0)));
         // (a float: past its range is no number, refused)
-        assert_eq!(changed(Node::Float(2.0), Relative::Mul(1.5)), Ok(Node::Float(3.0)));
-        assert!(changed(Node::Float(2.0), Relative::Mul(1e300)).is_err());
-        assert!(changed(Node::Double(1e300), Relative::Mul(1e300)).is_err());
-        assert!(changed(Node::Bool(true), Relative::Add(1.0)).is_err());
+        assert_eq!(changed(Node::Float(2.0), Relative::Mul(Operand::from(1.5))), Ok(Node::Float(3.0)));
+        assert!(changed(Node::Float(2.0), Relative::Mul(Operand::from(1e300))).is_err());
+        assert!(changed(Node::Double(1e300), Relative::Mul(Operand::from(1e300))).is_err());
+        assert!(changed(Node::Bool(true), Relative::Add(Operand::from(1.0))).is_err());
     }
 
     fn patch(text: &str) -> Patch {

@@ -1,6 +1,8 @@
 //! Reading a patch file: its object's keys, its kind, and each op by its kind's rules (`host/mod_patch.c`'s
 //! `mod_patch_parse` and the `read_*_op` functions). Every message is the C's.
 
+use std::sync::Arc;
+
 use strict_json::{JsonError, Rules};
 
 use super::value::{self, Value};
@@ -137,7 +139,7 @@ fn new_op(op: OpKind) -> PatchOp {
 
 fn set_value(op: &mut PatchOp, v: &Value) {
     op.value = Some(v.to_json());
-    op.raw = Some(v.clone());
+    op.raw = Some(Arc::new(v.clone()));
 }
 
 /// `v` as a relative change, when it is an object with `"$add"` or `"$mul"`: then it is one of them, a number.
@@ -146,7 +148,7 @@ fn relative_in(v: &Value) -> Result<Option<super::Relative>, Why> {
     if !m.iter().any(|(k, _)| k == "$add" || k == "$mul") {
         return Ok(None);
     }
-    relative(&v.to_json())
+    relative(v)
         .map(Some)
         .ok_or_else(|| "a relative value is {\"$add\": n} or {\"$mul\": n}, one of them, n a number".to_owned())
 }
@@ -1399,7 +1401,7 @@ mod tests {
         assert_eq!(sel.name.as_deref(), Some("Obj_Pot*"));
         assert_eq!(sel.has.as_deref(), Some(&["Dynamic".to_owned(), "Drop__DropActor".to_owned()][..]));
         assert_eq!(sel.fields[0].0, ["Dynamic", "Drop__DropActor"]);
-        assert_eq!(p.ops[0].relative, Some(super::super::Relative::Add(60.0)));
+        assert_eq!(p.ops[0].relative, Some(super::super::Relative::Add(super::super::Operand::from(60.0))));
         assert_eq!(p.ops[0].path, "*/Translate/1");
         assert_eq!(p.ops[0].parts, ["*", "Translate", "1"]);
         assert!(p.ops[0].key.is_none());
@@ -1412,9 +1414,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.ops[0].select.as_ref().unwrap().fields[0].0, ["Category"]);
-        assert_eq!(r.ops[1].relative, Some(super::super::Relative::Add(-1.0)));
+        assert_eq!(r.ops[1].relative, Some(super::super::Relative::Add(super::super::Operand::from(-1.0))));
         let k = parse(br#"{"target": "t", "ops": [{"op": "set", "path": "Life", "value": {"$mul": 0.5}}]}"#).unwrap();
-        assert_eq!(k.ops[0].relative, Some(super::super::Relative::Mul(0.5)));
+        assert_eq!(k.ops[0].relative, Some(super::super::Relative::Mul(super::super::Operand::from(0.5))));
         let rails = parse(
             br#"{"target": "t", "rails": [{"op": "set", "where": {"gyaml": "Guide"}, "path": "IsClosed", "value": true}]}"#,
         )

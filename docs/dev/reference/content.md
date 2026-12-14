@@ -147,11 +147,16 @@ is linked).
 **Deferred ops.** A rows, placements or rails op with `where` names no key of its own: `patch::apply` resolves it when
 the merge applies the file's patches, on the document as the ops before it (the layers above) left it, each match an op
 keyed as if written out and counted toward `patch::OPS`. So the merge reads the conflicts after the apply, from each
-patch so resolved (`Applied::resolved`); `patch::conflicts` leaves an unresolved `where` op out. A `where` that matches
-nothing is logged, not counted as a failure. A relative value (`$add`, `$mul`) is applied by `patch::Relative::change`,
-which `changeActor`'s components share (`pack.rs`): an integer by a whole number in integer arithmetic (exact past
-2^53), else through a double and rounded; clamped to the integer's type; a float's result that is not finite refused.
-A `where`'s field compares an integer exactly (`apply::same`).
+patch so resolved (`Applied::resolved`, the matches that applied); `patch::conflicts` leaves an unresolved `where` op
+out. `apply::matches` keeps only each match's key and hash, at most one past the ops left, and the matches are applied
+by one op keyed in turn, its value (`PatchOp::raw`, an `Arc`) shared, so a large value times many matches is never
+copied. It matches what a keyed op reaches (the first of a key or hash), and a map without `Actors` or `Rails` has
+nothing to match. A `where` that matches nothing is logged, not counted as a failure. A relative value (`$add`, `$mul`)
+is applied by `patch::Relative::change`, which `changeActor`'s components share (`pack.rs`): an integer by a whole
+number in checked `i128` arithmetic, exact past 2^53 and clamped to the integer type's bounds, else through a double
+and rounded once (`f64::round`); a float's result that is not finite refused. The operand (`patch::Operand`) and a
+`where`'s numbers keep the whole number their text is exactly (`value::Num::whole`, read from the text, as a double
+rounds past 2^53), so a `where` compares an integer exactly (`apply::same`) and `$add` changes it by the number written.
 
 A path's points are kept at least 0.65 apart: the village tests of the hand-written rails found a walker stalling
 between points closer than its reach of one.
