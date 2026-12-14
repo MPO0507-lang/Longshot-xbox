@@ -560,3 +560,18 @@ fn a_line_is_feasible_when_one_path_meets_all_its_needs() {
     assert!(b.feasible(&with(&[(sword, 1), (boots, 1), (bow, 0)])));
     assert!(b.feasible(&with(&[(sword, 0), (boots, 0), (bow, 1)])));
 }
+
+/// The windmill's Piece of Heart is on a platform reached by the exit of Dampé's race, which takes the Hookshot (or the
+/// Longshot): an adult with neither has it locked, with either it is feasible.
+#[test]
+fn the_windmills_piece_of_heart_needs_the_hookshot_or_the_longshot() {
+    let c = shipped();
+    let (_, windmill) = c.line("heart.kakariko_village.windmill").unwrap();
+    let (master, hook, long) =
+        (hash(b"IsGet.Weapon_Sword_Master"), hash(b"IsGet.Item_Hookshot"), hash(b"IsGet.Item_Longshot"));
+    let state = |flags: &[(u32, u32)]| windmill.state(&Save::read(&save(flags, &[], &[])).unwrap());
+    assert_eq!(state(&[(master, 1)]), State::Locked, "an adult with neither item");
+    assert_eq!(state(&[(master, 1), (hook, 1)]), State::Available, "with the Hookshot");
+    assert_eq!(state(&[(master, 1), (long, 1)]), State::Available, "with the Longshot");
+    assert_eq!(state(&[(hook, 1)]), State::Locked, "a child with the Hookshot");
+}
