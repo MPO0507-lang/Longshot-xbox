@@ -342,8 +342,13 @@ TEST_CASE("the glue, a process a scenario") {
         p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"REFUSE", "1"}, {"ENDBETWEEN", "1"}}, 170);
         CHECK((p.k["LAST"] == std::map<int, Row>{{1, {"0", "1"}}} && p.log("was refused here")));
         CHECK(p.log("m); diverged"));   // (its summary said after the answer: diverged)
-        p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"ENDBETWEEN", "1"}}, 170);
+        // (and the replay's own recording keeps that last teleport, written before its end closes the file)
+        const std::string again = tmp / "ent-again.jsonl";
+        p = run({{"HOS_INPUT_PLAY", full}, {"HOS_INPUT_RECORD", again}, {"ACTIONAT", "50"}, {"ENDBETWEEN", "1"},
+                 {"ACTIONENT", "HyruleField_Child:FindCuccoStartPos:1"}}, 170);
         CHECK(p.k["LAST"] == std::map<int, Row>{{1, {"1", "0"}}});
+        CHECK(of(lines(again), "action").size() == 1);
+        CHECK(val(of(lines(again), "action")[0], "map") == "HyruleField_Child");
         // (a caller with less room than a name may need: the action not given, the replay diverged)
         p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}, {"SMALLBUF", "1"}}, 170);
         for (const auto &[fr, row] : p.k["ACTION"]) CHECK(row[0] == "0");

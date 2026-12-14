@@ -955,28 +955,43 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
    the names, a route the id. One the recording cannot hold (a route's not in the table, a name of other marks) is
    written as entrance 0 and logged: the file's check and its playback refuse it, so it never plays as the default
    arrival; 0 none) */
+static void movie_record_taken(int a, const char *map, const char *at, int e);
+
 void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int e) {
+    int end = 0;
     if (__atomic_load_n(&S.arrival_given, __ATOMIC_RELAXED)) {
         /* (a playback's action with its own arrival the game refused (another age's map, the age not read, an entrance
            of another destination): not played to the default arrival, and the replay diverged, never ends clean) */
         AcquireSRWLockExclusive(&movie_lock);
         const int given = S.arrival_given;
         S.arrival_given = 0;
-        /* (the playback may be over since it gave the action, its end held for this answer: then it ends here) */
+        /* (the playback may be over since it gave the action, its end held for this answer: then it ends here, once the
+           action is recorded, so a replay's own recording keeps its last teleport) */
         if (given && movie_mode == MOVIE_PLAY && S.started) {
             if (a != given) {
                 char text[96];
                 snprintf(text, sizeof text, "its action %d, with its own arrival, was refused here", given);
                 movie_diverge(movie_hook_frame(), text);
             }
-            if (S.over) movie_finish("over");
+            end = S.over;
         }
         ReleaseSRWLockExclusive(&movie_lock);
     }
-    if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;
+    if (a && __atomic_load_n(&S.rec, __ATOMIC_RELAXED)) movie_record_taken(a, map, at, e);
+    if (end) {
+        AcquireSRWLockExclusive(&movie_lock);
+        if (movie_mode == MOVIE_PLAY && S.started && S.over) movie_finish("over");
+        ReleaseSRWLockExclusive(&movie_lock);
+    }
+}
+
+/* (the action Link's update took, written to the recording, with its own arrival when it had one) */
+static void movie_record_taken(int a, const char *map, const char *at, int e) {
     const int own = map && at, named = own && movie_entrance_name_ok(map, MOVIE_ENTRANCE_MAP) && movie_entrance_name_ok(at, MOVIE_ENTRANCE_AT);
     AcquireSRWLockExclusive(&movie_lock);
-    if (S.rec && movie_on() && !S.held) {
+    /* (a playback over with its end held for this answer still records it: the end comes after) */
+    const int held_end = movie_mode == MOVIE_PLAY && S.started && S.over && S.summary_held;
+    if (S.rec && (movie_on() || held_end) && !S.held) {
         char line[96 + MOVIE_ENTRANCE_MAP + MOVIE_ENTRANCE_AT];
         const uint32_t f = movie_hook_frame();
         const int id = S.route && e > 0 && e <= 0xffff ? e : 0;
