@@ -28,6 +28,8 @@ use crate::config::{self, Boot};
 use crate::layout as l;
 use crate::log;
 
+pub mod power;
+
 // ---- the caption manager, made for N slots (engine callbacks: the game makes it as it boots)
 
 /// `save.captionMgrSize` (replace `mov w0, #0xb8`): the size the manager is allocated with, room for two arrays of N
@@ -636,7 +638,7 @@ fn frame(g: &GuestCtx<'_>) -> u64 {
 }
 
 /// The current place's string (`saves.placeNow`), `None` when the call was refused.
-fn place_now(g: &mut GuestCtx<'_>, frame: u64) -> Option<String> {
+fn place_now(g: &mut impl call::Caller, frame: u64) -> Option<String> {
     let buf = frame + l::FRAME_PLACE;
     let data = frame + l::FRAME_PLACE_DATA;
     if !(mem::write::<u64>(buf, 0, data)
@@ -653,7 +655,7 @@ fn place_now(g: &mut GuestCtx<'_>, frame: u64) -> Option<String> {
 
 /// The clock's now as calendar fields (`saves.clockNow`, then `saves.calendar` over 1970-01-01, a Thursday, as the
 /// game fills it).
-fn clock_now(g: &mut GuestCtx<'_>, frame: u64) -> Option<[u32; 6]> {
+fn clock_now(g: &mut impl call::Caller, frame: u64) -> Option<[u32; 6]> {
     let secs = frame + l::FRAME_SECS;
     let cal = frame + l::FRAME_CAL;
     mem::write::<u64>(secs, 0, 0).then_some(())?;
@@ -714,7 +716,7 @@ fn auto_choice(
         let slot = if limit < 1 {
             -1 // (one slot with a heap: the manual save's)
         } else {
-            choose::choose_auto(recs, rq, now, usize::try_from(limit).unwrap_or(1), many_manual)
+            choose::choose_auto(recs, rq, now, usize::try_from(limit).unwrap_or(1), true)
         };
         Auto { slot, autos, limit }
     };
@@ -744,7 +746,7 @@ fn auto_choice(
             // With no free overflow slot, rotate an eligible existing autosave
             // across both pools. A protected list returns -1 and leaves the
             // first manual record intact, even below the configured limit.
-            if total == 0 { -1 } else { choose::choose_auto(&recs, rq, now, total, many_manual) }
+            if total == 0 { -1 } else { choose::choose_auto(&recs, rq, now, total, true) }
         });
     }
     if all.slot >= 0 && !in_room(all.slot) {
@@ -759,20 +761,28 @@ fn auto_choice(
 /// the game writes it (`req+0`, `req+4 = 3`), and the function returns. The game's own while the run's counts are the
 /// game's, or the manager is not ready, or a call is refused.
 pub fn on_choose_auto(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if !config::on() {
+    let watching = game_core::save_now::choosing();
+    if !config::on() && !watching {
         return 0;
     }
+    // A requested save must never fall through to the stock chooser, which can replace a second manual save.
+    let refuse = || {
+        if watching {
+            game_core::save_now::rejected();
+        }
+        i32::from(watching)
+    };
     let g = cx.guest();
     let req = g.x(0);
     let mgr = mem::read_ptr(Location::saves_manager.addr(), 0).unwrap_or(0);
     if req == 0 || !ready(mgr) {
-        return 0;
+        return refuse();
     }
     let n = config::slot_count() as usize;
     let many_manual = n as i32 > l::GAME_SLOTS;
     let fr = frame(g);
-    let Some(place) = place_now(g, fr) else { return 0 };
-    let Some(date) = clock_now(g, fr) else { return 0 };
+    let Some(place) = place_now(g, fr) else { return refuse() };
+    let Some(date) = clock_now(g, fr) else { return refuse() };
     let now = Now { date, place };
     let rq = AutoReq {
         near_place: mem::read::<u8>(req, l::REQ_FLAGS).unwrap_or(0) >> 4 & 1 != 0,
@@ -781,10 +791,23 @@ pub fn on_choose_auto(cx: &mut SiteCx<'_, '_>) -> i32 {
     let later = |a: u64| call::at_sp(g, Location::saves_dateLater, fr, &[a]).ok().map(|v| v & 1 != 0);
     let Some(Auto { slot, autos, limit }) = auto_choice(mgr, n, rq, &now, config::auto_limit(), many_manual, later)
     else {
-        return 0;
+        return refuse();
     };
+    if !(0..n as i32).contains(&slot) {
+        game_core::save_now::rejected();
+        return 1;
+    }
+    if watching {
+        let Ok(target) = power::validate(mgr, slot) else {
+            game_core::save_now::rejected();
+            return 1;
+        };
+        if !game_core::save_now::chosen(target) {
+            return 1;
+        }
+    }
     if !(mem::write::<u32>(req, l::REQ_SLOT, slot as u32) && mem::write::<u8>(req, l::REQ_STATE, l::REQ_CHOSEN)) {
-        return 0; // (the request cannot be written: the game's own choice)
+        return refuse(); // (the request cannot be written: the game's own choice)
     }
     log::say(format!(
         "save slots: an autosave into slot_{slot:02} ({autos} autosaves of {limit} kept, {n} slots; same-place {}, window {} s)",

@@ -45,7 +45,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use game_sites::MainThread;
@@ -545,6 +545,8 @@ struct WriterShared {
     /// The global and profile scopes whose write failed, (mod, scope): made dirty again at the next hand-over, so
     /// a failed write is tried again (a second later), not lost until the mod's next change.
     failed: Mutex<Vec<(String, Scope)>>,
+    /// Failed per-save writes, published before the worker marks its job idle.
+    save_failures: AtomicU32,
 }
 
 /// A job done: `false` when a write failed.
@@ -582,12 +584,18 @@ fn run_job(disk: &dyn Disk, j: &Job) -> bool {
 impl WriterShared {
     /// A job run; a global or profile write that failed noted for the next hand-over.
     fn ran(&self, j: &Job) {
-        if !run_job(self.disk.as_ref(), j)
-            && let Job::Write { id, sc: sc @ (Scope::Global | Scope::Profile), .. } = j
-        {
-            let mut f = self.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !f.iter().any(|(i, s)| i == id && s == sc) {
-                f.push((id.clone(), *sc));
+        if !run_job(self.disk.as_ref(), j) {
+            match j {
+                Job::Write { sc: Scope::Save, .. } => {
+                    let _ = self.save_failures.try_update(Ordering::Release, Ordering::Relaxed, |n| n.checked_add(1));
+                }
+                Job::Write { id, sc: sc @ (Scope::Global | Scope::Profile), .. } => {
+                    let mut f = self.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !f.iter().any(|(i, s)| i == id && s == sc) {
+                        f.push((id.clone(), *sc));
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -711,6 +719,9 @@ struct Inner {
     loaded_pending: bool,
     loaded_slot: Option<i32>,
     save_serial: u32,
+    /// Per-save handoffs observed as `Note::Written`, separate from the working-save load serial above.
+    receipt_serial: u32,
+    receipt_slot: i32,
     playthrough_start: u64,
     slot_changes: VecDeque<SlotChange>,
 }
@@ -1023,6 +1034,8 @@ impl Inner {
                 self.loaded(Some(slot), observed_at);
             }
             Note::Written(slot) => {
+                self.receipt_serial = self.receipt_serial.wrapping_add(1);
+                self.receipt_slot = slot;
                 let closed =
                     self.closed_saves.iter().position(|&(s, _)| s == slot).map(|i| self.closed_saves.remove(i).1);
                 if let Some(j) = journal {
@@ -1214,6 +1227,7 @@ impl Storage {
             #[cfg(test)]
             synchronous: false,
             failed: Mutex::default(),
+            save_failures: AtomicU32::new(0),
         });
         let inner = Inner {
             cfg,
@@ -1228,6 +1242,8 @@ impl Storage {
             loaded_pending: false,
             loaded_slot: None,
             save_serial: 0,
+            receipt_serial: 0,
+            receipt_slot: -1,
             playthrough_start: 0,
             slot_changes: VecDeque::new(),
         };
@@ -1322,6 +1338,14 @@ impl Storage {
     #[must_use]
     pub fn save_serial(&self) -> u32 {
         self.lock().save_serial
+    }
+
+    /// A nonblocking receipt for per-save mod storage handoff and completed writer failures.
+    pub(crate) fn save_receipt(&self) -> game_core::save_now::StorageReceipt {
+        let idle = self.writer.wait(0);
+        let inner = self.lock();
+        let failures = self.writer.save_failures.load(Ordering::Acquire);
+        game_core::save_now::StorageReceipt { serial: inner.receipt_serial, slot: inner.receipt_slot, idle, failures }
     }
 
     /// The observation that began the working save's playthrough.
@@ -1578,8 +1602,46 @@ fn flag_unknown(name: &str) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::MemDisk;
+    use crate::disk::{DiskError, EditLock, Entry, EntryKind, MemDisk};
     use crate::manifest::{Reader, parse};
+
+    struct FailSaveDisk(MemDisk);
+
+    impl Disk for FailSaveDisk {
+        fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, DiskError> {
+            self.0.read(path, limit)
+        }
+        fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, DiskError> {
+            self.0.read_inside(root, rel, limit)
+        }
+        fn list(&self, dir: &Path) -> Option<Vec<Entry>> {
+            self.0.list(dir)
+        }
+        fn kind(&self, path: &Path) -> Option<EntryKind> {
+            self.0.kind(path)
+        }
+        fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
+            if path.to_string_lossy().contains("/save/") { false } else { self.0.write_atomic(path, data) }
+        }
+        fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
+            self.0.write_in_place(path, data)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> bool {
+            self.0.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> bool {
+            self.0.remove_file(path)
+        }
+        fn remove_dir(&self, path: &Path) -> bool {
+            self.0.remove_dir(path)
+        }
+        fn make_dirs(&self, path: &Path) -> bool {
+            self.0.make_dirs(path)
+        }
+        fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
+            None
+        }
+    }
 
     fn storage(disk: &Arc<MemDisk>) -> Storage {
         Storage::new(StorageConfig {
@@ -1590,6 +1652,35 @@ mod tests {
             mods_list: None,
             save_user: Box::new(|| Some("0001".into())),
         })
+    }
+
+    #[test]
+    fn save_receipt_tracks_written_slot_and_save_write_failures() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(FailSaveDisk(MemDisk::new()));
+        let mut s = Storage::new(StorageConfig {
+            disk: Arc::clone(&disk) as Arc<dyn Disk>,
+            root: "/u/modstore".into(),
+            save_root: None,
+            save_profile: None,
+            mods_list: None,
+            save_user: Box::new(|| Some("0001".into())),
+        });
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let initial = s.save_receipt();
+        assert_eq!((initial.serial, initial.slot, initial.idle, initial.failures), (0, -1, true, 0));
+
+        let notes = s.notes();
+        notes.note(Note::Read(7));
+        s.frame(&main, 0, None, &mut j);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Written(7));
+        s.frame(&main, 0, None, &mut j);
+        let receipt = s.save_receipt();
+        assert_eq!((receipt.serial, receipt.slot, receipt.idle, receipt.failures), (1, 7, true, 1));
     }
 
     const SECOND: i64 = 1_000_000_000;

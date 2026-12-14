@@ -8,6 +8,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use host_sys::files::SaveProgress;
 
+mod transaction;
+use transaction::Ticket;
+pub(crate) use transaction::requested;
+pub use transaction::{Slots, StorageReceipt, Target, choosing, chosen, install, mapped, rejected};
+
 use crate::call::{self, Caller};
 use crate::locations::Location;
 use crate::mem;
@@ -42,6 +47,10 @@ enum Why {
     Paused = 4,
     /// No new save started before the menu stopped waiting. The game may still save later.
     Busy = 5,
+    Pending,
+    NoSlot,
+    OpenFailed,
+    CommitFailed,
 }
 
 /// Where the save under way is.
@@ -70,6 +79,9 @@ struct Save {
     again: bool,
     /// Last write number before a request whose write has yet to start.
     pending_before: Option<u32>,
+    power: bool,
+    cancelled: bool,
+    ticket: Option<Ticket>,
 }
 
 impl Save {
@@ -79,6 +91,8 @@ impl Save {
 
     /// A save asked for: always a new one, of the game as it is now or later.
     fn ask(&mut self) {
+        self.power = false;
+        self.cancelled = false;
         self.run = self.run.wrapping_add(1);
         if matches!(self.at, At::Waiting { .. }) {
             self.again = true;
@@ -87,13 +101,36 @@ impl Save {
         }
     }
 
-    /// Check for a refusal before calling the save manager. On later frames, check the host's write progress.
+    fn cancel(&mut self) {
+        if !self.power {
+            return;
+        }
+        self.cancelled = true;
+        self.again = false;
+        if self.at == At::Asked {
+            self.at = At::Failed(Why::Other);
+        }
+    }
+
+    #[cfg(test)]
     fn step(
         &mut self,
         now: i64,
         saves: SaveProgress,
         refusal: impl FnOnce() -> Option<Why>,
         request: impl FnOnce() -> bool,
+    ) {
+        self.advance(now, saves, refusal, || request().then_some(None).ok_or(Why::Other), Ok(true));
+    }
+
+    /// Check for a refusal before calling the save manager. On later frames, check the host's write progress.
+    fn advance(
+        &mut self,
+        now: i64,
+        saves: SaveProgress,
+        refusal: impl FnOnce() -> Option<Why>,
+        request: impl FnOnce() -> Result<Option<Ticket>, Why>,
+        verified: Result<bool, Why>,
     ) {
         // Once the write starts, a retry records its number in `before`. A late commit of that
         // write cannot satisfy the retry, and a discarded write may never commit.
@@ -106,30 +143,56 @@ impl Save {
                     At::Failed(why)
                 } else if self.pending_before.is_some() {
                     // The game can combine requests made before the first write starts.
-                    At::Failed(Why::Busy)
+                    At::Failed(Why::Pending)
                 } else if saves.writing {
                     // Mod storage takes the pending snapshot when progress.sav closes. A new request replaces it.
                     At::Failed(Why::Other)
-                } else if request() {
-                    self.pending_before = Some(saves.begun);
-                    self.at = At::Waiting {
-                        before: saves.begun,
-                        until: now.saturating_add(WAIT_NS),
-                        hold: now.saturating_add(HOLD_NS),
-                    };
-                    return;
                 } else {
-                    At::Failed(Why::Other)
+                    match request() {
+                        Err(why) => At::Failed(why),
+                        Ok(ticket) => {
+                            self.ticket = ticket;
+                            self.pending_before = Some(saves.begun);
+                            self.at = At::Waiting {
+                                before: saves.begun,
+                                until: now.saturating_add(WAIT_NS),
+                                hold: now.saturating_add(HOLD_NS),
+                            };
+                            return;
+                        }
+                    }
                 }
             }
-            At::Waiting { before, until, .. } if saves.done > before && saves.done_ns <= until => At::Saved,
+            At::Waiting { .. } if verified.is_err() => {
+                let why = verified.unwrap_err();
+                if matches!(why, Why::OpenFailed | Why::NoSlot) {
+                    self.pending_before = None;
+                }
+                At::Failed(why)
+            }
+            At::Waiting { before, until, .. }
+                if verified == Ok(true)
+                    && before.checked_add(1) == Some(saves.done)
+                    && saves.begun == saves.done
+                    && !saves.writing
+                    && saves.done_ns <= until =>
+            {
+                At::Saved
+            }
             // Leave the request with the game. Clearing it can stall the save manager and block every
             // subsequent save until the game restarts.
             At::Waiting { before, hold, .. } if now >= hold && saves.begun == before => At::Failed(Why::Busy),
             At::Waiting { until, .. } if now >= until => At::Failed(Why::Other),
             _ => return,
         };
-        self.at = if std::mem::take(&mut self.again) { At::Asked } else { over };
+        self.ticket = None;
+        self.at = if std::mem::take(&mut self.again) {
+            At::Asked
+        } else if self.cancelled {
+            At::Failed(Why::Other)
+        } else {
+            over
+        };
     }
 
     fn state(&self) -> u8 {
@@ -153,9 +216,18 @@ impl Save {
 /// The state's names, by [`Save::state`].
 const STATES: [&str; 4] = ["", "saving", "saved", "failed"];
 /// The failures' reasons, by [`Save::why`]: `""` for any other.
-const WHYS: [&str; 6] = ["", "title", "loading", "cutscene", "paused", "busy"];
+const WHYS: [&str; 10] =
+    ["", "title", "loading", "cutscene", "paused", "busy", "pending", "no_slot", "open_failed", "commit_failed"];
 
-static SAVE: Mutex<Save> = Mutex::new(Save { run: 0, at: At::Idle, again: false, pending_before: None });
+static SAVE: Mutex<Save> = Mutex::new(Save {
+    run: 0,
+    at: At::Idle,
+    again: false,
+    pending_before: None,
+    power: false,
+    cancelled: false,
+    ticket: None,
+});
 /// [`status`] without the lock, read every frame: the run, then the reason in the second byte and the state in the low
 /// byte.
 static STATUS: AtomicU64 = AtomicU64::new(0);
@@ -175,6 +247,21 @@ pub fn ask() {
     publish(&s);
 }
 
+/// A combined power action can use the pause menu's writer.
+pub fn ask_power() {
+    let mut s = save();
+    s.ask();
+    s.power = true;
+    publish(&s);
+}
+
+/// Disarm the action immediately. A submitted write still needs its storage and caption updates.
+pub fn cancel_power() {
+    let mut s = save();
+    s.cancel();
+    publish(&s);
+}
+
 /// A test's status in place of the real one, until `None`.
 #[cfg(feature = "fake")]
 static SAID: Mutex<Option<(u32, String, String)>> = Mutex::new(None);
@@ -187,7 +274,7 @@ pub fn set_for_tests(said: Option<(u32, &str, &str)>) {
 }
 
 /// The latest request: which, its state (`""` none yet, `"saving"`, `"saved"` or `"failed"`), and when it failed, why
-/// (`"title"`, `"loading"`, `"cutscene"`, `"paused"`, `"busy"`, else `""`).
+/// (one of the entries in `WHYS`).
 #[must_use]
 pub fn status() -> (u32, &'static str, &'static str) {
     #[cfg(feature = "fake")]
@@ -266,7 +353,7 @@ fn request(caller: &mut impl Caller) -> bool {
 }
 
 /// A frame's end, on the main thread.
-pub fn step(caller: &mut impl Caller) {
+pub fn step(caller: &mut call::OwnThread, storage: impl FnOnce() -> StorageReceipt) {
     // (idle: one atomic read)
     if STATUS.load(Ordering::Acquire) & 0xff != 1 {
         return;
@@ -276,7 +363,21 @@ pub fn step(caller: &mut impl Caller) {
         return;
     }
     let before = s.at;
-    s.step(host_sys::time::now_ns(), host_sys::files::save_progress(), || Game::now().refusal(), || request(caller));
+    let now = host_sys::time::now_ns();
+    let progress = host_sys::files::save_progress();
+    let receipt = storage();
+    let game = Game::now();
+    let verified = s.ticket.as_mut().map_or(Ok(true), |t| t.check(caller, progress, receipt));
+    s.advance(
+        now,
+        progress,
+        || game.refusal(),
+        || Ticket::submit(caller, false, progress, receipt).map(Some),
+        verified,
+    );
+    if !matches!(s.at, At::Waiting { .. }) {
+        transaction::finish();
+    }
     publish(&s);
     if s.at != before {
         let (state, why) = (STATES[usize::from(s.state())], WHYS[usize::from(s.why())]);
@@ -498,9 +599,9 @@ mod tests {
 
         s.ask();
         s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || unreachable!());
-        assert_eq!((s.run, s.at), (2, At::Failed(Why::Busy)));
+        assert_eq!((s.run, s.at), (2, At::Failed(Why::Pending)));
         look(&mut s, HOLD_NS + 3, saves(1, 1, HOLD_NS + 3));
-        assert_eq!((s.run, s.at), (2, At::Failed(Why::Busy)));
+        assert_eq!((s.run, s.at), (2, At::Failed(Why::Pending)));
 
         s.ask();
         s.step(HOLD_NS + 4, saves(1, 1, HOLD_NS + 3), || None, || true);
@@ -556,5 +657,24 @@ mod tests {
         s.ask();
         publish(&s);
         assert_eq!(status(), (2, "saving", ""), "a new request has no reason yet");
+    }
+
+    #[test]
+    fn cancellation_keeps_a_late_write_from_answering_a_power_action() {
+        let mut s = Save::default();
+        s.ask();
+        s.power = true;
+        s.cancel();
+        assert_eq!(s.at, At::Failed(Why::Other));
+        s.ask();
+        s.power = true;
+        told(&mut s, 0);
+        s.cancel();
+        look(&mut s, 1, saves(1, 1, 1));
+        assert_eq!(s.at, At::Failed(Why::Other));
+        s.ask();
+        told(&mut s, 1);
+        look(&mut s, 2, saves(2, 2, 2));
+        assert_eq!(s.at, At::Saved);
     }
 }

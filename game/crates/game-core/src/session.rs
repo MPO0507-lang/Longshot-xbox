@@ -340,6 +340,13 @@ pub fn trace_save(g: &mut GuestCtx<'_>) -> bool {
         g.set_x(0, 0);
         return true;
     }
+    crate::save_now::requested();
+    notify_save();
+    false
+}
+
+/// Tell the storage service, item journal and watches when a save starts.
+pub(crate) fn notify_save() {
     // (the game's save moment: the script mods' storage, the item service's grants given before it are in this save,
     // and longshot/game's saveWriting at the next frame)
     if let Some(f) = SAVE_LISTENER.get() {
@@ -347,7 +354,6 @@ pub fn trace_save(g: &mut GuestCtx<'_>) -> bool {
     }
     crate::items::note_save();
     crate::watch::note_save();
-    false
 }
 
 /// save.request (entry, can return): non-zero drops the request (x0 = 0 set by [`trace_save`]).

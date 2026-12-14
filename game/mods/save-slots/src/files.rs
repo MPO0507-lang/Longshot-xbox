@@ -30,7 +30,9 @@ pub fn on_file_slot(cx: &mut SiteCx<'_, '_>) -> i32 {
             file = file_slot(master_quest, logical);
         }
     }
-    let _ = mem::write::<u32>(request, 0xc, file);
+    if mem::write::<u32>(request, 0xc, file) {
+        game_core::save_now::mapped(file, master_quest);
+    }
     g.set_w(19, file);
     0
 }
