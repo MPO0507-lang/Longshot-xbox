@@ -1920,7 +1920,7 @@ mod tests {
 name Obj_N
 from Obj_A
 component Life life.json
-                     component-from Hold Obj_B hold.json
+component-from Hold Obj_B hold.json
 ";
         let made = make(&base_pack(), spec, &mut reader(files)).unwrap();
         let comps = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
