@@ -241,10 +241,12 @@ export function areaMapChoices(area: string): Promise<AreaMap[]> {
         throw failed;
       return out;
     })();
+    // (a read with a failure is not kept, in either cache: the map tab, reopened, asks again and reads all again)
     got.then((m) => {
-      mapsRead.set(key, m);
       if (failed)
         maps.delete(key);
+      else
+        mapsRead.set(key, m);
     }, () => maps.delete(key));
     maps.set(key, got);
   }
