@@ -597,7 +597,7 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
             {
                 make_list(&mut table[at], through, list);
             }
-            return apply_at(&mut table[at], OpKind::Add, &op.parts[1..], op.raw.as_ref(), op.value_type);
+            return apply_at(&mut table[at], OpKind::Add, &op.parts[1..], op.raw.as_deref(), op.value_type);
         }
         OpKind::Add => {}
     }
