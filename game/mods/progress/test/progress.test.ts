@@ -533,6 +533,65 @@ export default {
     assert.equal(markers().length, 1, "marked from the floor's view too");
   },
 
+  // (the List showed the line chosen in full with no mark: only the map tab read the area's places)
+  "the line chosen is marked on the spot from the List too, by a click or the D-pad and A on its button": async (game, assert) => {
+    const F = "FireTemple", NAME = "Red Rupee Chest on the Three-Chest Ledge, away from the Pillar";
+    const chests = Array.from({ length: 11 }, (_, i) => ({ id: (0xf0001 + i).toString(16).padStart(16, "0"),
+      actor: "Obj_TBox_A_01", position: [i, 0, i] as [number, number, number] }));
+    game.contentData({ mapIcons: MAP_ICONS, placements: { [F]: chests },
+      mapFrames: { [F]: { location: F, picture: `${F}_All`, left: -1, right: 11, top: -1, bottom: 11 } } });
+    game.setSetting("progress_corner", 1);
+    game.enterMap(F, { age: "adult" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await pressKey(game);
+    await untilText(game, "not yet");
+    game.ui.activate("All");
+    await drawn(game);
+    // (the chest's row chosen in the List: the line shown in full under it)
+    const lines = (): UiTreeNode => game.ui.find({ focusKey: "lines" });
+    const under = (): string => {
+      const all = game.ui.text(), inList = game.ui.text(lines());
+      return all.slice(all.indexOf(inList) + inList.length).trim();
+    };
+    for (let k = 1; k < 80 && !under().startsWith(NAME); k++) {
+      game.ui.change(lines(), k);
+      await game.frames(3);
+    }
+    await untilText(game, "Mark on the spot");
+    const boxes = (): number => game.ui.findAll({ kind: "Box" }, { within: lines() }).length;
+    const before = boxes();
+    await markIt(game);
+    assert.deepEqual(game.markers, [{ x: 10, y: 0, z: 10, map: F, label: markLabel(`Chest: ${NAME}`) }],
+      "marked from the List, at the place the map shows");
+    assert.equal(boxes(), before + 1, "its row has the map's dot of a mark");
+    assert.ok(game.ui.text().includes("Remove the mark"), "its button now takes it away");
+    // (the controller: from the row, the D-pad to its button, A)
+    const focusOn = (key: string): boolean => game.ui.focused().control === game.ui.query({ focusKey: key })?.id;
+    await tab(game, "tabNext");
+    await tab(game, "tabPrev");
+    assert.ok(focusOn("lines"), "the shoulders: the lines");
+    for (const [dir, key] of [["right", "mark"], ["up", "lines"], ["right", "mark"]] as const) {
+      game.ui.nav(dir);
+      await drawn(game);
+      assert.ok(focusOn(key), `${dir}: the ${key === "mark" ? "row's button" : "row"}`);
+    }
+    game.ui.nav("confirm");
+    await drawn(game);
+    assert.deepEqual(markers(), [], "A on its button takes it away");
+    game.ui.nav("confirm");
+    await drawn(game);
+    assert.equal(markers().length, 1, "and sets it again");
+    // (a click on another row only chooses it, as on the map: the mark stays the chest's)
+    const other = game.ui.findAll({ kind: "Text" }, { within: lines() }).find((n) => n.text && n.text !== NAME
+      && n.text.length > 20 && !n.text.startsWith("Later"));
+    assert.ok(other, "another row");
+    game.ui.click(other!);
+    await drawn(game);
+    assert.ok(!under().startsWith(NAME), `another row chosen: ${under().slice(0, 60)}`);
+    assert.deepEqual(game.markers.map((m) => m.label), [markLabel(`Chest: ${NAME}`)], "the mark stays the chest's");
+  },
+
   // (a mark stayed in the registry from the title screen into another save, where its line's state is that save's)
   // (the catalogue's longest name, 69 bytes with its kind's word: the registry took it, the marker reader refused it
   //  whole, and no mark showed in the world while the atlas said it was set)
