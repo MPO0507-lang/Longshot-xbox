@@ -153,7 +153,9 @@ has shown it for copies of `Npc_Kokiri_009_Child`, `Npc_Kokiri_002_Child`, `Npc_
 `Npc_Hylia_050_Child`, each beside the game's own, which stood. Give such a copy a physics that stands: the same file
 without `_ThroughGround`, when the pack has it (`add: [{ ref: "PhysicsRef", file:
 "Component/Physics/Npc_Kokiri_WC_001.engine__component__PhysicsParam.bgyml" }]` for `Npc_Kokiri_009_Child`), or
-another actor's (`add: [{ ref: "PhysicsRef", from: "Npc_Kokiri_011_Child_NoThroughGround" }]`). Both copies of
+another actor's (`add: [{ ref: "PhysicsRef", from: "Npc_Kokiri_011_Child_NoThroughGround" }]`), with values of
+it changed as it is copied (`set`, paths and values as `components` takes them: `add: [{ ref: "PhysicsRef", from:
+"Npc_Kokiri_011_Child_NoThroughGround", set: { "<path in the component>": value } }]`; only with `from`, not with `file`). Both copies of
 `Npc_Kokiri_009_Child` stood in the run. Changing only `DefaultMoveState` to `"OnGround"` does not help (tried on
 `Npc_Kokiri_009_Child`'s copy).
 
@@ -471,7 +473,7 @@ patrol({
 ```
 
 > **Preview.** Made from reading the game's own rails and schedules. A game run has confirmed a game character's
-> patrol of a closed path, on a slope and round bends. The rest is tested without the game: what a run has yet to
+> patrol of a closed path, on a slope and round bends, and a mod's own guard walking. The rest is tested without the game: what a run has yet to
 > confirm is in [docs/dev/reference/content.md](../dev/reference/content.md#paths-and-patrols).
 
 Three declarations: a **path** is a line through a map, a **patrol** has a placed character walk it at every hour, and

@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use super::curve;
 use super::declare::{
     Action, RANGE_KEYS, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file, model_texture_file,
-    own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file, range_of, ref_stem,
+    names_a_word, own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file, range_of, ref_stem,
     routine_actions, schedule_file, skin_file, skin_format, texture_name_of,
 };
 use super::raw::Src;
@@ -264,6 +264,15 @@ pub enum OutputError {
         /// Why (the game has no such actor).
         why: String,
     },
+    /// An actor's distances, once the game's row and the mod's own are put together, read its files after it is
+    /// drawn or active.
+    #[error("the range of {actor}: {why}")]
+    Range {
+        /// The actor's game name (a new actor's, or the game actor a change names).
+        actor: String,
+        /// Why (the effective distances).
+        why: String,
+    },
     /// A patrol or a schedule names a placement or an actor the game does not have so.
     #[error("content.{kind} of the placement {placement}: {why}")]
     Patrol {
@@ -287,6 +296,7 @@ impl OutputError {
             OutputError::Animations { .. } => "plan.animations",
             OutputError::TooLarge { .. } => "plan.too_large",
             OutputError::Holds { .. } => "plan.holds",
+            OutputError::Range { .. } => "plan.range",
             OutputError::Patrol { .. } => "plan.patrol",
         }
     }
@@ -464,6 +474,7 @@ impl Content {
                 }
             }
         }
+        self.ranges_ok(g)?;
         let mut o = Out { models, anims, files: Vec::new() };
         for (path, table) in [g.actor_info, g.game_actor_info, g.pouch_actor_info].into_iter().zip(TABLES) {
             if let Some(path) = path {
@@ -1325,15 +1336,17 @@ impl Content {
                 keys.push(close);
                 format!("Action{place}")
             };
+            // (what it holds: both states are the action's own keys, so they replace the game's own of the schedule: a
+            // soldier's walk that already says `Hold` is not given the key twice)
+            if let Some(holds) = a.holds {
+                let state = crate::patch::flag_hash(if holds { HELD } else { PUT_AWAY }).to_string();
+                keys.push(("EquipmentStateWhenWait", state.clone(), "uint", false));
+                keys.push(("EquipmentStateWhenWalk", state, "uint", false));
+            }
             own.push((walk, keys));
             let division = if many { SCHEDULE_FREE } else { SCHEDULE_ALWAYS };
             typed.push((i, "ActionTimeDivision", crate::patch::flag_hash(division.as_bytes())));
             typed.push((i, "ActionType", crate::patch::flag_hash(kind.as_bytes())));
-            if let Some(holds) = a.holds {
-                let state = crate::patch::flag_hash(if holds { HELD } else { PUT_AWAY });
-                typed.push((i, "Setting/EquipmentStateWhenWait", state));
-                typed.push((i, "Setting/EquipmentStateWhenWalk", state));
-            }
             if let Some((hour, minute)) = a.at.filter(|_| many) {
                 typed.push((i, "StartTime", hour));
                 typed.push((i, "StartTime_Minutes", minute));
@@ -1825,6 +1838,51 @@ impl Content {
     }
 }
 
+/// The actors' "range", read against the game's own row: the distances a row ends up with are the game's (or the
+/// copied actor's), the actor's own `rows` over them, and its range over those, and its files are read (`LoadRadius`)
+/// no sooner than it is active and drawn (`CalcRadius`, `DisplayRadius`). A declaration alone cannot see what the row
+/// has already. Rows the game's table lacks, or a game with no table to read, are not checked.
+impl Content {
+    fn ranges_ok(&self, g: &Game<'_>) -> Result<(), OutputError> {
+        let (Some(files), Some(path)) = (g.files.filter(|f| f.reads_files()), g.actor_info) else { return Ok(()) };
+        let mut table = None;
+        for e in self.decls.iter().filter(|e| (e.kind.is_actor() || e.kind == Kind::ChangeActor) && e.json.get("range").is_some())
+        {
+            let base = if e.kind == Kind::ChangeActor { Some(e.name.as_str()) } else { str_field(&e.json, "from") };
+            let Some(base) = base.filter(|b| !names_a_word(b)) else { continue };
+            let doc = table.get_or_insert_with(|| files.file(path).and_then(|b| Document::read(&b).ok()));
+            let Some(row) = doc
+                .as_ref()
+                .and_then(|d| d.root.as_ref())
+                .and_then(Node::as_array)
+                .and_then(|rows| rows.iter().find(|r| r.get("__RowId").and_then(Node::as_bytes) == Some(base.as_bytes())))
+            else {
+                continue;
+            };
+            let mut now: Vec<Option<f64>> = RANGE_KEYS.iter().map(|k| row.get(k).and_then(Node::as_f64)).collect();
+            // (the actor's own rows over the game's: a leading slash is the same path)
+            let own = e.json.get("rows").and_then(|r| r.get("ActorInfo")).and_then(Json::as_object);
+            for (k, v) in own.unwrap_or_default() {
+                if let Some(i) = RANGE_KEYS.iter().position(|r| *r == k.trim_start_matches('/')) {
+                    now[i] = v.as_f64().or(now[i]);
+                }
+            }
+            for (slot, n) in now.iter_mut().zip(range_of(&e.json)) {
+                *slot = n.or(*slot);
+            }
+            if let [Some(active), Some(drawn), Some(loaded)] = now[..]
+                && active.max(drawn) > loaded
+            {
+                let why = format!(
+                    "its row ends with CalcRadius {active}, DisplayRadius {drawn} and LoadRadius {loaded}: its files are                      read (LoadRadius) before it is active and drawn; give \"range\" all of active, drawn and loaded"
+                );
+                return Err(OutputError::Range { actor: e.name.clone(), why });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The fields of an actor's row that its own fields give (`name`, `range`), and their values as JSON.
 fn kit_rows(e: &Decl, table: &str) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
@@ -2120,6 +2178,8 @@ mod tests {
         runs: bool,
         /// The clips the villager's own animation file lacks.
         lacks: Vec<&'static str>,
+        /// The game's actor table (`RSDB/ActorInfo.byml.zs`), none when empty.
+        table: Vec<u8>,
     }
 
     const VILLAGE_MAP: &str = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
@@ -2169,7 +2229,11 @@ mod tests {
             Err(format!("no model {name}"))
         }
         fn file(&self, path: &str) -> Option<Vec<u8>> {
-            (path == VILLAGE_MAP).then(|| self.map.clone())
+            match path {
+                VILLAGE_MAP => Some(self.map.clone()),
+                "RSDB/ActorInfo.byml.zs" if !self.table.is_empty() => Some(self.table.clone()),
+                _ => None,
+            }
         }
         fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
             if actor == "Npc_Villager" {
@@ -2210,7 +2274,7 @@ mod tests {
     fn village() -> Village {
         // (its schedule file, [`village_schedule`]: one schedule of the story's, with a talk and no actions yet)
         let schedule = GameSchedule { conditional: vec![false], ..GameSchedule::named("Npc_Villager") };
-        Village { map: village_map().write().unwrap(), schedule, runs: true, lacks: Vec::new() }
+        Village { map: village_map().write().unwrap(), schedule, runs: true, lacks: Vec::new(), table: Vec::new() }
     }
 
     fn patrol_content(actor: &str, placement: &str, gait: &str) -> Content {
@@ -2754,6 +2818,82 @@ mod tests {
         assert!(walk.outputs(&Game { files: Some(&game), ..Game::default() }).is_ok());
     }
 
+    /// A game actor whose schedule already says what it holds (a soldier's spear in hand): the routine's `holds`
+    /// replaces those keys, and the patch applies to the file as the game has it.
+    #[test]
+    fn a_holds_over_a_schedule_that_already_says_it_replaces_the_games_keys() {
+        let hold = 1_627_154_745u32;
+        let c = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", r#", "holds": false"#);
+        let mut game = village();
+        game.schedule = GameSchedule {
+            file: "Component/AIScheduleParam/Soldier.bgyml".to_owned(),
+            conditional: Vec::new(),
+            default: true,
+            actions: true,
+            game_actions: vec![vec![GameAction {
+                kind: crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes()),
+                setting: vec![
+                    ("EquipmentStateWhenWait".to_owned(), Node::UInt(hold)),
+                    ("EquipmentStateWhenWalk".to_owned(), Node::UInt(hold)),
+                ],
+            }]],
+        };
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let slot = dict(vec![
+            ("ActionType", Node::UInt(crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes()))),
+            (
+                "Setting",
+                dict(vec![("EquipmentStateWhenWait", Node::UInt(hold)), ("EquipmentStateWhenWalk", Node::UInt(hold))]),
+            ),
+        ]);
+        let mut schedule = byml(dict(vec![("DefaultSchedule", dict(vec![("ActionSchedule", Node::Array(vec![slot]))]))]));
+        // (`applied` fails on any op the patch reader refuses, a key added twice among them)
+        applied(&mut schedule, output(&out, "patches/schedule-0.json"));
+        let root = schedule.root.unwrap();
+        let actions = root.get("DefaultSchedule").unwrap().get("ActionSchedule").unwrap().as_array().unwrap();
+        let put_away = Node::UInt(crate::patch::flag_hash(PUT_AWAY));
+        for key in ["EquipmentStateWhenWait", "EquipmentStateWhenWalk"] {
+            assert_eq!(actions[0].get("Setting").unwrap().get(key), Some(&put_away), "{key}");
+        }
+    }
+
+    /// A character's `range` is read against the game's row it copies: a `loaded` the row's own, longer `active` and
+    /// `drawn` outlast is refused, and one the declaration gives all of (or the row's own `rows`) is not.
+    #[test]
+    fn a_range_is_checked_against_the_distances_the_row_ends_with() {
+        let row = |id: &str, r: [f32; 3]| {
+            dict(vec![
+                ("__RowId", Node::string(id)),
+                ("CalcRadius", Node::Float(r[0])),
+                ("DisplayRadius", Node::Float(r[1])),
+                ("LoadRadius", Node::Float(r[2])),
+            ])
+        };
+        let table = byml(Node::Array(vec![row("Npc_Villager", [80.0, 80.0, 180.0])]));
+        let mut game = village();
+        game.table = table.write().unwrap();
+        let of = |def: &str| {
+            let mut c = Content::new("a/b", "");
+            c.declare("actor", def.as_bytes()).unwrap();
+            c.outputs(&tables(&game)).map(|_| ())
+        };
+        // (active and drawn of the row stay 80 under a loaded of 50)
+        let e = of(r#"{"id": "Near", "from": "Npc_Villager", "range": {"loaded": 50}}"#).unwrap_err();
+        assert_eq!(e.code(), "plan.range");
+        assert!(e.to_string().contains("CalcRadius 80, DisplayRadius 80 and LoadRadius 50"), "{e}");
+        // (with all three given, or with a loaded that holds what the row has)
+        of(r#"{"id": "Near", "from": "Npc_Villager", "range": {"active": 20, "drawn": 30, "loaded": 50}}"#).unwrap();
+        of(r#"{"id": "Far", "from": "Npc_Villager", "range": {"loaded": 90}}"#).unwrap();
+        // (the actor's own rows count: its CalcRadius written with a slash too)
+        let e = of(r#"{"id": "Own", "from": "Npc_Villager", "range": {"loaded": 90}, "rows": {"ActorInfo": {"CalcRadius": 95}}}"#)
+            .unwrap_err();
+        assert_eq!(e.code(), "plan.range");
+        // (a game actor's change is read the same way)
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "range": {"loaded": 50}}"#).unwrap();
+        assert_eq!(c.outputs(&tables(&game)).unwrap_err().code(), "plan.range");
+    }
+
     #[test]
     fn a_patrol_the_game_lacks_makes_nothing() {
         let game = village();
@@ -2772,7 +2912,13 @@ mod tests {
         // (a map the game cannot read, or does not have: nothing is made, where a schedule alone would leave the
         // character with a walk and no rail)
         let unread =
-            Village { map: Vec::new(), schedule: GameSchedule::named("Npc_Villager"), runs: true, lacks: Vec::new() };
+            Village {
+                map: Vec::new(),
+                schedule: GameSchedule::named("Npc_Villager"),
+                runs: true,
+                lacks: Vec::new(),
+                table: Vec::new(),
+            };
         let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
             .outputs(&Game { files: Some(&unread), ..Game::default() })
             .unwrap_err();

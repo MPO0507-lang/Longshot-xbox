@@ -114,7 +114,7 @@ fn texture_name_ok(s: &str) -> bool {
 }
 
 /// A part "M" and 8 lower-case hex digits between '_' or '.' (or at an end): a mod's word, so a name of a mod's own.
-fn names_a_word(s: &str) -> bool {
+pub(super) fn names_a_word(s: &str) -> bool {
     let b = s.as_bytes();
     (0..b.len()).any(|p| {
         b[p] == b'M'
@@ -589,7 +589,9 @@ fn range_ok(d: &Json, what: &str) -> R {
 
 /// A field of a row one of an actor's own fields (`by`) gives: not in its "rows" too.
 fn row_once(d: &Json, what: &str, table: &str, key: &str, by: &str) -> R {
-    if d.get("rows").and_then(|r| r.get(table)).is_some_and(|t| t.get(key).is_some()) {
+    // (a path's leading slash is the same path: the patch reader strips it)
+    let has = |t: &Json| t.as_object().is_some_and(|m| m.iter().any(|(k, _)| k.trim_start_matches('/') == key));
+    if d.get("rows").and_then(|r| r.get(table)).is_some_and(has) {
         bail!("{what}'s {table} row has {key} by \"{by}\" and by \"rows\": one of them");
     }
     Ok(())
@@ -1242,11 +1244,19 @@ fn walker_ok(c: &Content, d: &Json, what: &str, file: &str, kind: Kind) -> R<Str
                 patrol_gait(&e.json)
             );
         }
-        if e.json.get("holds") != d.get("holds") {
+        if patrol_holds(c, actor, &e.json) != patrol_holds(c, actor, d) {
             bail!("{actor} patrols already, with another \"holds\": its schedule is one for all its placements");
         }
     }
     Ok(name)
+}
+
+/// What a patrol's walkers hold as its schedule will say: its own "holds", else in hand for an actor of the mod's that
+/// was given something to hold (as `Content::routines` fills it), else left to the game's own schedule (`None`).
+fn patrol_holds(c: &Content, actor: &str, d: &Json) -> Option<bool> {
+    d.get("holds")
+        .and_then(Json::as_bool)
+        .or_else(|| own_actor(c, actor).is_some_and(|a| a.json.get("holds").is_some()).then_some(true))
 }
 
 /// A patrol (`{ path, actor, placement, gait }`): a placed character walking one of the mod's paths at every hour,
@@ -1990,6 +2000,14 @@ mod tests {
         assert_eq!(range_of(&c.decls.last().unwrap().json), [Some(2000.0), Some(2000.0), Some(2100.0)]);
         c.declare("actor", br#"{"id": "Far2", "from": "Npc_Villager", "range": {"drawn": 2000, "loaded": 2100}}"#)
             .unwrap();
+        // (a row field written with a leading slash is the same field: not given twice)
+        let e = c
+            .declare(
+                "actor",
+                br#"{"id": "Slash", "from": "Npc_Villager", "range": 200, "rows": {"ActorInfo": {"/CalcRadius": 3}}}"#,
+            )
+            .unwrap_err();
+        assert!(e.to_string().contains("CalcRadius"), "{e}");
         let e = c.declare("item", br#"{"id": "It", "from": "Obj_Gem", "holds": {"left": "Obj_Lamp"}}"#).unwrap_err();
         assert!(e.to_string().contains("holds"), "{e}");
         let place = |n: &str| {
@@ -2098,6 +2116,40 @@ mod tests {
         assert!(bad(&mut c, patrol("00a1b2c3d4e5f607", &own)).contains("changes its AISchedule component itself"));
         let copy = c.declare("actor", format!(r#"{{"id": "Copy", "from": "{actor}"}}"#).as_bytes()).unwrap();
         assert!(bad(&mut c, patrol("00a1b2c3d4e5f607", &copy)).contains("copies a mod's actor"));
+    }
+
+    #[test]
+    fn patrols_of_one_actor_agree_on_what_it_holds_as_its_schedule_will_say() {
+        let mut c = Content::new("a/b", "");
+        let rail = c
+            .declare("path", br#"{"id": "Loop", "map": "Village", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#)
+            .unwrap();
+        let armed = c
+            .declare("actor", br#"{"id": "Guard", "from": "Npc_Villager", "holds": {"right": "Npc_Equipment_003"}}"#)
+            .unwrap();
+        let plain = c.declare("actor", br#"{"id": "Plain", "from": "Npc_Villager"}"#).unwrap();
+        let post = |c: &mut Content, actor: &str, id: &str| {
+            let def = format!(
+                r#"{{"id": "{id}", "map": "Village", "actor": "{actor}", "position": [1, 0, 2], "age": "adult", "layer": "static"}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap()
+        };
+        let patrol = |c: &mut Content, actor: &str, placement: &str, more: &str| {
+            let def = format!(r#"{{"path": "{rail}", "actor": "{actor}", "placement": "{placement}"{more}}}"#);
+            c.declare("patrol", def.as_bytes()).map_err(|e| e.to_string())
+        };
+        // (an actor of the mod's given something to hold has it in hand where a patrol says nothing: a patrol that says
+        // `true` is the same, one that says `false` is not)
+        let (a, b, d) = (post(&mut c, &armed, "A"), post(&mut c, &armed, "B"), post(&mut c, &armed, "D"));
+        patrol(&mut c, &armed, &a, "").unwrap();
+        patrol(&mut c, &armed, &b, r#", "holds": true"#).unwrap();
+        let e = patrol(&mut c, &armed, &d, r#", "holds": false"#).unwrap_err();
+        assert!(e.contains("with another \"holds\""), "{e}");
+        // (with nothing to hold, left out is the game's own and `true` is not)
+        let (p, q) = (post(&mut c, &plain, "P"), post(&mut c, &plain, "Q"));
+        patrol(&mut c, &plain, &p, "").unwrap();
+        let e = patrol(&mut c, &plain, &q, r#", "holds": true"#).unwrap_err();
+        assert!(e.contains("with another \"holds\""), "{e}");
     }
 
     #[test]

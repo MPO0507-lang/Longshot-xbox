@@ -32,15 +32,23 @@ export interface ContentComponents {
 /** A component the copy gets that it did not have: a component file of its pack (`file`), or another actor's
  *  component of that reference, copied with the files it needs (`from`), with values of it changed (`set`: paths and
  *  values, as `components` takes them). */
-export type ContentAdd = { readonly ref: string; readonly file: string }
-  | { readonly ref: string; readonly from: string; readonly set?: { readonly [path: string]: Value | ContentRelative | undefined } };
+export type ContentAdd = { readonly ref: string; readonly file: string; readonly from?: never; readonly set?: never }
+  | {
+    readonly ref: string; readonly from: string; readonly file?: never;
+    readonly set?: { readonly [path: string]: Value | ContentRelative | undefined };
+  };
 /** What an actor holds: an actor in each hand (the game's, as `Npc_Equipment_011`, or one this mod's `actor()` gave), or
  *  all another of the game's actors holds and wears (`from`), as that one does. */
-export type ContentHolds = { readonly right?: string; readonly left?: string } | { readonly from: string };
+export type ContentHolds = { readonly right: string; readonly left?: string; readonly from?: never }
+  | { readonly left: string; readonly right?: string; readonly from?: never }
+  | { readonly from: string; readonly right?: never; readonly left?: never };
 /** How far from the player things happen to an actor, in the map's units: one distance for all of them, or each by
  *  itself (a person of the game's: active and drawn within 80, loaded within 180). `active` and `drawn` are 1 to 2000,
  *  `loaded` 1 to 2100. */
-export type ContentRange = number | {
+export type ContentRange = number | (ContentRangeFields & (
+  { readonly active: number } | { readonly drawn: number } | { readonly loaded: number }));
+/** The distances of a `ContentRange` given by what happens there; at least one of them. */
+export type ContentRangeFields = {
   /** Within this it lives: it moves, plays its animations and keeps its hours. */
   readonly active?: number;
   /** Within this it is drawn. */
@@ -691,7 +699,7 @@ a changed copy of the copied actor's, and a placement of the mod's own may walk 
 the path's age). The game's walkers find their own way onto the path and back to it when something moves them off. A \
 game placement the map's file does not have, one that is another actor's, or an actor with no schedule is the stage's \
 error at the start: the mod's content is not added (docs/modding/content.md#paths-and-patrols). **Preview**: a game \
-run has confirmed a game character's patrol; a mod's own actor's is yet to be seen."""
+run has confirmed a game character's patrol, and a mod's own guard (a copy of a villager, with `range: 200`) walking."""
 params = [
   { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait?, holds? }` (docs/modding/content.md#paths-and-patrols)" },
 ]
