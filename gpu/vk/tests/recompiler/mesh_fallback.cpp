@@ -170,14 +170,40 @@ TEST_CASE("the draw dispatches, shares and aligns the records") {
     CHECK_MESSAGE(src_has(record_flat, "vkCmdFillBuffer(cmd, f->payload, at, 4, 0);"),
                   "the count of meshlets left out is not zeroed when a thread's first payload is first used");
     // (the carry between the draw's first full barrier and its post-header stage barrier, beside the header's fills: after the
-    // last draw that wrote the one outgrown, and before this draw's task stage adds to it)
+    // last draw that wrote the one outgrown, and before this draw's task stage adds to it; the header stage barrier must
+    // publish transfer writes to compute shader reads/writes and indirect command reads)
     const size_t first_barrier = record_flat.find("full_barrier(cmd);");
     const size_t carry = record_flat.find("vkCmdCopyBuffer(cmd, outgrown->payload");
     const size_t second_barrier = first_barrier == std::string::npos ? std::string::npos
                                                                       : record_flat.find("stage_barrier(cmd,", first_barrier + 1);
+    const size_t second_barrier_end = second_barrier == std::string::npos ? std::string::npos
+                                                                          : record_flat.find(");", second_barrier);
+    const std::string header_barrier = (second_barrier != std::string::npos && second_barrier_end != std::string::npos)
+                                           ? record_flat.substr(second_barrier, second_barrier_end - second_barrier)
+                                           : std::string{};
     CHECK_MESSAGE((second_barrier != std::string::npos && first_barrier < carry && carry < second_barrier),
                   "the count's carry is not between the draw's header barriers");
+    CHECK_MESSAGE(src_has(header_barrier, "VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT"), "header barrier omits transfer source stage");
+    CHECK_MESSAGE(src_has(header_barrier, "VK_ACCESS_2_TRANSFER_WRITE_BIT"), "header barrier omits transfer write access");
+    CHECK_MESSAGE(src_has(header_barrier, "VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT"), "header barrier omits compute destination stage");
+    CHECK_MESSAGE(src_has(header_barrier, "VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT"), "header barrier omits draw-indirect destination stage");
+    CHECK_MESSAGE(src_has(header_barrier, "VK_ACCESS_2_SHADER_READ_BIT"), "header barrier omits compute shader read access");
+    CHECK_MESSAGE(src_has(header_barrier, "VK_ACCESS_2_SHADER_WRITE_BIT"), "header barrier omits compute shader write access");
+    CHECK_MESSAGE(src_has(header_barrier, "VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT"), "header barrier omits indirect read access");
     CHECK_MESSAGE(src_has(record_flat, "if (p.fallback_task) fallback_dropped(cmd);"), "the count of meshlets left out is never read");
+
+    // (F2/F8: a draw that writes memory via a fragment/shader SSBO records shader_write_barrier_epoch AFTER begin_pass so
+    // a pass-start barrier advancing barrier_last_epoch() cannot hide that draw's shader write from the next fallback batch)
+    const std::string draw_fn = flat(must_block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {"));
+    const size_t bp_pos = draw_fn.find("begin_pass(cmd, at);");
+    const size_t epoch_pos = draw_fn.find("if (writes_memory(p)) shader_write_barrier_epoch = barrier_last_epoch();");
+    CHECK_MESSAGE((bp_pos != std::string::npos && epoch_pos != std::string::npos && epoch_pos > bp_pos),
+                  "shader_write_barrier_epoch must be stamped after begin_pass() so fragment SSBO writes are seen by fallback batches");
+    const std::string batch_flush = flat(must_block(draw, "void fallback_batch_flush(VkCommandBuffer cmd) {"));
+    CHECK_MESSAGE(src_has(batch_flush, "const bool prev_shader_write = barrier_cmd_is(cmd) && shader_write_barrier_epoch == barrier_last_epoch();"),
+                  "fallback_batch_flush does not check shader_write_barrier_epoch");
+    CHECK_MESSAGE(src_has(batch_flush, "VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT"),
+                  "fallback_batch_flush has no full-stage source barrier when a prior fragment/shader write is present");
     // (VMA 3.3.0's per-buffer API; VmaAllocationCreateInfo has no alignment member)
     const std::string vma = flat(read_repo_file("gpu/vk/vk_vma.cpp"));
     CHECK(src_has(vma, "vmaCreateBufferWithAlignment(vma, &bi, &ai, min_align, &buffer, &allocation, &info)"));

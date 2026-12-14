@@ -122,7 +122,7 @@ VmaPool target_images_pool() {
     const size_t prealloc = [&]() -> size_t {
         const char* e = getenv("RX_VK_TARGET_PREALLOC");
         if (e && *e) return (size_t)std::clamp(atoi(e), 0, 32);
-        return (dev.driver_id == VK_DRIVER_ID_MESA_RADV && device_local_heap_bytes() >= (4096ull << 20)) ? 8u : 0u;
+        return 0u;   // (default off: VMA minBlockCount keeps blocks pinned through critical memory pressure)
     }();
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;

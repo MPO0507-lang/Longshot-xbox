@@ -19,7 +19,22 @@ using VmaAllocation = VmaAllocationT*;
 std::atomic<bool> cap_shutting_down{false};
 uint64_t linux_pressure_shortfall() { return 0; }
 void memory_capture_arena_pressure() {}
-std::mutex cap_free_mu;
+struct TrackMutex {
+    std::mutex m;
+    std::atomic<std::thread::id> owner{};
+    void lock() {
+        m.lock();
+        owner.store(std::this_thread::get_id(), std::memory_order_release);
+    }
+    void unlock() {
+        owner.store(std::thread::id{}, std::memory_order_release);
+        m.unlock();
+    }
+    bool owned_by_this_thread() const {
+        return owner.load(std::memory_order_acquire) == std::this_thread::get_id();
+    }
+};
+TrackMutex cap_free_mu;
 struct FreeBuf { VkBuffer buffer; VmaAllocation alloc; void* map; uint64_t size; };
 std::vector<FreeBuf> cap_free;
 uint64_t cap_free_bytes = 0;
@@ -27,8 +42,7 @@ std::mutex seen_mu;
 std::vector<std::pair<VkBuffer, std::thread::id>> seen;
 std::atomic<unsigned> seen_unlocked{0};
 void destroy_buffer(VkBuffer b, VmaAllocation) {
-    std::unique_lock flk(cap_free_mu, std::try_to_lock);
-    if (flk.owns_lock()) seen_unlocked.fetch_add(1, std::memory_order_relaxed);
+    if (!cap_free_mu.owned_by_this_thread()) seen_unlocked.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lk(seen_mu);
     seen.push_back({b, std::this_thread::get_id()});
 }

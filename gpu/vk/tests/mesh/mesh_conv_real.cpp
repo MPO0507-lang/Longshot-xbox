@@ -60,8 +60,12 @@ bool mesh_ring_slot(uint32_t, uint64_t* off, uint64_t* start) { *off = 48; *star
 void end_pass(VkCommandBuffer) {}
 struct GprofSpan { GprofSpan(VkCommandBuffer, const char*) {} };
 #define PROF_EXACT() ((void)0)
+struct StageBarrier { uint64_t src_stage, src_access, dst_stage, dst_access; std::string label; };
+std::vector<StageBarrier> stage_barriers;
 void full_barrier(VkCommandBuffer, const char* = nullptr) {}
-void stage_barrier(VkCommandBuffer, uint64_t, uint64_t, uint64_t, uint64_t, const char* = nullptr) {}
+void stage_barrier(VkCommandBuffer, uint64_t ss, uint64_t sa, uint64_t ds, uint64_t da, const char* label = nullptr) {
+    stage_barriers.push_back({ss, sa, ds, da, label ? label : ""});
+}
 void note_pass_start_clean(VkCommandBuffer) {}
 bool writes_memory(const Program&) { return false; }
 void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}
@@ -104,13 +108,34 @@ TEST_CASE("the fallback copies, publishes and dispatches the converted arguments
     DrawArgs d;
     Program p;
     descriptors.prog = &p;
+    stage_barriers.clear();
     CHECK((mesh_indirect_convert(cmd, d)));
     CHECK((copy_src == 1 && copy_dst == mesh_ring && copies.size() == 2));
     CHECK((copies[0].srcOffset == 16 && copies[0].dstOffset == 48 && copies[0].size == 4));
     CHECK((copies[1].srcOffset == 24 && copies[1].dstOffset == 60 && copies[1].size == 4));
     CHECK((mesh_conv_buf == mesh_ring && mesh_conv_off == 48));
+    // Verify mesh_indirect_convert published the transfer writes to indirect command reads.
+    REQUIRE(!stage_barriers.empty());
+    CHECK((stage_barriers.back().src_stage & VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT) != 0);
+    CHECK((stage_barriers.back().src_access & VK_ACCESS_2_TRANSFER_WRITE_BIT) != 0);
+    CHECK((stage_barriers.back().dst_stage & VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT) != 0);
+    CHECK((stage_barriers.back().dst_access & VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT) != 0);
+    stage_barriers.clear();
     CHECK((fallback_record(cmd, p, d)));
     CHECK((dispatch_buf == mesh_ring && dispatch_off == 48));
+    // Verify fallback_record published header transfer writes to compute shader + indirect reads.
+    bool saw_header = false;
+    for (const StageBarrier& b : stage_barriers) {
+        if ((b.src_stage & VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT) &&
+            (b.src_access & VK_ACCESS_2_TRANSFER_WRITE_BIT) &&
+            (b.dst_stage & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) &&
+            (b.dst_stage & VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT) &&
+            (b.dst_access & VK_ACCESS_2_SHADER_READ_BIT) &&
+            (b.dst_access & VK_ACCESS_2_SHADER_WRITE_BIT) &&
+            (b.dst_access & VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT))
+            saw_header = true;
+    }
+    CHECK_MESSAGE(saw_header, "fallback_record must publish header transfer writes to compute/indirect stages");
 }
 
 // (#3920) The count of meshlets left out, in a task draw's payload: a thread's first payload starts it at 0 when first used;

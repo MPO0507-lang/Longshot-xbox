@@ -7013,11 +7013,9 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         }
     }
     std::lock_guard lk(pools_mu);
-    {   // (longshot, smoothness: import_in_background above. Reads up to 4 MB)
-        static const bool async_import = [] {
-            const char* e = getenv("RX_VK_ASYNC_IMPORT");
-            return (e && *e) ? !env_value_off(e) : dev.policy.gpu_clock_adapt;
-        }();
+    {   // (longshot, smoothness: import_in_background above. Reads up to 4 MB; opt-in only because
+        // host->gpu_ptr() reads live guest RAM rather than submit-time captures)
+        static const bool async_import = env_on("RX_VK_ASYNC_IMPORT");
         if (async_import && !written && size <= (4u << 20) && guest < (1ull << 40) &&
             !(last_pool && guest >= last_pool->lo && guest + size <= last_pool->hi) && import_in_background(guest, size)) {
             uint64_t avail = 0;
@@ -7188,33 +7186,41 @@ namespace {   // (declared in the anonymous namespace above import_dma_buf, its 
 void radv_import_headroom(uint64_t bytes) {
     constexpr uint64_t large_import = 64ull << 20, submit_reserve = 64ull << 20;
     if (dev.driver_id != VK_DRIVER_ID_MESA_RADV || bytes < large_import) return;
-    std::vector<FreeBuf> victims;
     uint64_t used = 0, budget = 0, need = 0, released = 0;
-    {
-        std::lock_guard lk(cap_free_mu);
-        if (cap_free.empty()) return;
-        if (!system_heap_usage(&used, &budget)) return;
-        const uint64_t keep = budget - std::min(budget, bytes + submit_reserve);
-        need = used - std::min(used, keep);
-        for (size_t i = cap_free.size(); i > 0 && released < need;) {
-            const FreeBuf spare = cap_free[--i];
-            if (allocation_in_vram(spare.alloc)) continue;
-            victims.push_back(spare);
-            cap_free.erase(cap_free.begin() + i);
-            cap_free_bytes -= spare.size;
-            released += spare.size;
+    bool probed = false;
+    for (;;) {
+        FreeBuf victims[64];
+        size_t n = 0;
+        {
+            std::lock_guard lk(cap_free_mu);
+            if (cap_free.empty()) break;
+            if (!probed) {
+                probed = true;
+                if (!system_heap_usage(&used, &budget)) return;
+                const uint64_t keep = budget - std::min(budget, bytes + submit_reserve);
+                need = used - std::min(used, keep);
+                if (!need) return;
+            }
+            for (size_t i = cap_free.size(); i > 0 && released < need && n < std::size(victims);) {
+                const FreeBuf spare = cap_free[--i];
+                if (allocation_in_vram(spare.alloc)) continue;
+                victims[n++] = spare;
+                cap_free.erase(cap_free.begin() + i);
+                cap_free_bytes -= spare.size;
+                released += spare.size;
+            }
         }
-        if (need) {
-            static unsigned logged = 0;   // (cap_free_mu)
-            if (logged++ < 16)
-                logf("vk: RADV system heap %llu of %llu MB before %llu MB import: released %llu MB of capture spares, requested %llu MB",
-                     (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20), (unsigned long long)(bytes >> 20),
-                     (unsigned long long)(released >> 20), (unsigned long long)(need >> 20));
-        }
-    }
-    if (!victims.empty()) {
+        if (!n) break;
         rec::RetiredCompleted retired(rec::completed_mark());
-        for (const FreeBuf& spare : victims) destroy_buffer(spare.buffer, spare.alloc);
+        for (size_t i = 0; i < n; i++) destroy_buffer(victims[i].buffer, victims[i].alloc);
+        if (released >= need) break;
+    }
+    if (need) {
+        static std::atomic<unsigned> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 16)
+            logf("vk: RADV system heap %llu of %llu MB before %llu MB import: released %llu MB of capture spares, requested %llu MB",
+                 (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20), (unsigned long long)(bytes >> 20),
+                 (unsigned long long)(released >> 20), (unsigned long long)(need >> 20));
     }
 }
 }  // namespace

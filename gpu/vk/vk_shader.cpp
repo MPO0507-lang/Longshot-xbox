@@ -1348,7 +1348,13 @@ bool kept_code_heads(uint64_t serial, std::vector<SharedCode>& v) {   // (shader
     return true;
 }
 const std::vector<SharedCode>& codes_head_of(const NvnState& s) {
-    static const bool need_full = getenv("RX_VK_DUMP_STAGES") || getenv("RX_VK_DUMP_NATIVE");
+    auto env_active = [](const char* name, bool dash_off = false) {
+        const char* v = getenv(name);
+        return v && *v && (!dash_off || std::strcmp(v, "-") != 0);
+    };
+    static const bool need_full = env_active("RX_VK_DUMP_STAGES") || env_active("RX_VK_DUMP_NATIVE") ||
+                                  env_active("RX_VK_REJECT_STAGES") || env_active("RX_VK_REJECT_KEYS", true) ||
+                                  env_active("RX_VK_LOWER_SKIP");
     if (need_full) return codes_of(s);
     if (const auto it = codes.find(s.prog.serial); it != codes.end() && !it->second.empty()) return it->second;
     auto& v = code_heads[s.prog.serial];
@@ -2295,7 +2301,7 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
         if (p->failed) return nullptr;
         if (still_valid(s, *p)) return p.get();
     }
-    // (cache miss: lower stage code only when translation is actually needed)
+    // (cache miss: lower stage code only when translation is actually needed; recompute identity if lowering dropped a stage)
     fsc.reset(), prim.reset(), task.reset(), mesh.reset();
     for (const auto& c : codes_of(s)) {
         if (c->header_only) prim = c;
@@ -2304,14 +2310,30 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
         else if (c->stage == 1) fsc = c;
     }
     if (!mesh.get()) return nullptr;
-    miss_note(key, "mesh", mesh->key, fsc ? fsc->key : 0, s, color_types, variants.size());
+    const bool lowered_fallback = dev.uses_mesh_fallback(task != nullptr);
+    const uint64_t lowered_key = turf_program_key(mesh_key(task.get(), *mesh, fsc.get(), prim.get(), color_types), actor_turf);
+    const uint64_t lowered_codes[4] = {mesh->key, fsc ? fsc->key : 0, task ? task->key : 0, prim ? prim->key : 0};
+    auto* target_variants = &variants;
+    if (lowered_key != key || lowered_fallback != fallback) {
+        target_variants = &programs[lowered_key];
+        if (lowered_key != key) program_cache_load(lowered_key, *target_variants);
+        for (auto& p : *target_variants)
+            if (!p->codes[0]) std::memcpy(p->codes, lowered_codes, sizeof lowered_codes);
+        for (auto& p : *target_variants) {
+            if (p->fallback != lowered_fallback || p->mesh == lowered_fallback) continue;
+            if (!p->ready.load(std::memory_order_acquire)) return p.get();
+            if (p->failed) return nullptr;
+            if (still_valid(s, *p)) return p.get();
+        }
+    }
+    miss_note(lowered_key, "mesh", mesh->key, fsc ? fsc->key : 0, s, color_types, target_variants->size());
     auto p = std::make_unique<Program>();
-    p->key = key;
-    p->mesh = !fallback;
-    p->fallback = fallback;
-    std::memcpy(p->codes, codes, sizeof codes);
+    p->key = lowered_key;
+    p->mesh = !lowered_fallback;
+    p->fallback = lowered_fallback;
+    std::memcpy(p->codes, lowered_codes, sizeof lowered_codes);
     Program* raw = p.get();
-    variants.push_back(std::move(p));
+    target_variants->push_back(std::move(p));
     struct Job {
         Program* p;
         NvnState s;
@@ -2595,25 +2617,42 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
         if (p->failed) return nullptr;
         if (still_valid(s, *p)) return p.get();
     }
-    // (cache miss: lower stage code only when translation is actually needed)
+    // (cache miss: lower stage code only when translation is actually needed; recompute identity if lowering dropped a stage)
     for (auto& sc : stage_code) sc.reset();
     for (const auto& c : codes_of(s))
         if (!c->header_only) stage_code[c->stage] = c;
     if (compute ? !stage_code[5] : !stage_code[0]) return nullptr;
-    miss_note(key, compute ? "compute" : "graphics", stage_code[compute ? 5 : 0]->key, stage_code[1] ? stage_code[1]->key : 0, s, color_types,
-              variants.size());
+    auto lowered_curve = compute ? nullptr : curve_for(stage_code[1].get());
+    const bool lowered_turf = actor_turf && compute && Shader::Optimization::IsSimTurfPoolProducer(stage_code[5]->key);
+    const uint64_t lowered_key = compute ? turf_program_key(stage_code[5]->key, lowered_turf)
+                                         : graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, lowered_curve.get());
+    const uint64_t lowered_codes[4] = {stage_code[compute ? 5 : 0]->key, !compute && stage_code[1] ? stage_code[1]->key : 0, 0, 0};
+    auto* target_variants = &variants;
+    if (lowered_key != key) {
+        target_variants = &programs[lowered_key];
+        program_cache_load(lowered_key, *target_variants);
+        for (auto& p : *target_variants)
+            if (!p->codes[0]) std::memcpy(p->codes, lowered_codes, sizeof lowered_codes);
+        for (auto& p : *target_variants) {
+            if (!p->ready.load(std::memory_order_acquire)) return p.get();   // (being translated)
+            if (p->failed) return nullptr;
+            if (still_valid(s, *p)) return p.get();
+        }
+    }
+    miss_note(lowered_key, compute ? "compute" : "graphics", stage_code[compute ? 5 : 0]->key,
+              stage_code[1] ? stage_code[1]->key : 0, s, color_types, target_variants->size());
     auto p = std::make_unique<Program>();
-    p->key = key;
+    p->key = lowered_key;
     p->compute = compute;
-    p->curve = std::move(curve);
-    std::memcpy(p->codes, codes, sizeof codes);
+    p->curve = std::move(lowered_curve);
+    std::memcpy(p->codes, lowered_codes, sizeof lowered_codes);
     Program* raw = p.get();
-    variants.push_back(std::move(p));
+    target_variants->push_back(std::move(p));
     static const bool sync = env_on("RX_VK_SYNC_SHADERS");
     if (compute || sync) {   // (compute: dispatches are never left out, so they are translated where they are)
         const auto t0 = std::chrono::steady_clock::now();
         translate_into(*raw, s, stage_code[0].get(), stage_code[1].get(), compute ? stage_code[5].get() : nullptr, color_types,
-                       actor_turf);
+                       lowered_turf);
         st_translate_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
         return raw->failed ? nullptr : raw;
     }

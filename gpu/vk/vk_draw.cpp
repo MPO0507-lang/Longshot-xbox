@@ -11055,26 +11055,36 @@ bool fallback_pipelines_ready(Program& p) {
         if (serial) jobs_push_serial(std::move(build), failed);
         else jobs_push(std::move(build), true, nullptr, failed);
     }
-    // (longshot) Bound replay-thread waits for fresh fallback compute builds per frame: 50 ms covers NVIDIA's compiles,
-    // whereas on RADV/AMD/Intel a cache miss exceeds 50 ms and would stall the frame 50-100+ ms only to skip the draw
-    // anyway. A 2 ms per-frame default on non-NVIDIA catches fast pipeline-cache hits without hitching on cold compiles.
-    static const int wait_cap_ms = [] {
-        const int def = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY ? 50 : 2;
-        const int v = env_int("RX_VK_FALLBACK_WAIT_MS", def);
-        return std::clamp(v, 0, 500);
+    // (longshot) Bound replay-thread waits for fresh fallback compute builds on Steam Deck (or when RX_VK_FALLBACK_WAIT_MS
+    // is explicitly set): a 2 ms per-frame budget on Deck catches warm cache hits without hitching 50+ ms on cold compiles.
+    // Non-Deck GPUs keep the original 50 ms per-draw wait, and draws with guest-memory side effects (writes_memory) always
+    // keep the full 50 ms per-draw wait so side-effecting draws are not skipped early.
+    struct FallbackWaitCfg {
+        bool budgeted;
+        int cap_ms;
+    };
+    static const FallbackWaitCfg wait_cfg = []() -> FallbackWaitCfg {
+        const char* e = getenv("RX_VK_FALLBACK_WAIT_MS");
+        if (e && *e) return {true, std::clamp(atoi(e), 0, 500)};
+        if (dev.policy.gpu_clock_adapt) return {true, 2};
+        return {false, 50};
     }();
     static thread_local uint64_t wait_frame = ~0ull;
     static thread_local int64_t wait_budget_us = 0;
+    const bool use_budget = wait_cfg.budgeted && !writes_memory(p);
     const uint64_t frame = texture_frame_no();
-    if (frame != wait_frame) wait_frame = frame, wait_budget_us = (int64_t)wait_cap_ms * 1000;
-    if (fresh && wait_budget_us > 0) {
+    if (frame != wait_frame) wait_frame = frame, wait_budget_us = (int64_t)wait_cfg.cap_ms * 1000;
+    const int64_t limit_us = use_budget ? wait_budget_us : 50000;
+    if (fresh && limit_us > 0) {
         const auto t0 = std::chrono::steady_clock::now();
-        const auto limit = std::chrono::microseconds(wait_budget_us);
+        const auto limit = std::chrono::microseconds(limit_us);
         while (p.compute_state.load(std::memory_order_acquire) != 2 &&
                std::chrono::steady_clock::now() - t0 < limit)
             std::this_thread::sleep_for(std::chrono::microseconds(200));
-        const int64_t spent = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-        wait_budget_us = std::max<int64_t>(0, wait_budget_us - spent);
+        if (use_budget) {
+            const int64_t spent = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+            wait_budget_us = std::max<int64_t>(0, wait_budget_us - spent);
+        }
     }
     if (p.compute_state.load(std::memory_order_acquire) != 2) {
         static std::atomic<int> told{0};
@@ -12998,7 +13008,6 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     // (RX_VK_MESH_CONV=2: a draw that may write memory comes before the batch's later draws: their counts are read again)
     if (mesh_batch.live() && writes_memory(p)) mesh_batch_drop();
-    if (writes_memory(p)) shader_write_barrier_epoch = barrier_last_epoch();
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
     if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
     if (p.fallback && d.mesh && fallback_batch_records) {
@@ -13034,6 +13043,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             begin_pass(cmd, at);
         }
     }
+    // (after begin_pass: a pass-start barrier may advance barrier_last_epoch() before this draw's shader writes run)
+    if (writes_memory(p)) shader_write_barrier_epoch = barrier_last_epoch();
     probe_draw(s, p, ps.draws);   // (longshot: RX_VK_PROBE)
     gprof_run(cmd, p.key);   // (RX_VK_PASS_TIMING=2)
     ps.prog = p.key;
