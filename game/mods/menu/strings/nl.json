@@ -1140,7 +1140,7 @@
  "Restore Original for all distances and simulated grass on this page.": "Oorspronkelijke instellingen herstellen — Zichtafstand en begroeiing + Gesimuleerd gras",
  "Restore Auto for all distances and simulated grass on this page.": "Aanbevolen instellingen herstellen — Zichtafstand en begroeiing + Gesimuleerd gras",
  "The Handheld profile uses the game's 16:9.": "Het Handheld-profiel gebruikt de 16:9 van het spel.",
- "%ux%u at your monitor's shape is larger than the game draws: pick a smaller Output resolution for it.": "%ux%u in de vorm van je monitor is groter dan het spel tekent: kies daarvoor een kleinere uitvoerresolutie.",
+ "%ux%u has no size of your monitor's shape that the game can draw: choose another Output resolution for it.": "%ux%u heeft geen grootte in de vorm van je monitor die het spel kan tekenen: kies daarvoor een andere uitvoerresolutie.",
  "Set by the Output resolution (%ux%u).": "Bepaald door de Uitvoerresolutie (%ux%u).",
  "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture.": "Je monitor is 16:9: de 16:9 van het spel en de vorm van je monitor zijn hetzelfde beeld.",
  "The picture's shape: your monitor's own (the default: wider on an ultrawide, narrower on 4:3 or 16:10) or the game's 16:9. An Output resolution of another shape draws that shape, and the Handheld profile the game's 16:9. Applies after a restart.": "De vorm van het beeld: die van je monitor (de standaard: breder op een ultrawide, smaller op 4:3 of 16:10) of de 16:9 van het spel. Een Uitvoerresolutie van een andere vorm tekent die vorm, en het Handheld-profiel de 16:9 van het spel. Geldt na een herstart.",

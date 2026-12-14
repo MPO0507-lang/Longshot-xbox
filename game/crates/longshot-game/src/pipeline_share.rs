@@ -330,8 +330,9 @@ fn write_zip(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// What this run's template says, in its lines' order.
 fn values(facts: &LsPipelineList, list: &[u8], pipelines: u64) -> [String; 8] {
     let start = crate::settings_now::at_start();
-    let (chosen_w, chosen_h, handheld, saved_ultrawide) = start
-        .map_or((0, 0, false, false), |s| (s.output_res_w, s.output_res_h, s.handheld_profile != 0, s.ultrawide > 0));
+    let (handheld, saved_ultrawide) = start.map_or((false, false), |s| (s.handheld_profile != 0, s.ultrawide > 0));
+    // (the size the run started at: a new install's handed back, a file's pair moved, else the start's)
+    let (chosen_w, chosen_h) = crate::settings_now::started_output_size();
     // (the size chosen, 0 the game's own)
     let game_own = chosen_w <= 0 || (chosen_w, chosen_h) == (2048, 1152);
     // (Ultrawide on: the Aspect ratio is the screen's shape, as the Insert menu shows it; never at the game's own size,

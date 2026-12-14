@@ -625,7 +625,7 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     assert_eq!(
         locked(&a),
         Some(with(
-            "%ux%u at your monitor's shape is larger than the game draws: pick a smaller Output resolution for it.",
+            "%ux%u has no size of your monitor's shape that the game can draw: choose another Output resolution for it.",
             vec![json!(5120), json!(2880)]
         ))
     );

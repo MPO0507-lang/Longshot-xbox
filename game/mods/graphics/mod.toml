@@ -405,7 +405,7 @@ lockedWhen = [
   { when = "handheld_profile != 0", text = "The Handheld profile uses the game's 16:9." },
   { when = "outputRes.otherShape", text = "Set by the Output resolution (%ux%u).", vars = ["outputRes.w", "outputRes.h"] },
   { when = "monitor.shape == '16:9'", text = "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture." },
-  { when = "outputRes.tooLarge", text = "%ux%u at your monitor's shape is larger than the game draws: pick a smaller Output resolution for it.", vars = ["outputRes.w", "outputRes.h"] },
+  { when = "outputRes.tooLarge", text = "%ux%u has no size of your monitor's shape that the game can draw: choose another Output resolution for it.", vars = ["outputRes.w", "outputRes.h"] },
 ]
 textWhen = [
   { when = "env.HOS_ASPECT" },

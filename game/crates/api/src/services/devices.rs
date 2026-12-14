@@ -344,6 +344,7 @@ fn output_start(at_start: &LsSettings) -> output::Start {
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|&v| v >= 640 * 360),
+        aspect_set: host_sys::paths::switch("HOS_ASPECT").is_some(),
     }
 }
 

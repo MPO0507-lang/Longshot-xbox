@@ -1515,6 +1515,54 @@ impl Settings {
         self.fire_with(main, storage, || running.to_vec())
     }
 
+    /// The Aspect ratio and the Output resolution kept one picture (`services::output`): the player's change of one
+    /// (`key`, from the menu, its Reset or the control bridge alike) moves the other, as the player's change too. The
+    /// Aspect ratio moves the Output resolution to the same height at its shape (typed as Custom's where the list has
+    /// no such size; the game's own 2048x1152 back by its own value); an Output resolution chosen sets the Aspect
+    /// ratio to the shape it draws. Not under the Handheld profile or `HOS_ASPECT`, which choose the picture
+    /// themselves, nor into a row the run sets or its mod locked.
+    fn pair_follows(&mut self, storage: &mut Storage, id: &str, key: &str) {
+        use crate::services::{devices, output};
+        let line = |k: &str| self.options.line(k);
+        let handheld = line("handheld_profile").and_then(|t| leading_int(&t)).unwrap_or(0) != 0;
+        if handheld || host_sys::paths::switch("HOS_ASPECT").is_some() {
+            return;
+        }
+        let Some(size) = line("output_res").map(|t| output::line_size(&t)) else { return };
+        let (other, value, said) = if key == "ultrawide" {
+            let monitor = line("ultrawide").and_then(|t| leading_int(&t)).unwrap_or(1) != 0;
+            let Some(to) = devices::aspect_output(size, monitor) else { return };
+            let said = format!("the Output resolution {}x{} -> {}x{}", size.0, size.1, to.0, to.1);
+            if to == output::GAME {
+                ("output_res", J::from(0), said)
+            } else {
+                ("custom_output_size", J::String(format!("{}x{}", to.0, to.1)), said)
+            }
+        } else {
+            let Some(monitor) = devices::output_aspect(size) else { return };
+            let said = format!(
+                "the Aspect ratio -> {}, the picture {}x{} draws",
+                if monitor { "the monitor's shape" } else { "the game's 16:9" },
+                size.0,
+                size.1
+            );
+            ("ultrawide", J::from(i64::from(monitor)), said)
+        };
+        if self.locked_now.contains_key(&(id.to_owned(), other.to_owned())) {
+            return;
+        }
+        let Some((i, n)) = self.native_spec(id, other) else { return };
+        let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
+        match self.put_sampled(storage, id, ver, &s, kept, Some(&value), true, None) {
+            Ok(true) => {
+                self.queue(id, other, Source::Player);
+                host_sys::log::info(&format!("menu: the {key} change moves the pair to one picture: {said}"));
+            }
+            Ok(false) => {}
+            Err(e) => host_sys::log::warn(&format!("menu: {other} could not follow {key}: {}", e.message)),
+        }
+    }
+
     /// [`Settings::fire`], `running` asked for only when there is something to tell (a save's change, a change
     /// queued): a frame with nothing to tell makes no list.
     pub fn fire_with(
@@ -1541,6 +1589,9 @@ impl Settings {
                 Ok(changed) if changed || matches!(s.kind, SettingType::Button) => {
                     self.queue(&id, &key, Source::Player);
                     self.menu_dirty = true;
+                    if changed && matches!(key.as_str(), "ultrawide" | "output_res" | "custom_output_size") {
+                        self.pair_follows(storage, &id, &key);
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => {

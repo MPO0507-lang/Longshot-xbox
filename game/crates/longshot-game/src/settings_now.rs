@@ -270,34 +270,37 @@ impl DocOptions {
         let mut doc = Self::open_file(path, decls, aspect, overrides, pack.is_some());
         doc.pack = pack.map(api::settings::pack::PackSettings::open);
         doc.read_launcher();
-        doc.pair_aspect_output(aspect);
         doc.load_binds();
         doc
     }
 
     /// The Aspect ratio and the Output resolution as one picture, as the menu keeps them (`api::services::output::
-    /// pair_move`): a file where they part (an older Longshot's, a launcher's, one edited by hand) moved before the host
-    /// or the renderer reads them, at the shape of the monitor the run starts on (`aspect`, the host's; `None` with
-    /// `HOS_ASPECT`). Not under the Handheld profile, nor for a line the run sets.
-    fn pair_aspect_output(&self, aspect: Option<f32>) {
+    /// pair_move`): a file where they part (an older Longshot's, a launcher's, one edited by hand) moved at the shape
+    /// of the monitor the host widened to (`r`, the menu's: the saved fullscreen monitor when Fullscreen is on, else the
+    /// main one), as the run's start: the host drew that picture already (a 16:9 size widened to it, the game's own
+    /// never), so no restart is asked ([`PAIR_HANDED`]). Not under the Handheld profile or `HOS_ASPECT`, nor for a line
+    /// the run sets. True when a line changed.
+    fn pair_aspect_output(&self, r: f64) -> bool {
         use api::services::output::{PairMove, pair_move};
-        let Some(r) = aspect.map(f64::from) else { return };
         let handheld = self.line("handheld_profile").is_some_and(|t| options_store::atoi(&t) != 0);
-        if handheld || self.set_by_run("output_res") || self.set_by_run("ultrawide") {
-            return;
+        if handheld
+            || host_sys::paths::switch("HOS_ASPECT").is_some()
+            || self.set_by_run("output_res")
+            || self.set_by_run("ultrawide")
+        {
+            return false;
         }
-        let Some(line) = self.line("output_res") else { return };
-        let size = line
-            .trim()
-            .split_once(['x', 'X'])
-            .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)));
-        let Some((w, h)) = size else { return };
+        let Some(line) = self.line("output_res") else { return false };
+        let (w, h) = api::services::output::line_size(&line);
         let ultrawide = self.line("ultrawide").is_none_or(|t| options_store::atoi(&t) != 0);
+        let side = |v: u32| i32::try_from(v).unwrap_or(0);
         let moved = match pair_move((w, h), r, ultrawide) {
-            Some(PairMove::Output((to_w, to_h))) => self
-                .put("output_res", &format!("{to_w}x{to_h}"))
-                .then(|| format!("the Output resolution {w}x{h} -> {to_w}x{to_h}, the Aspect ratio's monitor's shape")),
+            Some(PairMove::Output((to_w, to_h))) => self.put("output_res", &format!("{to_w}x{to_h}")).then(|| {
+                let _ = PAIR_HANDED.set(PairHanded { output: Some((side(to_w), side(to_h))), ultrawide: None });
+                format!("the Output resolution {w}x{h} -> {to_w}x{to_h}, the Aspect ratio's monitor's shape")
+            }),
             Some(PairMove::Aspect(on)) => self.put("ultrawide", if on { "1" } else { "0" }).then(|| {
+                let _ = PAIR_HANDED.set(PairHanded { output: None, ultrawide: Some(i32::from(on)) });
                 format!(
                     "the Aspect ratio -> {}, the picture the Output resolution {w}x{h} draws",
                     if on { "the monitor's shape" } else { "the game's 16:9" }
@@ -305,12 +308,11 @@ impl DocOptions {
             }),
             None => None,
         };
-        if let Some(moved) = moved {
-            self.dirty.store(true, Ordering::Release);
-            host_sys::log::info(&format!(
-                "game: the Aspect ratio and the Output resolution drew two pictures (a monitor of {r:.4}): {moved}"
-            ));
-        }
+        let Some(moved) = moved else { return false };
+        host_sys::log::info(&format!(
+            "game: the Aspect ratio and the Output resolution drew two pictures (a monitor of {r:.4}): {moved}"
+        ));
+        true
     }
 
     /// A launcher's settings ([`settings_file::LAUNCHER_FILE`], beside the file) set over the file's: each line of a
@@ -753,6 +755,9 @@ impl DocOptions {
             host_sys::log::info(&format!(
                 "game: the Output resolution: none chosen, {w}x{h} (the game's 2560x1440, or the screen's where smaller)"
             ));
+        } else if !chosen_by_run(self) && !handheld {
+            // (a file's pair made one picture, at the monitor the menu and the host widen to)
+            changed |= self.pair_aspect_output(api::services::devices::widened_ratio());
         }
         changed
     }
@@ -1491,9 +1496,33 @@ fn started_size(start: (i32, i32), handed: Option<(i32, i32)>) -> (i32, i32) {
     }
 }
 
-/// The start's Output resolution as [`started_size`] takes it, from [`AT_START`] and [`OUTPUT_HANDED`].
+/// The start's Output resolution as [`started_size`] takes it, from [`AT_START`] and [`OUTPUT_HANDED`]; the size a
+/// file's pair was moved to at the start ([`PAIR_HANDED`]), the picture the host drew, over both.
 fn started_output(start: &LsSettings) -> (i32, i32) {
-    started_size((start.output_res_w, start.output_res_h), OUTPUT_HANDED.get().copied())
+    PAIR_HANDED
+        .get()
+        .and_then(|p| p.output)
+        .unwrap_or_else(|| started_size((start.output_res_w, start.output_res_h), OUTPUT_HANDED.get().copied()))
+}
+
+/// The run's Output resolution at its start ([`started_output`]), `(0, 0)` before the file was read: for the pipeline
+/// list's "Ultrawide on".
+pub(crate) fn started_output_size() -> (i32, i32) {
+    at_start().map_or((0, 0), started_output)
+}
+
+/// A file's Aspect ratio or Output resolution moved at the start so the two draw one picture
+/// ([`DocOptions::pair_aspect_output`]): the start's, as a restart compares them.
+struct PairHanded {
+    output: Option<(i32, i32)>,
+    ultrawide: Option<i32>,
+}
+
+static PAIR_HANDED: OnceLock<PairHanded> = OnceLock::new();
+
+/// Whether the run sets the Output resolution or the Aspect ratio (`LONGSHOT_SET`, a test's): their pair is the run's.
+fn chosen_by_run(doc: &DocOptions) -> bool {
+    doc.set_by_run("output_res") || doc.set_by_run("ultrawide")
 }
 
 /// The start's snapshot beside today's, for the settings service (`api::services::host::SettingsAtStart`).
@@ -1522,6 +1551,9 @@ impl api::services::host::SettingsAtStart for AtStart {
         keys.iter()
             .filter(|k| match **k {
                 "output_res" => (now.output_res_w, now.output_res_h) != started_output(start),
+                "ultrawide" if PAIR_HANDED.get().is_some_and(|p| p.ultrawide.is_some()) => {
+                    Some(now.ultrawide) != PAIR_HANDED.get().and_then(|p| p.ultrawide)
+                }
                 k => {
                     let line_now = doc.as_ref().and_then(|d| d.file_line(k));
                     let line_then = lines.and_then(|l| l.get(k)).map(String::as_str);
@@ -2216,15 +2248,17 @@ fog_sky_scattering_percent = 150
     }
 
     /// The Aspect ratio and the Output resolution of a file (here a launcher's) made one picture at the monitor's shape
-    /// when the file opens: a 16:9 size with the monitor's shape moves to that shape at its height, one larger than the
+    /// once it is known: a 16:9 size with the monitor's shape moves to that shape at its height, one larger than the
     /// game draws and the game's own 2048x1152 keep the game's 16:9, a size of the monitor's shape takes it; a 16:9
-    /// monitor and `HOS_ASPECT` (no shape) leave the file as it is.
+    /// monitor and no shape known leave the file as it is.
     #[test]
     fn a_files_aspect_ratio_and_output_resolution_open_as_one_picture() {
         let open = |name: &str, lines: &str, aspect: Option<f32>| {
             let dir = scratch(name);
             std::fs::write(dir.join(settings_file::LAUNCHER_FILE), lines).expect("written");
-            let d = DocOptions::open(Some(dir.join("settings.toml")), options_store::area_decls(), aspect, &[]);
+            let d = DocOptions::open(Some(dir.join("settings.toml")), options_store::area_decls(), None, &[]);
+            // (as output_fact does once the monitor is known; HOS_ASPECT's runs know no monitor's shape: 0)
+            let _ = d.pair_aspect_output(aspect.map_or(0.0, f64::from));
             let got = (d.file_line("output_res"), d.file_line("ultrawide"));
             drop(d);
             let _ = std::fs::remove_dir_all(&dir);

@@ -212,6 +212,20 @@ pub fn game_size(size: Size, r: f64) -> Option<Size> {
     Some((eights(f64::from(size.1) * WIDE, 0.5), size.1))
 }
 
+/// The Output resolution an options line says (`output_res=`), as the host reads it (host/nn_applet.c
+/// hos_output_parse): a size, each side rounded down to 8; an older build's number its size (1 2560x1440, 2 3840x2160,
+/// 3 1920x1080, 4 5120x1440, 5 5120x2880); anything else, and a size the game cannot draw, the game's own.
+#[must_use]
+pub fn line_size(text: &str) -> Size {
+    let t = text.trim();
+    let size = t.split_once(['x', 'X']).and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+    match size {
+        Some(size) if valid(rounded(size)) => rounded(size),
+        Some(_) => GAME,
+        None => t.parse::<usize>().ok().and_then(|n| BEFORE.get(n.checked_sub(1)?).copied()).unwrap_or(GAME),
+    }
+}
+
 /// What a file's Aspect ratio or Output resolution becomes so the two draw one picture ([`pair_move`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairMove {
@@ -322,6 +336,8 @@ pub struct Start {
     pub forced_modes: Option<String>,
     /// `HOS_WIDE_MAX_PX`, when it is one that counts.
     pub max_pixels: Option<u32>,
+    /// `HOS_ASPECT` chose the run's picture: no monitor's shape for a new install's size.
+    pub aspect_set: bool,
 }
 
 /// The sizes and shapes of this PC.
@@ -518,11 +534,20 @@ impl Output {
 
     /// The Output resolution the Aspect ratio set to `monitor` (its monitor's shape, else the game's 16:9) moves `size`
     /// to, at the widened-to monitor's shape ([`monitor_size`], [`game_size`]): `None` where there is none (a 16:9
-    /// monitor, a size of a third shape or already that picture, one past what the game draws).
+    /// monitor, a size of a third shape or already that picture, one the game cannot draw). The way back takes a
+    /// listed 16:9 size of that height within 8 pixels (1360x768 from 1832x768, not 1368x768), so a size comes back as
+    /// it went.
     #[must_use]
     pub fn aspect_output(&self, size: Size, monitor: bool) -> Option<Size> {
         let r = self.widened_ratio();
-        if monitor { monitor_size(size, r).filter(|&s| valid(s)) } else { game_size(size, r) }
+        if monitor {
+            return monitor_size(size, r).filter(|&s| valid(s));
+        }
+        let back = game_size(size, r)?;
+        let listed = self.all().into_iter().find(|&(w, h)| {
+            h == back.1 && !own_shape((w, h)) && w.abs_diff(back.0) <= 8 && (w, h) != back && valid((w, h))
+        });
+        Some(listed.unwrap_or(back)).filter(|&s| valid(s))
     }
 
     /// The Aspect ratio an Output resolution of `size` draws: `Some(true)` the widened-to monitor's shape, `Some(false)`
@@ -628,7 +653,7 @@ impl Output {
         // (a new install's size, as the host started it: the default at the monitor's shape where the Aspect ratio
         // says so, the picture the host widened it to)
         let boot = default_size(self.main());
-        let boot = (self.start.ultrawide && !self.start.handheld)
+        let boot = (self.start.ultrawide && !self.start.handheld && !self.start.aspect_set)
             .then(|| self.aspect_output(boot, true))
             .flatten()
             .unwrap_or(boot);

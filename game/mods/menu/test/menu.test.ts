@@ -2857,23 +2857,24 @@ export default {
       { page: "display", kind: "choice", key: "ultrawide", label: "Aspect ratio", opens: "",
         choices: ["Game's 16:9", "Monitor's shape"], codec: "aspect",
         lockedWhen: [
-          { when: "outputRes.shape", text: "Set by the Output resolution (%ux%u).", vars: ["outputRes.w", "outputRes.h"] },
+          { when: "outputRes.otherShape", text: "Set by the Output resolution (%ux%u).", vars: ["outputRes.w", "outputRes.h"] },
           { when: "monitor.shape == '16:9'", text: "Your monitor is 16:9." }],
         textWhen: [
-          { when: "outputRes.shape", text: "%s", vars: ["outputRes.shape"] },
+          { when: "outputRes.otherShape", text: "%s", vars: ["outputRes.otherShape"] },
           { when: "monitor.shape == '16:9'", text: "%s (monitor's)", vars: ["monitor.shape"] }] },
       { page: "display", kind: "choice", key: "output_res", label: "Output resolution", opens: "",
         choices: ["2048x1152 (16:9)"], choicesFrom: "outputSizes", codec: "size" }]);
-    // (a 21:9 monitor: its 2560x1440 widened to 3440x1440, and a 4:3 size)
-    game.menu.caps({ aspect: "21:9", sizes: [[2560, 1440, 3440, 1440, "native"], [1024, 768, 1024, 768]] });
-    game.menu.setRow("output_res", { value: 1 }).setRow("ultrawide", { value: 0 });
+    // (a 21:9 monitor: each size its own picture, 3440x1440 the monitor's, 2560x1440 16:9, and a 4:3 size)
+    game.menu.caps({ aspect: "21:9",
+      sizes: [[3440, 1440, 3440, 1440, "native"], [2560, 1440, 2560, 1440], [1024, 768, 1024, 768]] });
+    game.menu.setRow("output_res", { value: 2 }).setRow("ultrawide", { value: 0 });
     await reread(game);
     const row = () => input(game, "ultrawide");
     assert.deepEqual(row().props.options, ["Game's 16:9", "21:9 (monitor's)"], "the two pictures the game draws");
     assert.notEqual(row().props.disabled, true, "a 16:9 Output resolution on a 21:9 monitor: the player's choice");
     assert.equal(game.ui.text(row()), "Game's 16:9");
     // (a 4:3 Output resolution: its shape drawn, whatever the row says)
-    game.menu.setRow("output_res", { value: 2 });
+    game.menu.setRow("output_res", { value: 3 });
     await reread(game);
     assert.equal(row().props.disabled, true, "locked by the Output resolution");
     assert.equal(game.ui.text(row()), "4:3", "the closed control: the shape drawn, not the saved Game's 16:9");

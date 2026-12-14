@@ -72,7 +72,7 @@ preset.
 | | V-Sync | Auto, On, Off | Auto |
 | | HDR | Off, Expanded, Native (the game's) | Off |
 | | Customize HDR | Opens the Customize HDR page: HDR paper white, HDR peak brightness, HDR contrast and HDR tone mapper (shown while HDR is on) | — |
-| | Aspect ratio | Game's 16:9, or your monitor's shape ("21:9 (monitor's)"). It moves the Output resolution with it: your monitor's shape moves a 16:9 size to that shape at the same height (1920x1080 to 2560x1080 on a 2560x1080 monitor), the game's 16:9 moves it back. Locked, showing the picture drawn: with the Handheld profile (Game's 16:9), with an Output resolution of a third shape, neither 16:9 nor your monitor's (that shape), on a 16:9 monitor ("16:9 (monitor's)"), and for a 16:9 size larger than the game draws at your monitor's shape (Game's 16:9) (after a restart) | Your monitor's |
+| | Aspect ratio | Game's 16:9, or your monitor's shape ("21:9 (monitor's)"). It moves the Output resolution with it: your monitor's shape moves a 16:9 size to that shape at the same height (1920x1080 to 2560x1080 on a 2560x1080 monitor), the game's 16:9 moves it back. Locked, showing the picture drawn: with the Handheld profile (Game's 16:9), with an Output resolution of a third shape, neither 16:9 nor your monitor's (that shape), on a 16:9 monitor ("16:9 (monitor's)"), and for a 16:9 size with no size the game can draw at your monitor's shape (Game's 16:9) (after a restart) | Your monitor's |
 | | Output resolution | Custom first, then the sizes, largest first: your screen's resolutions and the common ones of their shapes (2560x1440, 3840x2160 at 16:9; 1920x1200, 2560x1600 at 16:10; 3440x1440 at 21:9; ...), each named by its size, the picture it draws, and its shape: "1920x1080 (16:9, Native)" your screen's own size, "2560x1440 (Game's)" the game's own, "2048x1152 (16:9)" its reduced size (80% of 2560x1440). A size of your monitor's shape sets the Aspect ratio to your monitor's shape and a 16:9 size to the game's 16:9; a size of a third shape draws that shape (most changes apply after a restart) | 2560x1440, or your screen's size where that is smaller, in your screen's shape |
 | | Custom output size | A size of your own, typed as `<width>x<height>`; shown while the Output resolution is Custom (most changes apply after a restart) | None |
 | | Window scaling filter | Off, Catmull-Rom, Lanczos (shows "Not needed (window = output)" while the window is the Output resolution's size) | Off; a quality preset sets it |
@@ -403,7 +403,7 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   your monitor's shape sets the Aspect ratio to it, and a 16:9 size to the game's 16:9. It is locked, showing the
   picture drawn: the Handheld profile draws the game's 16:9, an Output resolution of a third shape (1024x768 on a
   21:9 monitor) draws that shape, on a 16:9 monitor the two are the same picture, and a 16:9 size larger than the game
-  draws at your monitor's shape (5120x2880 would be 6880x2880 at 21:9) keeps the game's 16:9: choose a smaller one.
+  can draw at your monitor's shape (5120x2880 would be 6880x2880 at 21:9) keeps the game's 16:9: choose another.
   A settings file where the two part (an older Longshot's, a launcher's) is moved the same way as the game starts.
   **Output resolution** lists the sizes largest first, each with its shape: your screen's own marked "Native" and the
   game's own 2560x1440 "Game's". A size larger than your screen is drawn at that size and scaled down. For a size the menu doesn't offer, choose
