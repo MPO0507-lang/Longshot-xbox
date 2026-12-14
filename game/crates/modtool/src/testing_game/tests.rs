@@ -1572,6 +1572,92 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
 }
 
+/// `game.ui.maps()` lists under each map root its own anchors only, a mod's two roots each with theirs; and no map is
+/// read while no root asks for it (the minimap up, no root for it: no view).
+#[test]
+fn each_map_root_lists_its_own_anchors() {
+    let s = a_mod(
+        "map-roots",
+        r#"import { Box, MapAnchor, Text, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const one = (x) => jsx(Box, { children: jsx(MapAnchor, { at: { page: "Field", xz: [x, 0] }, children: jsx(Text, { children: "a" }) }) });
+globalThis.a = mount(one(10), { surface: "map", map: "pause" });
+globalThis.b = mount(one(20), { surface: "map", map: "pause" });"#,
+        r#"export default {
+  "own anchors": async (game, assert) => {
+    game.map.minimap("Field");
+    await game.frames(2);
+    assert.equal(game.ui.maps().minimap, null, "the minimap up, no root for it: not read");
+    game.map.open("Field");
+    await game.frames(2);
+    const m = game.ui.maps();
+    assert.equal(m.roots.length, 2);
+    const xs = m.roots.map((r) => r.anchors.map((a) => Math.round(a.x)));
+    assert.deepEqual(xs.map((x) => x.length), [1, 1], `one each: ${JSON.stringify(m.roots)}`);
+    assert.deepEqual(xs.flat().sort(), [650, 660]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "own anchors").status, Status::Passed, "{r:#?}");
+}
+
+/// A map root (`surface: "map"`) mounts with `ui.hud`, its MapAnchors' props checked as they render, and shows on the
+/// fake game's pause map with its anchors on their spots; `game.ui.maps()` lists it, hidden while no map is up (its anchors placed once the fake game has a map up).
+#[test]
+fn a_map_root_mounts_and_is_listed_hidden_while_no_map_is_up() {
+    let s = a_mod(
+        "map-root",
+        r#"import { Box, MapAnchor, MapSide, Text, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const panel = jsx(Box, { children: [
+  jsx(MapAnchor, { at: { page: "Field", xz: [10, -4] }, floor: 1, children: jsx(Text, { children: "here" }) }, "a"),
+  jsx(MapAnchor, { marker: { layer: "notes", id: 3 }, offset: [0, -24], children: jsx(Text, { children: "note" }) }, "b"),
+  jsx(MapAnchor, { at: { pos: { x: 1, y: 2, z: 3 } }, children: jsx(Text, { children: "Link" }) }, "c"),
+  jsx(MapSide, { side: "left", children: jsx(Text, { children: "side" }) }, "d"),
+] });
+globalThis.handle = mount(panel, { surface: "map", map: "both" });"#,
+        r#"import { MapAnchor, Box, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+import { has } from "longshot";
+export default {
+  "the map root": async (game, assert) => {
+    await game.frames(2);
+    const m = game.ui.maps();
+    assert.equal(m.roots.length, 1, "one map root");
+    // (the fake game's map screens are down until a test puts one up)
+    if (!m.pause && !m.minimap) {
+      assert.equal(m.roots[0].on, null, "no map up: hidden");
+      assert.deepEqual(m.roots[0].anchors, [], "and nothing placed");
+    }
+    assert.equal(game.ui.findAll({ kind: "MapAnchor" }).length, 3, "its anchors in the tree");
+    assert.ok(has("ui.surface.map") && has("ui.surface.minimap"), "the fake game draws the map surfaces");
+    // (the pause map up on Field, 1 px a metre from (640, 360): the root on it, its two anchors with a spot placed (the
+    //  marker's layer is none of the mod's), the point of the world on the page pageAt gives)
+    game.map.places({ "*": { page: "Field" } });
+    game.map.open("Field");
+    await game.frames(2);
+    const up = game.ui.maps();
+    assert.ok(up.pause && !up.pause.round, "the pause map up");
+    assert.equal(up.roots[0].on, "pause");
+    const at = up.roots[0].anchors.map((a) => [Math.round(a.x), Math.round(a.y)]).sort();
+    assert.deepEqual(at, [[641, 363], [650, 356]], `each on its spot: ${JSON.stringify(up.roots[0].anchors)}`);
+    game.map.open(null);
+    await game.frames(2);
+    assert.equal(game.ui.maps().roots[0].on, null, "the map closed: hidden");
+    // (what an anchor refuses, as it renders)
+    assert.throws(() => MapAnchor({ at: { page: "Field", xz: [0, 0] }, marker: { layer: "a", id: "b" } }), /one of them/);
+    assert.throws(() => MapAnchor({ at: { xz: [0, 0] } }), /give its page/);
+    assert.throws(() => MapAnchor({ at: { page: "Field", xz: [0, 0] }, floor: 1.5 }), /whole number/);
+    assert.throws(() => mount(jsx(Box, {}), { surface: "hud", map: "pause" }), /surface "map"/);
+    assert.throws(() => mount(jsx(Box, {}), { surface: "map", map: "world" }), /"pause"/);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the map root").status, Status::Passed, "{r:#?}");
+}
+
 /// `game.ui.wheel` turns the mouse wheel as the renderer gives it to the UI: over a node it scrolls the Scroll under
 /// it, a notch's fling gliding about 100 virtual px; a fraction is a touchpad's move, followed at once; with no target it
 /// turns where the pointer was left, and it says why when the pointer is off the picture or the notches are none.
@@ -3275,6 +3361,52 @@ update.on(async () => {
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
+/// A map page is the test's `mapParams`, with the maps file the game reads it from and no map screen's place, capture
+/// or dungeon unless the test gives them; a page not given is null; a page that is no map's name is ArgumentError.
+#[test]
+fn a_map_page_comes_from_the_tests_data_with_the_maps_file() {
+    let s = a_mod(
+        "map-param",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+let n = 0;
+update.on(async () => {
+  if (++n !== 2) return;
+  const cave = await read.mapParam("Cave");
+  log.info(`cave ${cave.file} ${cave.Floor[0].TBox[0].InstanceID} ${JSON.stringify(cave.dungeon)}`);
+  const field = await read.mapParam("Field");
+  log.info(`field ${field.page} ${field.file} ${field.TBox.length} ${field.menu}`);
+  log.info(`none ${await read.mapParam("Nowhere")}`);
+  try { await read.mapParam("Huge"); } catch (e) { log.info(`huge ${e.name}`); }
+  try { read.mapParam("Cave/../x"); } catch (e) { log.info(`bad ${e.name}`); }
+});"#,
+        r#"export default {
+  "map pages": async (game, assert) => {
+    const chest = { InstanceID: "00000000000000a1", Trans: [1, 2, 3] };
+    const dungeon = { param: "Cave", name: "Cave", field: false };
+    game.contentData({ mapParams: {
+      Cave: { MinFloor: 0, Floor: [{ name: "1F", TransY: 0, TBox: [chest] }], dungeon },
+      Field: { TBox: [chest, chest] },
+      Huge: { TBox: Array.from({ length: 6000 }, () => chest) },
+    } });
+    game.enterMap("test-field");
+    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("bad ")), 60);
+    const line = (w) => game.logs.find((l) => l.text.startsWith(w + " ")).text;
+    assert.equal(line("cave"), `cave Banc/BancBasedResource/MapParam.byml.zs 00000000000000a1 ${JSON.stringify(dungeon)}`);
+    assert.equal(line("field"), "field Field Banc/BancBasedResource/MapParam.byml.zs 2 null", "menu null unless given");
+    assert.equal(line("none"), "none null", "a page not given");
+    assert.equal(line("huge"), "huge LimitError", "a page past the game's cap, as the game answers it");
+    assert.equal(line("bad"), "bad ArgumentError");
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace("\"ui.hud\"", "\"ui.hud\", \"content.read\"")));
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "map pages");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 /// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
 #[test]
 fn the_library_and_its_dependent_pass_their_tests() {
@@ -3807,6 +3939,19 @@ changed.on("warn_at", () => {
   ]));
   if (value === 4) log.info(String(items.clearEquipment("accessory")));
   if (value === 5) log.info(String(items.selectNativeItem("Item_NayruLove")));
+  if (value === 8) log.info(JSON.stringify([
+    items.setEquipment("boots", "Armor_Adult_HeavyBoot"),
+    items.setEquipmentWorn("boots", true),
+  ]));
+  if (value === 9) log.info(JSON.stringify([
+    items.setEquipmentWorn("boots", false),
+    items.setEquipment("boots", "Armor_Adult_HoverBoot"),
+    items.equipmentWorn("boots"),
+    items.equipmentWorn("accessory"),
+  ]));
+  if (value === 10) log.info(JSON.stringify([
+    items.equipmentWorn("boots"), items.equipmentWorn("accessory"),
+  ]));
 });
 "#,
         r#"
@@ -3814,6 +3959,7 @@ const shield = "PlayerStatus.EquipShield";
 const mask = "PlayerStatus.EquipHeadArmor";
 const worn = "PlayerStatus.IsActiveHeadArmor";
 const mp = "PlayerStatus.MP";
+const boots = "PlayerStatus.EquipBoot";
 
 async function enter(game) {
   game.enterMap("test-field", { age: "child" })
@@ -3863,6 +4009,34 @@ export default {
     await game.frames(2);
     assert.equal(game.flag(mask), "Armor_Child_Mask_Keaton");
     assert.equal(game.flag(worn), 1);
+  },
+  "stopping restores the worn boots and leaves the worn mask alone": async (game, assert) => {
+    await enter(game);
+    game.setState({ age: "adult" });
+    game.setHeld("Armor_Adult_HeavyBoot", 1).setHeld("Armor_Adult_HoverBoot", 1);
+    game.setFlag(worn, true, { kind: "bool" });
+    game.setSetting("warn_at", 8);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [true, true]);
+    assert.equal(game.flag(boots), "Armor_Adult_HeavyBoot");
+    game.saveGame(0);
+    await game.frames(4);
+
+    game.setSetting("warn_at", 9);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [true, true, false, true]);
+    assert.equal(game.flag(boots), "Armor_Adult_HoverBoot");
+    assert.equal(game.flag(mask), "Armor_Child_Mask_Keaton");
+
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(boots), "Armor_Adult_HeavyBoot");
+    assert.equal(game.flag(mask), "Armor_Child_Mask_Keaton");
+    assert.equal(game.flag(worn), 1);
+    await game.turnOn();
+    game.setSetting("warn_at", 10);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [true, true]);
   },
   "a later magic spend and player gear pick take precedence": async (game, assert) => {
     await enter(game);
@@ -3962,5 +4136,96 @@ export default {
         .replace(r#"["state.read", "ui.hud"]"#, r#"["state.read", "state.write", "items.read", "ui.hud"]"#);
     s.write("mod.toml", crate::testing::toml_of(&manifest));
     let r = run_dir(&s, None);
-    assert_eq!(r.counts(), (9, 0, 0), "{r:#?}");
+    assert_eq!(r.counts(), (10, 0, 0), "{r:#?}");
+}
+
+/// `content.read` in a mod's worker (docs/modding/workers.md): the worker reads under the grant its mod held as it
+/// started it, through the same reader as its mod, and each answer settles at the worker's next turn, within the
+/// fake game's frame (a one-frame assertion holds whatever the scheduling).
+#[test]
+fn a_worker_reads_the_game_s_data() {
+    let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "content.read"] }"#;
+    let s = Scratch::new("worker-reads");
+    s.write("mod.toml", crate::testing::toml_of(manifest));
+    s.write(
+        "src/main.js",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+import { start } from "longshot/worker";
+const w = start("src/w.js");
+w.message.on((m) => log.info(`got ${JSON.stringify(m)}`));
+w.error.on((e) => log.warn(`worker: ${e.message}`));
+let n = 0;
+update.on(() => { if (++n === 2) w.post({ mine: read.version() }); });"#,
+    );
+    s.write(
+        "src/w.js",
+        r#"import { read } from "longshot/content";
+import { parent } from "longshot/worker";
+parent.message.on(async ({ mine }) => {
+  const row = await read.row("ActorInfo", "Enemy_Octorok");
+  const name = await read.actorName("Enemy_Octorok");
+  const missing = await read.row("ActorInfo", "Enemy_None");
+  parent.post({ speed: row.Speed, name, missing, version: read.version() === mine });
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "the worker's reads come back": async (game, assert) => {
+    game.contentData({
+      tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", Speed: 3 }] },
+      texts: { USen: { "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } },
+      language: "en-US",
+    });
+    game.enterMap("test-field");
+    // (posted at the second frame; the worker's three reads, one after another, and its answer all in the third:
+    //  the frame waits for a worker's reads and the turns they give it)
+    await game.frames(2);
+    assert.deepEqual(game.logs.filter((l) => l.text.startsWith("got ")), []);
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("got ") || t.startsWith("worker: ")),
+      ['got {"speed":3,"name":"Octorok","missing":null,"version":true}']);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the worker's reads come back").status, Status::Passed, "{r:#?}");
+}
+
+/// A worker reads under its mod's grant: a mod without `content.read` has a worker that is refused, as it would be.
+#[test]
+fn a_worker_of_a_mod_without_content_read_is_refused() {
+    let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read"] }"#;
+    let s = Scratch::new("worker-no-read");
+    s.write("mod.toml", crate::testing::toml_of(manifest));
+    s.write(
+        "src/main.js",
+        r#"import log from "longshot/log";
+import { start } from "longshot/worker";
+const w = start("src/w.js");
+w.error.on((e) => log.warn(`worker: ${e.message}`));
+w.post({});"#,
+    );
+    s.write(
+        "src/w.js",
+        r#"import { read } from "longshot/content";
+import { parent } from "longshot/worker";
+parent.message.on(() => { read.version(); });"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "refused": async (game, assert) => {
+    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("worker: ")), 60);
+    const line = game.logs.find((l) => l.text.startsWith("worker: ")).text;
+    assert.ok(line.includes("PermissionError") && line.includes("content.read"), line);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "refused").status, Status::Passed, "{r:#?}");
 }
