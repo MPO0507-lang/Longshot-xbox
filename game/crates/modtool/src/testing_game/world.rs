@@ -178,6 +178,9 @@ pub struct World {
     pub rules_published: u32,
     /// Link's life component.
     link_life: u64,
+    /// His most life as the frame began, which the game's copy into `PlayerStatus.MaxLife` takes (see
+    /// `link_life_update`).
+    hearts_seen: Option<i32>,
     /// Link's player object (his components +0x358).
     link_player: u64,
     /// Link's skeleton, and whether his last update was skipped.
@@ -510,6 +513,7 @@ impl World {
             spawns: Vec::new(),
             play_ns: 0,
             life_table: 0,
+            hearts_seen: None,
             rules_published: 0,
             pickups: Vec::new(),
             saves: HashMap::new(),
@@ -896,9 +900,11 @@ impl World {
     /// after, `None` when he has none.
     pub fn damage_link(&mut self, hit: i32, from_player: bool) -> Option<(i32, i32)> {
         let old = i32::try_from(self.number(Self::LIFE)?).ok()?;
-        let max = self.number(Self::MAX_LIFE).and_then(|m| i32::try_from(m).ok());
+        // (his hearts from his component, where they are: the flag is a frame late after a write of them)
+        let held = self.link_life_param(Self::MAX_LIFE).and_then(Self::param).filter(|&m| m >= 1);
+        let max = held.or_else(|| self.number(Self::MAX_LIFE).and_then(|m| i32::try_from(m).ok()));
         let lc = self.link_life;
-        // (the component's parameters as his flags have them)
+        // (the component's parameters as his flags have them, his hearts as his component has them)
         host_sys::fake::write(read_u64(lc + la::LIFE_CURRENT.offset()) + 8, &old.to_le_bytes());
         host_sys::fake::write(read_u64(lc + la::LIFE_MAX.offset()) + 8, &max.unwrap_or(old).to_le_bytes());
         self.link_attacks(lc, from_player);
@@ -2201,7 +2207,10 @@ impl World {
 
     /// Link's update as far as his life goes: the life and damage writes published for him made in his life component
     /// (a life held to 1 to his most, as the site makes it; a hit taken from his life, down to 0), then the component
-    /// copied into his flags, as the game copies it each frame (a flag written alone goes back to it).
+    /// copied into his flags, as the game copies it each frame (a flag written alone goes back to it). His heart
+    /// containers are copied as they were when the frame began, so a write of them in the mods' phase reaches the flag
+    /// a frame late, as in the game (#3656's run, 2026-12-14: one frame after a write `PlayerStatus.MaxLife` read the
+    /// old value and his life component the new one).
     fn link_life_update(&mut self) {
         use game_core::actors::WriteKinds as K;
         let (Some(life), Some(max)) = (self.link_life_param(Self::LIFE), self.link_life_param(Self::MAX_LIFE)) else {
@@ -2223,6 +2232,12 @@ impl World {
         let now = Self::param(life).unwrap_or(0);
         self.set_number(Self::LIFE, now.into());
         self.set_number(Self::MAX_LIFE, most.into());
+        // (the flag alone: his component keeps the new value, which the next frame's copy takes)
+        if let Some(seen) = self.hearts_seen.filter(|&m| m >= 1 && m != most)
+            && let Some((entry, _)) = self.entry(FlagKind::Int, Self::MAX_LIFE)
+        {
+            host_sys::fake::write(entry + FlagKind::Int.container().value, &seen.to_le_bytes());
+        }
     }
 
     fn param(p: u64) -> Option<i32> {
@@ -2345,6 +2360,7 @@ impl World {
         if self.link_here && self.mode != Mode::Paused {
             game_core::player::seen(self.link);
         }
+        self.hearts_seen = self.link_life_param(Self::MAX_LIFE).and_then(Self::param);
         self.texts_open();
         // (a pickup made between frames is the game's update's: seen at this frame's poll once the items are watched;
         // before then, added after the mods' phase, as the watch starts at the first poll)

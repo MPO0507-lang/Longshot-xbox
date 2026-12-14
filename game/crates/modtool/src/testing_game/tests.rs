@@ -938,19 +938,25 @@ update.on(() => {
     } else player.set(changes);
   } catch (e) { log.info(`${e.name}: ${e.message}`); }
 });"#,
-        r#"const ask = (game, max, life = 0) =>
+        r#"// (what a mod reads of his hearts and life in each update: the watcher beside it logs both, "seen <max> <life>")
+const watching = (game) => game.addMod("watch");
+const seenBy = (w) =>
+  w.logs.map((l) => l.text).filter((t) => t.startsWith("seen ")).map((t) => t.slice(5).split(" ").map(Number));
+const ask = (game, max, life = 0) =>
   game.setFlag("Test.Max", max).setFlag("Test.Life", life).setFlag("Test.Go", game.flag("Test.Go") + 1);
 const start = (game, hearts) =>
   game.enterMap("test-field").setPlayer({ life: hearts, maxLife: hearts }).setFlag("Test.Go", 0).setFlag("Test.Via", 0).setFlag("Test.Kill", 0)
     .setFlag("Test.Hits", 0);
 export default {
-  "more hearts, filled in the same call": async (game, assert) => {
+  "more hearts, filled in the same call: a mod never reads his life above them": async (game, assert) => {
+    const w = watching(game);
     start(game, 12);
     await game.frames(1);
     ask(game, 40, 40);
     await game.frames(30);
-    assert.equal(game.flag("PlayerStatus.MaxLife"), 40);
-    assert.equal(game.flag("PlayerStatus.Life"), 40);
+    const seen = seenBy(w);
+    assert.ok(seen.every(([max, life]) => life <= max), JSON.stringify(seen.slice(0, 5)));
+    assert.deepEqual(seen.at(-1), [40, 40]);
   },
   "one heart is the least": async (game, assert) => {
     start(game, 12);
@@ -977,12 +983,13 @@ export default {
     assert.equal(game.flag("PlayerStatus.Life"), 16);
   },
   "more hearts by their flag, then filled by the life's in the same frame": async (game, assert) => {
+    const w = watching(game);
     start(game, 12);
     game.setFlag("Test.Via", 1);
     await game.frames(1);
     ask(game, 80, 80);
-    await game.frames(1);
-    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [80, 80], JSON.stringify(game.logs));
+    await game.frames(2);
+    assert.deepEqual(seenBy(w).at(-1), [80, 80], "read by a mod the next frame: " + JSON.stringify(seenBy(w).slice(-2)));
   },
   "a life of 0 is his defeat, through his life component, and is not undone": async (game, assert) => {
     start(game, 12);
@@ -1009,17 +1016,15 @@ export default {
     assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 40], "his life as it was");
   },
   "the mod off after it lowered the hearts: the hearts back first, his life never above them": async (game, assert) => {
+    const w = watching(game);
     start(game, 40);
     await game.frames(1);
     ask(game, 16);
     await game.frames(4);
     assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [16, 16]);
     await game.turnOff();
-    const seen = [[game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]];
-    for (let i = 0; i < 6; i++) {
-      await game.frames(1);
-      seen.push([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]);
-    }
+    await game.frames(6);
+    const seen = seenBy(w);
     assert.ok(seen.every(([max, life]) => life <= max), JSON.stringify(seen));
     assert.deepEqual(seen.at(-1), [40, 40], "both as they were");
   },
@@ -1085,6 +1090,20 @@ export default {
         .replace(r#"["state.read","#, r#"["state.read", "state.write", "actors.read", "actors.write","#)
         .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
     s.write("mod.toml", crate::testing::toml_of(&manifest));
+    // (the watcher: what a mod reads of his hearts and life in its update, each frame)
+    s.write(
+        "watch/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/watch", "name": "Watch", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read"] }"#,
+        ),
+    );
+    s.write(
+        "watch/src/main.js",
+        r#"import { flags, update } from "longshot/game";
+import log from "longshot/log";
+update.on(() => log.info(`seen ${flags.get("PlayerStatus.MaxLife")} ${flags.get("PlayerStatus.Life")}`));"#,
+    );
     let r = run_dir(&s, None);
     for t in r.tests.iter() {
         assert_eq!(t.status, Status::Passed, "{r:#?}");
