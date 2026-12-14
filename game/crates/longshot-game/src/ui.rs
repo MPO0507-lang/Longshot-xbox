@@ -14,7 +14,7 @@ use api::services::ui::UiSink;
 use game_ui::core::Msg;
 use game_ui::draw::{FrameC, FrameView};
 use game_ui::events::Event;
-use game_ui::input::{Input, InputC, Output, OutputC};
+use game_ui::input::{Input, InputC, Output, OutputC, PauseNavigation};
 use game_ui::style::SizeToken;
 use game_ui::thread::UiThread;
 
@@ -117,6 +117,15 @@ unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(p, n as usize) }
 }
 
+/// `MkwUiPopoutIn` before `MKW_UI_VERSION` 18 (16 bytes: no `size`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PopoutC16 {
+    key: u64,
+    scale: f32,
+    close: u32,
+}
+
 /// The renderer's input as the UI reads it.
 ///
 /// # Safety
@@ -149,13 +158,33 @@ unsafe fn input_of(c: &InputC) -> Input {
         compose_caret: usize::try_from(c.compose_caret).ok(),
         // (the page hosted is the menu's to say: menu_input)
         host: None,
+        pause_overlay: Default::default(),
         taken: (c.flags & game_ui::input::flag::TAKEN != 0).then_some(c.taken),
         // (version 12: the windows the host shows popped out, the one the pointer is in, the one with the focus)
-        popouts: if c.version >= 12 {
+        //  (version 18: each with the size the player gave its system window and its number; 16 bytes each before it)
+        popouts: if c.version >= 18 {
             // SAFETY: the caller's: `npopouts` of them.
             unsafe { slice(c.popouts, c.npopouts) }
                 .iter()
-                .map(|p| game_ui::input::Popout { key: p.key, scale: p.scale, close: p.close != 0 })
+                .map(|p| game_ui::input::Popout {
+                    key: p.key,
+                    scale: p.scale,
+                    close: p.close != 0,
+                    size: (p.size.iter().all(|v| v.is_finite() && *v > 0.0)).then_some(p.size),
+                    size_gen: p.size_gen,
+                })
+                .collect()
+        } else if c.version >= 12 {
+            // SAFETY: the caller's: `npopouts` of them, in the layout of their version.
+            unsafe { slice(c.popouts.cast::<PopoutC16>(), c.npopouts) }
+                .iter()
+                .map(|p| game_ui::input::Popout {
+                    key: p.key,
+                    scale: p.scale,
+                    close: p.close != 0,
+                    size: None,
+                    size_gen: 0,
+                })
                 .collect()
         } else {
             Vec::new()
@@ -282,11 +311,42 @@ pub unsafe extern "C" fn game_ui_present(
         }
     });
     p.menu_frame.tick(menu, &mut |x| msgs.push(x));
-    let (frame, o) = g.present_with(msgs, inp, width, height);
+    let pause_display = inp.host.as_ref().map_or(0, |h| h.pause_display);
+    let pause_visit = inp.host.as_ref().and_then(|host| host.pause_input_page);
+    let (frame, mut o) = g.present_with(msgs, inp, width, height);
+    o.retain_pause_hits(pause_display, pause_visit);
+    if o.pause_cancelled.is_some_and(|visit| Some(visit) == pause_visit) {
+        host_sys::movie::pause_cancel();
+    }
+    game_core::menus::pause_pages::set_covered_actions(&o.pause_covered_actions);
+    if let Some((display, [gaps, rows])) = o.pause_footer_extent
+        && display == pause_display
+    {
+        game_core::menus::pause_pages::set_footer_extent(display, gaps, rows);
+    }
+    for &(visit, input_key) in &o.pause_actions {
+        if Some(visit) == pause_visit {
+            game_core::menus::pause_pages::activate_footer_action(visit, input_key);
+        }
+    }
+    if let Some((visit, request)) = o.pause_navigation
+        && Some(visit) == pause_visit
+    {
+        match request {
+            PauseNavigation::ControllerBack => game_core::menus::pause_pages::controller_back(visit),
+            PauseNavigation::Back => game_core::menus::pause_pages::pointer_back(visit),
+            PauseNavigation::Turn(right) => game_core::menus::pause_pages::wheel_turn(visit, right),
+        }
+    }
     let hosted = frame.is_some_and(|f| f.roots.iter().any(|r| r.kind == game_ui::draw::root::HOSTED));
     p.hosted = hosted;
     crate::menu_input::presented(hosted, &o);
-    let view = frame.map(|f| View(f.view()));
+    // (the pointer, wheel and click over the pause map that no mod's control took: the built-in map cursor's, once
+    //  each: game_ui::map::CursorFeed)
+    if let Some(m) = o.map_cursor {
+        game_core::map::cursor_input(m.mouse, m.wheel, m.click);
+    }
+    let view = frame.map(|f| View(f.view_for_pause(pause_display)));
     drop(g);
     // (the compact key or button: the Compact menu row flipped, once for each ask)
     if o.compacts.wrapping_sub(p.compacts) % 2 == 1 {
