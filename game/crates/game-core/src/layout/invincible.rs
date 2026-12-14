@@ -5,6 +5,8 @@
 //! takes "invincible" as it or the other list (the names that hold him invincible with a reaction) holding any name,
 //! unless a hit is marked to land anyway; the names are added and taken off by its own function
 //! (`Location::player_lifeInvincible`), which also tells his other components when the list fills or empties.
+//!
+//! Build 33fa6c2c (1.0.0): offsets not yet individually compared against 1.0.0's image.
 
 use crate::mem::Field;
 

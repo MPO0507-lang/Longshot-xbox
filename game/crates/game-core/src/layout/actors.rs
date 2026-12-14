@@ -4,6 +4,8 @@
 //! fields the game's own event queries read (build e0f3ccfa: docs/dev/reference/actors.md and its section "the
 //! actors' other fields"). An actor's first word is its class's vtable (the named location `actors.vtable` for a
 //! GameActor). A field of several floats is a `Field<[f32; N]>`: [`crate::actors`] reads it as bytes, unaligned.
+//!
+//! Build 33fa6c2c (1.0.0): offsets not yet individually compared against 1.0.0's image.
 
 use crate::mem::Field;
 

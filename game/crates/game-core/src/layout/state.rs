@@ -1,4 +1,6 @@
 //! The layout of state: the flags the game's state is read from, EventMgr's event, and the world's clock.
+//!
+//! Build 33fa6c2c (1.0.0) is the same: its matched functions read these offsets as e0f3ccfa's do.
 
 use crate::mem::Field;
 

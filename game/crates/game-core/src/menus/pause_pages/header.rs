@@ -331,34 +331,33 @@ pub(in crate::menus) fn update(c: &mut impl Caller, screen: u64, vtable: u64, no
             header.body_seen = Some(now);
         }
     } else if vtable != 0 && vtable == at::pause_overlay_vtable() {
-            let labels = lock(&HEADER).update_overlay(screen, now);
-            // Guest calls may re-enter the menu. Publish only successful writes to the same live slot.
-            for job in labels {
-                if lock(&HEADER)
-                    .current_native()
-                    .is_none_or(|live| live.screen != screen || live.pending_slot(&job).is_none())
-                {
-                    break;
-                }
-                match set_tab_label(c, job.text, job.slot, &job.label) {
-                    Ok(true) => {
-                        if let Some(live) =
-                            lock(&HEADER).live.as_mut().filter(|live| live.screen == screen && live.is_current())
-                        {
-                            live.finish_caption(&job, now);
-                        }
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        static WARNED: std::sync::Once = std::sync::Once::new();
-                        WARNED
-                            .call_once(|| host_sys::log::warn(&format!("menu: retrying a mod pause caption: {error}")));
+        let labels = lock(&HEADER).update_overlay(screen, now);
+        // Guest calls may re-enter the menu. Publish only successful writes to the same live slot.
+        for job in labels {
+            if lock(&HEADER)
+                .current_native()
+                .is_none_or(|live| live.screen != screen || live.pending_slot(&job).is_none())
+            {
+                break;
+            }
+            match set_tab_label(c, job.text, job.slot, &job.label) {
+                Ok(true) => {
+                    if let Some(live) =
+                        lock(&HEADER).live.as_mut().filter(|live| live.screen == screen && live.is_current())
+                    {
+                        live.finish_caption(&job, now);
                     }
                 }
+                Ok(false) => {}
+                Err(error) => {
+                    static WARNED: std::sync::Once = std::sync::Once::new();
+                    WARNED.call_once(|| host_sys::log::warn(&format!("menu: retrying a mod pause caption: {error}")));
+                }
             }
-            if let Some(right) = registered::take_cue() {
-                calls::pause_tab_sound(c, screen, right);
-            }
+        }
+        if let Some(right) = registered::take_cue() {
+            calls::pause_tab_sound(c, screen, right);
+        }
     }
 }
 

@@ -492,8 +492,11 @@ pub fn code_keys(data: &[u8]) -> Option<HashSet<u64>> {
     if !data.starts_with(b"HKSEED01") {
         return None;
     }
-    let stages = u32_at(data, 12).ok()?;
-    let mut out = HashSet::with_capacity(stages as usize);
+    let stages = u32_at(data, 12).ok()? as usize;
+    if stages > data.len().checked_sub(16)? / 20 {
+        return None;
+    }
+    let mut out = HashSet::with_capacity(stages);
     let mut at = 16usize;
     for _ in 0..stages {
         let control = u32_at(data, at + 12).ok()? as usize;
@@ -643,7 +646,8 @@ fn digits_ignored(path: &str) -> String {
 /// The programs of one file in two builds paired: (index in `a`, index in `b`), and whether they lined up whole
 /// ([`Pairing`]).
 fn align(a: &[&Program], b: &[&Program]) -> (Vec<(usize, usize)>, bool) {
-    if lined_up(a, b) {
+    let anchors = anchored(a, b, |p| p.iter().map(|s| (s.0, s.1, 0)).collect());
+    if lined_up(a, b) && anchors.iter().all(|&(i, j)| i == j) {
         return ((0..a.len()).map(|i| (i, i)).collect(), true);
     }
     let mut out = Vec::new();
@@ -660,16 +664,16 @@ fn lined_up(a: &[&Program], b: &[&Program]) -> bool {
 
 /// [`align`] of a run of the file's programs, `at` its start in both, into `out`.
 fn align_run(a: &[&Program], b: &[&Program], at: (usize, usize), depth: u32, out: &mut Vec<(usize, usize)>) {
-    if lined_up(a, b) {
+    // (the anchors: a program once in each, the same in both, else (no program kept its code) of the same shape and
+    //  code sizes; then the longest run of them in order in both)
+    let mut anchors = anchored(a, b, |p| p.iter().map(|s| (s.0, s.1, 0)).collect());
+    if lined_up(a, b) && anchors.iter().all(|&(i, j)| i == j) {
         out.extend((0..a.len()).map(|i| (at.0 + i, at.1 + i)));
         return;
     }
     if depth == 0 || a.is_empty() || b.is_empty() {
         return;
     }
-    // (the anchors: a program once in each, the same in both, else (no program kept its code) of the same shape and
-    //  code sizes; then the longest run of them in order in both)
-    let mut anchors = anchored(a, b, |p| p.iter().map(|s| (s.0, s.1, 0)).collect());
     if anchors.is_empty() && depth == ALIGN_DEPTH {
         anchors = anchored(a, b, |p| p.iter().map(|s| (s.0, 0, s.2)).collect());
     }
@@ -727,6 +731,33 @@ fn increasing(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Keeps only pairs that are unique in both directions (`a -> b` and `b -> a`); returns the sorted pairs and the count
+/// of `a`-side keys left out because either side was ambiguous.
+fn unique_pairs(candidates: impl IntoIterator<Item = (u64, u64)>) -> (Vec<(u64, u64)>, usize) {
+    let mut fwd: HashMap<u64, Option<u64>> = HashMap::new();
+    let mut rev: HashMap<u64, Option<u64>> = HashMap::new();
+    for (ka, kb) in candidates {
+        let f = fwd.entry(ka).or_insert(Some(kb));
+        if *f != Some(kb) {
+            *f = None;
+        }
+        let r = rev.entry(kb).or_insert(Some(ka));
+        if *r != Some(ka) {
+            *r = None;
+        }
+    }
+    let mut pairs = Vec::new();
+    let mut ambiguous = 0;
+    for (ka, kb) in fwd {
+        match kb {
+            Some(kb) if rev.get(&kb) == Some(&Some(ka)) => pairs.push((ka, kb)),
+            _ => ambiguous += 1,
+        }
+    }
+    pairs.sort_unstable();
+    (pairs, ambiguous)
+}
+
 /// [`Pairing`] of `from`'s stages with `to`'s, each romfs read by `jobs` workers.
 pub fn pairs(from: &dyn Romfs, to: &dyn Romfs, jobs: usize) -> Result<Pairing> {
     let (a, b) = (keyed_files(from, jobs)?, keyed_files(to, jobs)?);
@@ -747,7 +778,7 @@ pub fn pairs(from: &dyn Romfs, to: &dyn Romfs, jobs: usize) -> Result<Pairing> {
         }
     }
     files.sort();
-    let mut found: HashMap<u64, Option<u64>> = HashMap::new();
+    let mut candidates = Vec::new();
     for (path_a, path_b) in files {
         // (container by container when both have as many, else the file's programs as one run)
         let (ra, rb) = (&a[path_a], &b[path_b]);
@@ -762,10 +793,7 @@ pub fn pairs(from: &dyn Romfs, to: &dyn Romfs, jobs: usize) -> Result<Pairing> {
             lined_up &= all;
             for (i, j) in programs {
                 for (&(_, ka, _), &(_, kb, _)) in pa[i].iter().zip(pb[j]) {
-                    let slot = found.entry(ka).or_insert(Some(kb));
-                    if *slot != Some(kb) {
-                        *slot = None;
-                    }
+                    candidates.push((ka, kb));
                 }
             }
         }
@@ -775,9 +803,7 @@ pub fn pairs(from: &dyn Romfs, to: &dyn Romfs, jobs: usize) -> Result<Pairing> {
             out.files_aligned += 1;
         }
     }
-    out.ambiguous = found.values().filter(|v| v.is_none()).count();
-    out.pairs = found.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
-    out.pairs.sort_unstable();
+    (out.pairs, out.ambiguous) = unique_pairs(candidates);
     Ok(out)
 }
 
@@ -1079,6 +1105,24 @@ mod tests {
         let keys = code_keys(&c.bytes()).unwrap();
         assert_eq!(keys, HashSet::from([code_key(b"ctl1", b"code"), code_key(b"ctl2", &[])]));
         assert!(code_keys(b"HKSEED01\0\0\0\0\x05\0\0\0").is_none(), "cut short");
+        // (oversized stage count must be rejected before reserving memory)
+        assert!(code_keys(b"HKSEED01\0\0\0\0\xff\xff\xff\x7f").is_none(), "oversized stage count");
         assert!(code_keys(b"nope").is_none());
+    }
+
+    #[test]
+    fn shifted_unchanged_anchors_beat_positional_shortcut() {
+        // (same length and stage shape at every position, but 1 and 2 shifted left by one)
+        let a = run(&[(0, 4), (1, 4), (2, 4)]);
+        let b = run(&[(1, 4), (2, 4), (3, 4)]);
+        assert_eq!(aligned(&a, &b), (vec![(1, 0), (2, 1)], false));
+    }
+
+    #[test]
+    fn shader_pair_ambiguity_is_rejected_in_both_directions() {
+        // (1 -> 10 and 2 -> 10 collide on the second build; 3 -> 30 and 3 -> 31 collide on the first; 4 -> 40 survives)
+        let (pairs, ambiguous) = unique_pairs([(1, 10), (2, 10), (3, 30), (3, 31), (4, 40), (4, 40)]);
+        assert_eq!(pairs, vec![(4, 40)]);
+        assert_eq!(ambiguous, 3);
     }
 }

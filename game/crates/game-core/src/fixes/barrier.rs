@@ -713,6 +713,28 @@ mod tests {
     }
 
     #[test]
+    fn sleep_other_reads_1_0_0_registers_through_site_lookup() {
+        host_sys::fake::reset();
+        let site = game_sites::SiteId::by_name("barrier.sleepOther").unwrap();
+        // (1.1.1 / default: w25, w28, and no `full` register — full comes from sp+16)
+        assert_eq!((site.reg("seen"), site.reg("seenSecond"), site.reg("full")), (Some(25), Some(28), None));
+        // (1.0.0: w23, w24, and w22 for `full`)
+        host_sys::fake::set_build("1.0.0", "33fa6c2c");
+        assert_eq!((site.reg("seen"), site.reg("seenSecond"), site.reg("full")), (Some(23), Some(24), Some(22)));
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[19] = 0x8000_0000;
+        raw.x[23] = 5;
+        raw.x[24] = 6;
+        raw.x[22] = 0xff;
+        let g = GuestCtx::new(&mut raw);
+        assert_eq!(
+            sleep_args(&g, layout::SLEEP_OTHER, |name| site.reg(name)),
+            Some((0x8000_0000, [(528, 5), (536, 6)], 0xff))
+        );
+        host_sys::fake::reset();
+    }
+
+    #[test]
     fn every_callback_names_a_site_of_the_def() {
         for (site, _) in ENGINE_CALLBACKS {
             assert!(game_sites::SiteId::by_name(site).is_some(), "{site}");

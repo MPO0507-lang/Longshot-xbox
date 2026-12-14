@@ -2,6 +2,8 @@
 //!
 //! All of these were known to the host before the player service: hos_main.c's Link update and the control bridge's
 //! samples read the same flags and offsets.
+//!
+//! Build 33fa6c2c (1.0.0) is the same: its matched functions read these offsets as e0f3ccfa's do.
 
 use crate::mem::Field;
 

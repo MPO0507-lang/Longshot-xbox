@@ -284,6 +284,7 @@ builds.33fa6c2c = { fn = "f_80317860" }
 # The pause body's pages (game_core::menus::pause_pages::carousel).
 [[site]]
 name = "pausePages.turn"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_pause_pages_turn"
 doc = "The pause sequence is committing a category change (x0 the screen, w1 the old category, w2 the destination)"
 at = "before"
@@ -366,6 +367,7 @@ builds.33fa6c2c = { fn = "f_80bfb8a0", signature_offset = 0x1c, signature = "910
 # object (+0x390) holds the page loaded and its icons (game_core::layout::map).
 [[site]]
 name = "map.pageSetup"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_page_setup"
 doc = "A map screen (x0, UIMapMenuScreen: the minimap's or the pause map's) is setting a page up"
 shape = "data"
@@ -378,6 +380,7 @@ builds.e0f3ccfa = { fn = "f_834012c0" }
 
 [[site]]
 name = "map.pageLoaded"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_page_loaded"
 doc = "A map screen (x19) has loaded its page into its icons, before it sets the floor shown"
 at = "before"
@@ -392,6 +395,7 @@ builds.e0f3ccfa = { fn = "f_8113b7a0", offset = 0x134 }
 
 [[site]]
 name = "map.iconUpdate"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_icon_update"
 doc = "A map's place icons are about to be updated (x0 its icons object), each frame the map is drawn"
 shape = "data"
@@ -404,6 +408,7 @@ builds.e0f3ccfa = { fn = "f_80222cf0" }
 
 [[site]]
 name = "map.placeListSize"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_place_list_size"
 doc = "A map's place list is about to be allocated (mov w1, #0x780: ten entries): the callback sets w1 in its place"
 at = "replace"
@@ -417,6 +422,7 @@ builds.e0f3ccfa = { fn = "f_8113efe0", offset = 0x18 }
 
 [[site]]
 name = "map.placeListCount"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_place_list_count"
 doc = "A map's place list's ten entries are made (x0 the array), its capacity about to be set (mov w8, #0xa): the callback makes the rest and sets w8"
 at = "replace"
@@ -427,6 +433,7 @@ builds.e0f3ccfa = { fn = "f_8113efe0", within = "map.placeListSize", offset = 0x
 
 [[site]]
 name = "map.placeSlotsSize"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_place_slots_size"
 doc = "A map's place slots' array is about to be allocated (mov w1, #0x50: ten): the callback sets w1 in its place"
 at = "replace"
@@ -441,6 +448,7 @@ builds.e0f3ccfa = { fn = "f_80f9b1d0", offset = 0x1ebc }
 
 [[site]]
 name = "map.placeSlotsSizeOther"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_place_slots_size_other"
 doc = "A map's place slots' array is about to be allocated from the default heap (mov w1, #0x50): the callback sets w1 in its place"
 at = "replace"
@@ -451,6 +459,7 @@ builds.e0f3ccfa = { fn = "f_80f9b1d0", within = "map.placeSlotsSize", offset = 0
 
 [[site]]
 name = "map.placeSlotsCount"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_place_slots_count"
 doc = "A map's place slots' count is about to be stored (mov w8, #0xa): the callback sets w8 in its place"
 at = "replace"
@@ -461,6 +470,7 @@ builds.e0f3ccfa = { fn = "f_80f9b1d0", within = "map.placeSlotsSize", offset = 0
 
 [[site]]
 name = "map.slotNamesSize"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_slot_names_size"
 doc = "The names of a map's cloned place slots are about to be allocated (mov w1, #0x2d0: nine): the callback sets w1 in its place"
 at = "replace"
@@ -473,6 +483,7 @@ builds.e0f3ccfa = { fn = "f_80f9b1d0", offset = 0x1f60 }
 
 [[site]]
 name = "map.slotNamesSizeOther"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_slot_names_size_other"
 doc = "The names of a map's cloned place slots are about to be allocated from the default heap (mov w1, #0x2d0): the callback sets w1"
 at = "replace"
@@ -483,6 +494,7 @@ builds.e0f3ccfa = { fn = "f_80f9b1d0", within = "map.slotNamesSize", offset = 0x
 
 [[site]]
 name = "map.slotNamesCount"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_slot_names_count"
 doc = "The nine names of a map's cloned place slots are made (x0 the array), their count about to be set (mov w8, #9): the callback makes the rest and sets w8"
 at = "replace"
@@ -493,6 +505,7 @@ builds.e0f3ccfa = { fn = "f_80f9b1d0", within = "map.slotNamesSize", offset = 0x
 
 [[site]]
 name = "map.chestShown"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_chest_shown"
 doc = "A map's chest icon is about to be shown or hidden: the map held (w8) and the compass (w9) just loaded, both not 0 drawing it"
 at = "after"
@@ -506,6 +519,7 @@ builds.e0f3ccfa = { fn = "f_802276f0", offset = 0x70 }
 
 [[site]]
 name = "map.chestDone"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_chest_done"
 doc = "A map's chest icon's opened byte was just stored (the chest's flag read): the callback may store another before its look is set from it"
 at = "after"
@@ -520,6 +534,7 @@ builds.e0f3ccfa = { fn = "f_802276f0", offset = 0x29c }
 
 [[site]]
 name = "map.bossShown"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_boss_shown"
 doc = "A map's boss room icon is about to be shown or hidden: the compass (w9) just loaded"
 at = "after"
@@ -533,6 +548,7 @@ builds.e0f3ccfa = { fn = "f_80228c00", offset = 0x88 }
 
 [[site]]
 name = "map.tabletsShown"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_tablets_shown"
 doc = "A map's tablet icons are about to be shown or hidden: the compass (w8) just loaded"
 at = "after"
@@ -546,6 +562,7 @@ builds.e0f3ccfa = { fn = "f_80228970", offset = 0x4c }
 
 [[site]]
 name = "map.minimapTicks"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_minimap_ticks"
 doc = "A map's ticks are about to be drawn or left off: its pause byte (w8) just loaded, 0 (the minimap) leaving them off"
 at = "after"
@@ -559,6 +576,7 @@ builds.e0f3ccfa = { fn = "f_80229040", offset = 0x68 }
 
 [[site]]
 name = "map.placeBadges"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_place_badges"
 doc = "A map's place icon's heart badges are about to be set (bl to the animation's frame: x0 the badges' animation, s0 the count of its prize hearts collected, x24 the place's index)"
 at = "replace"
@@ -573,6 +591,7 @@ builds.e0f3ccfa = { fn = "f_80222cf0", offset = 0xd18 }
 
 [[site]]
 name = "map.totals"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_totals"
 doc = "A map counter is about to read whether its total shows (bl to the GameData bool read: x0 the manager, x1 the answer, w2 the bool)"
 at = "replace"
@@ -587,6 +606,7 @@ builds.e0f3ccfa = { fn = "f_80b487a0", offset = 0x4c }
 
 [[site]]
 name = "map.totalsOther"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_totals"
 doc = "A map counter is about to read whether its total shows (x0 the manager, x1 the answer, w2 the bool)"
 at = "replace"
@@ -599,6 +619,7 @@ builds.e0f3ccfa = { fn = "f_833de7c0", offset = 0xe8 }
 
 [[site]]
 name = "map.totalsThird"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_map_totals"
 doc = "A map counter is about to read whether its total shows (x0 the manager, x1 the answer, w2 the bool)"
 at = "replace"
@@ -611,6 +632,7 @@ builds.e0f3ccfa = { fn = "f_833dfd80", offset = 0x48 }
 
 [[site]]
 name = "navi.voiceTick"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_navi_voice_tick"
 doc = "Navi's voice tick is about to run (x0 its owner): a line a mod asked for is played here, on the game's thread"
 shape = "data"
@@ -3233,6 +3255,7 @@ builds.33fa6c2c = { fn = "f_82be97b0" }
 # the game's own setter shows and hides them.
 [[site]]
 name = "actors.material"
+require = false  # (33fa6c2c entry pending)
 doc = "A GameActor's frame begins (x0 the actor): the materials of its model the mods hide are hidden, and given back"
 shape = "data"
 thread = "worker"
@@ -3247,6 +3270,7 @@ builds.e0f3ccfa = { fn = "f_82c3d740" }
 # the unit's own setter (the location actors.materialSetVisible), and kept from showing it while it is held.
 [[site]]
 name = "actors.materialSet"
+require = false  # (33fa6c2c entry pending)
 doc = "A model unit's material is about to be shown or hidden by its own setter (x0 the unit, w1 the material's index, w2 shown): the game's own change noted, and a material a mod holds kept hidden"
 shape = "data"
 thread = "worker"
@@ -4215,6 +4239,7 @@ builds.33fa6c2c = { fn = "f_81507380", offset = 0x0 }
 # The D-pad shortcut pictures (game_core::hud::dpad): the draw iterator's next visible subtree.
 [[site]]
 name = "hud.dpadIcon"
+require = false  # (33fa6c2c entry pending)
 engine = "hos_site_hud_dpad_icon"
 doc = "The native layout draw iterator has loaded pane visibility, before it skips an invisible subtree"
 at = "after"

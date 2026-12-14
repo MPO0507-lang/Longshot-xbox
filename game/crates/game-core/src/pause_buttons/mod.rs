@@ -571,7 +571,7 @@ pub(crate) fn set_tab_label(c: &mut impl Caller, pane: u64, slot: usize, label: 
     }
     let Some(base) = memory() else { return Ok(false) };
     let Some(record) = label_record(base + (SLOTS + slot) as u64 * SLOT_BYTES, label) else { return Ok(false) };
-    call1(c, SET_TEXT, "a tab's text", &[pane, record, 0])?;
+    call1(c, set_text_fn(), "a tab's text", &[pane, record, 0])?;
     Ok(true)
 }
 

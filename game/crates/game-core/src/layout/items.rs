@@ -1,5 +1,7 @@
 //! The items: the event parameters OneShotAddOrRemovePouchContent reads, the pouch count's frame and the
 //! Bool64bitKey entries' reset kind (build e0f3ccfa; docs/dev/reference/items.md).
+//!
+//! Build 33fa6c2c (1.0.0) is the same: its matched functions read these offsets as e0f3ccfa's do.
 
 use crate::mem::Field;
 

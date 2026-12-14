@@ -1,6 +1,8 @@
 //! Heart protection's registers and fields (`crate::heart_protection`): the hook sites `player.lifeHit` (before the
 //! damage's cas: the hit in x9, whole, before the game clamped the life at 0) and `player.lifeWrite` (before the
 //! other cas), build e0f3ccfa. Link is told by `crate::layout::session`'s fields.
+//!
+//! Build 33fa6c2c (1.0.0): offsets not yet individually compared against 1.0.0's image.
 
 use crate::mem::Field;
 

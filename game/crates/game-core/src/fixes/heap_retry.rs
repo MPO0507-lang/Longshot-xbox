@@ -70,7 +70,8 @@
 //! memory, of the two CPU buffers and of the other CPU allocations, the objects' and f_80443000's; two numbers: none of
 //! those) are refused by the heap they name, as a full heap would, so the retry runs (with `HOS_GPU_ALLOC_RETRY=0`: the
 //! game's crash, as shipped). `HOS_GPU_ALLOC_TEST_FILL=<n>[,<place>]` (a test): the first n model heaps that reach a
-//! place (the call's address, hex; left out: the 0x238-byte object's, 0x8044f66c) are filled first, every free block
+//! place (a CPU site name such as `heap.blockBuffer`, or the selected build's call address in hex; left out:
+//! `heap.objectAlloc`, the 0x238-byte object's site) are filled first, every free block
 //! of theirs taken and kept, so the heap itself refuses that allocation and whatever the build asks of it afterwards:
 //! the state issue 2437's heap was in.
 //!

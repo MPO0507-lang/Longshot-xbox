@@ -1,4 +1,6 @@
 //! The native magic meter's save context, player component and HUD widget (build e0f3ccfa).
+//!
+//! Build 33fa6c2c (1.0.0): offsets not yet individually compared against 1.0.0's image.
 
 use crate::mem::Field;
 

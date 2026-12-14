@@ -28,7 +28,7 @@ impl build_assets::romfs::Romfs for Indexed {
         self.0.read(rel)
     }
     fn fingerprint(&self, rel: &str) -> build_core::Result<String> {
-        Ok(rel.to_string())
+        Ok(build_core::key::sha1_hex(&self.0.read(rel)?))
     }
     fn has(&self, rel: &str) -> bool {
         self.0.find(rel).is_some()

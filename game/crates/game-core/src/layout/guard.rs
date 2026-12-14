@@ -1,5 +1,7 @@
 //! A blocked hit, as the game hands it to the defender's life component (build e0f3ccfa;
 //! docs/dev/reference/actors.md, "A blocked hit", has how each was found).
+//!
+//! Build 33fa6c2c (1.0.0): offsets not yet individually compared against 1.0.0's image.
 
 use crate::mem::Field;
 

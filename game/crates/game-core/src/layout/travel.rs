@@ -5,6 +5,8 @@
 //! `NextBanc`, `NextStartPos` and `BootEventName` arguments, the event calls GameSystemActor's ReserveBancChange, and
 //! the sequence's ChangeBancOnEvent loads the map when the event ends. The teleport builds that same request
 //! (`SeqOneShotRequestEvent`'s arg, an `EventRequestArg`). Build e0f3ccfa.
+//!
+//! Build 33fa6c2c (1.0.0): offsets not yet individually compared against 1.0.0's image.
 
 use guest::GameFn;
 

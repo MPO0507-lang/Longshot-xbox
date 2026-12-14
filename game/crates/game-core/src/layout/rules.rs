@@ -1,5 +1,7 @@
 //! The mods' rules' fields: an actor's life component, actor links and the records a hit's source is read from
 //! (build e0f3ccfa; docs/dev/reference/actors.md has how each was found).
+//!
+//! Build 33fa6c2c (1.0.0): offsets not yet individually compared against 1.0.0's image.
 
 use crate::mem::Field;
 

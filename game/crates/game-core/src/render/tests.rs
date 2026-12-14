@@ -160,27 +160,27 @@ fn shipped(name: &str) -> Option<u64> {
 
 #[test]
 fn the_apply_reads_its_fields_where_the_build_keeps_them() {
-    // (the row's offsets are 1.1.1's; a build whose object moved them gives its own, read by name)
+    // (the row's default offsets are 1.1.1's; build 33fa6c2c (1.0.0) moved them, looked up at runtime via SiteId::field)
+    fake::reset();
     assert_eq!(
         [layout::SCALE_NOW, layout::SCALE_BASE, layout::SCALE_FACTOR].map(shipped),
         [Some(0xe5c), Some(0xe50), Some(0xe58)]
     );
-    fake::reset();
+    fake::set_build("1.0.0", "33fa6c2c");
+    assert_eq!(
+        [layout::SCALE_NOW, layout::SCALE_BASE, layout::SCALE_FACTOR].map(shipped),
+        [Some(0xe54), Some(0xe48), Some(0xe50)]
+    );
     fake::map(0x8100_0000, 0x1000);
-    let moved = |n: &str| match n {
-        "scaleNow" => Some(0xe54),
-        "scaleBase" => Some(0xe48),
-        "scaleFactor" => Some(0xe50),
-        _ => None,
-    };
     fake::write(0x8100_0000 + 0xe54, &0.3f32.to_bits().to_le_bytes());
     fake::write(0x8100_0000 + 0xe48, &1.0f32.to_bits().to_le_bytes());
     fake::write(0x8100_0000 + 0xe50, &0.75f32.to_bits().to_le_bytes());
     let mut raw = regs();
     raw.x[20] = 0x8100_0000;
     raw.x[8] = 0;
-    fixed_scale_apply(&mut GuestCtx::new(&mut raw), 0.75, moved);
+    fixed_scale_apply(&mut GuestCtx::new(&mut raw), 0.75, shipped);
     assert_eq!(raw.x[8], layout::RECOMPUTE, "0.3 is not 0.75 * 0.75 / 1.0: a recompute");
+    fake::reset();
 }
 
 #[test]

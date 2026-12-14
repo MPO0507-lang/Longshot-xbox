@@ -83,3 +83,5 @@ gpu/vk/host_shaders/*_spv.h
 
 # (made by a release in its tree, scripts/rust_notices.py: never committed)
 /assets/licenses/rust-crates.txt
+# (shader-pair files made locally from two game dumps: never committed)
+/assets/pipeline_states/pairs/

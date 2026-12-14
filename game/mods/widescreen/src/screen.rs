@@ -138,10 +138,10 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
     }
     // The common backdrop, page and overlay retain their own projections across HUD layout
     // changes. Fit each against its actual projection so all three keep the same edges.
-    if (vtable != 0
+    if vtable != 0
         && (vtable == game_core::layout::menus::pause_body_vtable()
             || vtable == game_core::layout::menus::pause_overlay_vtable()
-            || vtable == game_core::locations::Location::wide_keepCommon.addr()))
+            || vtable == game_core::locations::Location::wide_keepCommon.addr())
     {
         let pause_fit = game_core::mem::read::<f32>(screen, crate::layout::HUD_PROJECTION)
             .filter(|&mx| mx.is_finite() && mx >= crate::layout::UI_M00)
@@ -438,15 +438,16 @@ mod tests {
     fn pause_body_backdrop_and_hearts_keep_the_same_frame_when_the_hud_layout_changes() {
         use crate::panes::fake::FakeMem;
         use crate::ui::{TickIn, Ui};
-        use game_core::layout::menus::{PAUSE_BODY_VTABLE, PAUSE_OVERLAY_VTABLE};
+        use game_core::layout::menus::{pause_body_vtable, pause_overlay_vtable};
 
         let _switch = MOD_SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
         fake::reset();
+        game_core::locations::fake::shipped();
         fake::map(MAP, 0x3000);
         let common = 0x9200_0000;
         locations::set(Location::wide_keepCommon, common);
         for (vtable, name) in
-            [(PAUSE_OVERLAY_VTABLE, "MenuOverlay_00"), (PAUSE_BODY_VTABLE, "PlusMenu_00"), (common, "Common_00")]
+            [(pause_overlay_vtable(), "MenuOverlay_00"), (pause_body_vtable(), "PlusMenu_00"), (common, "Common_00")]
         {
             fake::write_u64(MAP, vtable);
             let mut ui = Ui::new();

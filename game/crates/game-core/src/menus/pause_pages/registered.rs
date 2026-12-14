@@ -1648,7 +1648,12 @@ mod tests {
         host_sys::fake::advance(SLIDE_END_NS);
         let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
         crate::locations::fake::shipped();
-        super::super::header::update(&mut crate::call::OwnThread, screen, crate::layout::menus::pause_body_vtable(), now);
+        super::super::header::update(
+            &mut crate::call::OwnThread,
+            screen,
+            crate::layout::menus::pause_body_vtable(),
+            now,
+        );
         native(screen, Some(System), Some(System), None, now);
         let before = hosted_page().unwrap();
         let key = before.footer[0].input_key;
@@ -1687,7 +1692,12 @@ mod tests {
         host_sys::fake::advance(SLIDE_END_NS);
         let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
         crate::locations::fake::shipped();
-        super::super::header::update(&mut crate::call::OwnThread, screen, crate::layout::menus::pause_body_vtable(), now);
+        super::super::header::update(
+            &mut crate::call::OwnThread,
+            screen,
+            crate::layout::menus::pause_body_vtable(),
+            now,
+        );
         let fade = |alpha| native(screen, Some(System), Some(System), Some((alpha, 0.0)), now);
         let shortcut = 1 << host_sys::input::HID_BITS[2];
         filter_for_screen(0, false, now);
@@ -1959,6 +1969,7 @@ mod tests {
         let _alone = lock(&crate::menus::PAUSE_TESTS);
         fake::reset();
         locations::reset();
+        locations::shipped();
         let mgr = 0x8000_0100;
         let entry = mgr + 0x100;
         fake::map(0x8000_0000, 0x1000);
@@ -1984,7 +1995,6 @@ mod tests {
         header::scene_started(7);
         let seen = crate::player::seen_ns().unwrap_or_default();
         fake::advance(seen);
-        crate::locations::fake::shipped();
         header::update(&mut crate::call::OwnThread, 7, crate::layout::menus::pause_body_vtable(), seen);
         at(60.0);
         let start = turn_time(0);

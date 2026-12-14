@@ -9,6 +9,7 @@ format = 1
 # and third are within it, each checked by its guards where it is.
 [[site]]
 name = "lod.modelCoefRead1"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x25 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -23,6 +24,7 @@ builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0
 
 [[site]]
 name = "lod.modelCoefRead2"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x24 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -39,6 +41,7 @@ builds.e0f3ccfa = { fn = "f_8009bb80", offset = 0x91bc }
 
 [[site]]
 name = "lod.modelCoefRead3"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x25 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -53,6 +56,7 @@ builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0
 
 [[site]]
 name = "lod.modelCoefRead4"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s10; x22 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -69,6 +73,7 @@ builds.e0f3ccfa = { fn = "f_812342c0", offset = 0x112c }
 
 [[site]]
 name = "lod.modelCoefRead5"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s5; x8 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -85,6 +90,7 @@ builds.e0f3ccfa = { fn = "f_831f48b0", offset = 0x1e4 }
 
 [[site]]
 name = "lod.modelCoefRead6"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s5; x20 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -101,6 +107,7 @@ builds.e0f3ccfa = { fn = "f_831f4d80", offset = 0x2a4 }
 
 [[site]]
 name = "lod.modelCoefRead7"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x20 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -117,6 +124,7 @@ builds.e0f3ccfa = { fn = "f_83647b20", offset = 0xfd8 }
 
 [[site]]
 name = "lod.modelCoefRead8"
+require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s5; x23 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"

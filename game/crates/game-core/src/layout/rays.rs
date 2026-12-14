@@ -4,6 +4,8 @@
 //! [`QUERY_SIZE`] bytes: its vtable, the ray's start and end, a collision filter set from a preset of the game's table
 //! and a layer, and outputs for the hit, its position, normal, fraction and distance. All offsets are from the
 //! object's start.
+//!
+//! Build 33fa6c2c (1.0.0) is the same: its matched functions read these offsets as e0f3ccfa's do.
 
 /// The query object's size.
 pub const QUERY_SIZE: u64 = 0x180;
