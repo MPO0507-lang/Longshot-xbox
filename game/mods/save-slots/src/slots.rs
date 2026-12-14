@@ -1013,6 +1013,23 @@ mod tests {
     }
 
     #[test]
+    fn a_six_slot_autosave_preserves_every_manual_record() {
+        for mq in [false, true] {
+            let mut lay = (0..6).map(boot).collect::<Vec<_>>();
+            for r in &mut lay {
+                r.save = Some(0);
+            }
+            manager_in(&lay, mq);
+            let select =
+                || auto_choice(MGR, 6, AutoReq::default(), &Now::default(), 6, false, |_| Some(false)).unwrap().slot;
+            assert_eq!(select(), -1);
+            lay[3].save = None;
+            manager_in(&lay, mq);
+            assert_eq!(select(), 3);
+        }
+    }
+
+    #[test]
     fn protected_autosave_refresh_leaves_the_manual_heap_free() {
         manager_in(&(0..50).map(boot).collect::<Vec<_>>(), true);
         for slot in 0..12 {

@@ -441,6 +441,35 @@ TEST_CASE("(save) a save counts once both its files are written and committed; n
   f.unmount();
 }
 
+TEST_CASE("(save) only canonical slot directories count as progress destinations") {
+  Fs f = fresh("slot-destinations");
+  f.mount();
+  const uint32_t before = saves().first;
+  for (const std::string& slot : {"slot_-1", "slot_100", "slot_1x", "slot_000", "slot_00/nested"}) {
+    CAPTURE(slot);
+    f.create(slot + "/progress.sav");
+    const uint64_t result = f.call(H_open, {1024, f.path(slot + "/progress.sav"), 3});
+    CHECK(result != 0);
+    if (result == 0) {
+      uint64_t h;
+      memcpy(&h, test_guest + 1024, 8);
+      f.close(h);
+    }
+    CHECK(saves().first == before);
+  }
+  for (const std::string& slot : {"slot_00", "slot_99"}) {
+    CAPTURE(slot);
+    f.create(slot + "/progress.sav");
+    const uint64_t result = f.call(H_open, {1024, f.path(slot + "/progress.sav"), 3});
+    REQUIRE(result == 0);
+    uint64_t h;
+    memcpy(&h, test_guest + 1024, 8);
+    f.close(h);
+    CHECK(saves().first == before + (slot == "slot_00" ? 1 : 2));
+  }
+  f.unmount();
+}
+
 TEST_CASE("(c) a mount again discards work without a Commit") {
   Fs f = fresh("c");
   wr(f.c / "option.sav", "old");
