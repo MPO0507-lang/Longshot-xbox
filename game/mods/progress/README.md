@@ -18,7 +18,8 @@ focus): a focused window gets no other action than the one that closes it, so th
 The right column shows the list or the map: the window's tabs, List and Map (a click, or the controller's L and R,
 the keyboard's Home and End, which the engine gives a focused window's Tabs; kept between openings). The map is the
 game's own picture of the area on its map screen (`content.read.mapFrame`, `<Image map>`), always drawn whole, fitted
-to its box with its proportions kept: no zoom, no panning. Each line the list shows that has a place in the area's
+to its box with its proportions kept: no zoom, no panning. The lake's and the ranch's are their own pictures, though
+their places are in Hyrule Field's maps. Each line the list shows that has a place in the area's
 maps (`content.read.placements`: both ages' and their `_Alternative`s) is at that place, with the same icon as in the
 list: the place in the map Link is in, else in his age's. Link is a white arrow, turned the way the camera looks (the
 game gives no facing of his to read); it takes no click from the point under it. The D-pad and stick move from point

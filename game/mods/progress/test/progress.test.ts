@@ -649,6 +649,37 @@ export default {
     assert.deepEqual(markers(), [], "another save loaded: none");
   },
 
+  // (the lake's and the ranch's lines are in Hyrule Field's map, but the game's map screen has a picture of each: the
+  //  field's was shown, and the lake's lines past its frame were left out)
+  "Lake Hylia's map is the lake's own picture, its lines at their places in Hyrule Field's map": async (game, assert) => {
+    const F = "HyruleField_Adult";
+    // (the grotto's chest the 2nd of its kind in the field's map, by id: @HyruleField_Adult:Obj_TBox_A_01_NoBake:2; south of
+    //  the field's picture, in the lake's)
+    const chests = [[0, 0, 0], [-215, 98, 640], [10, 0, 10]].map((position, i) => ({ id: (0xe0001 + i).toString(16)
+      .padStart(16, "0"), actor: "Obj_TBox_A_01_NoBake", position: position as [number, number, number] }));
+    game.contentData({ mapIcons: MAP_ICONS, placements: { [F]: chests }, mapFrames: {
+      [F]: { location: "HyruleField", picture: `${F}_00`, left: -534, right: 488, top: -171, bottom: 565 },
+      LakeHylia_Adult: { location: "LakeHylia", picture: "LakeHylia_Adult_00", left: -493, right: 93, top: 279, bottom: 701 },
+    } });
+    game.setSetting("progress_corner", 1);
+    game.enterMap(F, { age: "adult" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await pressKey(game);
+    await untilText(game, "Lake Hylia");
+    game.ui.activate("All");
+    await drawn(game);
+    // (the lake chosen in the areas list: its name then on the row and over the right column)
+    for (let k = 0; k < 40 && game.ui.findAll({ kind: "Text", text: "Lake Hylia" }).length < 2; k++) {
+      game.ui.change(game.ui.find({ focusKey: "zones" }), k);
+      await game.frames(3);
+    }
+    await tab(game, "tabNext");
+    await drawn(game);
+    // (past the field's picture: a point on the lake's only)
+    assert.ok(game.ui.query({ kind: "Pressable", label: "Grotto" }), `the grotto's chest on the map: ${game.ui.text().slice(-200)}`);
+  },
+
   "the header's button takes every mark on the spot away at once": async (game, assert) => {
     valley(game);
     await catalogueRead(game);

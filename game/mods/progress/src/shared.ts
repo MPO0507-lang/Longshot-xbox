@@ -209,14 +209,16 @@ export interface AreaMap {
 /** Each area's map by Link's age, read once a run (a read refused or failed is asked again at the next ask) */
 const maps = new Map<string, Promise<AreaMap | null>>();
 
-/** The map screen's map of an area (a catalogue's area key; the lake's and the ranch's are Hyrule Field's): Link's
- *  age's (`<area>_Child`, `<area>_Adult`), else the area's own name's (a dungeon's), else the other age's; null when
- *  the game has none */
+/** The map screen's map of an area (a catalogue's area key): Link's age's (`<area>_Child`, `<area>_Adult`), else the
+ *  area's own name's (a dungeon's), else the other age's; for the lake and the ranch, whose places are in Hyrule
+ *  Field's maps (mapAreaOf), their own pictures first (the game's map screen has them, framed in the field's
+ *  coordinates), then the field's; null when the game has none */
 export function areaMap(area: string): Promise<AreaMap | null> {
-  const adult = state().age === "adult", of = mapAreaOf(area), key = `${of}/${adult}`;
+  const adult = state().age === "adult", of = mapAreaOf(area), key = `${area}/${adult}`;
   let got = maps.get(key);
   if (!got) {
-    const names = adult ? [`${of}_Adult`, of, `${of}_Child`] : [`${of}_Child`, of, `${of}_Adult`];
+    const own = (a: string): string[] => (adult ? [`${a}_Adult`, a, `${a}_Child`] : [`${a}_Child`, a, `${a}_Adult`]);
+    const names = of === area ? own(area) : [...own(area), ...own(of)];
     got = (async (): Promise<AreaMap | null> => {
       for (const map of names) {
         const frame = await read.mapFrame(map);
