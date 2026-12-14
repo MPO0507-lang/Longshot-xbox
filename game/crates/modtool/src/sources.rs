@@ -812,18 +812,15 @@ impl Place {
             return;
         }
         let Ok(listing) = std::fs::read(from.join(LISTING)) else { return };
-        if std::fs::create_dir_all(to).is_err() {
-            return;
+        put_new(to, &listing);
+    }
+
+    /// The listing `l` put where the source has none, never over one (another builder's, written meanwhile): what a
+    /// fetch that failed leaves a source without one, so it is not fetched again at every command.
+    pub fn write_listing_if_none(&self, s: &Source, l: &Listing) {
+        if let Ok(text) = serde_json::to_vec(l) {
+            put_new(&self.dir_of(s), &text);
         }
-        // (never over a listing another builder has written meanwhile, a fresher one from the new address: written
-        // under a temporary name, then linked in, which fails if one is there already)
-        let tmp = build_core::fsx::temporary(&to.join(LISTING));
-        // (on a drive without hard links nothing is carried: the source is fetched again at its new address, as a
-        // rename could replace a listing written meanwhile)
-        if std::fs::write(&tmp, &listing).is_ok() {
-            let _ = std::fs::hard_link(&tmp, to.join(LISTING));
-        }
-        let _ = std::fs::remove_file(&tmp);
     }
 
     /// The default repos added already, each by its URL now (a former URL moved), once.
@@ -914,6 +911,21 @@ impl Place {
     }
 }
 
+/// `bytes` as the listing in `dir` when it has none: whole under a temporary name, then linked in, which fails if one
+/// is there already (another builder's, written meanwhile, is never replaced). On a drive without hard links nothing
+/// is put: the source is fetched again, as a rename could replace one written meanwhile.
+fn put_new(dir: &Path, bytes: &[u8]) {
+    let to = dir.join(LISTING);
+    if to.exists() || std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = build_core::fsx::temporary(&to);
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::hard_link(&tmp, &to);
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
 /// Now, as RFC 3339 in UTC (`2026-11-24T10:00:00Z`).
 #[must_use]
 pub fn now() -> String {
@@ -993,6 +1005,29 @@ mod tests {
         assert!(origin("file:///x", None).is_err());
         assert!(origin("https://h/o/r?path=../x", None).is_err());
         assert!(origin("https://h/o/r?path=a", Some("b")).is_err());
+    }
+
+    #[test]
+    fn a_listing_put_where_there_is_none_never_replaces_one() {
+        let dir = crate::testing::Scratch::new("sources-put-new");
+        let place = Place { root: dir.path().to_path_buf() };
+        let s = Source {
+            url: "https://h/o/r".into(),
+            path: None,
+            kind: Kind::Mod,
+            name: "r".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        let theirs = Listing { mods: vec![RepoMod { id: "a/b".into(), ..RepoMod::default() }], ..Listing::default() };
+        place.write_listing(&s, &theirs).unwrap();
+        place.write_listing_if_none(&s, &Listing::default());
+        assert_eq!(place.listing(&s), theirs, "another builder's, written meanwhile, stays");
+        let other = Source { url: "https://h/o/none".into(), ..s };
+        place.write_listing_if_none(&other, &Listing::default());
+        assert!(place.has_listing(&other));
     }
 
     #[test]

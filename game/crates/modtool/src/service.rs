@@ -261,10 +261,9 @@ pub(crate) fn refresh_one(s: &mut Source, env: &Env<'_, '_>) -> Result<Option<St
         Err(e) if e.code == "cancelled" => Err(e),
         Err(e) => {
             s.error = Some(format!("{}: {}", e.code, e.text));
-            // (one with no listing gets an empty one: what it showed, and not fetched again at every command)
-            if !place.has_listing(s) {
-                let _ = place.write_listing(s, &before);
-            }
+            // (one with no listing gets the one it showed (empty), and is not fetched again at every command; never
+            // over one another builder wrote meanwhile)
+            place.write_listing_if_none(s, &before);
             Ok(None)
         }
     }
