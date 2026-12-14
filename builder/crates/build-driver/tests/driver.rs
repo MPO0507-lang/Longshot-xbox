@@ -477,7 +477,11 @@ fn a_build_an_update_and_a_failed_link() {
     }
     assert!(built.exe.is_file());
     assert!(out.join("data/licenses/stb_image/LICENSE").is_file());
-    assert!(out.join("data/licenses/rust-crates.txt").is_file(), "the Rust crates' notices");
+    assert_eq!(
+        std::fs::read(out.join("data/licenses/rust-crates.txt")).unwrap(),
+        b"Rust crates fixture\n",
+        "the Rust crates' notices, as the tree has them"
+    );
     assert_eq!(build_driver::folder::folder_language(&out), None, "no language.txt");
     assert!(
         std::fs::read_to_string(out.join("config/longshot_options.ini"))

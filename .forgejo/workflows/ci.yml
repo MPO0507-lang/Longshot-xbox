@@ -343,13 +343,6 @@ jobs:
         run: scripts/linux/ci_setup.sh --github-env --image checks
       - name: rustfmt
         run: cargo fmt --all --check
-      # (scripts/rust_notices.py: every crate Longshot ships has a licence it may ship and its text in
-      # assets/licenses/rust-crates.txt, which is what Cargo.lock makes now; the crates' sources fetched to read their texts)
-      - name: The Rust crates' licence notices
-        if: ${{ !cancelled() }}
-        run: |
-          cargo fetch --locked --quiet
-          python3 -I scripts/rust_notices.py
       # (a pull request: what its files can affect, from the merge base, before any cache is restored (cargo's metadata
       # --no-deps: nothing downloaded; as much as the full metadata selects, or more). The workspace's clippy when any
       # package but modtool is affected (whole=true or packages named), modtool's when modtool is. main, a run by hand,
@@ -404,6 +397,12 @@ jobs:
           key: cargo-clippy-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-clippy-${{ needs.plan.outputs.rust }}-
+      # (scripts/rust_notices.py: every crate a release ships has a licence Longshot may ship, a complete choice of it and
+      # each of its texts and copyright lines, each one that fails named. It validates and writes nothing: a release makes
+      # the file. After the registry's cache; cargo's tree fetches only the sources the shipped crates need)
+      - name: The Rust crates' licence notices
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/rust_notices.py
       # (no clippy, but the Python tools' tests, which build longshot-builder and the ReShade preprocessor: the rust
       # job's cargo cache, read only, as tests-py's)
       - name: Restore the workspace's cargo cache (the Python tools' tests)
