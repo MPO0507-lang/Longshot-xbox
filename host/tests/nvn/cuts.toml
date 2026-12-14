@@ -41,6 +41,26 @@ parts = [
 ]
 
 [[nvn_own_host.mutant]]
+name = "breaks release-resolving, release-called: the free ignores the copies being read"
+replace = [["copy_being_read(copy_reading, nreading, dead[i].p) ? ~0ull", "0 ? ~0ull"]]
+
+[[nvn_own_host.mutant]]
+name = "breaks release-called: inline_recording names no copy"
+replace = [["    copy_read_begin(h);   /* (until its last read below", "    copy_read_begin(0);   /* (until its last read below"]]
+
+[[nvn_own_host.mutant]]
+name = "breaks release-resolving: the submit names no copy"
+replace = [["        copy_read_begin(h[i]);", "        copy_read_begin(0);"]]
+
+[[nvn_own_host.mutant]]
+name = "breaks release-resolving: the submit leaves its slot before its resolve"
+replace = [["        h[i] = submit_handle(h[i], tok, &made[i]);\n", "        copy_read_end();\n        h[i] = submit_handle(h[i], tok, &made[i]);\n"]]
+
+[[nvn_own_host.mutant]]
+name = "breaks release-called: the call leaves its slot right after its check"
+replace = [["    check_handle(h);\n    const copy_prefix *pre = (const copy_prefix *)(uintptr_t)h - 1;", "    check_handle(h);\n    copy_read_end();\n    const copy_prefix *pre = (const copy_prefix *)(uintptr_t)h - 1;"]]
+
+[[nvn_own_host.mutant]]
 name = "breaks concurrent-same: if (o & SUBMIT_MARK) break;"
 replace = [["if (o & SUBMIT_MARK) break;", "if (0) break;"]]
 
