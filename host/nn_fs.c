@@ -399,6 +399,7 @@ static void slot_opened(Handle *fh, const char *path, int32_t slot) {
 /* (`file`: its host path among the committed files, NULL when it could not be told) */
 static void slot_closed(const Handle *fh, const char *file, int good) {
     if (!fh->progress && !fh->caption) return;
+    if (!fh->written && !fh->spoiled && good) return;
     const char *name = fh->progress ? "progress.sav" : "caption.sav";
     AcquireSRWLockExclusive(&slot_lock);
     if (good && !fh->spoiled && file) {
@@ -414,14 +415,15 @@ static void slot_closed(const Handle *fh, const char *file, int good) {
 static int under(const char *path, const char *root) {
     for (; *root; path++, root++)
         if (*path != *root && !((*path == '/' || *path == '\\') && (*root == '/' || *root == '\\'))) return 0;
-    return 1;
+    return *path == '/' || *path == '\\';
 }
-/* (a good Commit of the save whose committed files are under `root`) */
-static void slot_committed(const char *root) {
+/* Finish tracking this work copy when it is published or discarded. */
+static void slot_finished(const char *root, int published) {
     AcquireSRWLockExclusive(&slot_lock);
     /* Both files must belong to this publication. Either one can close first. */
-    if (part_progress.number && part_caption.number == part_progress.number && part_progress.slot == part_caption.slot &&
-        !strcmp(part_progress.dir, part_caption.dir) && under(part_progress.dir, root)) {
+    if (published && part_progress.number && part_caption.number == part_progress.number &&
+        part_progress.slot == part_caption.slot && !strcmp(part_progress.dir, part_caption.dir) &&
+        under(part_progress.dir, root)) {
         progress_done = part_progress.number, progress_done_slot = part_progress.slot, progress_done_ns = hos_now_ns();
     }
     if (part_progress.number && under(part_progress.dir, root)) part_progress.number = 0;
@@ -1193,6 +1195,11 @@ static int save_mount(const char *name, const char *uid) {
                 hos_log("fs: save: could not remove old work copy; refusing mount");
                 pending = 1;
             }
+            if (ok) {
+                slot_finished(committed, 0);
+                for (SaveNote *n = s->notes; n; n = n->next) game_save_note(6, n->path);
+                save_clear(s);
+            }
             if (ok && !save_copy_tree(committed, work)) {
                 ok = 0;
                 if (!save_remove(work)) {
@@ -1201,7 +1208,6 @@ static int save_mount(const char *name, const char *uid) {
                 }
             }
         }
-        if (ok) save_clear(s);
     }
     if (ok && live) {
         DWORD at;
@@ -1302,7 +1308,7 @@ HLE(_ZN2nn2fs6CommitEPKc) {
     if (s) AcquireSRWLockExclusive(&save_lock);
     int ok = !s || save_publish(s);
     if (s && ok) game_save_note(5, NULL);   /* (what was staged is the slot's save now) */
-    if (ok && *root && !(s && s->notes)) slot_committed(root);   /* (a path whose write failed keeps its note) */
+    if (ok && *root && !(s && s->notes)) slot_finished(root, 1);   /* (a path whose write failed keeps its note) */
     if (s && !ok && *root) slot_commit_failed(root);
     if (!s && fs_trace()) hos_log("fs: Commit(%s): in place, 0 staged files, result 0", gstr(ARG(0)));
     if (s) ReleaseSRWLockExclusive(&save_lock);
@@ -1587,7 +1593,7 @@ static void fs_write_file(Ctx *c, Handle *fh) {
     ov.OffsetHigh = (DWORD)(ARG(1) >> 32);
     DWORD put = 0;
     int ok = 0;
-    fh->written = 1;
+    if (ARG(3)) fh->written = 1;
     /* (longshot) from guest memory only, and the whole size: a DWORD cut wrote less than asked and said so */
     if (ARG(3) <= 0xFFFFFFFFu && hos_guest_range(ARG(2), ARG(3))) {
         if (ARG(3) && !hos_commit(ARG(2), ARG(3))) {   /* (as the read: refused, an error, not a short write) */
@@ -1640,11 +1646,13 @@ static void fs_close_file(Ctx *c, Handle *fh) {
         if (n) {
             n->writers--;
             if (!closed) n->failed = 1;
+            if (n->failed) game_save_note(6, fh->relative);
             if (n->failed && !n->writers) {
                 int restored = save_restore(s, n);
                 hos_log("fs: save: failed write to %s; %s", fh->relative, restored ? "restored committed file" : "restore pending");
+            } else if (fh->written && !n->failed) {
+                game_save_note(2, fh->relative);
             }
-            if (!n->failed) game_save_note(2, fh->relative);   /* (staged for the mods' storage: its Commit to come) */
         }
     }
     if (!fh->save && (fh->progress || fh->caption)) {   /* (written in place) */

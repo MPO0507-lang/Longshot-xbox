@@ -17,7 +17,7 @@ static STAGED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
 /// The game opened a slot's `progress.sav` to read it (a load: the Load screen's previews read `caption.sav`).
 pub const READ: i32 = 1;
-/// The game closed a slot's `progress.sav` it had opened for writing: staged, its Commit to come.
+/// The game wrote and closed a slot's `progress.sav`. Its Commit is still pending.
 pub const WRITTEN: i32 = 2;
 /// The game made a slot's folder.
 pub const CREATED: i32 = 3;
@@ -25,6 +25,8 @@ pub const CREATED: i32 = 3;
 pub const DELETED: i32 = 4;
 /// The save mount's Commit published what was staged.
 pub const COMMITTED: i32 = 5;
+/// The host discarded the staged `progress.sav` for this slot.
+const DISCARDED: i32 = 6;
 
 /// Sets where the notes go (when the services are made).
 pub fn set(notes: StorageNotes) {
@@ -69,6 +71,14 @@ fn notes_of(kind: i32, rel: &str, staged: &mut Vec<i32>) -> Vec<Note> {
             .into_iter()
             .collect(),
         COMMITTED => staged.drain(..).map(Note::Written).collect(),
+        DISCARDED => slot_of(rel, true)
+            .and_then(|slot| {
+                let index = staged.iter().position(|&x| x == slot)?;
+                staged.remove(index);
+                Some(Note::Unstaged(slot))
+            })
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -116,5 +126,13 @@ mod tests {
         assert_eq!(notes_of(DELETED, "slot_08", &mut st), [Note::Deleted(8)]);
         assert_eq!(notes_of(COMMITTED, "", &mut st), [], "a deleted slot's staged save goes with it");
         assert_eq!(notes_of(CREATED, "account.sav", &mut st), []);
+    }
+
+    #[test]
+    fn discarded_progress_does_not_reach_commit() {
+        let mut staged = vec![2, 3];
+        assert_eq!(notes_of(DISCARDED, "slot_02/progress.sav", &mut staged), [Note::Unstaged(2)]);
+        assert_eq!(notes_of(DISCARDED, "slot_02/progress.sav", &mut staged), []);
+        assert_eq!(notes_of(COMMITTED, "", &mut staged), [Note::Written(3)]);
     }
 }

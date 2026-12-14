@@ -545,11 +545,11 @@ struct WriterShared {
     /// The global and profile scopes whose write failed, (mod, scope): made dirty again at the next hand-over, so
     /// a failed write is tried again (a second later), not lost until the mod's next change.
     failed: Mutex<Vec<(String, Scope)>>,
-    /// Failed per-save writes, published before the worker marks its job idle.
+    /// Failed per-save writes and removals, published before the worker marks its job idle.
     save_failures: AtomicU32,
 }
 
-/// A job done: `false` when a write failed.
+/// A job done: `false` when a write or per-save file removal failed.
 fn run_job(disk: &dyn Disk, j: &Job) -> bool {
     match j {
         Job::DeleteDir(dir) => {
@@ -561,8 +561,11 @@ fn run_job(disk: &dyn Disk, j: &Job) -> bool {
             }
             disk.remove_dir(dir);
         }
-        Job::DeleteFile(p) => {
-            disk.remove_file(p);
+        Job::DeleteFile(path) => {
+            if !disk.remove_file(path) {
+                host_sys::log::warn(&format!("mod storage: {} could not be removed", path.display()));
+                return false;
+            }
         }
         Job::Write { path, id, ver, sc, slot, profile, d } => {
             let text = file_text(id, *ver, *sc, *slot, profile, d);
@@ -586,7 +589,7 @@ impl WriterShared {
     fn ran(&self, j: &Job) {
         if !run_job(self.disk.as_ref(), j) {
             match j {
-                Job::Write { sc: Scope::Save, .. } => {
+                Job::Write { sc: Scope::Save, .. } | Job::DeleteFile(_) => {
                     let _ = self.save_failures.try_update(Ordering::Release, Ordering::Relaxed, |n| n.checked_add(1));
                 }
                 Job::Write { id, sc: sc @ (Scope::Global | Scope::Profile), .. } => {
@@ -1072,6 +1075,7 @@ impl Inner {
                 }
             }
             Note::Unstaged(slot) => {
+                self.closed_saves.retain(|&(s, _)| s != slot);
                 for s in &mut self.stores {
                     s.staged.retain(|x| x.slot != slot);
                 }
