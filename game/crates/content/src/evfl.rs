@@ -548,6 +548,44 @@ fn op_str<'o>(op: &'o Json, key: &str) -> Option<&'o str> {
     op.get(key).and_then(Json::as_str)
 }
 
+/// Each action or branch op of a flow patch whose `next`, `before` or `then` is an id that only an op after it gives:
+/// the ops apply in order, so when it is applied that id names no event yet and the op is left out. Each such op's
+/// index, and why. Read from the patch alone: a name that no op before it gives is taken for one of the flow's events,
+/// unless an op after it gives it as its id (a mod naming its own id as one of the game's events would be unclear
+/// anyway).
+#[must_use]
+pub fn later_ids(ops: &[PatchOp]) -> Vec<(usize, String)> {
+    fn id_of(op: &PatchOp) -> Option<&str> {
+        let j = op.value.as_ref()?;
+        matches!(op_str(j, "op"), Some("action" | "branch")).then_some(op.key.as_deref()).flatten()
+    }
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        let Some(j) = op.value.as_ref().filter(|_| id_of(op).is_some()) else { continue };
+        for key in ["next", "before", "then"] {
+            let Some(name) = op_str(j, key) else { continue };
+            if ops[..i].iter().any(|o| id_of(o) == Some(name)) {
+                continue;
+            }
+            let Some(k) = ops[i + 1..].iter().position(|o| id_of(o) == Some(name)) else { continue };
+            let k = i + 1 + k;
+            out.push((
+                i,
+                format!(
+                    "its \"{key}\" is \"{}\", the id of op {}, after it: the ops apply in order, so an op names only \
+                     the flow's events and the ids of the ops before it (put op {} before op {})",
+                    cut(name, 40),
+                    k + 1,
+                    k + 1,
+                    i + 1
+                ),
+            ));
+            break;
+        }
+    }
+    out
+}
+
 impl Work<'_> {
     fn actor_find(&self, name: &str) -> Option<usize> {
         (0..self.f.nactors)
@@ -1943,6 +1981,43 @@ pub(crate) mod tests {
     const TARGET: &str = "Event/EventFlow/MadeUp.bfevfl.zs";
     fn patch(flow: &str) -> Patch {
         Patch::parse(format!(r#"{{"target": "{TARGET}", "flow": [{flow}]}}"#).as_bytes()).expect("a flow patch")
+    }
+
+    #[test]
+    fn an_op_naming_an_id_of_a_later_op_is_named_and_the_order_that_works_applies() {
+        let later = r#"
+            {"op": "action", "id": "First", "actor": "EventSystemActor", "action": "EventWait", "next": "Second"},
+            {"op": "action", "id": "Second", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+            {"op": "branch", "id": "Check", "before": "Start", "flag": "Test.Flag", "then": "First"}"#;
+        let p = patch(later);
+        let found = later_ids(&p.ops);
+        assert_eq!(found.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0], "op 1 alone: {found:?}");
+        assert!(found[0].1.contains("its \"next\" is \"Second\", the id of op 2, after it"), "{found:?}");
+        assert!(found[0].1.contains("put op 2 before op 1"), "{found:?}");
+        // (as the game applies it: op 1 left out, as `later_ids` says; op 3's First then names no event either)
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        assert_eq!(
+            why,
+            [(0, "the flow has no event \"Second\" (next)"), (2, "the flow has no event \"First\" (then)")]
+        );
+        // (the same ops in the order that works: none named, all applied)
+        let p = patch(
+            r#"
+            {"op": "action", "id": "Second", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+            {"op": "action", "id": "First", "actor": "EventSystemActor", "action": "EventWait", "next": "Second"},
+            {"op": "branch", "id": "Check", "before": "Start", "flag": "Test.Flag", "then": "First"}"#,
+        );
+        assert!(later_ids(&p.ops).is_empty());
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert_eq!(out.applied, 3);
+        // (a params op's event is the flow's: never an id, so never named)
+        let p = patch(
+            r#"{"op": "params", "event": "Later", "set": {"Frames": 2}},
+               {"op": "action", "id": "Later", "actor": "EventSystemActor", "action": "EventWait"}"#,
+        );
+        assert!(later_ids(&p.ops).is_empty());
     }
     const PATCH_A: &str = r#"
         {"op": "action", "id": "Extra", "actor": "EventSystemActor", "action": "EventWait",

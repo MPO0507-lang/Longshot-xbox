@@ -7,6 +7,8 @@
 //!   (the content module's only those it may), a `mod:` dependency, or a file of the mod that ships;
 //! - its images (PNG, as the game decodes them) and its glTF models (as the world layer reads them);
 //! - its own hook sites (`sites.toml`), by the builder's reader of them;
+//! - its typed patches (`patches/`), each read as the game reads it, and in an event flow patch an op that names an id
+//!   only a later op gives ([`content::evfl::later_ids`]);
 //! - with `--types`, its types: the API's types written (`mod types`) and TypeScript 7's `tsgo --noEmit -p <folder>`
 //!   run, when it is installed (the mod's `node_modules/.bin`, else the PATH); without it, it says so and exits 77.
 //!
@@ -114,6 +116,7 @@ pub(crate) fn check(m: &ModDir, report: &mut Report) -> Result<()> {
     textures(m, report);
     exefs(m, report);
     strings(m, report);
+    patches(m, report);
     game_languages(m, report);
     themes(m, report);
     declarations(m, report);
@@ -258,6 +261,61 @@ fn strings(m: &ModDir, report: &mut Report) {
         match std::fs::read(m.dir.join(&rel)).map_err(|e| e.to_string()).and_then(|b| i18n::parse(&b)) {
             Ok(_) => {}
             Err(why) => report.error("strings.json", Some(rel.as_str()), why),
+        }
+    }
+}
+
+/// The mod's typed patches (`patches/`, docs/modding/files.md#typed-patches-changing-keys-not-whole-files): each
+/// `.json` file there, at any depth, as the game finds them (a link or a name starting with `.` left out), read as the game reads
+/// it. An event flow patch's op that names an id only a later op gives is named too: the game leaves it out (the ops
+/// apply in order). What needs the game's own file (its keys, a flow's events) is checked as the game applies it.
+fn patches(m: &ModDir, report: &mut Report) {
+    const DIR: &str = "patches";
+    let mut found = Vec::new();
+    patch_files(&m.dir.join(DIR), DIR, 0, &mut found);
+    for rel in found {
+        let p = match std::fs::read(m.dir.join(&rel)) {
+            Ok(text) => content::patch::Patch::parse(&text),
+            Err(e) => {
+                report.error("patches.read", Some(rel.as_str()), format!("cannot be read: {e}"));
+                continue;
+            }
+        };
+        match p {
+            Ok(p) if p.kind == content::patch::PatchKind::Flow => {
+                for (i, why) in content::evfl::later_ids(&p.ops) {
+                    report.error("patches.flow", Some(rel.as_str()), format!("op {}: {why}", i + 1));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => report.error("patches.json", Some(rel.as_str()), e.to_string()),
+        }
+    }
+}
+
+/// The typed patch files under `dir` (its path in the mod's folder: `rel`), as the game's loader lists them: `.json`
+/// files (any case) at any depth to 16, a link or a name starting with `.` left out, in name order.
+fn patch_files(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
+    if depth > 16 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    // (a link is left out, as the game's loader lists none)
+    let mut entries: Vec<(String, bool, bool)> = entries
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let ty = e.file_type().ok()?;
+            Some((e.file_name().into_string().ok()?, ty.is_dir(), ty.is_file()))
+        })
+        .filter(|(n, ..)| !n.starts_with('.'))
+        .collect();
+    entries.sort();
+    for (name, is_dir, is_file) in entries {
+        let sub = format!("{rel}/{name}");
+        if is_dir {
+            patch_files(&dir.join(&name), &sub, depth + 1, out);
+        } else if is_file && name.to_ascii_lowercase().ends_with(".json") {
+            out.push(sub);
         }
     }
 }
@@ -984,6 +1042,41 @@ mod tests {
         assert!(has(&e, &["strings.json strings/pt-BR.json"]), "a number is no text: {e:#?}");
         assert!(has(&e, &["strings.file strings/english.txt"]), "{e:#?}");
         assert!(has(&e, &["strings.lang strings/x_y.json"]), "{e:#?}");
+    }
+
+    #[test]
+    fn typed_patches_are_read_as_the_game_reads_them_and_a_flow_ops_order_is_checked() {
+        let flow = |ops: &str| format!(r#"{{"target": "Event/EventFlow/A.bfevfl.zs", "flow": [{ops}]}}"#);
+        let (first, second) = (
+            r#"{"op": "action", "id": "First", "actor": "A", "action": "B", "next": "Second"}"#,
+            r#"{"op": "action", "id": "Second", "actor": "A", "action": "B", "next": "Event1"}"#,
+        );
+        let s = test_mod(
+            "check-patches",
+            json!({}),
+            &[
+                (
+                    "patches/Life/Octorok.json",
+                    r#"{"target": "Life/A.bgyml", "ops": [{"op": "set", "path": "N", "value": 1}]}"#,
+                ),
+                ("patches/Event/Good.json", &flow(&format!("{second}, {first}"))),
+                ("patches/Event/Order.JSON", &flow(&format!("{first}, {second}"))),
+                ("patches/Deep/Broken.json", r#"{"target": "Event/EventFlow/A.bfevfl.zs", "flow": [{"op": "bogus"}]}"#),
+                ("patches/NoJson.json", "{"),
+                ("patches/.hidden/Broken.json", "{"),
+                ("patches/notes.txt", "not a patch"),
+            ],
+        );
+        let e = check_of(s.path());
+        assert!(!has(&e, &["patches/Life/Octorok.json"]), "a good patch: {e:#?}");
+        assert!(!has(&e, &["patches/Event/Good.json"]), "the order that works: {e:#?}");
+        assert!(
+            has(&e, &["patches.flow patches/Event/Order.JSON", "op 1: its \"next\" is \"Second\", the id of op 2"]),
+            "{e:#?}"
+        );
+        assert!(has(&e, &["patches.json patches/Deep/Broken.json", "op 1"]), "{e:#?}");
+        assert!(has(&e, &["patches.json patches/NoJson.json"]), "{e:#?}");
+        assert!(!has(&e, &[".hidden"]) && !has(&e, &["notes.txt"]), "as the game lists them: {e:#?}");
     }
 
     #[test]
