@@ -71,6 +71,12 @@ pub(crate) fn pause_up() -> bool {
     recent_menu(&PAUSE_NS)
 }
 
+/// The pause screen also shows that the map is loaded. It stops updating before Link resumes.
+pub(crate) fn pause_kept_map() -> bool {
+    let at = PAUSE_NS.load(Ordering::Relaxed);
+    at > TITLE_NS.load(Ordering::Relaxed) && (0..crate::state::IN_MAP_NS).contains(&(host_sys::time::now_ns() - at))
+}
+
 fn recent_menu(last: &AtomicI64) -> bool {
     let at = last.load(Ordering::Relaxed);
     at != 0 && host_sys::time::now_ns() - at < MENU_UP_NS

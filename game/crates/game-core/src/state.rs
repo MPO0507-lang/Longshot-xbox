@@ -20,7 +20,7 @@ use crate::mem;
 
 /// Link updated within this long (ns of the host's clock): he is in play.
 pub const PLAYER_PRESENT_NS: i64 = 250_000_000;
-/// Within this long of Link's last update, a map is still loaded (a built-in mod's status keeps the place this long).
+/// A map stays loaded this long after Link or the pause screen last updated.
 pub const IN_MAP_NS: i64 = 90_000_000_000;
 
 /// What the game is doing, as the host can tell it.
@@ -189,7 +189,8 @@ fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, m
         Some(_)
             if has_map
                 && !crate::menus::title_up()
-                && crate::pause::types().is_some_and(|held| held & crate::pause::GAME_MENU != 0) =>
+                && (crate::menus::pause_kept_map()
+                    || crate::pause::types().is_some_and(|held| held & crate::pause::GAME_MENU != 0)) =>
         {
             Mode::Paused
         }
@@ -271,8 +272,12 @@ mod tests {
             assert_eq!(mode_of(false, Some(IN_MAP_NS), false, false, false), Mode::Title);
             assert_eq!(mode_of(true, None, false, false, false), Mode::Title);
         }
+        crate::menus::note_screen(crate::layout::menus::PAUSE_SCREEN_VTABLE);
         fake::write_u32(ENTRY + 0x1c, 0);
+        fake::set_now(200 * IN_MAP_NS + PLAYER_PRESENT_NS);
+        assert_eq!(stale(), Mode::Paused, "the menu closed before Link updated");
         assert_eq!(mode_of(true, Some(0), false, false, false), Mode::Play);
+        fake::set_now(201 * IN_MAP_NS);
         assert_eq!(stale(), Mode::Title);
         fake::write_u32(ENTRY + 0x1c, 1);
         crate::menus::note_screen(crate::layout::menus::TITLE_SCREEN_VTABLE);
