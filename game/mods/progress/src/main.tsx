@@ -29,7 +29,7 @@ import { areaMap, areaMapNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow
   isMarked, load, markCount, onChange, onMarks, openWindow, placeName, statesNow, textsNow, toggleMark, windowOpen }
   from "./shared.ts";
 import type { AreaMap, Place } from "./shared.ts";
-import { KIND_ICONS, SHOWS, STORY, WINDOW_LEAST, areaMaps, cell, current, firstView, fitted, floorAt, floorOf, fullName,
+import { KIND_ICONS, SHOWS, STORY, WINDOW_LEAST, areaMaps, cell, current, drawnWith, firstView, fitted, floorAt, floorOf, fullName,
   groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones }
   from "./view.ts";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view.ts";
@@ -717,7 +717,8 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, arri
   box: { width: number; height: number }; points: MapPoint[]; picked: MapPoint | undefined; arrive: boolean;
   arrived: () => void; onPick: (line: number) => void; marked: readonly number[] }): UiNode {
   const tx = textsNow();
-  const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)), frame.drawn);
+  const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)),
+    drawnWith(frame.drawn, points));
   const place = { left: r.x, top: r.y };
   const level = frame.floors[floor];
   const pictures = level ? [frame.picture, level.back, level.main] : [frame.picture];

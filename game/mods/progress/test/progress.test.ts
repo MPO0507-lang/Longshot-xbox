@@ -9,7 +9,7 @@ import { LimitError } from "longshot";
 import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
 import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, WINDOW_LEAST, areaMaps, areaOf, catalogueOf, cell, doorKey,
-  firstView, fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints,
+  drawnWith, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints,
   markLabel, marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view.ts";
 import type { Line, Show, State } from "../src/view.ts";
 
@@ -170,6 +170,7 @@ export default {
     assert.equal(near(-100, 250), "LonLonRanch");
     assert.equal(near(-190, 540), "LakeHylia", "a story line is no area's");
     assert.equal(near(20, -30), "HyruleField");
+    assert.equal(near(-90, 345), "HyruleField", "100 m from the ranch's line, out in the field: the field");
     assert.equal(nearestArea(c, new Map(), [0, 0, 0]), null, "the map's placements not read yet");
     assert.equal(areaOf("HyruleField_Adult", "LakeHylia", "LonLonRanch"), "LonLonRanch", "the nearest line wins");
     assert.equal(areaOf("Market_Adult", null, "LonLonRanch"), "Market");
@@ -273,6 +274,12 @@ export default {
       [[20, 100], [50, 100], [380, 280], [200, 150]],
       "past the box's edge: kept inside it; two at one spot fanned out, the pair moved whole inside it, 30 px apart");
     assert.deepEqual(fitted(1000, 400, 2), { x: 124, y: 12, w: 752, h: 376 }, "contained, its proportions kept, a margin round");
+    const d = { left: 0.1, top: 0.1, right: 0.8, bottom: 0.9 };
+    assert.deepEqual(drawnWith(d, [{ x: 0.5, y: 0.5 }]), d, "a point inside the drawn part changes nothing");
+    const far = drawnWith(d, [{ x: 0.3, y: 0.97 }]);
+    assert.ok(far.bottom >= 0.97 + 0.03 - 1e-9 || far.bottom === 1, "a point past the drawn part's bottom is shown");
+    assert.equal(far.left, 0.1, "only the side the point is past grows");
+    assert.equal(drawnWith(undefined, [{ x: 0.5, y: 0.5 }]).right, 1, "no drawn part: the whole picture");
     assert.deepEqual(fitted(400, 1000, 2), { x: 12, y: 406, w: 376, h: 188 });
     assert.deepEqual(fitted(1000, 400, 1, { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 }), { x: 124, y: -176, w: 752, h: 752 },
       "a small map's drawn middle fills the box, the picture's empty edges past it");

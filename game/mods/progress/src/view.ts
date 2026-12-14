@@ -216,12 +216,16 @@ export class PlacementReads {
   }
 }
 
+/** How near Link a line of Hyrule Field's areas must be for its area to be his (metres) */
+export const NEAR_AREA = 60;
+
 /** Of the lines of Hyrule Field's areas placed in `positions` (the map's), the area of the one nearest `at`: the game
  *  keeps no place of Link's to read inside the field (its own place volumes only show a banner, the ranch's at its
- *  gate), so its lines tell the lake, the ranch and the field apart */
+ *  gate), so its lines tell the lake, the ranch and the field apart; none within NEAR_AREA metres: the field (Link
+ *  out in it, between them: the ranch's tower is not his area 100 metres away); null: no placement read yet */
 export function nearestArea(c: Catalogue, positions: ReadonlyMap<string, [number, number, number]>,
   at: [number, number, number]): string | null {
-  let best = Infinity, area: string | null = null;
+  let best = NEAR_AREA ** 2, area: string | null = null, seen = false;
   for (const l of c.lines) {
     if (!IN_FIELD.has(l.place))
       continue;
@@ -229,6 +233,7 @@ export function nearestArea(c: Catalogue, positions: ReadonlyMap<string, [number
       const p = positions.get(id);
       if (!p)
         continue;
+      seen = true;
       const d = (p[0] - at[0]) ** 2 + (p[1] - at[1]) ** 2 + (p[2] - at[2]) ** 2;
       if (d < best) {
         best = d;
@@ -236,7 +241,7 @@ export function nearestArea(c: Catalogue, positions: ReadonlyMap<string, [number
       }
     }
   }
-  return area;
+  return area ?? (seen ? "HyruleField" : null);
 }
 
 // ---- the map tab ----
@@ -473,6 +478,21 @@ export const MAP_MARGIN = 12;
 
 /** The part of a map picture its map is drawn on (mapFrame's `drawn`), as fractions of the picture */
 export interface Drawn { left: number; top: number; right: number; bottom: number }
+
+/** The part of the picture to show: the map's `drawn` part, grown to hold every point (`at`, fractions of the picture)
+ *  with `pad` round it: a place the game's map leaves off its drawn part (a chest at the far south of Hyrule Field)
+ *  still shows, near the edge */
+export function drawnWith(drawn: Drawn | undefined, at: readonly { x: number; y: number }[], pad = 0.03): Drawn {
+  const d = drawn ?? { left: 0, top: 0, right: 1, bottom: 1 };
+  const out = { ...d };
+  for (const p of at) {
+    out.left = Math.max(0, Math.min(out.left, p.x - pad));
+    out.right = Math.min(1, Math.max(out.right, p.x + pad));
+    out.top = Math.max(0, Math.min(out.top, p.y - pad));
+    out.bottom = Math.min(1, Math.max(out.bottom, p.y + pad));
+  }
+  return out;
+}
 
 /** Where a picture of `aspect` (width / height) lies in a box w x h so that its part `drawn` fills the box, centred,
  *  its proportions kept, MAP_MARGIN round it: the whole picture's box, past the box where the map is not drawn */
