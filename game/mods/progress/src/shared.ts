@@ -207,25 +207,26 @@ export interface AreaMap {
 }
 
 /** Each area's map by Link's age, read once a run (a read refused or failed is asked again at the next ask) */
-const maps = new Map<string, Promise<AreaMap | null>>();
+const maps = new Map<string, Promise<AreaMap[]>>();
 
-/** The map screen's map of an area (a catalogue's area key): Link's age's (`<area>_Child`, `<area>_Adult`), else the
- *  area's own name's (a dungeon's), else the other age's; for the lake and the ranch, whose places are in Hyrule
- *  Field's maps (mapAreaOf), their own pictures first (the game's map screen has them, framed in the field's
- *  coordinates), then the field's; null when the game has none */
-export function areaMap(area: string): Promise<AreaMap | null> {
+/** The map screen's maps of an area (a catalogue's area key), each the game has: Link's age's (`<area>_Child`,
+ *  `<area>_Adult`), the area's own name's (a dungeon's), the other age's; for the lake and the ranch, whose places are
+ *  in Hyrule Field's maps (mapAreaOf), their own pictures first (the game's map screen has them, framed in the field's
+ *  coordinates), then the field's. The map tab shows the one that draws most of its points (bestMap) */
+export function areaMapChoices(area: string): Promise<AreaMap[]> {
   const adult = state().age === "adult", of = mapAreaOf(area), key = `${area}/${adult}`;
   let got = maps.get(key);
   if (!got) {
     const own = (a: string): string[] => (adult ? [`${a}_Adult`, a, `${a}_Child`] : [`${a}_Child`, a, `${a}_Adult`]);
     const names = of === area ? own(area) : [...own(area), ...own(of)];
-    got = (async (): Promise<AreaMap | null> => {
+    got = (async (): Promise<AreaMap[]> => {
+      const out: AreaMap[] = [];
       for (const map of names) {
         const frame = await read.mapFrame(map);
         if (frame)
-          return { map, frame };
+          out.push({ map, frame });
       }
-      return null;
+      return out;
     })();
     got.then((m) => mapsRead.set(key, m), () => maps.delete(key));
     maps.set(key, got);
@@ -234,11 +235,11 @@ export function areaMap(area: string): Promise<AreaMap | null> {
 }
 
 /** The maps read so far, by the same key: what the map tab shows at once, with no frame of "…" */
-const mapsRead = new Map<string, AreaMap | null>();
+const mapsRead = new Map<string, AreaMap[]>();
 
-/** An area's map if it was read already (undefined: not yet) */
-export function areaMapNow(area: string): AreaMap | null | undefined {
-  return mapsRead.get(`${mapAreaOf(area)}/${state().age === "adult"}`);
+/** An area's maps if they were read already (undefined: not yet) */
+export function areaMapChoicesNow(area: string): AreaMap[] | undefined {
+  return mapsRead.get(`${area}/${state().age === "adult"}`);
 }
 
 /** Where a placement lies, the map it is in, and its room in a dungeon (its DefaultDungeonRoomIndex) */

@@ -9,7 +9,7 @@ import { LimitError } from "longshot";
 import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
 import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, WINDOW_LEAST, areaMaps, areaOf, catalogueOf, cell, doorKey,
-  drawnWith, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints,
+  bestMap, drawnWith, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints,
   markLabel, marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view.ts";
 import type { Line, Show, State } from "../src/view.ts";
 
@@ -280,6 +280,12 @@ export default {
     assert.ok(far.bottom >= 0.97 + 0.03 - 1e-9 || far.bottom === 1, "a point past the drawn part's bottom is shown");
     assert.equal(far.left, 0.1, "only the side the point is past grows");
     assert.equal(drawnWith(undefined, [{ x: 0.5, y: 0.5 }]).right, 1, "no drawn part: the whole picture");
+    const adult = { left: 0, right: 1, top: 0, bottom: 1, drawn: { left: 0.41, top: 0.12, right: 0.87, bottom: 0.93 } };
+    const child = { left: 0, right: 1, top: 0, bottom: 1, drawn: { left: 0.12, top: 0.12, right: 0.87, bottom: 0.93 } };
+    const pts = (west: boolean) => (): { x: number; y: number }[] => [{ x: 0.6, y: 0.5 }, ...(west ? [{ x: 0.2, y: 0.5 }] : [])];
+    assert.equal(bestMap([adult, child], pts(true)), 1, "a point only the other age's map draws: that map");
+    assert.equal(bestMap([adult, child], pts(false)), 0, "both draw them all: Link's age's");
+    assert.equal(bestMap([adult], pts(true)), 0);
     assert.deepEqual(fitted(400, 1000, 2), { x: 12, y: 406, w: 376, h: 188 });
     assert.deepEqual(fitted(1000, 400, 1, { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 }), { x: 124, y: -176, w: 752, h: 752 },
       "a small map's drawn middle fills the box, the picture's empty edges past it");

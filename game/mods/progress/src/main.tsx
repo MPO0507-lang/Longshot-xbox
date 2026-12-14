@@ -25,11 +25,11 @@ import { state as playerState } from "longshot/player";
 import { state as cameraState } from "longshot/camera";
 import { global as store } from "longshot/storage";
 import { every } from "longshot/time";
-import { areaMap, areaMapNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow, clearMarks, closeWindow, follow, hereNow,
+import { areaMapChoices, areaMapChoicesNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow, clearMarks, closeWindow, follow, hereNow,
   isMarked, load, markCount, onChange, onMarks, openWindow, placeName, statesNow, textsNow, toggleMark, windowOpen }
   from "./shared.ts";
 import type { AreaMap, Place } from "./shared.ts";
-import { KIND_ICONS, SHOWS, STORY, WINDOW_LEAST, areaMaps, cell, current, drawnWith, firstView, fitted, floorAt, floorOf, fullName,
+import { KIND_ICONS, SHOWS, STORY, WINDOW_LEAST, areaMaps, bestMap, cell, current, drawnWith, firstView, fitted, floorAt, floorOf, fullName,
   groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones }
   from "./view.ts";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view.ts";
@@ -355,7 +355,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   //  again when the tab opens)
   useEffect(() => {
     if (states)
-      Promise.all([areaMap(chosen), areaPlaces(c, chosen)]).catch(() => undefined);
+      Promise.all([areaMapChoices(chosen), areaPlaces(c, chosen)]).catch(() => undefined);
   }, [chosen, adult, !!states]);
   // (the area's places, for the List's marks on the spot: the same read as the map tab's, kept a run)
   const [placed, setPlaced] = useState<{ key: string; places: ReadonlyMap<string, readonly Place[]> } | null>(null);
@@ -599,9 +599,9 @@ function LineIcon({ c, line, st, size }: { c: Catalogue; line: number; st: State
   );
 }
 
-/** What the map tab read of the area `key`: its map (null: the game has none, or the read failed) and its lines'
+/** What the map tab read of the area `key`: its maps (none: the game has none, or the read failed) and its lines'
  *  places, each map's */
-interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string, readonly Place[]>; failed?: boolean }
+interface MapRead { key: string; maps: AreaMap[]; places: ReadonlyMap<string, readonly Place[]>; failed?: boolean }
 
 /** The map tab: the area's map drawn whole in its box (no zoom, no panning: the part of the picture the map is drawn on
  *  fills the box, its proportions kept); each line the list shows that has a place in the area at that place (the one
@@ -614,13 +614,13 @@ interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string
 function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
   chosen: string; adult: boolean; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void;
   onPick: (line: number) => void }): UiNode {
-  // (the map is Link's age's (shared.ts's areaMap): read, and shown, by the area and his age, which can change while a
-  //  popped-out window shows the map)
+  // (the maps are Link's age's (shared.ts's areaMapChoices): read, and shown, by the area and his age, which can
+  //  change while a popped-out window shows the map)
   const g = gameState(), key = `${chosen}/${adult}`;
   // (a map read before shows at once)
   const known = (): MapRead | null => {
-    const map = areaMapNow(chosen), places = areaPlacesNow(chosen);
-    return map !== undefined && places ? { key, map, places } : null;
+    const maps = areaMapChoicesNow(chosen), places = areaPlacesNow(chosen);
+    return maps && places ? { key, maps, places } : null;
   };
   const [read, setRead] = useState<MapRead | null>(known);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
@@ -633,21 +633,24 @@ function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPi
       setRead(now);
       return;
     }
-    Promise.all([areaMap(chosen), areaPlaces(c, chosen)]).then(
-      ([map, places]) => live && setRead({ key, map, places }),
-      () => live && setRead({ key, map: null, places: new Map(), failed: true }));
+    Promise.all([areaMapChoices(chosen), areaPlaces(c, chosen)]).then(
+      ([maps, places]) => live && setRead({ key, maps, places }),
+      () => live && setRead({ key, maps: [], places: new Map(), failed: true }));
     return () => {
       live = false;
     };
   }, [key]);
   // (the read shown on this render: the one of the area and age now, else the cache's, as the effect will set it)
   const here = read?.key === key ? read : known();
-  const frame = here?.map?.frame ?? null;
   const lines = useMemo(() => rows.flatMap((r) => ("line" in r ? [r.line] : [])), [rows]);
   // (the maps Link's age and his map give the places; the points worked out again when the map read or they change)
   const maps = areaMaps(mapAreaOf(chosen), adult, g.map ?? null);
-  const points = useMemo(() => (here && frame ? mapPoints(c, lines, (l) => placeIn(l, here.places, maps)?.at, frame)
-    : []), [here?.map, here?.places, lines, maps.join("|")]);
+  const pointsOn = (f: AreaMap["frame"]): MapPoint[] => (here ? mapPoints(c, lines, (l) => placeIn(l, here.places, maps)?.at, f)
+    : []);
+  // (of the area's maps, the one that draws most of its points: bestMap)
+  const frame = useMemo(() => (here?.maps.length ? here.maps[bestMap(here.maps.map((m) => m.frame), pointsOn)].frame : null),
+    [here?.maps, here?.places, lines, maps.join("|")]);
+  const points = useMemo(() => (frame ? pointsOn(frame) : []), [frame, here?.places, lines, maps.join("|")]);
   const pickedLine = (rows[pickRow] as { line?: number } | undefined)?.line;
   const picked = points.find((p) => p.line === pickedLine) ?? points[0];
   const floors = frame?.floors ?? [];

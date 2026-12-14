@@ -371,6 +371,22 @@ export function mapPoints(c: Catalogue, lines: readonly number[],
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
+/** Which of an area's maps (`frames`, Link's age's first) to show: the one whose drawn part holds most of the points
+ *  (`points(f)`, mapPoints' on it), the first on a tie. The adult market's picture draws only its east, so a line of
+ *  the west (the Treasure Chest Game, a child's) shows on the child's map, drawn whole */
+export function bestMap<F extends Frame & { drawn?: Drawn }>(frames: readonly F[], points: (f: F) => readonly { x: number; y: number }[]): number {
+  let best = -1, at = 0;
+  frames.forEach((f, i) => {
+    const d = f.drawn ?? { left: 0, top: 0, right: 1, bottom: 1 };
+    const n = points(f).filter((p) => p.x >= d.left && p.x <= d.right && p.y >= d.top && p.y <= d.bottom).length;
+    if (n > best) {
+      best = n;
+      at = i;
+    }
+  });
+  return at;
+}
+
 /** What the map tab uses of a dungeon's floor (content.read's mapFrame, from the game's dungeon maps file): the height
  *  it starts at (null: unknown), the placements the game's map screen shows on it, and its rooms */
 export interface Level {
