@@ -618,7 +618,7 @@ pub struct Session {
     fp_nan_mid: Mutex<(sem::NanMidStats, BTreeSet<String>)>,
     /// What [`sem::native`] did in the units made so far, and those units (as `fp_nan_mid`).
     fp_native: Mutex<(sem::NativeStats, BTreeSet<String>)>,
-    /// The program's summaries ([`llvm::summarize`]) when the lift makes them (LONGSHOT_SUMMARIES=1), and for each
+    /// The program's summaries ([`llvm::summarize`]) when the lift makes them (LONGSHOT_SLIM's `summaries`), and for each
     /// function the summaries of the functions it calls, as its key holds them.
     summaries: Option<(Arc<llvm::Summaries>, BTreeMap<u64, String>)>,
 }
@@ -763,7 +763,7 @@ impl Session {
             fp_native: Mutex::new(Default::default()),
             summaries: None,
         };
-        if std::env::var("LONGSHOT_SUMMARIES").is_ok_and(|v| v == "1") {
+        if o.codegen.slim.summaries {
             let (sums, texts) = program_summaries(&s, o.jobs, r);
             s.summaries = Some((Arc::new(sums), texts));
         }

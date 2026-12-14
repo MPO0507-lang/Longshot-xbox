@@ -112,13 +112,16 @@ pub struct Slim {
     pub slow: bool,
     /// A location written on some ways into a block and not on others is stored on those ways (sync.rs).
     pub sync: bool,
+    /// The lift works out the program's summaries ([`summarize`], [`Module::set_summaries`]): a direct call stores only
+    /// the dirty locations its callee or the caller after it may read (sync.rs).
+    pub summaries: bool,
 }
 
 impl Slim {
     /// The parts a switch that is on asks for: each mark's test stays inline.
-    pub const ON: Slim = Slim { marks: true, mark_calls: false, slow: true, sync: true };
+    pub const ON: Slim = Slim { marks: true, mark_calls: false, slow: true, sync: true, summaries: true };
 
-    /// The parts named in `list` (`marks`, `mark_calls`, `slow`, `sync`, with commas between).
+    /// The parts named in `list` (`marks`, `mark_calls`, `slow`, `sync`, `summaries`, with commas between).
     pub fn parse(list: &str) -> Result<Slim, String> {
         let mut s = Slim::default();
         for part in list.split(',').map(str::trim) {
@@ -127,7 +130,8 @@ impl Slim {
                 "mark_calls" => &mut s.mark_calls,
                 "slow" => &mut s.slow,
                 "sync" => &mut s.sync,
-                _ => return Err(format!("no part {part:?}: marks, mark_calls, slow, sync")),
+                "summaries" => &mut s.summaries,
+                _ => return Err(format!("no part {part:?}: marks, mark_calls, slow, sync, summaries")),
             } = true;
         }
         s.marks |= s.mark_calls; // (the same code either way, so one key)
