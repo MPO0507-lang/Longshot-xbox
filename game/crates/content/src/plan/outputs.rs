@@ -1720,6 +1720,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_declaration_at_its_cap_makes_a_patch_the_pack_builder_reads() {
+        // (the most paths one component may have, each a set op of its own, and the rest of the cap in one value: the
+        // largest patch a declaration makes for its size)
+        let paths = strict_json::MEMBERS;
+        let mut def = br#"{"id": "Wide", "from": "Obj_Jar_A_01", "components": {"Physics": {"#.to_vec();
+        for i in 0..paths - 1 {
+            def.extend_from_slice(format!(r#""a/{i}": 1,"#).as_bytes());
+        }
+        let tail = br#""z": ""}}}"#;
+        let fill = crate::plan::DEF_MAX - def.len() - tail.len();
+        def.extend_from_slice(br#""z": ""#);
+        def.extend(std::iter::repeat_n(b'x', fill));
+        def.extend_from_slice(br#""}}}"#);
+        assert_eq!(def.len(), crate::plan::DEF_MAX);
+        let mut c = Content::new("local/hulls", "");
+        c.declare("actor", &def).unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        let patch = out.iter().find(|o| o.path.ends_with("/Physics.json")).expect("the component's patch");
+        let OutputFile::Bytes(b) = &patch.file else { panic!("a file") };
+        assert!(b.len() <= strict_json::MAX, "{} bytes", b.len());
+        assert_eq!(crate::patch::Patch::parse(b).unwrap().ops.len(), paths);
+    }
+
     /// A game of one map file with a villager placed in it, and the villager's schedule file.
     struct Village {
         map: Vec<u8>,

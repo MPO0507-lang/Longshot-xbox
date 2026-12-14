@@ -61,8 +61,15 @@ pub const BINDS: [&str; 1] = ["ocarina.sung"];
 pub const NAME: usize = 64;
 /// Declarations of one mod, at most.
 pub const DECLS: usize = 1024;
-/// Bytes of one declaration's JSON, at most.
-pub const DEF_MAX: usize = 65536;
+/// Bytes of one declaration's JSON, at most: room for the data an actor carries in its components (a collision shape's
+/// hulls, every point a value). Its largest output, a component's patch, must stay a file the pack builder reads (at most
+/// [`strict_json::MAX`]): the patch is the component's paths and values as written, each in a set op of
+/// [`PATCH_OP_BYTES`] more, at most [`strict_json::MEMBERS`] of them.
+pub const DEF_MAX: usize = 512 << 10;
+/// What one path of a component costs its patch over the declaration's text (`{"op": "set", "path": , "value": }`, its
+/// line and comma), with room to spare.
+const PATCH_OP_BYTES: usize = 48;
+const _: () = assert!(DEF_MAX + strict_json::MEMBERS * PATCH_OP_BYTES + 256 <= strict_json::MAX);
 /// Points of one path, at most.
 pub const PATH_POINTS: usize = 64;
 /// How far apart two points of a path that follow each other are, at least, in the map's units: the game's own Guide
@@ -689,6 +696,22 @@ mod tests {
         assert!(plan.len() > strict_json::MAX);
         let back = Content::from_plan("local/hulls", "", plan.as_bytes()).unwrap();
         assert_eq!(back.len(), 17);
+    }
+
+    #[test]
+    fn a_large_declaration_to_its_cap() {
+        let mut c = Content::new("local/hulls", "");
+        let old_cap = hulls_actor("Hulls", 65537);
+        assert_eq!(old_cap.len(), 65537);
+        assert!(c.declare("actor", &old_cap).unwrap().ends_with("_Hulls"), "past 64 KiB: taken");
+        let full = hulls_actor("Full", DEF_MAX);
+        assert_eq!(full.len(), DEF_MAX);
+        assert!(c.declare("actor", &full).is_ok(), "at the cap: taken");
+        let over = hulls_actor("Over", DEF_MAX + 1);
+        assert_eq!(c.declare("actor", &over).unwrap_err(), DeclareError::TooLarge);
+        assert_eq!(DeclareError::TooLarge.to_string(), "a declaration is at most 524288 bytes as JSON");
+        let back = Content::from_plan("local/hulls", "", c.plan().as_bytes()).unwrap();
+        assert_eq!(back.len(), 2);
     }
 
     #[test]

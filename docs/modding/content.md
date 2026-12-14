@@ -71,6 +71,8 @@ file, and never again in that session:
 - `"entry"` is optional with a content module: a mod that only adds things needs no script.
 - A throw in the content module (a declaration refused, your own bug) adds **nothing** of the mod's content; the log says
   why. The rest of the mod still loads.
+- A mod declares at most 1024 things, each at most 512 KiB as JSON (an actor's `components` with a collision shape's
+  hulls, every point a value, fits); a larger one is refused.
 
 What it declares is **data**: the same declarations make the same files on every PC. Longshot keeps them by the content
 of your script files (and by the path, size and time of writing of the mod's other files, the data it may read), so an
