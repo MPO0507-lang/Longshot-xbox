@@ -7,24 +7,27 @@ are not in it; nor build scripts' and proc macros' crates, which run while build
 
     python -I scripts/rust_notices.py
         checks, as CI does on every pull request: for every crate, one branch of its licence expression that Longshot
-        may ship (ALLOWED, below) is taken, and each licence of that branch has its text (one of the crate's own licence
-        files, or, where it has none, the licence's standard text, scripts/licences/, with the crate's copyright line:
-        COPYRIGHTS, or one found in its sources). Each crate that fails is named, with why
+        may ship (ALLOWED, below) is taken, and each licence of that branch has a text of its own: one of the crate's
+        licence files holding that licence's full text (by its clauses, SIGNATURES; a file is the text of one licence of
+        the branch at most, and a file named for a licence, LICENSE-MIT, is that licence's alone), or, where it has none,
+        the licence's standard text, scripts/licences/, with the crate's copyright line (COPYRIGHTS, or its library's own
+        header; never a README's). Each crate that fails is named, with why
     python -I scripts/rust_notices.py --out <file>
         checks, then writes the notices to <file> when nothing failed (a failed check writes nothing)
 
 The crates are what each release build compiles: `cargo tree -p <root> --target <platform>`, normal dependencies, no
-proc macros, for each root and platform (their union), with Cargo.lock as it is (--locked). Their licence files are read
-where cargo keeps the crates' sources (it fetches them when they are not there; offline, CARGO_NET_OFFLINE, a release
-reads its vendored crates). Standard library only; no game data is involved.
+proc macros, for each root and platform (their union), with Cargo.lock as it is (--locked): the only cargo commands, so
+only those roots' graphs are fetched, never the rest of the workspace. Their licence files are read where cargo keeps the
+crates' sources: its registry's src/, or the directory source its CARGO_HOME's config names (a release's vendored crates,
+offline, CARGO_NET_OFFLINE). Standard library only; no game data is involved.
 """
 import argparse
 import hashlib
-import json
 import os
 import re
 import subprocess
 import sys
+import tomllib
 
 # (what ships Rust, as the release builds it: scripts/longshot_builder.py, `cargo build -p <root> --target <platform>`)
 ROOTS = ["longshot-builder", "longshot-rs"]
@@ -124,28 +127,33 @@ COPYRIGHTS = {
         "https://github.com/DioxusLabs/taffy/blob/v0.16.0/LICENSE"),
 }
 
-# What a licence file's words say it is (a file can be several: a crate's one LICENSE holding MIT and Apache-2.0).
-KINDS = [
-    ("Apache-2.0 WITH LLVM-exception", r"LLVM Exceptions"),
-    ("Apache-2.0", r"Apache License"),
-    ("MIT", r"Permission is hereby granted, free of charge"),
-    ("MIT-0", r"Permission is hereby granted, free of charge"),
-    ("BSD-3-Clause", r"Neither the name"),
-    ("BSD-2-Clause", r"Redistribution and use in source and binary forms"),
-    ("BSD-3-Clause", r"Redistribution and use in source and binary forms"),
-    ("0BSD", r"Permission to use, copy, modify, and/or distribute this software for any"),
-    ("ISC", r"Permission to use, copy, modify, and/or distribute this software for any|ISC License"),
-    ("Zlib", r"This software is provided ['\"]as-is['\"]"),
-    ("BSL-1.0", r"Boost Software License"),
-    ("Unicode-3.0", r"UNICODE LICENSE|Unicode License"),
-    ("Unicode-DFS-2016", r"UNICODE, INC\. LICENSE AGREEMENT|Unicode License"),
-    ("Unlicense", r"This is free and unencumbered software"),
-    ("CC0-1.0", r"CC0|Creative Commons Legal Code"),
-    ("CDLA-Permissive-2.0", r"Community Data License Agreement"),
-    ("GPL-3.0-only", r"GNU GENERAL PUBLIC LICENSE\s+Version 3"),
-    ("GPL-3.0-or-later", r"GNU GENERAL PUBLIC LICENSE\s+Version 3"),
-    ("bzip2-1.0.6", r"bzip2"),
+# The licences whose full texts a file holds, by their words: each signature is a licence's own clauses, its title and
+# the clauses that set it apart (GPL-3.0's for -only and -or-later, the one text). A file can hold several (chrono's
+# LICENSE.txt holds MIT's and Apache-2.0's), but it is the text of one licence of a choice only: see choose.
+SIGNATURES = [
+    ("Apache-2.0", [r"Apache License", r"Version 2\.0", r"TERMS AND CONDITIONS FOR USE"]),
+    ("Apache-2.0 WITH LLVM-exception", [r"Apache License", r"Version 2\.0", r"TERMS AND CONDITIONS FOR USE",
+                                        r"LLVM Exceptions to the Apache 2\.0 License"]),
+    ("MIT", [r"Permission is hereby granted, free of charge", r"above copyright notice and this permission notice shall"]),
+    ("MIT-0", [r"Permission is hereby granted, free of charge", r"without restriction"]),
+    ("BSD-3-Clause", [r"Redistribution and use in source and binary forms", r"used to endorse or promote products"]),
+    ("BSD-2-Clause", [r"Redistribution and use in source and binary forms"]),
+    ("ISC", [r"Permission to use, copy, modify, and/or distribute this software for any",
+             r"copyright notice and this permission notice appear in all copies"]),
+    ("0BSD", [r"Permission to use, copy, modify, and/or distribute this software for any"]),
+    ("Zlib", [r"This software is provided ['\"]as-is['\"]", r"must not be misrepresented"]),
+    ("BSL-1.0", [r"Boost Software License"]),
+    ("Unicode-3.0", [r"UNICODE LICENSE V3"]),
+    ("Unicode-DFS-2016", [r"UNICODE, INC\. LICENSE AGREEMENT"]),
+    ("Unlicense", [r"This is free and unencumbered software released into the public domain"]),
+    ("CC0-1.0", [r"Creative Commons Legal Code|CC0 1\.0 Universal"]),
+    ("CDLA-Permissive-2.0", [r"Community Data License Agreement"]),
+    ("GPL-3.0", [r"GNU GENERAL PUBLIC LICENSE\s+Version 3"]),
+    ("bzip2-1.0.6", [r"bzip2", r"Redistribution and use in source and binary forms"]),
 ]
+# (the licences a name says a file is: LICENSE-MIT is MIT's text, whatever else it mentions)
+NAMED = [("apache", "Apache-2.0"), ("mit", "MIT"), ("zlib", "Zlib"), ("boost", "BSL-1.0"), ("bsl", "BSL-1.0"),
+         ("isc", "ISC"), ("unlicense", "Unlicense"), ("unicode", "Unicode"), ("bsd", "BSD"), ("cc0", "CC0-1.0")]
 
 NAMES = re.compile(r"^(licen[cs]e|copying|notice|unlicense|copyright)([-._].*)?$", re.I)
 COPYRIGHT = re.compile(r"^\W*((?:Copyright|COPYRIGHT)\s*(?:(?:\([cC]\)|\u00a9)\s*(?:\d{4}|[A-Z])|\d{4}).*?)\s*$", re.M)
@@ -159,10 +167,11 @@ def cargo(root, *args):
 
 
 def tree(root, package, target):
-    """[(name, version)] of what `cargo build -p package --target target` links: its normal dependencies, no proc macro"""
+    """The lines `name vX.Y.Z<TAB>licence<TAB>repository` of what `cargo build -p package --target target` links: its
+    normal dependencies, no proc macro (a path crate's `{p}` shows its folder too)"""
     out = cargo(root, "tree", "--locked", "-p", package, "--target", target, "-e", "normal,no-proc-macro",
-                "--prefix", "none", "--format", "{p}")
-    return {(w[0], w[1].lstrip("v")) for w in (line.split() for line in out.splitlines()) if len(w) >= 2}
+                "--prefix", "none", "--format", "{p}\t{l}\t{r}")
+    return [line for line in out.splitlines() if line.strip()]
 
 
 def branches(expr):
@@ -238,32 +247,51 @@ def texts(pkg):
     return out
 
 
-def kinds(text):
-    """The licences a file's words say it is"""
-    found = {lic for lic, words in KINDS if re.search(words, text, re.I)}
-    if "BSD-3-Clause" in found and re.search(r"Neither the name", text, re.I):
-        found.discard("BSD-2-Clause")
+def kinds(name, text):
+    """The licences whose full texts the crate's file `name` holds (`GPL-3.0` for either GPL-3.0): those whose every
+    clause its words hold, less one whose clauses another's hold too (MIT's MIT-0's, BSD-3's BSD-2's), and, when its
+    name says which licence it is (LICENSE-MIT), that one only. A NOTICE is no licence's text"""
+    found = set()
+    for lic, words in SIGNATURES:
+        # (a text's lines wrap anywhere: a space of the words is any run of white space)
+        if all(re.search(w.replace(" ", r"\s+"), text, re.I) for w in words):
+            found.add(lic)
+    for wider, narrower in WIDER:
+        if wider in found:
+            found.discard(narrower)
+    said = [named for word, named in NAMED if re.search(r"(^|[-._])%s($|[-._])" % word, name, re.I)]
+    if said:
+        found = {lic for lic in found if any(lic.startswith(n) for n in said)}
+    if name.upper().startswith("NOTICE"):
+        found = set()
     return found
 
 
+# (a licence whose clauses another's hold: BSD-3's hold BSD-2's, ISC's 0BSD's, MIT's MIT-0's, Unicode's MIT's)
+WIDER = [("Apache-2.0 WITH LLVM-exception", "Apache-2.0"), ("BSD-3-Clause", "BSD-2-Clause"), ("bzip2-1.0.6", "BSD-2-Clause"), ("ISC", "0BSD"), ("MIT", "MIT-0"),
+         ("Unicode-3.0", "MIT"), ("Unicode-3.0", "MIT-0"), ("Unicode-DFS-2016", "MIT"), ("Unicode-DFS-2016", "MIT-0")]
+
+
+def covers(lic, have):
+    """Whether a file holding the text of `have` (kinds') is the text of the licence `lic`: the same, either GPL-3.0, or
+    Apache-2.0 from a file holding it with the LLVM exception"""
+    return (have == lic or (have == "GPL-3.0" and lic in ("GPL-3.0-only", "GPL-3.0-or-later"))
+            or (lic == "Apache-2.0" and have == "Apache-2.0 WITH LLVM-exception"))
+
+
 def copyright_of(pkg):
-    """The crate's copyright line: COPYRIGHTS', else the first its sources write (its README, its library's first
-    lines), or None"""
+    """The crate's copyright line: COPYRIGHTS', else its library's own (a copyright line in the first lines of its
+    library's source, the crate's own header), or None. Never a README's: one may name another's work"""
     known = COPYRIGHTS.get("%s %s" % (pkg["name"], pkg["version"]))
     if known:
         return "%s (%s)" % known
-    top = os.path.dirname(pkg["manifest_path"])
-    places = [(os.path.join(top, n), False) for n in sorted(os.listdir(top)) if n.lower().startswith("readme")]
-    places += [(t["src_path"], True) for t in pkg.get("targets", []) if "lib" in t["kind"] or "rlib" in t["kind"]]
-    for path, code in places:
-        if os.path.isfile(path):
-            with open(path, "rb") as f:
-                head = f.read(1 << 16).decode("utf-8", "replace")
-            if code:
-                head = "\n".join(head.split("\n")[:40])
-            m = COPYRIGHT.search(head)
-            if m:
-                return m.group(1)
+    path = pkg.get("lib")
+    if path and os.path.isfile(path):
+        with open(path, "rb") as f:
+            head = "\n".join(f.read(1 << 16).decode("utf-8", "replace").split("\n")[:40])
+        m = COPYRIGHT.search(head)
+        if m:
+            return m.group(1)
     return None
 
 
@@ -283,35 +311,81 @@ def choose(root, pkg, found):
     if not allowed:
         return None, ("%s is no licence Longshot ships (scripts/rust_notices.py ALLOWED): that is the project's decision, "
                       "ask before adding it" % lic)
-    own = [(n, t, kinds(t)) for n, t in found]
+    own = [(n, t, kinds(n, t)) for n, t in found]
     why = []
-    # (a branch its own files cover whole first; then one whose missing licences have standard texts)
+    # (a branch its own files cover whole first; then one whose missing licences have standard texts. Each licence of
+    # the branch is one text: a file of its own holding its full text, no file the text of two of the branch's (an
+    # AND's MIT and Apache-2.0 are two files, never one LICENSE holding both); else its standard text)
     for want_own in (True, False):
         for b in allowed:
-            cover, missing = [], []
-            for x in b:
-                mine = [(n, t) for n, t, k in own if x in k]
-                if mine:
-                    cover += [(x, n, t) for n, t in mine]
-                elif not want_own and x in STANDARD:
-                    cover.append((x, None, standard(root, x)))
-                else:
-                    missing.append(x)
+            cover = assign(b, own)
+            missing = [x for x, c in zip(b, cover) if c is None and (want_own or x not in STANDARD)]
             if not missing:
-                return (b, cover), None
+                return (b, [(x, c[0], c[1]) if c else (x, None, standard(root, x)) for x, c in zip(b, cover)]), None
             why.append("%s (no text for %s)" % (" AND ".join(b), ", ".join(missing)))
     return None, "no branch of %s has a licence text: %s" % (lic, "; ".join(dict.fromkeys(why)))
 
 
+def assign(branch, own):
+    """For each licence of the branch a file of `own` holding its text, or None, each file for one licence at most: the
+    most of them covered (the first such, in the files' order)"""
+    best = [None] * len(branch)
+    def walk(i, used, got):
+        nonlocal best
+        if i == len(branch):
+            if sum(g is not None for g in got) > sum(g is not None for g in best):
+                best = list(got)
+            return
+        for n, t, k in own:
+            if n not in used and any(covers(branch[i], h) for h in k):
+                walk(i + 1, used | {n}, got + [(n, t)])
+        walk(i + 1, used, got + [None])
+    walk(0, frozenset(), [])
+    return best
+
+
+def sources(root):
+    """The folders cargo keeps crates' sources in: its registries' (CARGO_HOME's registry/src/*), and a directory source
+    its config names (a release's vendored crates)"""
+    home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+    out = sorted(os.path.join(home, "registry", "src", d) for d in os.listdir(os.path.join(home, "registry", "src"))) \
+        if os.path.isdir(os.path.join(home, "registry", "src")) else []
+    for config in (os.path.join(home, "config.toml"), os.path.join(home, "config")):
+        if os.path.isfile(config):
+            with open(config, "rb") as f:
+                out += [s["directory"] for s in tomllib.load(f).get("source", {}).values() if "directory" in s]
+    return out
+
+
+def package(name, version, licence, repository, places):
+    """The crate's package as the notices read it: its folder's Cargo.toml (its license-file, its library's source)"""
+    top = next((os.path.join(d, "%s-%s" % (name, version)) for d in places
+                if os.path.isfile(os.path.join(d, "%s-%s" % (name, version), "Cargo.toml"))), None)
+    if top is None:
+        sys.exit("rust_notices: %s %s: cargo has no sources of it (%s)" % (name, version, ", ".join(places) or "none"))
+    with open(os.path.join(top, "Cargo.toml"), "rb") as f:
+        manifest = tomllib.load(f)
+    lib = manifest.get("lib", {}).get("path") or "src/lib.rs"
+    return {"name": name, "version": version, "license": licence or None, "repository": repository or None,
+            "license_file": manifest.get("package", {}).get("license-file"),
+            "manifest_path": os.path.join(top, "Cargo.toml"), "lib": os.path.join(top, lib)}
+
+
 def collect(root):
-    meta = json.loads(cargo(root, "metadata", "--format-version", "1", "--locked"))
-    pkgs = {(p["name"], p["version"]): p for p in meta["packages"]}
-    linked = set()
+    """The crates.io crates the release builds link: each root's tree for each platform, their union. The first and only
+    cargo commands: each fetches its own graph's sources, nothing of the rest of the workspace"""
+    linked = {}
     for r in ROOTS:
         for t in TARGETS:
-            linked |= tree(root, r, t)
-    # (crates.io's alone: ours and third_party/'s path crates have no source)
-    return [pkgs[k] for k in sorted(linked) if k in pkgs and pkgs[k]["source"] is not None]
+            for line in tree(root, r, t):
+                p, lic, repo = (line.split("\t") + ["", ""])[:3]
+                words = p.split()
+                # (a path crate, ours or third_party/'s, shows its folder: none from crates.io does)
+                if len(words) != 2:
+                    continue
+                linked[(words[0], words[1].lstrip("v"))] = (lic.strip(), repo.replace("(*)", "").strip())
+    places = sources(root)
+    return [package(n, v, *linked[(n, v)], places) for n, v in sorted(linked)]
 
 
 def render(root, crates):
