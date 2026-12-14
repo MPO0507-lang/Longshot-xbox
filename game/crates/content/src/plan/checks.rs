@@ -39,12 +39,16 @@ pub(super) fn notes(c: &Content, files: &dyn GameFiles) -> Vec<String> {
     out
 }
 
+/// The file and the placement a `change` is of.
+fn key(e: &Decl) -> (Option<&str>, Option<&str>) {
+    (str_field(&e.json, "file"), str_field(&e.json, "placement"))
+}
+
 /// Placements of an actor the game does not have: one note for each actor, naming the first declaration that has it. A
 /// `change` whose actor a later `change` of the same placement sets again is not the final one, and is not said.
 fn actors(c: &Content, files: &dyn GameFiles, out: &mut Vec<String>) {
     let mut said: Vec<&str> = Vec::new();
     let sets = |e: &Decl| e.kind == Kind::Change && str_field(&e.json, "actor").is_some();
-    let key = |e: &Decl| (str_field(&e.json, "file"), str_field(&e.json, "placement"));
     for (i, e) in c.decls.iter().enumerate() {
         if !matches!(e.kind, Kind::Place | Kind::Change) {
             continue;
