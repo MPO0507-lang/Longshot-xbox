@@ -19,8 +19,8 @@
 /// longshot-rs`) and the builder in separate cargo invocations, never together.
 pub const FAKE: bool = cfg!(feature = "fake");
 
-/// The game's Rust allocations at Windows' commit limit: the game's global allocator, which waits for memory as the host's
-/// C and the renderer's C++ do.
+/// The game's Rust allocations at the commit limit (Windows' RAM plus page file, Linux's RAM plus swap): the game's
+/// global allocator, which waits for memory as the host's C and the renderer's C++ do.
 pub mod alloc;
 pub mod bindings;
 pub mod ctx;

@@ -1,4 +1,4 @@
-//! The game's Rust allocations at Windows' commit limit (RAM plus the page file full).
+//! The game's Rust allocations at the commit limit (Windows' RAM plus the page file full; Linux's RAM plus swap).
 //!
 //! Rust's own allocator gives up at once: the allocation fails, std prints `memory allocation of N bytes failed` and
 //! the game aborts (exit 0xC0000409 on Windows), with no crash window and no out-of-memory notice. The host's C
@@ -27,8 +27,9 @@ pub const TRIES: u32 = 100;
 /// The wait before each try, in milliseconds.
 pub const TRY_MS: u32 = 50;
 
-/// The system allocator, with a refused allocation tried again for up to 5 s and then the host's out-of-memory notice
-/// and stop (`hos_alloc_gave_up`), as the host's and the renderer's allocations do. The game's `#[global_allocator]`.
+/// The system allocator, with a refused allocation tried again for up to 5 s and then the host's out-of-memory line,
+/// notice (Windows) and stop (`hos_alloc_gave_up_rust`), as the host's and the renderer's allocations do. The game's
+/// `#[global_allocator]`.
 pub struct Waiting;
 
 // SAFETY: every call is the system allocator's, with the caller's layout and pointer as they came; a refused one is the
@@ -104,9 +105,11 @@ std::thread_local! {
 }
 
 /// `f` with this thread's refused allocations of [`NO_WAIT_FROM`] bytes or more handed back as they are, with no wait
-/// and no out-of-memory end: for a caller with a fallback of its own for the failure (`try_reserve`'s `Err`, a
-/// `fs::read` or `read_to_end` whose error it handles), as the renderer's `NewNothrow` scope is for its C++. Only around
-/// fallible calls: a large infallible allocation refused in it is std's abort.
+/// and no out-of-memory end: for a caller with a fallback of its own for the failure (`try_reserve`'s `Err`), as the
+/// renderer's `NewNothrow` scope is for its C++. Only around a call whose large allocations are all fallible, as
+/// `try_reserve_exact`: a large infallible one refused in it is std's abort (`fs::read` and `read_to_end` have one, for
+/// a file that grew while read: a file goes through [`read_file`]). A fallible one under [`NO_WAIT_FROM`] waits, as
+/// anywhere.
 pub fn no_wait<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
@@ -118,6 +121,23 @@ pub fn no_wait<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// A file read whole, for a caller with a fallback for a read refused at the commit limit: its buffer reserved (its
+/// size now) in a [`no_wait`] scope, refused an `OutOfMemory` error at once; the read after it out of the scope, so
+/// std's other allocations in it (a file that grew since) wait as anywhere rather than abort.
+///
+/// # Errors
+///
+/// The file's open, size or read error, or `OutOfMemory` when its buffer was refused.
+pub fn read_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let len = usize::try_from(f.metadata()?.len()).unwrap_or(usize::MAX);
+    let mut bytes = Vec::new();
+    no_wait(|| bytes.try_reserve_exact(len)).map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+    f.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// What [`wait_for`] does besides trying again: the system's in the game, a record in a test.
 pub trait Hooks {
     /// Waits `ms` milliseconds.
@@ -126,8 +146,8 @@ pub trait Hooks {
     fn refused(&mut self, size: usize);
     /// The allocation of `size` bytes came through after `ms` milliseconds of waiting.
     fn recovered(&mut self, size: usize, ms: u32);
-    /// Still refused after the whole wait: the host's out-of-memory line, notice and stop. In the game it does not
-    /// return.
+    /// Still refused after the whole wait: the host's out-of-memory line, notice (Windows) and stop. In the game it
+    /// does not return.
     fn gave_up(&mut self, size: usize);
 }
 
@@ -238,7 +258,7 @@ impl Hooks for Real {
 }
 
 /// `HOS_TEST_ALLOC_REFUSE=<text>` whose text is in [`WHAT`]: at the 600th present, one Rust allocation of 1 PB, refused
-/// on any PC, to see what a player sees at the commit limit (the wait, the line, the notice and the stop), as the
+/// on any PC, to see what a player sees at the commit limit (the wait, the line, the notice on Windows and the stop), as the
 /// renderer's switch does for its C++. Called once a present (`game_presented`): one atomic add when off.
 pub fn refuse_test() {
     use core::sync::atomic::{AtomicU32, Ordering};
@@ -409,6 +429,20 @@ mod tests {
         // SAFETY: as above.
         assert!(unsafe { Waiting.alloc(huge) }.is_null());
         assert_eq!(gave_up_here(), before + 1, "outside the scope a refusal still waits and ends");
+    }
+
+    #[test]
+    fn read_file_reads_the_file_whole_and_says_when_there_is_none() {
+        let dir = std::env::temp_dir().join(format!("host-sys-read-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.bin");
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect(); // (past NO_WAIT_FROM)
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_file(&path).unwrap(), bytes);
+        std::fs::write(&path, b"").unwrap();
+        assert!(read_file(&path).unwrap().is_empty());
+        assert_eq!(read_file(&dir.join("none")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -46,8 +46,10 @@ static int commit_wait(void *p, SIZE_T size) {
     return 0;
 }
 /* (longshot) The out-of-memory line and notice, said once for the run, by whichever runs out first: a guest commit
-   (commit_refused) or the host's own allocation (hos_alloc_failed). oom_state: 0 not said, 1 the notice up (or about to be), 2 said
-   and the notice closed (or none: HOS_HEADLESS, or no thread for it). The notice is on a thread of its own. wait 0: the caller
+   (commit_refused), the host's own allocation (hos_alloc_failed), the renderer's or the game's Rust (hos_alloc_gave_up,
+   hos_alloc_gave_up_rust). oom_state: 0 not said, 1 the line said and the notice up (or about to be, or for a moment none:
+   Linux's Rust end, which shows none), 2 said and the notice closed (or none: HOS_HEADLESS, no thread for it, or Linux's
+   Rust end). The notice is on a thread of its own. wait 0: the caller
    goes on; wait 1: the caller ends the game next, so it waits until the notice (its own or one already up) is closed, rather
    than end the process before the player could read it */
 DWORD WINAPI hos_out_of_memory_box(LPVOID unused);
