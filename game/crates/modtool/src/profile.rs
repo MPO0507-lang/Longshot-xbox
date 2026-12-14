@@ -191,7 +191,13 @@ pub fn edit_lock(profile: &Path) -> Result<EditGuard> {
 
 /// The profile at `dir` read, changed by `f` and written back (only when `f` changed it), all under its edit lock.
 pub fn edit<T>(dir: &Path, f: impl FnOnce(&mut Profile) -> Result<T>) -> Result<T> {
-    let _lock = edit_lock(dir)?;
+    let lock = edit_lock(dir)?;
+    edit_held(dir, &lock, f)
+}
+
+/// [`edit`] by a caller that holds the profile's edit lock already (`_held`, from [`edit_lock`]): a check, the files'
+/// change and the profile's under one lock, none taking it again.
+pub fn edit_held<T>(dir: &Path, _held: &EditGuard, f: impl FnOnce(&mut Profile) -> Result<T>) -> Result<T> {
     let mut p = Profile::read(dir)?;
     let before = p.to_text();
     let out = f(&mut p)?;

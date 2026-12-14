@@ -426,3 +426,85 @@ fn replace_names_the_mods_it_may_replace_and_no_other() {
     let old: Result<GamebananaInstall, _> = serde_json::from_value(json!({"mod": 1, "file": 2, "replace": true}));
     assert!(old.is_err());
 }
+
+#[test]
+fn an_install_holds_the_profiles_lock_from_its_check_to_each_mods_entry_and_origin() {
+    let w = World::new("gb-held");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let a = zip(&[("mod.toml", &manifest("mooki/a", "1.0.0"))]);
+    let sprint = sevenz(&[("romfs/UI/a.bin", b"data")], |_| {});
+    w.offer(6, "Two", &[(8, "a.zip", a)]);
+    w.offer(9, "Better Sprint", &[(11, "sprint.7z", sprint)]);
+    // (each mod's files and entry written: another program can't take the lock in between, and the entry already
+    // carries its origin)
+    let seen = std::cell::RefCell::new(Vec::new());
+    let events = |e: crate::ops::Event| {
+        if matches!(e, crate::ops::Event::ProfileChanged { .. }) {
+            let free = crate::profile::EditGuard::take(&dir, std::time::Duration::ZERO).is_ok();
+            let p = Profile::read(&dir).unwrap();
+            let origins = p.mods().iter().filter(|e| crate::gamebanana::Origin::of_entry(e).is_some()).count();
+            seen.borrow_mut().push((free, origins));
+        }
+    };
+    let install = |m: u64, file: u64| {
+        let net: Rc<dyn crate::net::Net> = w.net.clone();
+        w.b.with(|cx| {
+            let env = Env { cx, net, id: 7, events: &events, cancelled: &|| false };
+            let op = GamebananaInstall { mod_id: m, file, id: None, plan: false, replace: vec![] };
+            perform(Caller::Cli, Op::GamebananaInstall(op), &env)
+        })
+    };
+    install(6, 8).expect("a Longshot mod");
+    install(9, 11).expect("an emulator mod");
+    assert_eq!(*seen.borrow(), [(false, 1), (false, 2)]);
+    // (a plain add and import hold it too)
+    seen.borrow_mut().clear();
+    let src = crate::testing::Scratch::new("gb-held-src");
+    src.write("Grass/romfs/a.bin", "a");
+    src.write("Own/mod.toml", manifest("me/own", "1.0.0"));
+    let net: Rc<dyn crate::net::Net> = w.net.clone();
+    w.b.with(|cx| {
+        let env = Env { cx, net, id: 7, events: &events, cancelled: &|| false };
+        let path = |p: &str| src.path().join(p).to_string_lossy().into_owned();
+        perform(Caller::Cli, Op::Import(PathArgs { path: path("Grass"), ..PathArgs::default() }), &env).unwrap();
+        perform(Caller::Cli, Op::AddFile(PathArgs { path: path("Own"), ..PathArgs::default() }), &env).unwrap();
+    });
+    assert_eq!(seen.borrow().iter().map(|s| s.0).collect::<Vec<_>>(), [false, false]);
+    assert!(crate::profile::EditGuard::take(&dir, std::time::Duration::ZERO).is_ok(), "let go after");
+}
+
+#[test]
+fn a_plan_is_whole_or_an_error_whenever_it_stops() {
+    let w = World::new("gb-plan-whole");
+    let a = zip(&[("mod.toml", &manifest("mooki/a", "1.0.0"))]);
+    let b = zip(&[("mod.toml", &manifest("mooki/b", "1.0.0"))]);
+    let rar = rar4(&[RarEntry::file("pack/a.lsmod", &a), RarEntry::file("pack/b.lsmod", &b)]);
+    w.offer(6, "Two", &[(8, "two.rar", rar)]);
+    // (cancelled at each point in turn: never a plan of some of the file's mods)
+    let mut stopped = 0;
+    for at in 1..=200u32 {
+        let asked = std::cell::Cell::new(0u32);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= at
+        };
+        let net: Rc<dyn crate::net::Net> = w.net.clone();
+        let r = w.b.with(|cx| {
+            let env = Env { cx, net, id: 7, events: &|_| {}, cancelled: &cancelled };
+            let op = GamebananaInstall { mod_id: 6, file: 8, id: None, plan: true, replace: vec![] };
+            perform(Caller::Cli, Op::GamebananaInstall(op), &env)
+        });
+        match r {
+            Ok(v) => {
+                assert_eq!(v["mods"].as_array().unwrap().len(), 2, "at {at}: {v}");
+                assert!(v.get("failed").is_none(), "at {at}: {v}");
+                break;
+            }
+            Err(e) => {
+                assert_eq!(e.code, "cancelled", "at {at}: {}", e.text);
+                stopped += 1;
+            }
+        }
+    }
+    assert!(stopped > 0, "some points cancelled it");
+}

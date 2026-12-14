@@ -1771,20 +1771,35 @@ fn room_for(dir: &Path, size: u64) -> Result<(), OpError> {
 
 /// A manual mod into the profile: added, or its path changed when the profile has it. Added (no entry of that id),
 /// the trust file's grants left of an earlier mod of that id go first: the new one asks again.
-fn add_manual(dir: &Path, id: &str, rel: &str) -> Result<(), OpError> {
+/// The manual mod `id` at `rel` written into the profile (the edit lock `held` already), with its GameBanana origin
+/// `origin` in the same write (`None`: none, a mod from the player's own disk).
+fn add_manual(
+    dir: &Path,
+    held: &profile::EditGuard,
+    id: &str,
+    rel: &str,
+    origin: Option<&Value>,
+) -> Result<(), OpError> {
     if Profile::read(dir)?.entry(id).is_none_or(profile::Entry::copied) {
-        forget_trust(dir, id)?;
+        forget_trust_held(dir, held, id)?;
     }
     let pin = Pin::Manual { path: rel.to_owned() };
-    Ok(profile::edit(dir, |p| {
-        let Some(e) = p.entry(id) else { return p.add(id, &pin, true) };
+    Ok(profile::edit_held(dir, held, |p| {
+        if p.entry(id).is_none() {
+            p.add(id, &pin, true)?;
+            if let Some(e) = p.entry_mut(id) {
+                e.set_value(crate::gamebanana::KEY, origin);
+            }
+            return Ok(());
+        }
+        let Some(e) = p.entry(id) else { return Ok(()) };
         // (one only written down as copied in: installing it is asking for it)
         let copied = e.copied();
         p.move_pin(id, &pin)?;
         if let Some(e) = p.entry_mut(id) {
-            // (a mod added from the player's own disk is no longer the one GameBanana gave: an install from GameBanana
-            // writes its origin again after this)
-            e.set_value(crate::gamebanana::KEY, None);
+            // (a mod added from the player's own disk is no longer the one GameBanana gave; one from GameBanana gets
+            // its origin in this same write)
+            e.set_value(crate::gamebanana::KEY, origin);
             if copied {
                 e.set_on(true);
             }
@@ -1806,6 +1821,18 @@ fn present_hash(env: &Env<'_, '_>, dir: &Path, id: &str) -> Option<Option<String
 }
 
 fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    add_file_held(a, env, None, None)
+}
+
+/// [`add_file`] under the edit lock `held` when the caller holds it (else taken here): the check of the mod it would
+/// replace, the files' writing and the profile's under that one lock. `origin`: its GameBanana origin, written with its
+/// entry (its `sha256` the mod's), and said as the result's `gamebanana`.
+fn add_file_held(
+    a: &PathArgs,
+    env: &Env<'_, '_>,
+    held: Option<&profile::EditGuard>,
+    origin: Option<&crate::gamebanana::Origin>,
+) -> Result<Value, OpError> {
     let path = Path::new(&a.path);
     let dir = env.profile_dir()?;
     let mods = dir.join("mods");
@@ -1852,12 +1879,17 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         (m, as_package.then_some(staged))
     };
     // (one only written down is not in the profile to the player: added with no --replace. Read under the profile's
-    // edit lock, as another program writes it)
-    let present = {
-        let _lock = profile::edit_lock(&dir)?;
-        let copied = Profile::read(&dir)?.entry(&m.id).is_some_and(profile::Entry::copied);
-        present_hash(env, &dir, &m.id).filter(|_| !copied)
+    // edit lock, held until the profile is written: what is replaced is what was checked)
+    let own;
+    let held = match held {
+        Some(h) => h,
+        None => {
+            own = profile::edit_lock(&dir)?;
+            &own
+        }
     };
+    let copied = Profile::read(&dir)?.entry(&m.id).is_some_and(profile::Entry::copied);
+    let present = present_hash(env, &dir, &m.id).filter(|_| !copied);
     let replaces = present.is_some();
     let same = present.as_ref().is_some_and(|h| h.as_deref() == Some(m.sha256.as_str()));
     if a.plan {
@@ -1885,15 +1917,22 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         }
     };
     drop(scratch);
-    add_manual(&dir, &m.id, &rel)?;
+    let origin = origin.map(|o| {
+        serde_json::to_value(crate::gamebanana::Origin { sha256: m.sha256.clone(), ..o.clone() }).unwrap_or(Value::Null)
+    });
+    add_manual(&dir, held, &m.id, &rel, origin.as_ref())?;
     // (a replace with other files: what the player granted the old mod is not the new one's)
     let forgot = replaces && !same;
     if forgot {
-        forget_grants(&dir, &m.id)?;
+        forget_grants(&dir, held, &m.id)?;
     }
     (env.events)(Event::ProfileChanged { code_changed: m.code });
-    Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaced": replaces, "grants_dropped": forgot,
-              "code": m.code, "restart": m.code}))
+    let mut r = json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaced": replaces,
+                       "grants_dropped": forgot, "code": m.code, "restart": m.code});
+    if let Some(o) = origin {
+        r["gamebanana"] = o;
+    }
+    Ok(r)
 }
 
 /// The folder of the mod an unpacked archive holds: the archive's root when it has `mod.toml`, else its one top folder
@@ -1941,7 +1980,12 @@ fn copy_package(from: &Path, to: &Path) -> Result<(), OpError> {
 
 /// The trust file's acceptance, unsafe grants and confirmed origins of `id` dropped (its profile entry is gone or new).
 fn forget_trust(dir: &Path, id: &str) -> Result<(), OpError> {
-    let _lock = profile::edit_lock(dir)?;
+    let lock = profile::edit_lock(dir)?;
+    forget_trust_held(dir, &lock, id)
+}
+
+/// [`forget_trust`] under the edit lock `_held` the caller holds.
+fn forget_trust_held(dir: &Path, _held: &profile::EditGuard, id: &str) -> Result<(), OpError> {
     let mut t = profile::Trust::read(dir)?;
     t.forget(id)?;
     t.write()?;
@@ -1949,8 +1993,8 @@ fn forget_trust(dir: &Path, id: &str) -> Result<(), OpError> {
 }
 
 /// A mod's grants dropped: its entry's `granted`, and its trust file's acceptance and unsafe grants.
-fn forget_grants(dir: &Path, id: &str) -> Result<(), OpError> {
-    let _lock = profile::edit_lock(dir)?;
+/// Under the edit lock `_held` the caller holds.
+fn forget_grants(dir: &Path, _held: &profile::EditGuard, id: &str) -> Result<(), OpError> {
     // (the trust file's change made first, in memory: its one refusal comes before anything is written)
     let mut t = profile::Trust::read(dir)?;
     t.forget(id)?;
@@ -1990,7 +2034,11 @@ fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         }
         let zip_name = |d: &Path| (unpacked.is_some() && d == root).then(|| stem.clone()).flatten();
         let name_of = |d: &Path| a.name.clone().or_else(|| zip_name(d));
-        if a.plan { plan_found(env, &found, name_of) } else { import_found(env, &found, name_of, &a.replace) }
+        if a.plan {
+            plan_found(env, &found, name_of)
+        } else {
+            import_found(env, &found, name_of, &a.replace, None, |_| None)
+        }
     });
     drop(scratch);
     result
@@ -2025,15 +2073,16 @@ fn import_ids(found: &[PathBuf], name_of: &impl Fn(&Path) -> Option<String>) -> 
 
 /// Refused, naming each, when any of the mods `ids` (each with the folder it would be imported from, `None` for one
 /// added as a Longshot mod) would replace one of the profile's that `allowed` does not name: checked together under
-/// the profile's edit lock, before anything is written (`verb`: the command the error tells the player to run again).
+/// the profile's edit lock `_held` (which the caller keeps until the profile is written), before anything is written
+/// (`verb`: the command the error tells the player to run again).
 fn refuse_replacing(
     env: &Env<'_, '_>,
     dir: &Path,
+    _held: &profile::EditGuard,
     ids: &[(&str, Option<&Path>)],
     allowed: &[String],
     verb: &str,
 ) -> Result<(), OpError> {
-    let _lock = profile::edit_lock(dir)?;
     let mut taken = Vec::new();
     for (id, src) in ids {
         let replaces = match src {
@@ -2106,16 +2155,26 @@ fn import_found(
     found: &[PathBuf],
     name_of: impl Fn(&Path) -> Option<String>,
     replace: &[String],
+    held: Option<&profile::EditGuard>,
+    origin_of: impl Fn(&Path) -> Option<crate::gamebanana::Origin>,
 ) -> Result<Value, OpError> {
     let dir = env.profile_dir()?;
     let mods = dir.join("mods");
     // (every id before anything is written: two mods of one id would leave the last alone, both reported imported)
     let ids = import_ids(found, &name_of)?;
-    // (each checked before anything is written, under the profile's edit lock; a profile that can't be read stops the
-    // import here)
+    // (each checked before anything is written, under the profile's edit lock, held until the last mod's entry is
+    // written: what is replaced is what was checked. A profile that can't be read stops the import here)
+    let own;
+    let held = match held {
+        Some(h) => h,
+        None => {
+            own = profile::edit_lock(&dir)?;
+            &own
+        }
+    };
     let pairs: Vec<(&str, Option<&Path>)> =
         ids.iter().map(String::as_str).zip(found.iter().map(|p| Some(p.as_path()))).collect();
-    refuse_replacing(env, &dir, &pairs, replace, "import")?;
+    refuse_replacing(env, &dir, held, &pairs, replace, "import")?;
     let mut out = Vec::new();
     let mut code = false;
     for src in found {
@@ -2128,9 +2187,13 @@ fn import_found(
         let replaced = before.is_some();
         let off = switched_off(&dir, src)?;
         let sha256 = made.write(&to)?;
-        add_manual(&dir, &made.id, &format!("mods/{}", made.folder))?;
+        // (its GameBanana origin, when it has one, written with its entry: never a mod installed without it)
+        let origin = origin_of(src).map(|o| {
+            serde_json::to_value(crate::gamebanana::Origin { sha256: sha256.clone(), ..o }).unwrap_or(Value::Null)
+        });
+        add_manual(&dir, held, &made.id, &format!("mods/{}", made.folder), origin.as_ref())?;
         if off {
-            profile::edit(&dir, |p| {
+            profile::edit_held(&dir, held, |p| {
                 if let Some(e) = p.entry_mut(&made.id) {
                     e.set_on(false);
                 }
@@ -2139,13 +2202,17 @@ fn import_found(
         }
         // (imported over a mod of that id with other files: what was granted it is not the new one's)
         if before.is_some_and(|h| h.as_deref() != Some(sha256.as_str())) {
-            forget_grants(&dir, &made.id)?;
+            forget_grants(&dir, held, &made.id)?;
         }
         code |= made.exefs;
         // (code: ExeFS patches, which the next start builds in; restart: the game running must restart for it;
         // replaced: it took the place of the profile's mod of its id, an earlier import or the folder itself)
-        out.push(json!({"id": made.id, "sha256": sha256, "left_out": made.left_out, "code": made.exefs,
-                        "restart": made.exefs, "replaced": replaced}));
+        let mut r = json!({"id": made.id, "sha256": sha256, "left_out": made.left_out, "code": made.exefs,
+                           "restart": made.exefs, "replaced": replaced});
+        if let Some(o) = origin {
+            r["gamebanana"] = o;
+        }
+        out.push(r);
     }
     (env.events)(Event::ProfileChanged { code_changed: code });
     Ok(Value::Array(out))
