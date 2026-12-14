@@ -12563,8 +12563,9 @@ static bool fit_draw_shape(const Program& p, const NvnState& s, const DrawArgs& 
 }
 
 static bool wide_fixed_basis_requested() {
-    static const bool keep_game_aa = env_on("RX_VK_DLSS_GAME_AA");
-    if (!private_wide_dlss_on() || !keep_game_aa || !rec::parts_wanted() || !private_fit_recording_part()) return false;
+    // DLSS clears the weights, but the blend/encode dispatch still runs. The private replay
+    // reads the very same weights descriptor, whether cleared or filled by the game.
+    if (!private_wide_dlss_on() || !rec::parts_wanted() || !private_fit_recording_part()) return false;
     const auto& settings = settings_now();
     // Renderer-owned FG reports off while Streamline is generating. Require every FG route to be off.
     return settings.game_aa == 0 && dev.hdr && !dev.offscreen && opts.hdr == 2 &&

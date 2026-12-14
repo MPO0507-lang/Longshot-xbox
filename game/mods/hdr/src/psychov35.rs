@@ -345,7 +345,7 @@ fn scene_tone_map_with_fit<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak
     (out, [level, scale, target[0], target[1], target[2]])
 }
 
-/// The private opt-in, defaulting to stock. It requires Native HDR, a retained game AA path and DLSS Quality.
+/// The private opt-in, defaulting to stock. Native HDR DLSS Quality can use cleared or retained blend weights.
 /// The renderer also checks the active recording, provider and effects before attempting the route.
 pub const WIDE_DLSS_SWITCH: &str = "HOS_WIDE_SCENE_DLSS";
 

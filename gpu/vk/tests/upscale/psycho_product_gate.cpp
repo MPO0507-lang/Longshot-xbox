@@ -32,10 +32,11 @@ TEST_CASE("the product opt-in reserves the ordinary path when Quality or a prote
     const auto packet = read_repo_file("gpu/vk/wide_fit_ordered.h");
     const auto switches = read_repo_file("gpu/vk/switches.def");
     const auto route = region(draw, "static bool wide_fixed_basis_requested()", "static bool wide_fit_requested()");
-    for (const std::string_view gate : {"private_wide_dlss_on()", "keep_game_aa", "opts.hdr == 2",
+    for (const std::string_view gate : {"private_wide_dlss_on()", "settings.game_aa == 0", "opts.hdr == 2",
             "upscaler_rows::DLSS", "== 67", "settings.frame_generation == 0", "framegen_running() == 0", "!dlssg_active()",
             "rec::parts_wanted()", "private_fit_recording_part()"})
         CHECK_MESSAGE(has(route, gate), gate);
+    CHECK_FALSE(has(route, "RX_VK_DLSS_GAME_AA"));
     const auto hdr = read_repo_file("game/mods/hdr/src/psychov35.rs");
     CHECK(has(hdr, "WIDE_DLSS_SWITCH: &str = \"HOS_WIDE_SCENE_DLSS\""));
     CHECK(has(switches, "SW(HOS_WIDE_SCENE_DLSS, attempt, bool, \"off\""));

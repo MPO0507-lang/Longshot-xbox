@@ -399,6 +399,11 @@ parts = [{ block = "static bool wide_identity_sample(" }, { block = "static void
 source = "gpu/vk/vk_draw.cpp"
 parts = [{ block = "static bool wide_fixed_basis_requested(" }, { block = "static bool wide_fit_requested(" }]
 
+[[psycho_fit_route_guards.mutant]]
+name = "require the retained-AA override even when DLSS clears the weights"
+replace = [["!private_wide_dlss_on()", "!private_wide_dlss_on() || !env_on(\"RX_VK_DLSS_GAME_AA\")"]]
+output = "DLSS Quality with cleared AA weights should enter the private producer"
+
 [psycho_fit_geometry_guard]
 source = "gpu/vk/vk_draw.cpp"
 parts = [{ block = "static bool fit_draw_shape(" }]
