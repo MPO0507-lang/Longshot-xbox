@@ -19,6 +19,8 @@
 /// longshot-rs`) and the builder in separate cargo invocations, never together.
 pub const FAKE: bool = cfg!(feature = "fake");
 
+/// The game's Rust allocations at Windows' commit limit: they wait for memory as the host's do.
+pub mod alloc;
 pub mod bindings;
 pub mod ctx;
 pub mod devices;
