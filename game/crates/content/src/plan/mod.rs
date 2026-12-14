@@ -433,7 +433,8 @@ impl Content {
 
     /// A plan's declarations read back for the mod `mod_id`, each declared again.
     pub fn from_plan(mod_id: &str, default_language: &str, text: &[u8]) -> Result<Content, PlanError> {
-        let root = json::parse_with_members(text, DECLS + 8).map_err(PlanError::NotJson)?;
+        // (the declarations together are longer than a mod's file may be: each is checked again as it is declared)
+        let root = json::parse_ours(text, DECLS + 8).map_err(PlanError::NotJson)?;
         let ok = root.get("content").and_then(Json::as_f64) == Some(1.0)
             && root.get("mod").and_then(Json::as_str) == Some(mod_id);
         let Some(decls) = root.get("decls").and_then(Json::as_array).filter(|_| ok) else {

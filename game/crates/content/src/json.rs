@@ -33,6 +33,12 @@ pub fn parse_with_members(text: &[u8], members: usize) -> Result<Json, JsonError
     strict_json::parse_bytes(text, Rules { members: Some(members), ..Rules::CONTENT }).map(Json::from)
 }
 
+/// [`parse_with_members`] of a text of any length, for a file this crate made whose reader caps it (a kept plan: the
+/// loader reads one of at most 16 MiB), not one a mod brings.
+pub fn parse_ours(text: &[u8], members: usize) -> Result<Json, JsonError> {
+    strict_json::parse_bytes(text, Rules { members: Some(members), max_bytes: None, ..Rules::CONTENT }).map(Json::from)
+}
+
 impl From<Node> for Json {
     fn from(n: Node) -> Json {
         match n.kind {
