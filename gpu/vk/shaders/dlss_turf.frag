@@ -2,7 +2,7 @@
 // (longshot, #1449) The simulated turf's motion (dlss_turf.vert): where the blade is what the scene shows (inside the
 // outline the game's fragment stage cuts it to, its depth within pc.tolerance steps of the scene's), the motion from
 // where it is now (the pixel, the jitter taken off) to where it was, in render pixels as shaders/dlss_prep.comp and
-// dlss_actor.frag make them
+// dlss_actor.frag make them. With RX_VK_DLSS_TURF=show (pc.mode bit 0) every such pixel gets one fixed motion instead
 #extension GL_GOOGLE_include_directive : require
 #include "dlss_turf.glsl"
 

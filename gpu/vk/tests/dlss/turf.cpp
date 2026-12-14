@@ -183,10 +183,9 @@ TEST_CASE("the stages' push constants are dlss_turf::Push's, and their table is 
         CHECK(src_has(text, "#include \"dlss_turf.glsl\""));
         CHECK(!src_has(text, "push_constant"));
     }
-    CHECK(dlss_turf::kSlots == 1048576u);
     CHECK(dlss_turf::kProbes == 16u);
-    CHECK(src_has(shared, "const uint kSlots = 1048576u, kProbes = 16u;"));
-    CHECK(dlss_turf::kTableBytes == 16ull << 20);
+    CHECK(src_has(shared, "const uint kProbes = 16u;"));
+    CHECK(src_has(shared, "uint turf_slots() { return 1u << ((pc.mode >> 16) & 31u); }"));
     // the record's words, the count's and the draw arguments' places, as the header has them
     const std::string keys = read_repo_file("gpu/vk/shaders/dlss_turf_keys.comp"), vert = read_repo_file("gpu/vk/shaders/dlss_turf.vert");
     CHECK(dlss_turf::kRecordBytes == 48u);
@@ -211,10 +210,11 @@ TEST_CASE("a pool's push constants: the frame before's values, or this frame's w
     }
     now.unfaded = 0, then.unfaded = 1;
     dlss_turf::Switch sw;
-    const dlss_turf::Push paired = dlss_turf::push(now, &then, 3, sw);
+    const dlss_turf::Push paired = dlss_turf::push(now, &then, 3, 21, sw);
     CHECK((paired.mode & dlss_turf::kPaired) != 0u);
     CHECK((paired.mode & dlss_turf::kShow) == 0u);
-    CHECK((paired.mode >> 8) == 3u);
+    CHECK(((paired.mode >> 8) & 0xffu) == 3u);
+    CHECK(((paired.mode >> 16) & 31u) == 21u);   // (the table's slots: 2^21)
     CHECK(paired.eye_now[1] == 2.0f);
     CHECK(paired.eye_then[1] == 3.0f);
     CHECK(paired.origin_then[2] == 22.0f);
@@ -225,7 +225,7 @@ TEST_CASE("a pool's push constants: the frame before's values, or this frame's w
     CHECK(paired.reach == 0.0f);
     // no frame before: its values are this frame's, and the pool is not drawn (turf_motion leaves it out)
     sw.show = true, sw.reach = 40.0f;
-    const dlss_turf::Push alone = dlss_turf::push(now, nullptr, 0, sw);
+    const dlss_turf::Push alone = dlss_turf::push(now, nullptr, 0, 18, sw);
     CHECK((alone.mode & dlss_turf::kPaired) == 0u);
     CHECK((alone.mode & dlss_turf::kShow) != 0u);
     CHECK(alone.eye_then[1] == alone.eye_now[1]);
@@ -249,6 +249,22 @@ TEST_CASE("one draw a pool is taken: the one into the scene's depth, else the fi
     // a fifth pool is left out, a later draw of a taken one is not
     CHECK(pick({1, 2, 3, 4, 5, 2}, {false, false, false, false, true, true}) == std::vector<size_t>{0, 5, 2, 3});
     CHECK(dlss_turf::kPoolsMost == 4u);
+}
+
+TEST_CASE("the tables are twice the pools' room or more: half full at most, so a blade finds a slot in 16 tries") {
+    using dlss_turf::slots_for;
+    CHECK(slots_for(0) == 18u);
+    CHECK(slots_for(2 * 138240ull) == 20u);    // (the game's own cap, two pools: 16 MB a table)
+    CHECK(slots_for(2 * 524288ull) == 21u);    // (the largest setting, two pools: 32 MB a table)
+    CHECK((1ull << slots_for(2 * 524288ull)) >= 2 * 2 * 524288ull);
+    CHECK(slots_for(1ull << 40) == 22u);       // (never over 64 MB a table)
+    CHECK(dlss_turf::table_bytes(20) == 16ull << 20);
+    // (seen at Hyrule Field with a million slots for 830,000 blades: 15 % of them found no room)
+    CHECK((1ull << slots_for(830000)) >= 2 * 830000ull);
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    CHECK(src_has(chain, "if (!turf_tables_fit(s, dlss_turf::slots_for(room))) return 0;"));
+    // tables made anew hold nothing of the frame before
+    CHECK(src_has(chain, "s.turf_slots = want, s.turf_then_frame = 0;"));
 }
 
 TEST_CASE("the frame before's table is paired with only when it is that frame's") {
@@ -286,16 +302,17 @@ TEST_CASE("RX_VK_DLSS_TURF: on when unset, 0 off, a number over 1 the reach, sho
     static_assert(!parse_switch("0").on && parse_switch("12").reach == 12.0f);
 }
 
-TEST_CASE("the turf's programs are the two kinds' pre-pass and lit pass, and the chain and the draw recording take them") {
+TEST_CASE("the turf's programs are the two kinds' pre-pass, and the chain and the draw recording take them") {
     using namespace dlss_turf;
     REQUIRE(program(0x33e658058d297eadull));
     CHECK(program(0x33e658058d297eadull)->type == kBlade);
     CHECK(program(0x33e658058d297eadull)->cut);
-    CHECK(program(0xd2836c686e8b1c3cull)->type == kBlade);
-    CHECK(!program(0xd2836c686e8b1c3cull)->cut);
+    REQUIRE(program(0x716677ac6f207c53ull));
     CHECK(program(0x716677ac6f207c53ull)->type == kRibbon);
     CHECK(program(0x716677ac6f207c53ull)->cut);
-    CHECK(program(0x3b072f1a3452b908ull)->type == kRibbon);
+    // (the lit passes draw the same blades on the pre-pass's depth: not noted)
+    CHECK(program(0xd2836c686e8b1c3cull) == nullptr);
+    CHECK(program(0x3b072f1a3452b908ull) == nullptr);
     CHECK(program(0xe56b2a466be24f0full) == nullptr);   // (Link's hair: the motion capture's)
     CHECK(kPoolAt == 476u * 4u);
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp"), chain = read_repo_file("gpu/vk/vk_temporal.cpp");

@@ -28,18 +28,28 @@ constexpr uint32_t kCountAt = 12, kRecordsAt = 16, kRecordBytes = 48;
 /// Where the game's programs that draw a pool have its address: this byte of c0 (its word 476)
 constexpr uint32_t kPoolAt = 0x770;
 
-/// The table a frame's directions are kept in, by the blade's root: kSlots slots of four words (a tag and the
-/// direction), kProbes tried for a blade. shaders/dlss_turf.glsl has the same two numbers
-constexpr uint32_t kSlots = 1u << 20, kProbes = 16;
-constexpr uint64_t kTableBytes = (uint64_t)kSlots * 16;
+/// The table a frame's directions are kept in, by the blade's root: slots of four words (a tag and the direction),
+/// kProbes tried for a blade (shaders/dlss_turf.glsl has the same number). Its slots are a power of two, twice the
+/// room of the frame's pools or more: half full at most, so that 16 tries find a free slot (a table of a million
+/// slots lost 15 % of Hyrule Field's 830,000 blades). 2^18 to 2^22 slots: 4 MB to 64 MB, and there are two tables
+constexpr uint32_t kProbes = 16, kSlotsLeast = 18, kSlotsMost = 22;
+/// The power of two of the slots for pools with room for `blades` records in all
+constexpr uint32_t slots_for(uint64_t blades) {
+    uint32_t n = kSlotsLeast;
+    while (n < kSlotsMost && (1ull << n) < blades * 2) n++;
+    return n;
+}
+constexpr uint64_t table_bytes(uint32_t slots_log2) { return (16ull << slots_log2); }
 /// The work buffer of a frame (shaders/dlss_turf_keys.comp): 16 words of counts, then four words of draw arguments
 /// for each of the frame's pools
 constexpr uint32_t kCountWords = 16, kPoolsMost = 4;
 constexpr uint64_t kWorkBytes = (kCountWords + kPoolsMost * 4) * 4;
 
-/// The game's programs that draw a pool, by key: each kind's depth pre-pass (its fragment stage cuts the blade's
-/// outline by a word of its own block, kCutWord of c5) and its lit pass (no cut: it draws on the pre-pass's depth).
-/// Both read the camera's place from c3 and the turf block from c4 (kEyeWords, kOriginWord and the rest)
+/// The game's programs whose draws are noted, by key: each kind's depth pre-pass, which draws into the scene's depth
+/// target (its fragment stage cuts the blade's outline by a word of its own block, kCutWord of c5). They read the
+/// camera's place from c3 and the turf block from c4 (kEyeWords, kOriginWord and the rest). Each kind's lit pass
+/// (d2836c686e8b1c3c, 3b072f1a3452b908) draws the same blades on that depth and is not noted: it has the pool's
+/// address at another place of c0, and nothing it could add
 struct Known {
     uint64_t key;
     Type type;
@@ -47,9 +57,7 @@ struct Known {
 };
 constexpr Known kPrograms[] = {
     {0x33e658058d297eadull, kBlade, true},
-    {0xd2836c686e8b1c3cull, kBlade, false},
     {0x716677ac6f207c53ull, kRibbon, true},
-    {0x3b072f1a3452b908ull, kRibbon, false},
 };
 constexpr const Known* program(uint64_t key) {
     for (const Known& k : kPrograms)
@@ -115,7 +123,7 @@ struct Push {
     float cut = 0;             // (the pre-pass's alpha cut on the blade's outline; 0: none)
     uint32_t tolerance = 0;    // (the steps a blade may be off the scene's depth and still be drawn)
     float reach = 0;           // (Switch::reach)
-    uint32_t mode = 0;         // (kShow, kPaired, and the pool's number in the frame from bit 8)
+    uint32_t mode = 0;         // (kShow, kPaired, the pool's number in the frame from bit 8, the table's slots from bit 16)
 };
 static_assert(sizeof(Push) == 112, "dlss_turf.glsl's push constants");
 constexpr uint32_t kShow = 1, kPaired = 2;
@@ -123,8 +131,8 @@ constexpr uint32_t kShow = 1, kPaired = 2;
 /// A pool's push constants: what its blades go by now, and what the same kind of blade went by the frame before
 /// (then: null when that frame's table cannot be paired with, or had no draw of the kind; this frame's then stand
 /// in, the table is not read, and the pool is not drawn). number: the pool's place among the frame's, which its draw
-/// arguments are kept by
-inline Push push(const Frame& now, const Frame* then, uint32_t number, const Switch& sw) {
+/// arguments are kept by. slots_log2: the tables' slots (slots_for)
+inline Push push(const Frame& now, const Frame* then, uint32_t number, uint32_t slots_log2, const Switch& sw) {
     const Frame& b = then ? *then : now;
     Push p;
     for (int i = 0; i < 3; i++) {
@@ -134,7 +142,7 @@ inline Push push(const Frame& now, const Frame* then, uint32_t number, const Swi
     }
     p.flat_now = now.unfaded, p.flat_then = b.unfaded;
     p.reach = sw.reach;
-    p.mode = (sw.show ? kShow : 0u) | (then ? kPaired : 0u) | (number & 0xffu) << 8;
+    p.mode = (sw.show ? kShow : 0u) | (then ? kPaired : 0u) | (number & 0xffu) << 8 | (slots_log2 & 31u) << 16;
     return p;
 }
 

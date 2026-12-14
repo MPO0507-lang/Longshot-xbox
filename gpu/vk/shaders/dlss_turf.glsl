@@ -24,11 +24,14 @@ layout(push_constant) uniform P {
     uint tolerance;     // (the steps a blade may be off the scene's depth and still be drawn)
     float reach;        // (blades farther than this from the camera keep the motion under them; 0: every blade)
     uint mode;          // (bit 0: every pixel drawn gets one fixed motion, to see what is drawn; bit 1: the frame before's
-                        // table is that frame's; bits 8-15: the pool's number in the frame)
+                        // table is that frame's; bits 8-15: the pool's number in the frame; bits 16-20: the table's
+                        // slots, as a power of two)
 } pc;
 
-// The table: kSlots slots of four words, a blade's tag (0: free) and its direction's three words
-const uint kSlots = 1048576u, kProbes = 16u;
+// The table: slots of four words, a blade's tag (0: free) and its direction's three words; turf_slots() of them, a
+// power of two that is twice the pools' room or more (gpu/vk/dlss_turf.h slots_for), kProbes tried for a blade
+const uint kProbes = 16u;
+uint turf_slots() { return 1u << ((pc.mode >> 16) & 31u); }
 // The grid a root is rounded to for its key: finer than two blades are apart, coarser than a float's last bits
 const float kGrid = 4096.0;
 
@@ -45,6 +48,6 @@ uint turf_mix(uint h) {
 void turf_key(vec3 root, out uint slot, out uint tag) {
     const ivec3 q = ivec3(floor(clamp(root * kGrid, vec3(-2.0e9), vec3(2.0e9))));
     const uint h = turf_mix(uint(q.x) ^ turf_mix(uint(q.y) ^ turf_mix(uint(q.z) ^ 0x9e3779b9u)));
-    slot = h & (kSlots - 1u);
+    slot = h & (turf_slots() - 1u);
     tag = turf_mix(h ^ 0x7f4a7c15u) | 1u;
 }

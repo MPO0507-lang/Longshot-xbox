@@ -40,8 +40,9 @@ void main() {
     turf_key(root, slot, tag);
     vec3 leant = vec3(0.0);
     bool found = false;
+    const uint mask = turf_slots() - 1u;
     for (uint k = 0u; k < kProbes && !found; k++) {
-        const uint s = ((slot + k) & (kSlots - 1u)) * 4u;
+        const uint s = ((slot + k) & mask) * 4u;
         const uint t = then.w[s];
         if (t == 0u) break;
         if (t != tag) continue;

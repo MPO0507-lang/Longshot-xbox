@@ -31,9 +31,10 @@ void main() {
     atomicAdd(work.w[1], 1u);
     uint slot, tag;
     turf_key(root, slot, tag);
+    const uint mask = turf_slots() - 1u;
     if ((pc.mode & 2u) != 0u) {
         for (uint k = 0u; k < kProbes; k++) {
-            const uint s = ((slot + k) & (kSlots - 1u)) * 4u;
+            const uint s = ((slot + k) & mask) * 4u;
             const uint t = then.w[s];
             if (t == 0u) break;
             if (t != tag) continue;
@@ -43,7 +44,7 @@ void main() {
         }
     }
     for (uint k = 0u; k < kProbes; k++) {
-        const uint s = ((slot + k) & (kSlots - 1u)) * 4u;
+        const uint s = ((slot + k) & mask) * 4u;
         const uint was = atomicCompSwap(now.w[s], 0u, tag);
         // (the slot is this blade's; one with the same tag is a blade on the same root: one direction for both)
         if (was != 0u && was != tag) continue;
