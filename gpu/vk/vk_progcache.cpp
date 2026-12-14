@@ -500,7 +500,7 @@ RecordedProbe probe_recorded_with_deadline(const StoreRecord& rec, const std::st
 #endif
         std::promise<RecordedProbe> result;
         auto ready = result.get_future();
-        std::thread([rec, def, result = std::move(result)]() mutable {
+        thread_stack::thread([rec, def, result = std::move(result)]() mutable {
             result.set_value(probe_recorded(rec, def));
         }).detach();
         if (ready.wait_for(std::chrono::milliseconds(750)) == std::future_status::ready) return ready.get();

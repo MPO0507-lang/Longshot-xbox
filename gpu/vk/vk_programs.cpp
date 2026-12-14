@@ -849,7 +849,7 @@ void programs_play_begin() {
     if (!programs_in_play.exchange(true) && programs_load_at_create() && precompile_wanted()) {
         try {
             const NewNothrow nothrow;
-            std::thread(load_ram_sampler).detach();
+            thread_stack::thread(load_ram_sampler).detach();
         } catch (const std::exception& e) {
             logf("vk: load marker RAM sampling unavailable: %s", e.what());
         }

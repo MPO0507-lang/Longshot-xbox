@@ -99,6 +99,7 @@
 #include "cxx_escape.h"   // (fork_join: a helper that cannot be started at the commit limit leaves its part to the caller)
 #include "settings/settings.h"   // (settings_start: the hidden settings read once)
 #include "setting_text.h"          // (a hidden setting as its old switch's text, for linux_pressure's rules)
+#include "thread_stack.h"   // (macOS: a thread with the renderer's stack, not the 512 KiB default)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -3146,7 +3147,7 @@ bool pack_load() {
     }
     if (!table->empty() && !decoding) {
         try {
-            std::thread(pack_decode_thread).detach();
+            thread_stack::thread(pack_decode_thread).detach();
         } catch (const std::exception& e) {
             logf("vk: texture packs: no thread to decode their images (%s): tried again in 5 s", e.what());
             retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
