@@ -945,20 +945,30 @@ impl Place {
             let older = serde_json::to_vec(&older).map_err(|e| failed(e.to_string()))?;
             let linked = std::fs::write(&tmp, &older).and_then(|()| std::fs::hard_link(&tmp, &to));
             let _ = std::fs::remove_file(&tmp);
-            if let Err(e) = linked
-                && e.kind() != std::io::ErrorKind::AlreadyExists
-            {
-                use std::io::Write as _;
-                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&to)
-                    && f.write_all(&older).is_err()
-                {
-                    // (a part written is no listing: the older builder fetches the source again)
-                    let _ = std::fs::remove_file(&to);
-                }
+            match linked {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => write_new(&to, &older).map_err(|e| {
+                    // (the source is not marked fetched: an older builder sharing the cache would find it empty)
+                    failed(format!("{}: {e}", to.display()))
+                })?,
+                _ => (),
             }
         }
         Ok(())
     }
+}
+
+/// `bytes` written to a file made at `to`, when none is there (one there already is kept: Ok); a part written is
+/// removed, never left for a listing.
+fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(to) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    f.write_all(bytes).and_then(|()| f.sync_all()).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
 }
 
 /// Now, as RFC 3339 in UTC (`2026-11-24T10:00:00Z`).
@@ -1070,6 +1080,16 @@ mod tests {
             "the older builder's own, untouched"
         );
         assert!(place.listing(&s).mods.is_empty(), "this builder's own, once written");
+    }
+
+    #[test]
+    fn the_older_builders_listing_made_without_a_hard_link_never_replaces_one() {
+        let dir = crate::testing::Scratch::new("sources-write-new");
+        let to = dir.path().join(LEGACY_LISTING);
+        write_new(&to, b"first").unwrap();
+        write_new(&to, b"second").unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"first");
+        assert!(write_new(&dir.path().join("missing/listing.json"), b"x").is_err(), "a failure is said");
     }
 
     #[test]
