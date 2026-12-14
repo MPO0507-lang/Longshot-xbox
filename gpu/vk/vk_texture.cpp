@@ -186,6 +186,12 @@ VkFormat storage_view_format(VkFormat f) {
 VkFormat image_format_of(VkFormat vf, bool astc_decoded) {
     return is_depth_format(vf) ? vf : astc_decoded ? VK_FORMAT_R8G8B8A8_UNORM : linear_twin(vf);
 }
+/// (longshot) Whether a format's texel is 4 bytes, one uncompressed colour texel (R8G8B8A8/B8G8R8A8/A8B8G8R8,
+/// A2R10G10B10/A2B10G10R10, R16G16, R32, B10G11R11, E5B9G9R9): the class a forced R32 storage view may alias
+static bool four_byte_texel(VkFormat f) {
+    const int v = (int)f;
+    return (v >= 37 && v <= 69) || (v >= 77 && v <= 83) || (v >= 98 && v <= 100) || v == 122 || v == 123;
+}
 /// (longshot) The format a view of an image takes for a use: the view's NVN format as this device has it (widened), the image's own
 /// for depth and for a format Vulkan lacks, decoded ASTC as RGBA8, ASTC kept as BC3 as BC3 (sampled only); UNDEFINED: no such view
 /// (a compressed format is no target). texture_view's choice, and the pipeline state list's: one rule for both
@@ -206,7 +212,11 @@ VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn
         else
             f = srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
     }
-    if (use == ViewUse::Storage) f = force_format != VK_FORMAT_UNDEFINED ? force_format : storage_view_format(f);
+    // (a forced storage format only where the image's texel is the same 4 bytes: a view outside the image's format class,
+    // R32_UINT of an R16_UINT or R32G32_UINT image, is no valid view, and the shader would read a dummy)
+    if (use == ViewUse::Storage)
+        f = force_format != VK_FORMAT_UNDEFINED && four_byte_texel(image) && four_byte_texel(force_format) ? force_format
+                                                                                                          : storage_view_format(f);
     // (the generic RGB9E5 stand-in's input on Apple, vk_draw.cpp: the shared image's own R11G11B10, as its draws wrote it.
     // Only that one: the other forced sampled views keep their view's format)
     if (use == ViewUse::Sample && force_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && image == force_format) f = force_format;
