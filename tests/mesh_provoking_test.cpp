@@ -1,5 +1,5 @@
 // (longshot, MeshProvoking: reports/2026-11-14-mesh-provoking.md) The mesh fallback's draws through ProvokingFirst's rotation list
-// with MeshCountDraws' count draws and growing records area, on the CPU. tests/test_mesh_provoking.py cuts vk_draw.cpp's own
+// with MeshCountDraws' count draws and growing records area, on the CPU. tests/test_mesh_provoking.py cuts vk_draw.cpp/vk_draw_quirks.* own
 // FallbackRotation, fallback_record_count, fallback_record, provoking_rotation, provoking_fallback, provoking_fallback_drawn and
 // draw()'s fallback draw into this file and runs them against a model of the GPU: the commands they record act on buffers in order
 // (header updates, fills, copies), a dispatch runs its mesh workgroups (in a random order) through emit_spirv_mesh.cpp
@@ -52,6 +52,12 @@ namespace Shader::Backend::SPIRV {
 constexpr uint32_t MESH_FALLBACK_CAPACITY = 65535, MESH_FALLBACK_DRAW_WORD = 0, MESH_FALLBACK_ALLOC_WORD = 4,
                    MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_CENSUS_WORD = 8, MESH_FALLBACK_AREA_WORD = 10,
                    MESH_FALLBACK_HEADER_WORDS = 16, MESH_DRAW_ID_PUSH_OFFSET = 76, MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET = 64;
+// (the attribute pool, the shared warp's counters and the dropped meshlets' word: never reached here, records_bytes is 0)
+constexpr uint64_t MESH_FALLBACK_POOL_OFFSET = 1ull << 40, MESH_FALLBACK_POOL_BYTES = 0, MESH_FALLBACK_POOL_HEADER_BYTES = 0,
+                   WARP_COUNTER_BYTES = 0;
+constexpr uint32_t MESH_FALLBACK_DROPPED_WORD = 0;
+inline bool MeshFallbackCounters() { return false; }
+inline uint64_t MeshFallbackRecordsBytes() { return 1ull << 40; }
 constexpr uint32_t MESH_FALLBACK_RECORD_WORDS = 240;   // (the first area: 16M words in emit_spirv.h)
 }   // namespace Shader::Backend::SPIRV
 constexpr uint64_t kFirst = Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS;
@@ -154,7 +160,24 @@ struct FallbackBuffers {
     VkBuffer records = VK_NULL_HANDLE, payload = VK_NULL_HANDLE;
     uint64_t records_address = 0, payload_address = 0;
     uint64_t area_words = 0;
+    uint64_t records_bytes = 0;
+    bool warp_counters_cleared = false, dropped_cleared = true;
 } fb;
+std::vector<FallbackBuffers>& fallback_buffers() {
+    static std::vector<FallbackBuffers> none;
+    return none;
+}
+void fallback_warp_counters(VkCommandBuffer, FallbackBuffers&) {}
+void fallback_dropped(VkCommandBuffer) {}
+namespace rt {
+inline bool on() { return false; }
+inline void scene_fallback_recorded(VkCommandBuffer, const Program&) {}
+}   // namespace rt
+bool gprof_on() { return false; }
+struct GprofSpan {
+    GprofSpan(VkCommandBuffer, const char*) {}
+};
+uint32_t fallback_fit_shift = 0;
 bool fallback_buffers_of(const Program&, FallbackBuffers*& f) {
     f = &fb;
     return true;
@@ -178,7 +201,7 @@ SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { return {}; }
 void seg_xfer_refused(const char*, uint64_t, uint64_t, const char*) {}
 void seg_gather(VkCommandBuffer, const SpanRef&, const SegArenaRef&, uint64_t) {}
 uint64_t fallback_buffer_address(VkBuffer b) { return (uint64_t)reinterpret_cast<uintptr_t>(b) << 12; }
-uint32_t mesh_ind_count_word() { return 0; }
+uint32_t mesh_count_word() { return 0; }
 uint64_t fallback_count_bytes(const DrawArgs& d) { return (uint64_t)std::max(d.max, 1) * (uint64_t)(d.stride > 0 ? d.stride : 8); }
 bool bind_descriptors(VkCommandBuffer, VkPipelineBindPoint, const Program&) { return true; }
 VkBuffer mesh_conv_buf = VK_NULL_HANDLE;
@@ -402,6 +425,7 @@ struct {
 
 // ---- vk_draw.cpp, cut by tests/test_mesh_provoking.py ----
 /* CUT_ROTATION */
+FallbackRotation fallback_rotation;
 /* CUT_RECORD_COUNT */
 /* CUT_RECORD */
 /* CUT_PROVOKING */

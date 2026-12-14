@@ -84,6 +84,7 @@ struct Device {
     bool provoking_vertex = false;   // (no provokingVertexLast: MoltenVK)
     bool index8_size = false;
     VkPhysicalDeviceFeatures features{};
+    struct { bool drawid_indirect = true; } policy;   // (device_policy.h: MoltenVK's)
 } dev;
 
 // ---- logs ----
@@ -194,16 +195,23 @@ MeshBatchPass batch;
 MeshBatchPass& mesh_bp() { return batch; }
 @MESH_BATCH_CMD@
 @RECORDS@
+@QUIRKS_TYPES@
+namespace draw_glue {   // (as vk_draw.cpp's: the recording state vk_draw_quirks.cpp uses)
+bool into_recording(VkCommandBuffer cmd) { return records_into_recording(cmd); }
+uint64_t alloc(uint64_t n, uint64_t align) { return stream_alloc(n, align); }
+bool reserve(uint64_t n, uint64_t align) { return stream_reserve(n, align); }
+VkBuffer stream() { return cur ? cur->stream : VK_NULL_HANDLE; }
+uint8_t* stream_mapped() { return cur && cur->stream ? cur->mapped : nullptr; }
+}   // namespace draw_glue
 
 // ---- ProvokingFirst and DrawIdDirect, as vk_draw.cpp has them ----
 uint8_t provoking_need(const Program& p) { return p.provoking ? provoking::kFlat : 0; }
 @PROVOKING_FIRST@
 @TALLY@;
 ProvokingTally provoking_tally;
-namespace {
 @PROVOKING@
 @DRAWID@
-}   // namespace
+@PROVOKING_ROOM@
 
 // ---- what draw() calls around the cut lines ----
 struct Targets {};
@@ -224,7 +232,21 @@ struct Pass {
 Pass& pass() { static Pass p; return p; }
 struct OccGuard {
     void issue() {}
+    void end() {}
 };
+struct U8Widened {   // (8-bit indices widened: never here, the model's device takes 8-bit indices)
+    BufferRef ib, cnt, args;
+    bool gpu_count = false;
+    uint32_t records = 0;
+};
+U8Widened u8_indices_widened(const DrawArgs&, bool) { std::abort(); }
+namespace rt {
+bool on() { return false; }
+bool scene_xfb_wanted(const Program&) { return false; }
+void scene_xfb_drop() {}
+}   // namespace rt
+struct { VkCommandBuffer cmd = VK_NULL_HANDLE; } stats_query;
+template <typename... A> void rt_xfb_capture(A&&...) { std::abort(); }
 struct {   // (CmdBound: what the command buffer has bound; draw() reads cb.dyn.restart and clears cb.ib.on for a gathered index)
     struct {
         bool on = false;
@@ -388,6 +410,7 @@ bool draw_model(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d, Program& pl
     const SegArenaRef seg_ib{}, seg_args{};
     const BufferRef count_records{};
     const fan_indirect::Way fan_way = fan_indirect::Way::Driver;
+    const bool widen_u8 = false, restart_on = false;
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     OccGuard occ;
     (void)pl, (void)game_topo;

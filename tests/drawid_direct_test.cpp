@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (longshot, DrawIdDirect) tests/test_drawid_direct.py: gpu/vk/drawid_direct.h's choice and records, and vk_draw.cpp's drawid_indirect
+// (longshot, DrawIdDirect) tests/test_drawid_direct.py: gpu/vk/drawid_direct.h's choice and records, and vk_draw_quirks.cpp's drawid_indirect
 // with the frame statistics' report (CUT_DRAWID) and draw()'s three direct-draw sites (CUT_SITE_*), cut out of the source, on a
 // model of the recording's stream (stream_alloc's contract, moving to a new stream when one is full) and of MoltenVK 1.4.2: a direct
 // draw of a program that reads the draw index sees a stale draw index (MVKCmdDraw.mm:212, :495; reports/2026-11-14-drawid-direct.md),
@@ -66,10 +66,21 @@ struct Program {
     uint64_t key = 0;
     std::vector<Stage> stages;
 };
+// (device_policy.h: drawid_indirect and driver_census are MoltenVK's; read from driver_id, which the cases set)
+struct Device;
+extern Device dev;
+struct MvkFlag {
+    operator bool() const;
+};
+struct Policy {
+    MvkFlag drawid_indirect, driver_census;
+};
 struct Device {
     VkDriverId driver_id{};
     VkPhysicalDeviceFeatures features{};
+    Policy policy;
 } dev;
+MvkFlag::operator bool() const { return dev.driver_id == VK_DRIVER_ID_MOLTENVK; }
 // the recording's streams: buffer handles 0x5000 + i, each its own bytes; stream_alloc moves to the next when one is full
 struct RecordingRes {
     VkBuffer stream = VK_NULL_HANDLE;
@@ -147,6 +158,12 @@ struct MeshBatchPass {
 MeshBatchPass batch;
 MeshBatchPass& mesh_bp() { return batch; }
 /* CUT_RECORDS */
+namespace draw_glue {   // (vk_draw.cpp's, as the source has them)
+bool into_recording(VkCommandBuffer cmd) { return records_into_recording(cmd); }
+uint64_t alloc(uint64_t n, uint64_t align) { return stream_alloc(n, align); }
+VkBuffer stream() { return cur ? cur->stream : VK_NULL_HANDLE; }
+uint8_t* stream_mapped() { return cur && cur->stream ? cur->mapped : nullptr; }
+}   // namespace draw_glue
 
 /* CUT_DRAWID */
 
@@ -158,6 +175,7 @@ void site_quads(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo,
 /* CUT_SITE_QUADS */
 }
 void site_indexed(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const DrawArgs& d) {
+    const uint32_t first_index = 0;   // (the index buffer's offset in its bind, as before; draw()'s rebase is not modelled)
 /* CUT_SITE_INDEXED */
 }
 void site_plain(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const DrawArgs& d) {

@@ -73,10 +73,21 @@ struct Program {
     uint64_t key = 0;
     std::vector<Stage> stages;
 };
+// (device_policy.h: fan_indirect and driver_census are MoltenVK's; read from driver_id, which the cases set)
+struct Device;
+extern Device dev;
+struct MvkFlag {
+    operator bool() const;
+};
+struct Policy {
+    MvkFlag fan_indirect, driver_census;
+};
 struct Device {
     VkDriverId driver_id{};
     bool index_uint8 = true;
+    Policy policy;
 } dev;
+MvkFlag::operator bool() const { return dev.driver_id == VK_DRIVER_ID_MOLTENVK; }
 struct DrawArgs {   // (vk_draw.h's fields the cut code reads)
     int prim = 0;
     bool indexed = false;
@@ -195,21 +206,31 @@ struct W8Bind {
     explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
 W8Bind widen8_range(VkCommandBuffer, const DrawArgs&, const BufferRef&, bool) { return {}; }
+// (u8 widening: never here; its draw is another test's)
+struct U8Widened {
+    BufferRef ib, args, cnt;
+    bool gpu_count = false;
+    uint32_t records = 0;
+};
+U8Widened u8_indices_widened(const DrawArgs&, bool) { return {}; }
 void draw_sites(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const DrawArgs& d) {
     NvnState s;
     SegArenaRef seg_args, seg_ib;
     struct {
-        bool on = true;
-    } last_ib;
-    struct {
-        VkBool32 restart = VK_FALSE;
-    } last_dyn;
+        struct {
+            bool on = true;
+        } ib;
+        struct {
+            VkBool32 restart = VK_FALSE;
+        } dyn;
+    } cb;
+    const bool widen_u8 = false, restart_on = false;
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     /* CUT_SITE_WAY */
     /* CUT_SITE_GATE */
     /* CUT_SITE_INDIRECT */
     /* CUT_SITE_NOTE */
-    (void)s, (void)last_ib, (void)last_dyn;
+    (void)s, (void)cb, (void)widen_u8, (void)restart_on;
 }
 #undef SKIP_HERE
 

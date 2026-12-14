@@ -60,6 +60,8 @@ def after(text, start, end, start_at=0):
 def fixture(tree):
     vk = tree / "gpu" / "vk"
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
+    quirks_path = vk / "vk_draw_quirks.cpp"   # (the provoking-first, draw-id and quad glue, moved out of vk_draw.cpp)
+    quirks = quirks_path.read_text(encoding="utf-8") if quirks_path.exists() else draw
     internal = (vk / "vk_internal.h").read_text(encoding="utf-8")
     draw_h = (vk / "vk_draw.h").read_text(encoding="utf-8")
     fn = draw.index("void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
@@ -75,10 +77,14 @@ def fixture(tree):
         "@MESH_BATCH_CMD@": block(draw, "VkCommandBuffer mesh_batch_cmd(VkCommandBuffer cmd) {"),
         "@RECORDS@": block(draw, "bool records_into_recording(VkCommandBuffer cmd) {") if "bool records_into_recording(" in draw else "",
         # (provoking_list's gate where the tree has it, the topic's #703: a device without provokingVertexLast, on macOS)
-        "@PROVOKING_FIRST@": block(draw, "bool provoking_first() {") if "bool provoking_first() {" in draw else "",
-        "@TALLY@": block(draw, "struct ProvokingTally {"),
-        "@PROVOKING@": between(draw, "std::vector<uint8_t>& provoking_spare() {", "/// (the fix for the mesh fallback) The static index list"),
-        "@DRAWID@": between(draw, "struct DrawIdTally {", "static_assert(sizeof(VkDrawIndirectCommand) == 16"),
+        "@PROVOKING_FIRST@": block(quirks, "bool provoking_first() {") if "bool provoking_first() {" in quirks else "",
+        "@QUIRKS_TYPES@": between((vk / "vk_draw_quirks.h").read_text(encoding="utf-8"), "std::vector<uint8_t>& provoking_spare();",
+                                  "/// (Widen8") if quirks is not draw else "",
+        "@TALLY@": block(quirks, "struct ProvokingTally {"),
+        "@PROVOKING@": between(quirks, "std::vector<uint8_t>& provoking_spare() {", "/// (the fix for the mesh fallback) The static index list"),
+        "@PROVOKING_ROOM@": block(draw, "ProvokingRoom provoking_room(VkCommandBuffer cmd, const DrawArgs& d) {")
+                            if "ProvokingRoom provoking_room(" in draw else "",
+        "@DRAWID@": between(quirks, "struct DrawIdTally {", "static_assert(sizeof(VkDrawIndirectCommand) == 16"),
         "@SIZES@": between(draw, "uint64_t indirect_bytes(const DrawArgs& d) {", "uint64_t mesh_args_bytes("),
         "@DECIDE@": between(draw, "    const VkPrimitiveTopology game_topo = topo;", "    PipeEntry* pe;", fn),
         # (after the draw's admission, the last place its recording can change, to the segmented variant: Integration 40 has nothing)
