@@ -71,10 +71,17 @@ pub(crate) fn pause_up() -> bool {
     recent_menu(&PAUSE_NS)
 }
 
-/// The pause screen also shows that the map is loaded. It stops updating before Link resumes.
+/// The pause manager can hold a map through a submenu without the pause screen updating.
+/// Keep the observation separate from the screen timestamp used for input and save refusals.
 pub(crate) fn pause_kept_map() -> bool {
-    let at = PAUSE_NS.load(Ordering::Relaxed);
-    at > TITLE_NS.load(Ordering::Relaxed) && (0..crate::state::IN_MAP_NS).contains(&(host_sys::time::now_ns() - at))
+    static HELD_NS: AtomicI64 = AtomicI64::new(0);
+    let now = host_sys::time::now_ns();
+    if crate::pause::types().is_some_and(|held| held & crate::pause::GAME_MENU != 0) {
+        HELD_NS.store(now, Ordering::Relaxed);
+        return true;
+    }
+    let at = HELD_NS.load(Ordering::Relaxed).max(PAUSE_NS.load(Ordering::Relaxed));
+    at > TITLE_NS.load(Ordering::Relaxed) && (0..crate::state::IN_MAP_NS).contains(&(now - at))
 }
 
 fn recent_menu(last: &AtomicI64) -> bool {
