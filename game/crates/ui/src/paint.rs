@@ -849,8 +849,16 @@ impl P<'_, '_> {
             let room = bar_room(b.1, s, &widths);
             pad_tabs(&mut widths, room, s);
             let order = self.doc.nodes.get(&id).map(|node| node.children.clone()).unwrap_or_default();
-            let mut banner =
-                BannerTabs { key, room, selected: sel, order, rtl, sizes: [s, scale], ..BannerTabs::default() };
+            let mut banner = BannerTabs {
+                key,
+                bounds: b.1,
+                room,
+                selected: sel,
+                order,
+                rtl,
+                sizes: [s, scale],
+                ..BannerTabs::default()
+            };
             banner.fit(widths, self.cx.widgets.banner.as_ref());
             let cells = banner.cells.clone();
             self.out.banner = Some(banner);
@@ -1436,8 +1444,8 @@ pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
 }
 
 /// Fade only the visible ink of a cut title, from its inner end to the prompt.
-/// These are just text::paint's atlas quads. Splitting them on whole pixel columns
-/// preserves glyph sampling and works with the ordinary UI renderer and snapshots.
+/// MASK and IMAGE interpolate opacity from the two X positions in `border`.
+/// Only a glyph straddling a two-sided fade's peak needs a second quad.
 fn paint_edge_caption(glyphs: &DrawList, left: f32, right: f32, out: &mut DrawList) {
     let ink_left = glyphs.quads.iter().map(|q| q.rect[0]).fold(f32::INFINITY, f32::min);
     let ink_right = glyphs.quads.iter().map(|q| q.rect[2]).fold(f32::NEG_INFINITY, f32::max);
@@ -1448,8 +1456,11 @@ fn paint_edge_caption(glyphs: &DrawList, left: f32, right: f32, out: &mut DrawLi
     }
     let cut_left = ink_left < left;
     let cut_right = ink_right > right;
-    // Bound the extra geometry even for very wide labels at high resolution.
-    let step = ((hi - lo) / 128.0).ceil().max(1.0);
+    let opaque = match (cut_left, cut_right) {
+        (true, true) => f32::midpoint(lo, hi),
+        (true, false) => hi,
+        _ => lo,
+    };
     for batch in &glyphs.batches {
         let page = Texture::Page(batch.texture & !crate::draw::PAGE_BIT);
         let start = batch.first as usize;
@@ -1459,27 +1470,26 @@ fn paint_edge_caption(glyphs: &DrawList, left: f32, right: f32, out: &mut DrawLi
                 continue;
             }
             let [x0, _, x1, _] = q.rect;
-            let u = |x: f32| q.uv[0] + (x - x0) / (x1 - x0) * (q.uv[2] - q.uv[0]);
-            let mut x = x0.max(lo.floor());
-            let end = x1.min(hi.ceil());
-            while x < end {
-                let next = (x + step).min(end);
-                let t = ((f32::midpoint(x, next) - lo) / (hi - lo)).clamp(0.0, 1.0);
-                let alpha = if cut_left && cut_right {
-                    2.0 * t.min(1.0 - t)
-                } else if cut_left {
-                    t
-                } else {
-                    1.0 - t
-                };
-                let mut strip = *q;
-                strip.rect[0] = x;
-                strip.rect[2] = next;
-                strip.uv[0] = u(x);
-                strip.uv[2] = u(next);
-                strip.color = q.color.map(|c| c * alpha);
-                out.quad(strip, page);
-                x = next;
+            let mut draw = |clear: f32| {
+                let left = x0.max(opaque.min(clear));
+                let right = x1.min(opaque.max(clear));
+                if left >= right {
+                    return;
+                }
+                let u = |x: f32| q.uv[0] + (x - x0) / (x1 - x0) * (q.uv[2] - q.uv[0]);
+                let mut glyph = *q;
+                glyph.rect[0] = left;
+                glyph.rect[2] = right;
+                glyph.uv[0] = u(left);
+                glyph.uv[2] = u(right);
+                glyph.border = [opaque, 0.0, clear, 0.0];
+                out.quad(glyph, page);
+            };
+            if cut_left {
+                draw(lo);
+            }
+            if cut_right {
+                draw(hi);
             }
         }
     }
@@ -1509,8 +1519,9 @@ pub fn tab_button(theme: &Theme, c: [f32; 2], y: [f32; 2], s: f32) -> [f32; 4] {
 /// density so appending more pages never makes the strip wider.
 fn bar_room(b: [f32; 4], s: f32, texts: &[f32]) -> [f32; 2] {
     const STANDARD_TITLES: usize = 8;
-    let left = b[0] + 72.0 * s;
-    let right = (b[2] - 72.0 * s).max(left);
+    let prompt = crate::menu_layout::TAB_PROMPT * s;
+    let left = b[0] + prompt;
+    let right = (b[2] - prompt).max(left);
     if texts.len() <= STANDARD_TITLES {
         return [left, right];
     }
@@ -1525,6 +1536,8 @@ fn bar_room(b: [f32; 4], s: f32, texts: &[f32]) -> [f32; 2] {
 pub struct BannerTabs {
     /// Hosted Tabs widget.
     pub key: Key,
+    /// Last painted host slot, including prompts. A resize can change the next slot before input.
+    pub(crate) bounds: [f32; 4],
     room: [f32; 2],
     selected: usize,
     order: Vec<u32>,
@@ -1554,14 +1567,9 @@ impl BannerTabs {
             let centre = widths[..at].iter().sum::<f32>() + widths[at] * 0.5;
             self.offset = (centre - room * 0.5).clamp(0.0, self.most);
         }
-        if let Some(old) = previous.filter(|b| {
-            b.key == self.key
-                && b.room == self.room
-                && b.sizes == self.sizes
-                && b.rtl == self.rtl
-                && b.order == self.order
-                && b.cells.len() == widths.len()
-        }) {
+        if let Some(old) =
+            previous.filter(|b| b.key == self.key && b.order == self.order && b.cells.len() == widths.len())
+        {
             // The page can acknowledge one choice while the next is already
             // queued, or skip straight to the latest. An unrelated choice wins.
             let pending = if old.selected == self.selected {
@@ -1575,7 +1583,10 @@ impl BannerTabs {
             }
             // Slide only within an unchanged strip. A new menu, resize or refit
             // gets its final position immediately, in step with the rest of the pane.
-            if (self.most - old.most).abs() < 0.01
+            if old.room == self.room
+                && old.sizes == self.sizes
+                && old.rtl == self.rtl
+                && (self.most - old.most).abs() < 0.01
                 && (old.selected != self.selected || old.moving())
                 && (self.offset - old.offset).abs() > f32::EPSILON
             {

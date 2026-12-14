@@ -371,7 +371,7 @@ fn build(f: &FrameIn) -> Built {
         banner,
         "Box",
         &format!(
-            "\"flexDirection\":\"column\",\"alignItems\":\"end\",\"maxSize\":{{\"width\":{name_w:.1}}},\"margin\":{{\"right\":{name_margin:.1}}}"
+            "\"flexDirection\":\"column\",\"alignItems\":\"end\",\"overflow\":\"hidden\",\"maxSize\":{{\"width\":{name_w:.1}}},\"margin\":{{\"right\":{name_margin:.1}}}"
         ),
         "",
     );

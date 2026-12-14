@@ -3960,7 +3960,7 @@ impl Core {
         }
         let hosted = self.hosted.map(|h| h.0).filter(|&h| {
             self.window_frame(h).is_some_and(|f| inside(f, p))
-                || self.hosted_bar.is_some_and(|b| inside(b, p) && self.bar_of(h).is_some())
+                || self.widgets.banner.as_ref().is_some_and(|b| inside(b.bounds, p))
                 || self.hosted_action.is_some_and(|a| inside(a, p))
         });
         if self.pause_body.is_none() && self.hosted.is_some() && self.last.has(flag::HOSTED) {
@@ -4651,9 +4651,12 @@ impl Core {
             }
             h.span.filter(|[l, r]| (*l..=*r).contains(&p[0])).map(|_| paint::FieldPart::Track)
         });
-        if part != self.hover_part {
+        // A title sliding under the pointer changes only the banner's paint,
+        // just like crossing between the parts of a slider.
+        let banner_hover =
+            hover_tab != self.hover_tab && self.widgets.banner.as_ref().is_some_and(|b| Some(b.key) == hover);
+        if part != self.hover_part || banner_hover {
             self.hover_part = part;
-            // Crossing between parts of one control changes paint alone.
             if let Some((serial, id)) = hover
                 && let Some(doc) = self.mods.get(&serial)
                 && let Some(root) = self.roots.get_mut(&(serial, doc.root_of(id)))
@@ -4663,7 +4666,7 @@ impl Core {
         }
         if hover_tab != self.hover_tab {
             self.hover_tab = hover_tab;
-            if let Some(k) = hover {
+            if !banner_hover && let Some(k) = hover {
                 self.dirty_root_of(k);
             }
         }
@@ -5040,7 +5043,7 @@ impl Core {
     /// The wheel on a hosted title chooses a tab like a click. Consume fractions
     /// and end stops too, so no part of the gesture scrolls the panel underneath.
     fn wheel_banner(&mut self, w: Key, p: [f32; 2], delta: f32) -> bool {
-        if self.hosted.is_none_or(|h| h.0 != w) || self.hosted_bar.is_none_or(|b| !inside(b, p)) {
+        if self.hosted.is_none_or(|h| h.0 != w) || self.widgets.banner.as_ref().is_none_or(|b| !inside(b.bounds, p)) {
             return false;
         }
         let Some(hit) = self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled) else {

@@ -56,6 +56,9 @@ const ACTION_WORD: f32 = 112.0;
 /// This preserves the 1,720 px allowance at 1440 lines as the window changes width.
 const TAB_SPAN: f32 = 1290.0;
 
+/// One key prompt and its spacing, in design pixels.
+pub(crate) const TAB_PROMPT: f32 = 72.0;
+
 /// The controller bar's height when it shows, pixels (vk_paint.h `prompt_bar_top`).
 #[must_use]
 pub fn bar_h(unit: f32) -> f32 {
@@ -195,10 +198,14 @@ impl Screen {
         let build = 5.0 * text_px(15.0 * unit, self.compact);
         let ends = (self.safe + brand + gap).max(self.w - build_right + build);
         let preferred = TAB_SPAN * (self.h / 1080.0);
-        let width = preferred.min((self.w - 2.0 * ends).max(0.0));
-        let inset = (self.w - width) * 0.5;
-        let tabs = [inset, 0.0, self.w - inset, height];
-        let brand_width = (inset - gap - self.safe).max(logo_size);
+        // On very narrow screens give up build text, then wordmark space,
+        // before losing the prompts and the selected title (ten em at 24 px).
+        let minimum = (2.0 * TAB_PROMPT + 240.0) * dp(unit) * self.density();
+        let width = preferred.min((self.w - 2.0 * ends).max(minimum));
+        let right = ((self.w + width) * 0.5).min(build_right);
+        let left = (right - width).max(self.safe + logo_size + gap);
+        let tabs = [left, 0.0, right.max(left), height];
+        let brand_width = (left - gap - self.safe).max(logo_size);
         Banner { unit, height, logo_size, brand_width, tabs, action, build_right }
     }
 }
