@@ -269,6 +269,7 @@ struct State {
     VkPipelineLayout prep_bt2020_stock_layout = VK_NULL_HANDLE;
     VkPipeline prep_bt2020_stock = VK_NULL_HANDLE;
     bool history_bt2020 = false;
+    const char* wide_route = nullptr;
     VkDescriptorSetLayout stretch_rgba_set = VK_NULL_HANDLE;
     VkPipelineLayout stretch_rgba_layout = VK_NULL_HANDLE;
     VkPipeline stretch_rgba = VK_NULL_HANDLE;
@@ -2006,6 +2007,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         prep_pipe = s.prep_bt2020_stock;
         prep_layout = s.prep_bt2020_stock_layout;
     }
+    bool fit_queued = false;
     const VkPipeline out_pipe = fixed_basis ? s.out_wide : rgba ? s.out_rgba : hdr ? s.out_hdr : s.out;
     const VkPipelineLayout out_layout = fixed_basis ? s.out_wide_layout : rgba ? s.out_rgba_layout : hdr ? s.out_hdr_layout : s.out_layout;
 
@@ -2032,6 +2034,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
             packet.groups_x = (rw + 7) / 8;
             packet.groups_y = (rh + 7) / 8;
             if (rec::post_private_work(packet)) {
+                fit_queued = true;
                 note_other_work();
                 return;
             }
@@ -2141,6 +2144,21 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     dlssg_inputs(cmd, f, cam.projection, cam.current, cam.jitter, motion);
     s.last_frame = now;
     s.history_bt2020 = fixed_basis;
+    // Recording can report a queued check. Only replay and GPU coverage decide which pixels DLSS gets.
+    if (wide_requested || s.wide_route) {
+        const char* route = !wide_requested ? nullptr :
+                            !compatible_wide ? "stock: incompatible temporal route" :
+                            !fixed_basis ? "stock: BT.2020 pipelines unavailable" :
+                            !wide_input ? "BT.2020 stock: no matching AA image" :
+                            !ordered_coverage.buffer || !ordered_coverage.generation || !ordered_submit
+                                ? "BT.2020 stock: no ordered coverage" :
+                            !ordered_prep ? "BT.2020 stock: coverage pipeline unavailable" :
+                            !fit_queued ? "BT.2020 stock: prep declined" :
+                                          "BT.2020 fit queued: subject to replay and GPU coverage";
+        if (!route || !s.wide_route || strcmp(s.wide_route, route))
+            logf("vk: DLSS wide colour: %s (frame %llu)", route ? route : "stock: no wide request", (unsigned long long)now);
+        s.wide_route = route;
+    }
     s.drawn_mode = draw_mode;
     dlss_drew_upscale(s.dlss_frame, mode, pre, now);
     s.last_jitter[0] = cam.jitter[0], s.last_jitter[1] = cam.jitter[1];
