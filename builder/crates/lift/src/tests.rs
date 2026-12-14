@@ -831,8 +831,11 @@ fn lowered_instructions_run_as_the_arm_arm_says() {
 /// The C harness of [`float_checks_left_out_change_no_result`]: each function one instruction and a RET (in `kinds`'
 /// order), run with FPCR.FZ and FPCR.DN each off and on over the edge values (zeros, subnormals, the smallest normals,
 /// halves, NaNs, infinities) and random bits, against the Arm ARM's result written out here, a NaN's bits included.
+/// Each FZ case runs twice: with the host's MXCSR as it is, and with FTZ and DAZ set, as a build's (`LONGSHOT_FP_NATIVE`)
+/// is wherever FPCR has FZ.
 const FP_HARNESS: &str = r#"
 #include <math.h>
+#include <xmmintrin.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -908,9 +911,12 @@ static const uint64_t edge64[] = {0, 0x8000000000000000ull, 1, 0x800000000000000
 int main(void) {
     int bad = 0;
     for (int k = 0; k < KINDS; k++)
-        for (int m = 0; m < 4; m++)
+        for (int m = 0; m < 8; m++)
             for (int n = 0; n < 30000; n++) {
-                int fz = m & 1, dn = m >> 1;
+                int fz = m & 1, dn = (m >> 1) & 1, native = m >> 2;
+                if (native && !fz) break;
+                /* the same random operands with the host's MXCSR as it is and with FTZ and DAZ */
+                if (n == 0) state = 0x2545f4914f6cdd1dull ^ (uint64_t)(k * 4 + (m & 3)) << 32;
                 int ne = dbl[k] ? 16 : 22;
                 const uint64_t *e = dbl[k] ? edge64 : edge32;
                 uint64_t p = n < ne * ne ? e[n % ne] : next(), q = n < ne * ne ? e[n / ne] : next();
@@ -919,11 +925,14 @@ int main(void) {
                 c.v[1][0] = p; c.v[2][0] = q; c.x[0] = 0x5555; c.fpcr = (fz ? 1u << 24 : 0) | (dn ? 1u << 25 : 0);
                 int nan; uint64_t w = want(k, p, q, fz, &nan);
                 if (nan) w = nan_result(k, p, q, k >= MAX && k <= MAXD, dn);
+                unsigned csr = _mm_getcsr();
+                if (native) _mm_setcsr(csr | 0x8040); /* FTZ and DAZ */
                 fns[k](&c);
+                _mm_setcsr(csr);
                 int wide = k == MAXD || k == CVTDS || k == RZD;
                 uint64_t got = k <= NSD ? c.x[0] : wide ? c.v[0][0] : c.v[0][0] & 0xffffffff;
                 if (got != w) {
-                    printf("FAIL kind %d fz %d dn %d p=%llx q=%llx: %llx, not %llx%s\n", k, fz, dn, (unsigned long long)p,
+                    printf("FAIL kind %d fz %d dn %d native %d p=%llx q=%llx: %llx, not %llx%s\n", k, fz, dn, native, (unsigned long long)p,
                            (unsigned long long)q, (unsigned long long)got, (unsigned long long)w, nan ? " (a NaN)" : "");
                     bad = 1;
                     break;
@@ -936,7 +945,7 @@ int main(void) {
 #[test]
 fn float_checks_left_out_change_no_result() {
     // (in FP_HARNESS's kinds' order; the operands in v1 and v2, the result in w0 or v0)
-    let insns: [u32; 18] = [
+    let insns: [u32; 20] = [
         0x1e38_0020, // fcvtzs w0, s1
         0x1e20_0020, // fcvtns w0, s1
         0x1e24_0020, // fcvtas w0, s1
@@ -955,6 +964,8 @@ fn float_checks_left_out_change_no_result() {
         0x1e26_4020, // frinta s0, s1
         0x1e25_4020, // frintm s0, s1 (floor: its operand still tested)
         0x1e65_c020, // frintz d0, d1
+        0x1ee2_4820, // fmax h0, h1, h2 (half precision, which FZ leaves alone: its NaN alone; not in FP_HARNESS)
+        0x1e23_c020, // fcvt h0, s1 (narrowing to half: its NaN alone; not in FP_HARNESS)
     ];
     let words: Vec<u32> = insns.iter().flat_map(|&w| [w, RET]).collect();
     let img = image(&words);
@@ -1012,6 +1023,8 @@ fn float_checks_left_out_change_no_result() {
         nan,
         nan,
         "subnormal operand, nan result",
+        nan,
+        nan,
         nan,
     ];
     assert_eq!(tests, want);

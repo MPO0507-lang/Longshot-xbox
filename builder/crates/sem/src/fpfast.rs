@@ -134,12 +134,12 @@ impl Sem<'_> {
         // - a conversion to an integer towards zero or to nearest: a subnormal, even times 2^64, is below one half in
         //   magnitude, so it gives the integer 0 flushed or not (floor and ceil of one do not: −1 and 1);
         // - an integral value towards zero or to nearest: a subnormal gives the zero of its own sign, as its flush does;
-        // - a narrowing conversion: a subnormal is below half the narrower type's smallest subnormal, so it gives the
-        //   zero of its own sign, as its flush does)
+        // - a narrowing conversion, to half precision too: a subnormal is below half the narrower type's smallest
+        //   subnormal, so it gives the zero of its own sign, as its flush does)
         let operand_tested = match kind {
             Fast::ToInt { round, .. } => matches!(round, Some(FUnOp::Floor | FUnOp::Ceil)),
             Fast::Rint(op) => matches!(op, FUnOp::Floor | FUnOp::Ceil),
-            Fast::Convert(_) => !result_flushed,
+            Fast::Convert(to) => to.elem().bits() > self.ty(ops[0]).elem().bits(),
             Fast::Arith(_) | Fast::MulX | Fast::MulAdd | Fast::MinMax { .. } | Fast::Sqrt | Fast::Step { .. } => true,
         };
         let mut tests = Vec::new();
@@ -147,8 +147,10 @@ impl Sem<'_> {
             // (FPMax, FPMin and their Num forms: the result alone. A NaN operand gives a NaN (IEEE's maximum and
             // minimum), two subnormal ones a subnormal. One subnormal s and a result c that is neither: c won over s,
             // and wins over s's flush (a zero of s's sign) too, a zero c of the other sign included (FPMax's +0 of a
-            // +0 and a −0, FPMin's −0))
-            Fast::MinMax { .. } => tests.push(self.op(Op::FClass(FClass::NanOrSubnormal, fast))),
+            // +0 and a −0, FPMin's −0). Half precision, which FZ leaves alone: its NaN alone, below)
+            Fast::MinMax { .. } if flushable(self, fast) => {
+                tests.push(self.op(Op::FClass(FClass::NanOrSubnormal, fast)))
+            }
             // (a widening conversion of a single or a double: its result is a NaN when its operand is one, so one test)
             Fast::Convert(_) if operand_tested && flushable(self, ops[0]) => {
                 tests.push(self.op(Op::FClass(FClass::NanOrSubnormal, ops[0])))
