@@ -2,7 +2,8 @@
 //! the shader stamp so independent replay changes can reuse cached programs.
 
 use super::{Buffer, Byte, Range, STAGES, word};
-use core::mem::offset_of;
+use core::ffi::c_void;
+use core::mem::{MaybeUninit, offset_of};
 
 type Control = [u8; 0xd8];
 const MAX_AREA: u32 = 16 << 20;
@@ -168,6 +169,129 @@ unsafe extern "C" fn hos_nvn_replay_stage_info(ctl: &Control, area: *const u8, e
         _ => {}
     }
     info
+}
+
+// NVN2 mesh control words use 1 for points and 3 for triangles. The two
+// output limits can be reversed, so size both maps for the larger count.
+// The task words are zero for a mesh stage without a task stage.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_mesh_registers(
+    out: &mut [u32; 3],
+    topology: u32,
+    max_vertices: u32,
+    max_primitives: u32,
+    mesh_threads: u32,
+    task_threads: u32,
+    payload_bytes: u32,
+) {
+    let primitive = match topology {
+        1 => 0,
+        3 => 4,
+        other => other & 0xf,
+    };
+    let limit = max_vertices.max(max_primitives).min(0x100);
+    let lines = (payload_bytes.wrapping_add(127) / 128).min(0x1ff);
+    *out = [
+        primitive | (limit << 4) | (limit << 13),
+        mesh_threads.min(0x3f) << 20,
+        task_threads.min(0x3f) | (lines << 12) | (lines << 22),
+    ];
+}
+
+// A prepared variant may ignore only differences that leave its translated
+// image type and sampling instructions unchanged. The renderer supplies the
+// instruction metadata. The table contains no bindings or program pointers.
+#[repr(C)]
+struct AnswerMaps {
+    dim: [u8; 128],
+    channels: [[u8; 2]; 2],
+    force_uint: [[u8; 8]; 2],
+    view_type: [u8; 9],
+    image_format: [u8; 8],
+}
+
+#[allow(unsafe_code)]
+#[unsafe(export_name = "hos_nvn_answer_maps")]
+static ANSWER_MAPS: AnswerMaps = {
+    assert!(size_of::<AnswerMaps>() == 165);
+    assert!(offset_of!(AnswerMaps, channels) == 128 && offset_of!(AnswerMaps, force_uint) == 132);
+    assert!(offset_of!(AnswerMaps, view_type) == 148 && offset_of!(AnswerMaps, image_format) == 157);
+    // A fixed instruction type normally supplants the bound dimension. The
+    // translator rewrites buffer fetches and rectangle samples separately.
+    let mut dim = [1; 128];
+    dim[7] = 0; // Buffer
+    dim[8] = 0; // Color2DRect
+    // A float depth sampler accepts either integer bit. All other combinations
+    // retain it. Indexed by [is_depth][is_integer].
+    let channels = [[0xff, 0xff], [0x7f, 0xff]];
+    // TextureType -> VkImageViewType. Buffer and rectangle use the 2D default.
+    let view_type = [0, 4, 1, 5, 2, 3, 6, 1, 1];
+    // ImageFormat -> VkFormat: typeless, R8 U/S, R16 U/S, R32/RG32/RGBA32 U.
+    // The renderer checks the shader enum indices at compile time.
+    let image_format = [0, 13, 14, 74, 75, 98, 101, 107];
+    // Only integer images with a UINT view force the translated answer.
+    let mut force_uint = [[0; 8]; 2];
+    let mut i = 0;
+    while i < image_format.len() {
+        if matches!(image_format[i], 13 | 74 | 98 | 101 | 107) {
+            force_uint[1][i] = 0x80;
+        }
+        i += 1;
+    }
+    AnswerMaps { dim, channels, force_uint, view_type, image_format }
+};
+
+#[repr(C)]
+struct Answer {
+    stage: u16,
+    desc: u16,
+    kind: u8,
+    image: u8,
+}
+
+const _: () = {
+    assert!(size_of::<Answer>() == 6 && align_of::<Answer>() == 2);
+    assert!(offset_of!(Answer, stage) == 0 && offset_of!(Answer, desc) == 2);
+    assert!(offset_of!(Answer, kind) == 4 && offset_of!(Answer, image) == 5);
+};
+
+/// # Safety
+/// The renderer lends count contiguous Program::Answer entries. If packed is
+/// non-null, it lends count separate writable u32 slots for the same duration.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_portable_answers(
+    answers: *const c_void,
+    count: usize,
+    generated_stage: usize,
+    packed: *mut u32,
+) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    // SAFETY: both sides check the entry layout. The vector stays immutable.
+    let answers = unsafe { core::slice::from_raw_parts(answers.cast::<Answer>(), count) };
+    let mut words = if packed.is_null() {
+        None
+    } else {
+        // SAFETY: this optional output is disjoint from the vector and sized by the caller.
+        Some(unsafe { core::slice::from_raw_parts_mut(packed.cast::<MaybeUninit<u32>>(), count) })
+    };
+    let mut hash = 0u64;
+    for (i, a) in answers.iter().enumerate() {
+        // The extra vertex stage in the mesh fallback asks no questions.
+        // Only later stages move. Hash all stage bits before packing just four.
+        let stage = a.stage - u16::from(usize::from(a.stage) > generated_stage);
+        let image = u8::from(a.image != 0);
+        let key = (u64::from(stage) << 32) | (u64::from(a.desc) << 16) | (u64::from(a.kind) << 1) | u64::from(image);
+        hash = (hash ^ key).wrapping_mul(1_099_511_628_211);
+        if let Some(words) = &mut words {
+            let slot = (u32::from(stage) << 28) | (u32::from(a.desc) << 12);
+            words[i].write(slot | (u32::from(image) << 8) | u32::from(a.kind));
+        }
+    }
+    hash
 }
 
 // These numbers are part of the persisted shader answer. vk_shader.cpp
@@ -376,7 +500,7 @@ fn range_word(range: Range, offset: usize) -> u32 {
     }
 }
 
-fn handle_word(textures: &[u64; 128], images: &[u64; 32], samplers: &[u64; 128], off: usize) -> u32 {
+const fn handle_word(textures: &[u64; 128], images: &[u64; 32], samplers: &[u64; 128], off: usize) -> u32 {
     if off & 7 != 0 {
         return 0;
     }
@@ -388,6 +512,47 @@ fn handle_word(textures: &[u64; 128], images: &[u64; 32], samplers: &[u64; 128],
         _ => 0,
     }
 }
+
+#[repr(C)]
+struct MemoMaps {
+    ssbo_base: [u32; STAGES],
+    handles: [u16; 0xa00 / 8],
+}
+
+// Evaluate the actual c2 decoder on tagged slots at compile time. The
+// descriptor memo reads the current bindings, never cached handle values.
+#[allow(unsafe_code)]
+#[unsafe(export_name = "hos_nvn_memo_maps")]
+static MEMO_MAPS: MemoMaps = {
+    const fn tagged<const N: usize>(source: u64) -> [u64; N] {
+        let mut slots = [0; N];
+        let mut i = 0;
+        while i < N {
+            slots[i] = (source << 8) | i as u64;
+            i += 1;
+        }
+        slots
+    }
+
+    assert!(size_of::<MemoMaps>() == 672);
+    assert!(offset_of!(MemoMaps, ssbo_base) == 0 && offset_of!(MemoMaps, handles) == 32);
+    let mut ssbo_base = [0; STAGES];
+    let mut stage = 0;
+    while stage < STAGES {
+        ssbo_base[stage] = STORAGE_BASES[stage] as u32;
+        stage += 1;
+    }
+    let textures = tagged(1);
+    let images = tagged(2);
+    let samplers = tagged(3);
+    let mut handles = [0; 0xa00 / 8];
+    let mut slot = 0;
+    while slot < handles.len() {
+        handles[slot] = handle_word(&textures, &images, &samplers, slot * 8) as u16;
+        slot += 1;
+    }
+    MemoMaps { ssbo_base, handles }
+};
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

@@ -65,15 +65,17 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     return &textures[id & 4095];
 }
 VkImageView texture_view(Texture* tex, const nvn_tex*, const nvn_view* v, VkImageViewType want, ViewUse use, VkFormat* last,
-                         VkFormat storage_as) {
+                         VkFormat storage_as, uint32_t* level) {
     note("texture_view", (uint64_t)tex->id, (uint64_t)want << 8 | (uint64_t)use << 4 | (v != nullptr));
     *last = storage_as;
     if ((tex->id + (int)want) % 11 == 0) return VK_NULL_HANDLE;
+    if (level) *level = (v ? v->level : 0) + 1;
     return (VkImageView)(uintptr_t)(((uint64_t)tex->id << 16 | (uint64_t)want << 8 | (uint64_t)use << 4) + destroy_gen * 0x1000000 +
                                     (uint64_t)storage_as * 0x100000000ull + versions[tex->id & 4095] * 0x10000000000ull);
 }
 uint32_t view_level(const nvn_view* v) { return v->level; }
-uint32_t image_level(Texture*, uint32_t level) { return level + 1; }
+unsigned recomputed_levels;
+uint32_t image_level(Texture*, uint32_t level) { ++recomputed_levels; return level + 1; }
 namespace old_impl {
 template <class K, class V> using FlatMap = std::unordered_map<K, V>;
 VkFormat last_view_format = VK_FORMAT_UNDEFINED;
@@ -82,6 +84,30 @@ VkFormat last_view_format = VK_FORMAT_UNDEFINED;
 namespace new_impl {
 VkFormat last_view_format = VK_FORMAT_UNDEFINED;
 #include "cut/flat_texture_view_of.inc"
+}
+
+TEST_CASE("resolved descriptor levels come from the selected view and failed views retain the requested mip") {
+    auto verify = [](auto resolve, auto& hits) {
+        hits.clear();
+        recomputed_levels = 0;
+        auto check = [&](uint32_t slot, bool valid, uint32_t want) {
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                uint32_t level = UINT32_MAX;
+                const auto view = resolve(slot, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, nullptr, &level);
+                CHECK(bool(view) == valid);
+                CHECK(level == want);
+            }
+        };
+        check(3, true, 4);
+        check(2, true, 1);     // no NVN view
+        check(13, false, 0);   // no texture
+        CHECK(recomputed_levels == 0);
+        check(21, false, 2);   // the texture resolved but its view failed
+        CHECK(recomputed_levels == 1);
+        hits.clear();
+    };
+    verify(old_impl::texture_view_of, old_impl::handle_hits());
+    verify(new_impl::texture_view_of, new_impl::handle_hits());
 }
 
 template <class A, class B>

@@ -1,11 +1,19 @@
 # The descriptors' checks (tests/README.md): the counts kept with a program, a uniform's range, the indexed arrays' census.
-ls_test(descriptors_desc_counts SOURCES desc_counts.cpp NEEDS vulkan_headers WARN)
+find_program(LS_CARGO cargo)
+set(desc_counts_case SOURCES desc_counts.cpp CUTS descriptor_counts NEEDS vulkan_headers spirv_headers
+    INCLUDES "${REPO}/gpu/vk" $<$<NOT:$<PLATFORM_ID:Windows>>:${REPO}/host/posix>)
+ls_test(descriptors_desc_counts ${desc_counts_case} DEFINES NDEBUG VK_NO_PROTOTYPES LIBS ls_recompiler_ir WARN)
+if(LS_CARGO)
+  ls_test(descriptors_desc_counts_rust ${desc_counts_case} DEFINES NDEBUG VK_NO_PROTOTYPES LS_NVN_PARITY
+          LIBS ls_recompiler_ir ls_hos_nvn WARN)
+endif()
 ls_test(descriptors_cbuf_table_extent SOURCES cbuf_table_extent.cpp CUTS sim_turf_storage uniform_used uniform_rounded FLAGS -O2)
 ls_test(descriptors_array_census SOURCES descriptor_array_census.cpp WARN)
-set(registration_case SOURCES registration.cpp CUTS sampler_registration texture_registration WARN)
+set(registration_case SOURCES registration.cpp CUTS registry_install registry_api sampler_registration texture_registration WARN)
 ls_test(registration ${registration_case})
 if(LS_CARGO)
   ls_test(registration_rust ${registration_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+  ls_test(registration_registry ${registration_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY LS_NVN_REGISTRY)
 endif()
 set(handle_tables_case SOURCES handle_tables.cpp NO_DOCTEST CUTS handle_op handle_shader_info handle_texture_pass handle_stage
         FLAGS -Wno-unused-function WARN)
@@ -27,13 +35,16 @@ endif()
 set(sampler_case SOURCES sampler_admission.cpp NO_DOCTEST CUTS sampler_book sampler_pushed sampler_bind
         NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN FLAGS -Wno-missing-field-initializers TIMEOUT 300)
 ls_test(sampler_admission ${sampler_case})
-find_program(LS_CARGO cargo)
 if(LS_CARGO)
   ls_test(sampler_admission_rust ${sampler_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
 endif()
-ls_test(tex_desc_memo SOURCES tex_desc_memo.cpp CUTS tdm_bank hb_handle_of tdm_memo INCLUDES "${CMAKE_CURRENT_LIST_DIR}/tdm_stubs"
+set(tex_desc_memo_case SOURCES tex_desc_memo.cpp CUTS tdm_bank hb_handle_of tdm_memo INCLUDES "${CMAKE_CURRENT_LIST_DIR}/tdm_stubs"
         FLAGS -O2 -Wno-missing-field-initializers WARN)
-set(bank_range_case SOURCES bank_range.cpp CUTS bank_cache bank_cache_range bank_layout bank_texture_fill tdm_bank WARN)
+ls_test(tex_desc_memo ${tex_desc_memo_case})
+if(LS_CARGO)
+  ls_test(tex_desc_memo_rust ${tex_desc_memo_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
+set(bank_range_case SOURCES bank_range.cpp CUTS bank_cache bank_cache_range bank_layout bank_texture_fill bank_pointer tdm_bank WARN)
 ls_test(descriptors_bank_range ${bank_range_case})
 if(LS_CARGO)
   ls_test(descriptors_bank_range_rust ${bank_range_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)

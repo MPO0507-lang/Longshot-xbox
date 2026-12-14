@@ -13,6 +13,8 @@ pub(super) struct Program {
     serial: u64,
 }
 
+pub(super) const SERIAL_OFFSET: usize = offset_of!(Program, serial);
+
 #[repr(C)]
 #[derive(Default)]
 struct Builder {
@@ -23,7 +25,7 @@ struct Builder {
 }
 
 const _: () = {
-    assert!(size_of::<Program>() == 112 && offset_of!(Program, stages) == 8 && offset_of!(Program, serial) == 104);
+    assert!(size_of::<Program>() == 112 && offset_of!(Program, stages) == 8 && SERIAL_OFFSET == 104);
     assert!(offset_of!(Program, stage_count) == 4);
     assert!(size_of::<Builder>() == 24 && offset_of!(Builder, count) == 8 && offset_of!(Builder, data) == 16);
 };
@@ -193,10 +195,70 @@ unsafe extern "C" fn hos_nvn_replay_program(
     Applied { bound: bound.into(), snapshot: snapshot.into() }
 }
 
+fn empty_program() -> Program {
+    Program { magic: u32::from_le_bytes(*b"PROG"), ..Program::default() }
+}
+
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn hos_nvn_program_init(dst: &mut MaybeUninit<Program>) {
-    dst.write(Program { magic: u32::from_le_bytes(*b"PROG"), ..Program::default() });
+    dst.write(empty_program());
+}
+
+#[repr(C)]
+struct StageSpan {
+    address: u64,
+    bytes: u32,
+    count: u32,
+}
+
+#[repr(i32)]
+enum StageAction {
+    Apply,
+    Initialized,
+    InvalidCount,
+    Missing,
+}
+
+/// # Safety
+/// Stride is 16 or 24. The program is writable and a non-null builder readable, possibly
+/// overlapping it. The separate host output is always initialized. The host
+/// checks the returned span before acting on the status or releasing stages.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_program_request(
+    dst: *mut Program,
+    builder: *const Builder,
+    mut count: i32,
+    mut address: u64,
+    stride: u32,
+    span: &mut MaybeUninit<StageSpan>,
+) -> StageAction {
+    if !builder.is_null() {
+        // SAFETY: initialization precedes both reads, including when the
+        // program overwrites its own builder. No references span that write.
+        unsafe {
+            dst.write(empty_program());
+            address = (*builder).data;
+            if address == 0 {
+                span.write(StageSpan { address, bytes: 0, count: 0 });
+                return StageAction::Initialized;
+            }
+            count = (*builder).count;
+        }
+    }
+    // A non-null pointer is probed even for a rejected or empty array.
+    let valid = (0..=6).contains(&count);
+    let count = if valid { count as u32 } else { 0 };
+    let bytes = if address == 0 { 0 } else { (stride * count).max(1) };
+    span.write(StageSpan { address, bytes, count });
+    if !valid {
+        StageAction::InvalidCount
+    } else if count != 0 && address == 0 {
+        StageAction::Missing
+    } else {
+        StageAction::Apply
+    }
 }
 
 /// # Safety

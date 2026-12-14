@@ -67,7 +67,8 @@ TEST_CASE("CPU access traces agree across formats, layers, mip selection and fai
     nvn_tex t{};
     t.gpu = UINT64_MAX - 8192;
     for (int id = 0; id <= 0x9d; ++id) {
-        for (auto [target, flags, package] : {std::tuple{1, 0, 0}, {2, 0, 0x34}, {2, 0, 0}, {3, 0, 0},
+        for (auto [target, flags, package] : {std::tuple{1, 0, 0}, {2, 0, 0x34}, {2, 0, 0},
+                                             {2, 0x10, 0}, {2, 0x40, 0}, {3, 0, 0},
                                              {4, 0x200, 0}, {4, 0x10, 0}, {1, 0x40, 0}, {9, 0, -89}}) {
             t.d = {target, id, flags, 1, 271, 207, 16, 5, flags == 0x10 ? 4096u : 0u};
             t.d.pkg_block_h = package;

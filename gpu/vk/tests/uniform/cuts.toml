@@ -4,6 +4,26 @@
 source = "gpu/vk/vk_replay.cpp"
 between = ["struct UbUpdate {", "};"]
 
+[ub_lifecycle]
+source = "gpu/vk/vk_replay.cpp"
+between = ["struct ReplayLifecycle {", "// Install before the first queue switch or release."]
+
+[ub_owner_defs]
+source = "host/nvn_records.h"
+between = ["nvn_lifecycle *hos_nvn_lifecycle_create(void);", "nvn_texture_answer_fn hos_nvn_replay_texture_answer;"]
+
+[ub_owner_table]
+source = "host/rx_backend.c"
+between = ["    static const nvn_lifecycle_ops lifecycle = {", "    nvn_install_lifecycle_fn install_lifecycle ="]
+
+[ub_history]
+source = "gpu/vk/vk_replay.cpp"
+between = ["class UniformHistory {", "std::atomic<uint64_t> ub_list_epoch"]
+
+[ub_publication]
+source = "gpu/vk/vk_replay.cpp"
+parts = [{block = "void ub_publish("}, {block = "void ub_active_recompute() {"}, {block = "void ub_prune(uint64_t done) {"}]
+
 [ub_gap_fn]
 source = "gpu/vk/vk_replay.cpp"
 block = "bool ub_gap(std::deque<UbUpdate>::const_iterator first"

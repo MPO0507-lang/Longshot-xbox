@@ -55,6 +55,7 @@ struct Texture {
     bool bc = false;          // (and kept as BC3 or BC7: big ones, re-encoded on the GPU after decoding; vk_texture.cpp)
     bool bc_resized = false;  // (longshot-amd: its BC image is a resized copy, uneven block levels on AMD; vk_texture.cpp)
     int block_w = 1, block_h = 1, bpb = 0;   // the storage's blocks
+    uint32_t widened_alpha = 0;   // alpha one encoded for the original RGB components
     // the game's texture
     uint64_t gpu = 0, guest = 0, guest_size = 0;   // storage (GPU address, guest address, bytes)
     nvn_texdesc d{};
@@ -62,6 +63,7 @@ struct Texture {
     int nvn_format = 0;       // the format it was made for
     // contents
     bool uploaded = false;    // from guest memory, as of upload_gen
+    uint8_t widened_from = UINT8_MAX;   // original RGB width, 0 unchanged, UINT8_MAX without create's decision
     uint64_t upload_gen = 0;
     uint64_t retry_frame = 0;   // (longshot) an image whose upload failed: tried again from this frame (vk_texture.cpp)
     uint64_t map_sig = 0;     // (a texture in a virtual pool: its pages' mapping when last uploaded)
@@ -97,6 +99,7 @@ struct Texture {
     uint64_t bytes = 0;       // device memory it holds (the texels', or a sparse image's chunks)
     uint64_t pad = 0;         // (what the allocator gave it beyond that: padding and alignment; counted in the budget with bytes)
     uint32_t id = 0;          // (its creation number: diagnostics tell images at one address apart)
+    VkFormat sampled_format = VK_FORMAT_UNDEFINED;   // original NVN view, before any BC re-encoding
     uint64_t first_seen = 0;  // (the present it was made at)
     uint64_t owned_frame = 0; // (the present its storage was last noted as render targets' (gpu_owned))
     uint32_t key_layout = 0, key_cls = 0;   // (the key's storage layout and format class)
@@ -204,11 +207,13 @@ struct TextureAttachment {
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImage blocks = VK_NULL_HANDLE;   // A separate attachment holding the encoded blocks of a 3D BC mip
 };
-TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v);
+// On success level_out receives the retained image mip. A caller tracking
+// the requested NVN layer separately must preserve the unclamped request.
+TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v, uint32_t* level_out = nullptr);
 void copy_block_attachment(VkCommandBuffer cmd, const Texture& tex, VkImage blocks, uint32_t level, uint32_t slice,
                            bool to_attachment);
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType view_type, ViewUse use,
-                         VkFormat* format_out = nullptr, VkFormat force_format = VK_FORMAT_UNDEFINED);
+                         VkFormat* format_out = nullptr, VkFormat force_format = VK_FORMAT_UNDEFINED, uint32_t* level_out = nullptr);
 /// (longshot) Whether texture_view's sampled view of (t, v) over tex moves red, green or blue: the components it really
 /// uses (the texture's or the view's swizzle, and the renderer's own changes, RX_VK_9E5_SWAP's too)
 bool texture_sampled_moves_rgb(const Texture* tex, const nvn_tex* t, const nvn_view* v);
@@ -308,6 +313,8 @@ nvn_swizzle_fn* transfer_swizzle();
 nvn_view_range_fn* transfer_view_range();
 nvn_texture_key_fn* transfer_texture_key();
 nvn_view_format_fn* transfer_view_format();
+nvn_image_storage_fn* transfer_image_storage();
+const nvn_view_defaults* transfer_view_defaults();
 nvn_buffer_view_fn* transfer_buffer_view();
 /// CPU ReadTexels / WriteTexels. Reject a short mapping before the first guest access.
 /// The host already checked the span for direct calls. ASTC copies pass the actual mapping.

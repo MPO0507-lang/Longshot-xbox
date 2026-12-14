@@ -4,6 +4,7 @@
 #include "self_run.h"
 #include <array>
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
 #include <cstddef>
 #include <utility>
 #include "src_rules.h"
@@ -64,6 +65,7 @@ inline bool spirv_lane_free(const uint32_t*, size_t) { return false; }
 }
 
 namespace mkwvk {
+static nvn_portable_answers_fn* transfer_portable_answers() { return nullptr; }
 
 struct Dev {
     uintptr_t device = 1;

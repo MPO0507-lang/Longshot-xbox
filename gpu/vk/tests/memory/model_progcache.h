@@ -2,6 +2,7 @@
 // cut functions over; include it, then the cuts, then close namespace mkwvk.
 #pragma once
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
 #include <cstddef>
 #include <utility>
 #include "gpu/vk/compat/longshot_env.h"
@@ -62,6 +63,7 @@ inline bool spirv_lane_free(const uint32_t*, size_t) { return false; }
 }
 
 namespace mkwvk {
+static nvn_portable_answers_fn* transfer_portable_answers() { return nullptr; }
 
 struct Dev {
     uintptr_t device = 1;

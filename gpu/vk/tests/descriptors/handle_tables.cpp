@@ -21,8 +21,13 @@ struct Info {
  std::vector<std::vector<u32>> handle_programs;
 };
 }
-struct NvnState {};
-struct Stage { Shader::Info info; int nvn_stage = 0; };
+constexpr int kNvnStages = 8;
+struct NvnState { nvn_p_bind_buf ubo[kNvnStages][16]{}; };
+struct Stage { Shader::Info info; int nvn_stage = 0; std::vector<uint8_t> c1; };
+// Synthetic c3 lives in stage_cbuf_word below. handle_banks exercises the
+// submitted reads with the actual inline and bound-user callbacks.
+nvn_inline_range_fn* transfer_inline_range() { return nullptr; }
+nvn_user_words_fn* transfer_user_words() { return nullptr; }
 // a constant bank of 64 words (c3) and space for 64 records at 0x10000
 static u32 bank[64]{}, memory[2048]{};
 static int cbuf_reads = 0, reads = 0, probes = 0, evaluations = 0, range_reads = 0;
@@ -173,8 +178,8 @@ static int count(bool on) {
   range_reads = cbuf_reads = reads = 0;
   handles(0, 64);
 #ifdef LS_NVN_PARITY
-  eq(range_reads, on ? 1 : 0, "one aligned Rust c0 range for a candidate");
-  eq(cbuf_reads, on ? 0 : 2, "no scalar reread of the captured base");
+  eq(range_reads, 1, "one aligned Rust c0 range with or without a count check");
+  eq(cbuf_reads, 0, "no scalar reread of the captured base");
 #else
   eq(range_reads, 0, "C++ retains its scalar oracle");
   eq(cbuf_reads, on ? 3 : 2, "the scalar oracle reads each needed word");
@@ -184,6 +189,25 @@ static int count(bool on) {
    eq(out[k], on && !fail && k >= 3 ? 0 : 0x200 + k, "same handles in c0");
  }
  word0_fails = false;
+ range_reads = cbuf_reads = reads = 0;
+ eq(stage_handle(s, st, 0, 2), 0x202, "a single handle reads its current c0 address");
+ eq(reads, 1, "one guest read for the single handle");
+ bank[5] = 9;
+ eq(stage_storage_base(s, st, 0), (u64{9} << 32) | 0x10000, "a new address retains the high word");
+ bank[5] = 0;
+#ifdef LS_NVN_PARITY
+ eq(range_reads, 2, "one range per address, never kept across requests");
+ eq(cbuf_reads, 0, "no scalar calls for either c0 address");
+#else
+ eq(range_reads, 0, "a standalone draw has no range provider");
+ eq(cbuf_reads, 4, "two scalar reads for each address");
+#endif
+ st.info.storage_buffers_descriptors[0] = {0, 0x11c};
+ bank[7] = 0x87654321;
+ range_reads = cbuf_reads = 0;
+ eq(stage_storage_base(s, st, 0), 0x87654321, "the low half survives an unavailable high half");
+ eq(range_reads, 0, "a base spanning two slots cannot use a range");
+ eq(cbuf_reads, 2, "the two halves are checked independently");
  st.info.storage_buffers_descriptors[0] = {0, 0x114};
  cbuf_reads = range_reads = 0;
  bank[5] = 0x10000;
@@ -248,6 +272,24 @@ static int count(bool on) {
  // An extra Tee keeps the result but forces the full interpreter. Compare all
  // guest reads as well as the output, including wrapping arithmetic and a missing binding.
  table(3, 64, 16 + 64 * 96 + 48, 64);
+ st.info.storage_buffers_descriptors[0] = {0, 0x110};
+ accesses.clear();
+ handles(0, 64);
+ const auto direct_c0 = accesses;
+ const auto values_c0 = std::to_array(out);
+ auto& generic = st.info.handle_programs[0];
+ generic.insert(generic.end(), {u32(Op::Tee), 0});
+ range_reads = cbuf_reads = 0;
+ accesses.clear();
+ handles(0, 64);
+ eq(accesses == direct_c0, true, "the c0 range preserves generic guest read order and sizes");
+ eq(std::to_array(out) == values_c0, true, "the c0 range preserves interpreted handles");
+#ifdef LS_NVN_PARITY
+ eq(range_reads, 1, "an interpreted array captures one aligned c0 base");
+ eq(cbuf_reads, on ? 1 : 0, "only the independent table size can require a scalar read");
+#endif
+ generic.resize(9);
+ st.info.storage_buffers_descriptors[0] = {3, 0x10};
  for (u32 stride : {0u, 96u, UINT32_MAX - 3}) {
   for (u32 binding : {0u, 1u, 64u, UINT32_MAX}) {
    auto& code = st.info.handle_programs[0];

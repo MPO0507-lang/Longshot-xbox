@@ -152,6 +152,48 @@ bool seed_cs_buffer_word(uint32_t offset) {
     return (offset >= p.ubo_begin && offset < p.ubo_end) || (offset >= p.ssbo_begin && offset < p.ssbo_end);
 }
 
+// The v2 slot writers also work with the standalone renderer's vectors.
+// Choose storage once, before the first write. Switching a live registry
+// would lose the slots behind already published versions.
+static const nvn_registry_ops* registry_ops;
+static std::unique_ptr<nvn_registry, void (*)(nvn_registry*)> registry{nullptr, nullptr};
+
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int mkwvk_nvn_registry_v1(const nvn_registry_ops* ops, size_t size) {
+    std::lock_guard lk(reg_mu);
+    if (!ops || size != sizeof *ops || !ops->create || !ops->destroy ||
+        !ops->texture || !ops->sampler || !ops->release) return 0;
+    if (registry) return ops == registry_ops;
+    if (!tex_regs.empty() || !samp_regs.empty()) return 0;
+    registry = {ops->create(), ops->destroy};
+    if (!registry) return 0;
+    registry_ops = ops;
+    return 1;
+}
+
+static nvn_texture_slot* texture_slot(int id, const uint64_t* serial) {
+    if (registry) return registry_ops->texture(registry.get(), id, serial);
+    if ((size_t)id >= tex_regs.size()) {
+        if (!serial) return nullptr;
+        tex_regs.resize((size_t)id + 1024);
+    }
+    return &tex_regs[id];
+}
+
+static nvn_sampler_slot* sampler_slot(int id, bool reserve) {
+    if (registry) return registry_ops->sampler(registry.get(), id, reserve);
+    if ((size_t)id >= samp_regs.size()) {
+        if (!reserve) return nullptr;
+        samp_regs.resize((size_t)id + 256);
+    }
+    return &samp_regs[id];
+}
+
 const void* descriptor_ok(const void* p, size_t n) {
     if (!p) return nullptr;
     const uintptr_t q = (uintptr_t)p, base = (uintptr_t)host->guest_base();
@@ -179,8 +221,7 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
     if (id < 0 || id >= (1 << 20)) return;
     const nvn_tex* t = &tex;
     std::lock_guard lk(reg_mu);
-    if ((size_t)id >= tex_regs.size()) tex_regs.resize((size_t)id + 1024);
-    auto& r = tex_regs[id];
+    auto& r = *texture_slot(id, &t->serial);
     {   // (slots registered again at another size: the dynamic resolution's steps, counted and logged now and then)
         static int64_t resized, all;
         all++;
@@ -194,11 +235,15 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
             }
         }
     }
-    auto it = r.ok ? regs_by_serial.find(r.t.serial) : regs_by_serial.end();
-    bool reindex = true;
     const auto store = transfer_texture_store();
+    // Under reg_mu the last registration is still at its serial's tail.
+    // Release marks slots but leaves the list intact.
+    static int last_id = -1;
+    const bool repeat = registry || (store && id == last_id && r.t.serial == t->serial);
+    auto it = !repeat && r.ok ? regs_by_serial.find(r.t.serial) : regs_by_serial.end();
+    bool reindex = true;
     if (store) {
-        const bool at_tail = it != regs_by_serial.end() && !it->second.empty() && it->second.back() == id;
+        const bool at_tail = repeat || (it != regs_by_serial.end() && !it->second.empty() && it->second.back() == id);
         reindex = store(&r, t, v, at_tail);
     } else {
         r.t = *t;
@@ -217,9 +262,10 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
             regs_by_serial.erase(it);
         }
     }
-    if (reindex) {
+    if (!registry && reindex) {
         regs_by_serial[t->serial].push_back(id);
     }
+    last_id = id;
     slot_versions[id].fetch_add(1, std::memory_order_acq_rel);
     reg_gen++;   // (after the slot's version: the note at reg_gen)
 }
@@ -238,8 +284,7 @@ void register_sampler(int id, const nvn_samp_par* p) {
 void register_sampler_copy(int id, const nvn_samp_par& par) {
     if (id < 0 || id >= (1 << 12)) return;
     std::lock_guard lk(reg_mu);
-    if ((size_t)id >= samp_regs.size()) samp_regs.resize((size_t)id + 256);
-    auto& slot = samp_regs[id];
+    auto& slot = *sampler_slot(id, true);
     bool changed;
     if (const auto store = transfer_sampler_store()) {
         changed = store(&slot, &par);
@@ -264,23 +309,38 @@ void samplers_changed() {
 }
 void texture_released(uint64_t serial) {
     std::lock_guard lk(reg_mu);
-    auto it = regs_by_serial.find(serial);
-    if (it == regs_by_serial.end()) return;
-    for (int id : it->second)
-        if (id >= 0 && (size_t)id < tex_regs.size()) tex_regs[id].released = true, slot_versions[id].fetch_add(1);
+    const auto publish = [](int id) { slot_versions[id].fetch_add(1); };
+    if (registry) {
+        if (!registry_ops->release(registry.get(), serial, publish)) return;
+    } else {
+        auto it = regs_by_serial.find(serial);
+        if (it == regs_by_serial.end()) return;
+        for (int id : it->second)
+            if (id >= 0 && (size_t)id < tex_regs.size()) tex_regs[id].released = true, publish(id);
+    }
     reg_gen++;   // (after the slots' versions: the note at reg_gen)
 }
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
     std::lock_guard lk(reg_mu);
-    if (id < 0 || (size_t)id >= tex_regs.size() || !tex_regs[id].ok) return false;
-    const auto& r = tex_regs[id];
-    *t = r.t, *v = r.v, *has_view = r.has_view;
+    const auto* r = texture_slot(id, nullptr);
+    if (!r || !r->ok) return false;
+    *t = r->t, *v = r->v, *has_view = r->has_view;
+    return true;
+}
+// Shader answers only need these two fields from the same registration.
+bool texture_answer_source(int id, int* target, int* format) {
+    std::lock_guard lk(reg_mu);
+    const auto* r = texture_slot(id, nullptr);
+    if (!r || !r->ok) return false;
+    *target = r->has_view && r->v.set_target ? r->v.target : r->t.d.target;
+    *format = r->has_view && r->v.set_format ? r->v.format : r->t.d.format;
     return true;
 }
 bool sampler_of(int id, nvn_samp_par* p) {
     std::lock_guard lk(reg_mu);
-    if (id < 0 || (size_t)id >= samp_regs.size() || !samp_regs[id].ok) return false;
-    *p = samp_regs[id].p;
+    const auto* slot = sampler_slot(id, false);
+    if (!slot || !slot->ok) return false;
+    *p = slot->p;
     return true;
 }
 

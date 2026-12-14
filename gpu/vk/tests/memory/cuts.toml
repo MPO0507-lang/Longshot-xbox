@@ -269,7 +269,7 @@ block = "struct DiskRecord {"
 
 [pc_answers]
 source = "gpu/vk/vk_shader.cpp"
-parts = [{block = "uint64_t answers_hash("}, {block = "bool answers_fit("}]
+parts = [{block = "uint64_t answers_hash_of("}, {block = "uint64_t answers_hash("}, {block = "bool answers_fit("}]
 
 [pc_idx_put]
 source = "gpu/vk/vk_progcache.cpp"
@@ -607,7 +607,9 @@ block = "struct UbUpdate {"
 
 [ds_ub_overlay]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{block = "bool ub_gap("}, {between = ["thread_local nvn_ub_gaps ub_gaps", "bool ub_read("]}]
+parts = [{between = ["struct ReplayLifecycle {", "// Install before the first queue switch or release."]},
+         {between = ["class UniformHistory {", "std::atomic<uint64_t> ub_list_epoch"]},
+         {block = "bool ub_gap("}, {between = ["thread_local nvn_ub_gaps ub_gaps", "bool ub_read("]}]
 
 [ds_desc_writer]
 source = "gpu/vk/vk_draw.cpp"

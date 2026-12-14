@@ -6,6 +6,9 @@
 #include "std_all.h"
 #include <array>
 #include <cstddef>
+#include <map>
+#include <memory>
+#include <new>
 #include "gpu/vk/vk_state.h"
 #include "gpu/vk/part_adaptive_fast.h"
 #include <regex>
@@ -32,6 +35,11 @@ struct CondNote { int64_t present; uint64_t addr, x, y; int mode; bool on; };
 [[maybe_unused]] static int64_t presents_now = 0;
 static std::vector<uint8_t> mem(1 << 15);   // (the guest's memory: GPU addresses 0 to 32 KB)
 static unsigned event_lookups, event_reads;
+static bool fail_signal_apply;
+static uint64_t signal_key(uint64_t key) {
+    if (fail_signal_apply) throw std::bad_alloc();
+    return key;
+}
 static unsigned signal_scans, present_scans;
 static uint32_t event_words[2];
 struct Host {
@@ -103,6 +111,7 @@ static bool occ_list_grow(std::vector<uint64_t>& list) {
     list.reserve(std::max(list.size() + 3, 2 * list.capacity()));
     return true;
 }
+static std::atomic<const nvn_lifecycle_ops*> published_lifecycle_ops{nullptr};
 #include "cut/part_walk.inc"
 
 #ifdef LS_NVN_PARITY
@@ -113,6 +122,11 @@ extern "C" void hos_nvn_update_ub(uint8_t*, const void*, uint32_t, uint64_t);
 extern "C" void hos_nvn_copy_image(uint8_t*, const void*, const void*, int);
 extern "C" nvn_p_update_ub hos_nvn_replay_update(const uint8_t*, uint32_t);
 extern "C" uint32_t hos_nvn_replay_signal(const nvn_p_signal*, uint32_t*, uint32_t, int (*)(uint64_t, void*, uint64_t));
+extern "C" nvn_events_create_fn hos_nvn_events_create;
+extern "C" nvn_events_destroy_fn hos_nvn_events_destroy;
+extern "C" nvn_events_apply_fn hos_nvn_events_apply;
+extern "C" nvn_events_status_fn hos_nvn_events_status;
+extern "C" nvn_events_signal_fn hos_nvn_events_signal;
 extern "C" int hos_nvn_capture_submit(const uint64_t*, int, void*, nvn_append_reports);
 static unsigned capture_calls;
 static unsigned report_calls;
@@ -209,6 +223,10 @@ extern "C" void hos_nvn_replay_draw(void*, uint32_t, const uint8_t*, uint32_t);
 extern "C" uint64_t hos_nvn_replay_dispatch(uint32_t*, uint32_t, const uint8_t*, uint32_t);
 extern "C" int hos_nvn_replay_clear(void*, uint32_t, const uint8_t*, uint32_t);
 extern "C" nvn_counter_fn hos_nvn_replay_counter;
+extern "C" nvn_counter_report_fn hos_nvn_counter_report;
+extern "C" nvn_wait_command_fn hos_nvn_wait_command;
+extern "C" const nvn_answer_maps hos_nvn_answer_maps;
+extern "C" nvn_desc_plan_fn hos_nvn_desc_plan;
 static int count_clear(void* dst, uint32_t op, const uint8_t* a, uint32_t n) {
     ++clear_calls;
     return hos_nvn_replay_clear(dst, op, a, n);
@@ -297,6 +315,135 @@ static const nvn_replay_ops test_ops{count_inputs, track_push, count_raster, cou
                                      hos_nvn_replay_clear_rect, sizeof(nvn_draw_maps),
                                      hos_nvn_replay_u8_extent, hos_nvn_replay_u8_widen};
 
+extern "C" const nvn_dispatch_masks hos_nvn_dispatch_v1;
+extern "C" const nvn_memo_maps hos_nvn_memo_maps;
+extern "C" const nvn_view_defaults hos_nvn_replay_view_defaults;
+extern "C" nvn_report_walk_fn hos_nvn_report_walk;
+static uint32_t test_stages(uint32_t, const uint64_t*, const uint64_t*, const uint64_t*,
+                            const uint64_t*, const uint64_t*, const uint64_t*) {
+    return 0;
+}
+static nvn_image_shape test_shape(const nvn_texdesc*) { return {}; }
+static nvn_image_storage test_storage(uint32_t, int) { return {}; }
+static void test_registers(uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+static uint64_t test_answers(const void*, size_t, size_t, uint32_t*) { return 0; }
+static const nvn_dispatch_ops test_dispatch{&hos_nvn_dispatch_v1, test_stages, test_shape, hos_nvn_report_walk,
+                                            test_registers, test_answers, test_storage, &hos_nvn_memo_maps,
+                                            &hos_nvn_replay_view_defaults, hos_nvn_counter_report,
+                                            hos_nvn_wait_command, &hos_nvn_answer_maps, hos_nvn_desc_plan};
+
+TEST_CASE("dispatch v1 checks all routes and resets on every replay installation") {
+    const auto install = [] { return mkwvk_nvn_dispatch_v1(&test_dispatch, sizeof test_dispatch); };
+    mkwvk_nvn_replay_v2(nullptr, 0);
+    CHECK_FALSE(install());
+    CHECK(dispatch_masks() == nullptr);
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, sizeof test_dispatch - 1));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, portable_answers)));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, image_storage)));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, memo_maps)));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, view_defaults)));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, counter_report)));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, wait_command)));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, answer_maps)));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(&test_dispatch, offsetof(nvn_dispatch_ops, desc_plan)));
+    CHECK(dispatch_masks() == nullptr);
+    const nvn_dispatch_masks bad_state{hos_nvn_dispatch_v1.fallback_state ^ (uint64_t{1} << NOP_BARRIER),
+                                       hos_nvn_dispatch_v1.work};
+    const nvn_dispatch_masks bad_work{hos_nvn_dispatch_v1.fallback_state, hos_nvn_dispatch_v1.work | (uint64_t{1} << 63)};
+    auto missing_masks = test_dispatch, missing_stages = test_dispatch;
+    auto missing_shape = test_dispatch, missing_walk = test_dispatch;
+    auto missing_registers = test_dispatch, missing_answers = test_dispatch;
+    auto missing_storage = test_dispatch, missing_defaults = test_dispatch;
+    auto missing_report = test_dispatch;
+    missing_report.counter_report = nullptr;
+    auto missing_wait = test_dispatch, missing_answers_map = test_dispatch;
+    missing_wait.wait_command = nullptr;
+    missing_answers_map.answer_maps = nullptr;
+    auto missing_plan = test_dispatch;
+    missing_plan.desc_plan = nullptr;
+    auto missing_maps = test_dispatch, wrong_slot = test_dispatch;
+    auto bad_maps = hos_nvn_memo_maps;
+    bad_maps.handles[0] = 0x180;  // texture slot 128
+    missing_maps.memo_maps = nullptr;
+    wrong_slot.memo_maps = &bad_maps;
+    auto wrong_state = test_dispatch, wrong_work = test_dispatch;
+    missing_masks.masks = nullptr;
+    missing_stages.desc_stages = nullptr;
+    missing_shape.image_shape = nullptr;
+    missing_walk.report_walk = nullptr;
+    missing_registers.mesh_registers = nullptr;
+    missing_answers.portable_answers = nullptr;
+    missing_storage.image_storage = nullptr;
+    missing_defaults.view_defaults = nullptr;
+    wrong_state.masks = &bad_state;
+    wrong_work.masks = &bad_work;
+    for (const auto& bad : {missing_masks, missing_stages, missing_shape, missing_walk, missing_registers,
+                            missing_answers, missing_storage, missing_maps, missing_defaults, missing_report,
+                            missing_wait, missing_answers_map, missing_plan, wrong_slot, wrong_state, wrong_work}) {
+        REQUIRE(install());
+        CHECK_FALSE(mkwvk_nvn_dispatch_v1(&bad, sizeof bad));
+        CHECK(dispatch_masks() == nullptr);
+        CHECK(replay_ops.load() == &test_ops);
+    }
+    REQUIRE(install());
+    CHECK_FALSE(mkwvk_nvn_dispatch_v1(nullptr, 0));
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    CHECK(dispatch_masks() == nullptr);
+    REQUIRE(install());
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops - 1);
+    CHECK(dispatch_masks() == nullptr);
+    CHECK_FALSE(install());
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
+TEST_CASE("dispatch v1 agrees with standalone replay for all 51 opcodes and unknown values") {
+    static_assert(NOP_COUNT_ == 51);
+    std::array<FallbackStep, NOP_COUNT_> steps{};
+    std::array<bool, NOP_COUNT_> work{};
+    mkwvk_nvn_replay_v2(nullptr, 0);
+    const uint8_t bytes[sizeof(nvn_p_draw_mesh)]{};
+    for (uint32_t op = 0; op < NOP_COUNT_; ++op) {
+        steps[op] = fallback_step(op, bytes, sizeof bytes, nullptr);
+        work[op] = op_is_work(op, nullptr);
+    }
+    CHECK(std::count(steps.begin(), steps.end(), FallbackStep::State) == 29);
+    CHECK(std::count(work.begin(), work.end(), true) == 6);
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    REQUIRE(mkwvk_nvn_dispatch_v1(&test_dispatch, sizeof test_dispatch));
+    const auto* masks = dispatch_masks();
+    REQUIRE(masks == &hos_nvn_dispatch_v1);
+    for (uint32_t op = 0; op < NOP_COUNT_; ++op) {
+        CHECK(fallback_step(op, bytes, sizeof bytes, masks) == steps[op]);
+        CHECK(op_is_work(op, masks) == work[op]);
+    }
+    for (uint32_t op : {uint32_t(NOP_COUNT_), 63u, 64u, 64u + NOP_BEGIN, 64u + NOP_DRAW, UINT32_MAX}) {
+        CHECK(fallback_step(op, nullptr, 0, masks) == FallbackStep::Flush);
+        CHECK_FALSE(op_is_work(op, masks));
+    }
+    mkwvk_nvn_replay_v2(nullptr, 0);
+    CHECK(dispatch_masks() == nullptr);
+}
+
 TEST_CASE("a shorter host table or draw map clears the installed routes") {
     mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
     CHECK(replay_ops.load() == &test_ops);
@@ -315,18 +462,172 @@ TEST_CASE("a shorter host table or draw map clears the installed routes") {
     mkwvk_nvn_replay_v2(nullptr, 0);
 }
 
+TEST_CASE("a failed pending signal or recapture does not unwind through the Rust wait decoder") {
+    constexpr uint64_t gpu = 0xffeeddccbbaa9900ull;
+    const nvn_p_wait_event wait{gpu, 0, 7};
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&wait);
+    static unsigned entries;
+    static const nvn_replay_ops probe = [] {
+        auto ops = test_ops;
+        ops.wait = [](const uint8_t* a, uint32_t n, uint32_t (*read)(uint64_t), int (*recapture)(uint64_t)) {
+            ++entries;
+            // Catch a regression before a throwing test callback can enter Rust.
+            if (ev_cpu_any.load() || recapture) return nvn_wait_result{0, NVN_WAIT_UNMET};
+            return hos_nvn_replay_wait(a, n, read, nullptr);
+        };
+        return ops;
+    }();
+    static const nvn_dispatch_ops command_probe = [] {
+        auto ops = test_dispatch;
+        ops.wait_command = [](const uint8_t* a, uint32_t n, uint32_t stop, uint32_t resumed, uint32_t (*read)(uint64_t)) {
+            ++entries;
+            if (ev_cpu_any.load()) return nvn_wait_command{{}, 0, NVN_WAIT_UNMET};
+            return hos_nvn_wait_command(a, n, stop, resumed, read);
+        };
+        return ops;
+    }();
+    for (int route : {0, 1, 2}) {
+        const auto* ops = route ? &probe : nullptr;
+        mkwvk_nvn_replay_v2(ops, ops ? sizeof probe : 0);
+        if (route == 2) REQUIRE(mkwvk_nvn_dispatch_v1(&command_probe, sizeof command_probe));
+        const auto dispatch = dispatch_ops.load();
+        const auto capture = +[](uint64_t) -> int { throw std::bad_alloc(); };
+        ev_values.clear();
+        cpu_events.clear();
+        event_reads = event_lookups = entries = 0;
+        ev_cpu_pending = {{gpu, 7}};
+        ev_cpu_any = true;
+        fail_signal_apply = true;
+        bool caught = false;
+        try {
+            replay_wait_command(dispatch, bytes, sizeof wait, true, false, capture);
+        } catch (const std::bad_alloc&) {
+            caught = true;
+        }
+        fail_signal_apply = false;
+        CHECK(caught);
+        CHECK(entries == 0);
+        CHECK(ev_cpu_any.load());
+        CHECK(ev_cpu_pending.size() == 1);
+        CHECK(event_lookups == 0);
+        caught = false;
+        try {
+            replay_wait_command(dispatch, bytes, sizeof wait, true, false, capture);
+        } catch (const std::bad_alloc&) {
+            caught = true;
+        }
+        CHECK(caught);
+        CHECK_FALSE(ev_cpu_any.load());
+        CHECK(ev_cpu_pending.empty());
+        CHECK(cpu_events.count(gpu) == 1);
+        const auto retry = replay_wait_command(dispatch, bytes, sizeof wait, true, true, capture);
+        CHECK(retry.action == NVN_WAIT_READY);
+        CHECK(retry.have == 7);
+        CHECK(entries == (ops ? 2 : 0));
+        CHECK(event_lookups == 2);
+        CHECK(event_reads == 0);
+    }
+    mkwvk_nvn_replay_v2(nullptr, 0);
+    ev_values.clear();
+    cpu_events.clear();
+}
+
+TEST_CASE("wait recapture uses the same zero-extended address in standalone, Rust and renderer calls") {
+    static uint64_t seen;
+    static unsigned captures;
+    const auto recapture = +[](uint64_t gpu) { ++captures; seen = gpu; return 1; };
+    const nvn_p_wait_event wait{0xffeeddccbbaa9988ull, 0, 0};
+    uint8_t payload[sizeof wait + 1]{};
+    std::memcpy(payload + 1, &wait, sizeof wait);
+    for (uint32_t n = 0; n <= sizeof wait; ++n) {
+        uint64_t expected = 0;
+        std::memcpy(&expected, payload + 1, std::min<size_t>(n, sizeof expected));
+        ev_values[expected] = 0;
+        for (int route : {0, 1, 2}) {
+            mkwvk_nvn_replay_v2(route ? &test_ops : nullptr, route ? sizeof test_ops : 0);
+            captures = event_lookups = event_reads = 0;
+            const auto answer = route == 2
+                ? hos_nvn_replay_wait(payload + 1, n, [](uint64_t at) { return event_value_in(ev_values, at); }, recapture)
+                : replay_wait(payload + 1, n, recapture);
+            CHECK(answer.action == NVN_WAIT_RECAPTURE);
+            CHECK(answer.have == 0);
+            CHECK(captures == 1);
+            CHECK(seen == expected);
+            CHECK(event_lookups == 1);
+            CHECK(event_reads == 0);
+        }
+        ev_values.clear();
+    }
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
+TEST_CASE("wait command decisions keep short operands and retry even a resumed unmet wait") {
+    static unsigned captures;
+    static uint64_t captured;
+    const auto recapture = +[](uint64_t gpu) { ++captures; captured = gpu; return 1; };
+    ev_values.clear();
+    for (int route : {0, 1, 2}) {
+        mkwvk_nvn_replay_v2(route ? &test_ops : nullptr, route ? sizeof test_ops : 0);
+        if (route == 2) REQUIRE(mkwvk_nvn_dispatch_v1(&test_dispatch, sizeof test_dispatch));
+        const auto dispatch = dispatch_ops.load();
+        unsigned commands = 0, expected_copies = 0;
+        short_copies = event_reads = event_lookups = 0;
+        for (uint32_t mode : {0u, 1u, ~0u}) {
+            const nvn_p_wait_event wait{0xffeeddccbbaa9900ull, mode, 0x87654321u};
+            alignas(uint64_t) uint8_t raw[1 + sizeof wait];
+            std::memcpy(raw + 1, &wait, sizeof wait);
+            for (uint32_t n = 0; n <= sizeof wait; ++n) {
+                nvn_p_wait_event w{};
+                std::memcpy(&w, raw + 1, n);
+                for (uint32_t delta : {0u, 1u, ~0u, 0x7fffffffu, 0x80000000u}) {
+                    const uint32_t have = w.value + delta;
+                    ev_values[w.gpu] = have;
+                    const bool met = event_wait_met(have, w.mode, w.value);
+                    for (bool stop : {false, true}) for (bool resumed : {false, true}) {
+                        captures = 0;
+                        const auto cmd = replay_wait_command(dispatch, raw + 1, n, stop, resumed, recapture);
+                        const bool check = met && stop && !resumed;
+                        const auto action = met ? (check ? NVN_WAIT_RECAPTURE : NVN_WAIT_READY)
+                                                : (stop ? NVN_WAIT_UNMET : NVN_WAIT_SKIP);
+                        CHECK(cmd.have == have);
+                        CHECK(cmd.action == uint32_t(action));
+                        CHECK(captures == unsigned(check));
+                        if (check) CHECK(captured == w.gpu);
+                        if (dispatch) CHECK(std::memcmp(&cmd.event, &w, sizeof w) == 0);
+                        ++commands;
+                        expected_copies += (route == 0 && n < sizeof wait) || (route == 1 && check && n < sizeof w.gpu);
+                    }
+                }
+            }
+        }
+        CHECK(commands == 1020);
+        CHECK(event_lookups == commands);
+        CHECK(event_reads == 0);
+        CHECK(short_copies == expected_copies);
+        std::printf("wait command route %d, %u commands, %u event lookups, %u short C++ copies\n",
+                    route, commands, event_lookups, short_copies);
+        ev_values.clear();
+    }
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
 TEST_CASE("wait replay samples once, rechecks guest memory and stops only once for a late CPU signal") {
     constexpr uint64_t gpu = 0x10000;
     struct { nvn_op_hdr h; nvn_p_wait_event w; } op{{NOP_WAIT_EVENT, 24}, {gpu, 0, 7}};
     const auto* p = reinterpret_cast<const uint8_t*>(&op);
-    for (auto ops : {static_cast<const nvn_replay_ops*>(nullptr), &test_ops}) {
+    for (int route : {0, 1, 2}) {
+        const auto* ops = route ? &test_ops : nullptr;
         mkwvk_nvn_replay_v2(ops, ops ? sizeof test_ops : 0);
+        if (route == 2) REQUIRE(mkwvk_nvn_dispatch_v1(&test_dispatch, sizeof test_dispatch));
         ev_values.clear();
         cpu_events.clear();
         event_reads = event_lookups = 0;
         event_words[0] = 6;
         event_words[1] = 7;
         op.w = {gpu, 0, 7};
+        CHECK(wait_at(p).gpu == gpu);
+        CHECK(event_reads == 0);
+        CHECK(event_lookups == 0);
         CHECK_FALSE(wait_met_at(p));
         CHECK(wait_met_at(p));
         CHECK(event_reads == 2);
@@ -848,9 +1149,40 @@ TEST_CASE("the capture ring retains the last 256 unmet waits, including shared a
     }
 }
 
+static unsigned event_drops;
+static const nvn_lifecycle_ops event_ops = [] {
+    nvn_lifecycle_ops ops{};
+    ops.events_create = hos_nvn_events_create;
+    ops.events_destroy = [](nvn_replay_events* p) { ++event_drops; hos_nvn_events_destroy(p); };
+    ops.events_apply = hos_nvn_events_apply;
+    ops.events_status = hos_nvn_events_status;
+    ops.events_signal = hos_nvn_events_signal;
+    return ops;
+}();
+
+// Each renderer normally chooses a stream owner once. Isolate that global
+// in this single-threaded source cut so each route starts with a fresh map.
+struct ScopedEvents {
+    ReplayEvents saved;
+    const nvn_lifecycle_ops* previous;
+    explicit ScopedEvents(bool rust) : previous(published_lifecycle_ops.exchange(rust ? &event_ops : nullptr)) {
+        swap_owner();
+    }
+    ~ScopedEvents() {
+        swap_owner();
+        published_lifecycle_ops.store(previous);
+    }
+    void swap_owner() {
+        std::swap(saved.chosen, replay_events.chosen);
+        std::swap(saved.ops, replay_events.ops);
+        std::swap(saved.history, replay_events.history);
+    }
+};
+
 TEST_CASE("event signals drain pending CPU writes and keep stream and GPU values distinct") {
-    unsigned lookups[2]{}, reads[2]{};
-    for (int rust : {0, 1}) {
+    unsigned lookups[3]{}, reads[3]{};
+    for (int rust : {0, 1, 2}) {
+        ScopedEvents owner(rust == 2);
         ev_values.clear();
         cpu_events.clear();
         event_lookups = 0;
@@ -872,25 +1204,111 @@ TEST_CASE("event signals drain pending CPU writes and keep stream and GPU values
                 event_reads = 0;
                 event_words[0] = 0x1234aaaa;
                 event_words[1] = 0xfedcbbbb;
-                const auto written = replay_signal({gpu, mode, value});
+                const nvn_p_signal op{gpu, mode, value};
+                const auto written = replay_signal_command(reinterpret_cast<const uint8_t*>(&op), sizeof op);
                 const auto add = mode == NVN_EVENT_SIGNAL_MODE_ADD;
                 stream = add ? (missing ? event_words[0] & mask : stream) + value : value;
                 const uint32_t want = add ? (event_words[missing] & mask) + value : value;
-                REQUIRE(written == want);
-                REQUIRE(ev_values.at(gpu) == stream);
-                REQUIRE(cpu_events.count(gpu) == unsigned(pending));
+                REQUIRE(written.gpu == gpu);
+                REQUIRE(written.value == want);
+                REQUIRE(stream_event_known(gpu));
+                REQUIRE(cpu_event_known(gpu) == pending);
+                const auto queued = rust == 2 ? replay_events.status(gpu).value : ev_values.at(gpu);
+                REQUIRE(queued == stream);
                 REQUIRE((ev_cpu_pending.empty() && !ev_cpu_any.load()));
                 REQUIRE(event_reads == unsigned(missing && (!rust || add)) + unsigned(add));
                 reads[rust] += event_reads;
             }
         }
         lookups[rust] = event_lookups;
+        std::printf("event route %d, C++ stream entries %zu, CPU entries %zu, guest reads %u\n",
+                    rust, ev_values.size(), cpu_events.size(), reads[rust]);
+        CHECK(ev_values.size() == (rust == 2 ? 0u : 2048u));
+        CHECK(cpu_events.size() == (rust == 2 ? 0u : 1024u));
         mkwvk_nvn_replay_v2(nullptr, 0);
     }
     std::printf("event signals: 4096 pairs, map lookups %u and %u, guest reads %u and %u\n",
                 lookups[0], lookups[1], reads[0], reads[1]);
     CHECK(lookups[1] == 4096);
     CHECK(reads[1] == 1280);
+    CHECK(lookups[2] == 0);
+    CHECK(reads[2] == reads[1]);
+}
+
+TEST_CASE("the replay event owner is pinned and a first ADD publishes its slot before each guest read") {
+    const unsigned drops = event_drops;
+    {
+        ScopedEvents owner(true);
+        static uint32_t seen[3];
+        static unsigned reads;
+        reads = 0;
+        const auto read = +[](uint64_t gpu, void* dst, uint64_t) {
+            const auto slot = replay_events.status(gpu);
+            if (reads >= 3 || slot.flags != NVN_EVENT_HAS_VALUE) return 0;
+            seen[reads++] = slot.value;
+            const uint32_t guest = 10 * reads;
+            std::memcpy(dst, &guest, 4);
+            return 1;
+        };
+        replay_events.choose(published_lifecycle_ops);
+        REQUIRE(replay_events.ops == &event_ops);
+        const auto events = replay_events.history;
+        REQUIRE(hos_nvn_events_apply(events, nullptr, 0, NVN_EVENT_HAS_VALUE));
+        const nvn_cpu_signal invalid{2, 1, 0};
+        for (auto flags : {0u, 4u, ~0u}) {
+            CHECK_FALSE(hos_nvn_events_apply(events, &invalid, 1, flags));
+            CHECK(replay_events.status(2).flags == 0);
+        }
+        const nvn_p_signal add{0x100000002ull, NVN_EVENT_SIGNAL_MODE_ADD, 7};
+        alignas(uint64_t) uint8_t raw[1 + sizeof add];
+        std::memcpy(raw + 1, &add, sizeof add);
+        CHECK(replay_events.signal(raw + 1, sizeof add, read).value == 27);
+        published_lifecycle_ops.store(nullptr);
+        replay_events.choose(published_lifecycle_ops);
+        REQUIRE(replay_events.history == events);
+        CHECK(replay_events.signal(raw + 1, sizeof add, read).value == 37);
+        REQUIRE(reads == 3);
+        CHECK(seen[0] == 0);
+        CHECK(seen[1] == 17);
+        CHECK(seen[2] == 24);
+        CHECK_FALSE(cpu_event_known(add.gpu));
+        const nvn_cpu_signal cpu{add.gpu, 99, 0};
+        replay_events.apply(&cpu, 1, NVN_EVENT_CPU_KNOWN);
+        CHECK(cpu_event_known(add.gpu));
+        CHECK(event_value_in(ev_values, add.gpu) == 24);
+        replay_events.apply(&cpu, 1, NVN_EVENT_HAS_VALUE);
+        CHECK(event_value_in(ev_values, add.gpu) == 99);
+        // A wait remains a guest read until the first value, even when
+        // membership was marked before the threaded capture.
+        const nvn_cpu_signal fresh{0x20000, 13, 0};
+        replay_events.apply(&fresh, 1, NVN_EVENT_CPU_KNOWN);
+        CHECK(cpu_event_known(fresh.gpu));
+        CHECK_FALSE(stream_event_known(fresh.gpu));
+        const nvn_p_wait_event wait{fresh.gpu, 0, 13};
+        event_words[0] = 12;
+        event_words[1] = 13;
+        event_reads = 0;
+        const auto probe = [&] {
+            return replay_wait_command(&test_dispatch, reinterpret_cast<const uint8_t*>(&wait), sizeof wait,
+                                       true, true, [](uint64_t) { return 0; });
+        };
+        CHECK(probe().action == NVN_WAIT_UNMET);
+        CHECK(probe().action == NVN_WAIT_READY);
+        replay_events.apply(&fresh, 1, NVN_EVENT_HAS_VALUE);
+        CHECK(probe().action == NVN_WAIT_READY);
+        CHECK(event_reads == 2);
+    }
+    CHECK(event_drops == drops + 1);
+    auto refused = event_ops;
+    refused.events_create = []() -> nvn_replay_events* { return nullptr; };
+    std::atomic<const nvn_lifecycle_ops*> offered{&refused};
+    ReplayEvents control;
+    control.choose(offered);
+    offered = &event_ops;
+    control.choose(offered);
+    CHECK(control.chosen);
+    CHECK_FALSE(control.ops);
+    CHECK_FALSE(control.history);
 }
 
 TEST_CASE("texture copies retain texture identities and snapshot both views and regions") {
@@ -1344,6 +1762,57 @@ TEST_CASE("submitted descriptor runs stop at the same byte and generation as sca
     }
 }
 
+TEST_CASE("alternating bind dispatch needs a complete next header and stops before a pool") {
+    Stream st;
+    const nvn_p_bind_handles slot{1, 0, 1, 0, UINT64_MAX, {11}};
+    const auto image = st.raw(NOP_BIND_IMG, &slot, 32);
+    const auto uniform = st.op(NOP_BIND_UBO, nvn_p_bind_buf{2, 0, 42, 16});
+    st.raw(NOP_BIND_SAMP, &slot, 32);
+    const auto pool = st.op(NOP_SET_TEX_POOL, nvn_p_set_pool{});
+    const auto invalid = st.raw(NOP_BIND_TEX, &slot, 24);   // one handle claimed, none supplied
+    st.op(NOP_BIND_SSBO, nvn_p_bind_buf{1, 0, 11, 12});
+    st.end();
+    st.b.insert(st.b.begin(), 0);   // unaligned
+    const auto* start = st.at(1);
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    for (auto first : {image, uniform}) {
+        nvn_op_hdr h;
+        std::memcpy(&h, start + first, sizeof h);
+        for (size_t stop = first + h.size; stop <= first + h.size + sizeof h; ++stop) {
+            NvnState s{};
+            uint64_t stamps[8]{};
+            const auto* p = start + first;
+            descriptor_runs = 0;
+            CHECK(apply_state_run(s, h, p, start + stop, [&] { return stamps; }));
+            CHECK(p == start + first + h.size);
+            CHECK(descriptor_runs == unsigned(stop == first + h.size + sizeof h));
+        }
+        NvnState s{};
+        uint64_t stamps[8]{};
+        const auto* p = start + first;
+        unsigned lookups = 0;
+        auto gens = [&] { ++lookups; return stamps; };
+        if (first == image) {
+            CHECK(apply_state_run(s, h, p, nullptr, gens));
+            CHECK(p == start + uniform);
+            CHECK(lookups == 0);
+            std::memcpy(&h, start + uniform, sizeof h);
+        }
+        CHECK(apply_state_run(s, h, p, nullptr, gens));
+        CHECK(p == start + pool);
+        CHECK(lookups == 1);
+        CHECK(s.bind_gen == (first == image ? 3 : 2));
+        CHECK(stamps[2] == s.bind_gen - 1);
+        CHECK(s.tex_gen[1] == s.bind_gen);
+        p = start + invalid;
+        std::memcpy(&h, p, sizeof h);
+        CHECK_FALSE(apply_state_run(s, h, p, nullptr, gens));
+        CHECK(p == start + invalid);
+        CHECK(lookups == 1);
+    }
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
 TEST_CASE("input and raster runs match scalar state up to each byte limit and stop before observable work") {
     mkwvk_nvn_replay_v2(nullptr, 0);
     Stream st;
@@ -1351,7 +1820,7 @@ TEST_CASE("input and raster runs match scalar state up to each byte limit and st
     for (uint32_t op : {NOP_BIND_STATE, NOP_BIND_VATTR, NOP_BIND_VSTREAM, NOP_BIND_VBUF, NOP_VIEWPORTS, NOP_SCISSOR,
                         NOP_DEPTH_RANGE, NOP_STENCIL, NOP_POLY_OFFSET, NOP_BLEND_COLOR, NOP_PRIMITIVE_RESTART,
                         NOP_DEPTH_CLAMP, NOP_RASTER_DISCARD, NOP_RENDER_ENABLE, NOP_COPY_STRIDE}) {
-        REQUIRE(fallback_step(op, nullptr, 0) == FallbackStep::State);
+        REQUIRE(fallback_step(op, nullptr, 0, dispatch_masks()) == FallbackStep::State);
         st.raw(op, fields, sizeof fields);
         st.raw(op, nullptr, 0);
     }
@@ -1546,6 +2015,368 @@ TEST_CASE("a report-list refusal leaves later waits in the submission visible") 
 }
 #endif
 
+namespace queue_fixture {
+static std::mutex replay_mu;
+#include "cut/part_lifecycle.inc"
+#include "cut/part_queues.inc"
+
+#ifdef LS_NVN_PARITY
+extern "C" nvn_lifecycle* hos_nvn_lifecycle_create();
+extern "C" void hos_nvn_lifecycle_destroy(nvn_lifecycle*);
+extern "C" void hos_nvn_lifecycle_select(nvn_lifecycle*, uint64_t*, uint64_t*, uint64_t*, uint64_t*, uint64_t*);
+extern "C" void hos_nvn_lifecycle_release(nvn_lifecycle*, uint64_t);
+extern "C" int hos_nvn_lifecycle_contains(const nvn_lifecycle*, uint64_t);
+extern "C" nvn_ub_append_fn hos_nvn_lifecycle_ub_append;
+extern "C" nvn_ub_trim_fn hos_nvn_lifecycle_ub_trim;
+extern "C" nvn_ub_entry_fn hos_nvn_lifecycle_ub_entry;
+extern "C" nvn_ub_search_fn hos_nvn_lifecycle_ub_search;
+extern "C" nvn_ub_apply_fn hos_nvn_lifecycle_ub_apply;
+extern "C" nvn_fence_create_fn hos_nvn_fence_create;
+extern "C" nvn_fence_destroy_fn hos_nvn_fence_destroy;
+extern "C" nvn_fence_submit_fn hos_nvn_fence_submit;
+extern "C" nvn_fence_lookup_fn hos_nvn_fence_lookup;
+extern "C" nvn_signals_create_fn hos_nvn_signals_create;
+extern "C" nvn_signals_destroy_fn hos_nvn_signals_destroy;
+extern "C" nvn_signals_enqueue_fn hos_nvn_signals_enqueue;
+extern "C" nvn_signals_pending_fn hos_nvn_signals_pending;
+extern "C" nvn_signals_ack_fn hos_nvn_signals_ack;
+extern "C" nvn_signals_uncaptured_fn hos_nvn_signals_uncaptured;
+static unsigned created, destroyed;
+static const nvn_lifecycle_ops lifecycle_ops{
+    [] { ++created; return hos_nvn_lifecycle_create(); },
+    [](nvn_lifecycle* p) { ++destroyed; hos_nvn_lifecycle_destroy(p); },
+    hos_nvn_lifecycle_select, hos_nvn_lifecycle_release, hos_nvn_lifecycle_contains,
+    hos_nvn_lifecycle_ub_append, hos_nvn_lifecycle_ub_trim, hos_nvn_lifecycle_ub_entry,
+    hos_nvn_lifecycle_ub_search, hos_nvn_lifecycle_ub_apply,
+    hos_nvn_fence_create, hos_nvn_fence_destroy, hos_nvn_fence_submit, hos_nvn_fence_lookup,
+    hos_nvn_signals_create, hos_nvn_signals_destroy, hos_nvn_signals_enqueue,
+    hos_nvn_signals_pending, hos_nvn_signals_ack, hos_nvn_signals_uncaptured,
+    hos_nvn_events_create, hos_nvn_events_destroy, hos_nvn_events_apply, hos_nvn_events_status, hos_nvn_events_signal};
+
+TEST_CASE("the queue lifecycle chooses one owner before any write and returns it exactly once") {
+    const unsigned before = created, dropped = destroyed;
+    const auto install = [](ReplayLifecycle& l) { return l.install(&lifecycle_ops, sizeof lifecycle_ops, &test_ops); };
+    auto other = lifecycle_ops;
+    ReplayLifecycle control;
+    CHECK_FALSE(control.install(nullptr, 0, &test_ops));
+    CHECK_FALSE(control.install(&lifecycle_ops, sizeof lifecycle_ops, nullptr));
+    CHECK_FALSE(control.install(&lifecycle_ops, sizeof lifecycle_ops - 1, &test_ops));
+    CHECK_FALSE(control.install(&lifecycle_ops, offsetof(nvn_lifecycle_ops, ub_append), &test_ops));
+    CHECK_FALSE(control.install(&lifecycle_ops, offsetof(nvn_lifecycle_ops, fence_create), &test_ops));
+    CHECK_FALSE(control.install(&lifecycle_ops, offsetof(nvn_lifecycle_ops, signals_create), &test_ops));
+    CHECK_FALSE(control.install(&lifecycle_ops, offsetof(nvn_lifecycle_ops, events_create), &test_ops));
+    for (int field = 0; field < 20; ++field) {
+        other = lifecycle_ops;
+        switch (field) {
+        case 0: other.ub_append = nullptr; break;
+        case 1: other.ub_trim = nullptr; break;
+        case 2: other.ub_entry = nullptr; break;
+        case 3: other.ub_search = nullptr; break;
+        case 4: other.ub_apply = nullptr; break;
+        case 5: other.fence_create = nullptr; break;
+        case 6: other.fence_destroy = nullptr; break;
+        case 7: other.fence_submit = nullptr; break;
+        case 8: other.fence_lookup = nullptr; break;
+        case 9: other.signals_create = nullptr; break;
+        case 10: other.signals_destroy = nullptr; break;
+        case 11: other.signals_enqueue = nullptr; break;
+        case 12: other.signals_pending = nullptr; break;
+        case 13: other.signals_ack = nullptr; break;
+        case 14: other.signals_uncaptured = nullptr; break;
+        case 15: other.events_create = nullptr; break;
+        case 16: other.events_destroy = nullptr; break;
+        case 17: other.events_apply = nullptr; break;
+        case 18: other.events_status = nullptr; break;
+        case 19: other.events_signal = nullptr; break;
+        }
+        CHECK_FALSE(control.install(&other, sizeof other, &test_ops));
+    }
+    ReplayLifecycle inline_first;
+    CHECK(inline_first.uniform_ops(true) == nullptr);
+    CHECK_FALSE(install(inline_first));
+    other = lifecycle_ops;
+    other.contains = nullptr;
+    CHECK_FALSE(control.install(&other, sizeof other, &test_ops));
+    other = lifecycle_ops;
+    other.create = []() -> nvn_lifecycle* { return nullptr; };
+    CHECK_FALSE(control.install(&other, sizeof other, &test_ops));
+    control.release(17);
+    CHECK_FALSE(install(control));
+    CHECK(control.contains(17));
+    CHECK(created == before);
+    {
+        ReplayLifecycle rust;
+        REQUIRE(install(rust));
+        rust.release(42);
+        REQUIRE(install(rust));
+        other = lifecycle_ops;
+        CHECK_FALSE(rust.install(&other, sizeof other, &test_ops));
+        const auto other_host = test_ops;
+        CHECK_FALSE(rust.install(&lifecycle_ops, sizeof lifecycle_ops, &other_host));
+        CHECK_FALSE(rust.install(nullptr, 0, nullptr));
+        CHECK(rust.contains(42));
+        CHECK_FALSE(rust.contains(17));
+        CHECK(created == before + 1);
+        CHECK(destroyed == dropped);
+    }
+    CHECK(destroyed == dropped + 1);
+}
+#endif
+
+namespace fence_fixture {
+// Instrument the control's reverse map only, excluding any map sentinel
+// allocated during construction. Rust checks its own capacity across wraps.
+static size_t allocations;
+template <class T> struct NodeAlloc {
+    using value_type = T;
+    NodeAlloc() = default;
+    template <class U> NodeAlloc(const NodeAlloc<U>&) noexcept {}
+    template <class U> bool operator==(const NodeAlloc<U>&) const noexcept { return true; }
+    T* allocate(size_t n) {
+        ++allocations;
+        return std::allocator<T>{}.allocate(n);
+    }
+    void deallocate(T* p, size_t n) noexcept { std::allocator<T>{}.deallocate(p, n); }
+};
+using CountedOwners = std::map<uint64_t, uint64_t, std::less<uint64_t>, NodeAlloc<std::pair<const uint64_t, uint64_t>>>;
+static std::mutex sync_order_mu;
+static std::atomic<const nvn_lifecycle_ops*> published_lifecycle_ops;
+static bool threaded, ordered = true, disabled;
+bool async_on() { return threaded; }
+bool sync_waits_on() { return ordered; }
+bool per_queue_fences_off() { return disabled; }
+uint64_t fence() { return 100; }
+struct Run {
+    uint64_t value;
+    bool blocked() const { return value != 0; }
+    uint64_t oldest() const { return value; }
+};
+static std::unordered_map<uint64_t, Run> qruns;
+#include "cut/part_fences.inc"
+
+#ifdef LS_NVN_PARITY
+static unsigned made, dropped;
+static bool reject_create, reject_submit;
+static const nvn_lifecycle_ops counted = [] {
+    auto table = lifecycle_ops;
+    table.fence_create = []() -> nvn_fence_history* {
+        if (reject_create) return nullptr;
+        ++made;
+        return hos_nvn_fence_create();
+    };
+    table.fence_destroy = [](nvn_fence_history* p) {
+        ++dropped;
+        hos_nvn_fence_destroy(p);
+    };
+    table.fence_submit = [](nvn_fence_history* p, uint64_t queue, uint64_t value) {
+        return reject_submit ? 0 : hos_nvn_fence_submit(p, queue, value);
+    };
+    return table;
+}();
+
+TEST_CASE("the first named submission pins fence ownership even after a reset or refusal") {
+    const unsigned start = made, end = dropped;
+    published_lifecycle_ops = &counted;
+    QueueFences fallback;
+    reject_create = true;
+    fallback.submit(1, 21);
+    reject_create = false;
+    fallback.submit(1, 22);
+    uint64_t out = 0;
+    CHECK((fallback.lookup(1, true, out) && out == 22 && made == start));
+    {
+        QueueFences rust;
+        rust.submit(1, 10);
+        REQUIRE(made == start + 1);
+        published_lifecycle_ops = nullptr;
+        reject_submit = true;
+        bool refused = false;
+        try {
+            rust.submit(1, 11);
+        } catch (const std::bad_alloc&) {
+            refused = true;
+        }
+        reject_submit = false;
+        CHECK(refused);
+        CHECK((rust.lookup(1, true, out) && out == 10));
+        CHECK_FALSE(rust.lookup(11, false, out));
+        CHECK(out == 10);
+        rust.submit(1, 12);
+        CHECK((rust.lookup(12, false, out) && out == 1));
+        CHECK((made == start + 1 && dropped == end));
+    }
+    CHECK(dropped == end + 1);
+}
+#endif
+
+TEST_CASE("per-queue fence lookups retain the largest 8192 values and never force unrelated waits") {
+    constexpr uint64_t a = 7, b = 0x100000007ull, c = 9;
+    published_lifecycle_ops = nullptr;
+    QueueFences control;
+    control.submit(a, 0);
+    queue_fences.submit(0, 77);
+    CHECK(fence_q(a) == 100);
+#ifdef LS_NVN_PARITY
+    const unsigned before = made;
+    published_lifecycle_ops = &counted;
+#endif
+    queue_fences.submit(a, 0);
+#ifdef LS_NVN_PARITY
+    REQUIRE(made == before + 1);
+#endif
+    CHECK(fence_q(a) == 0);
+    CHECK(fence_q(0) == 100);
+    CHECK_FALSE(queue_recorded(77));
+    threaded = true;
+    CHECK(fence_q(a) == 100);
+    threaded = false;
+    ordered = false;
+    CHECK(fence_q(a) == 100);
+    ordered = true;
+    disabled = true;
+    CHECK(fence_q(a) == 100);
+    disabled = false;
+
+    size_t old_nodes = 0, new_nodes = 0;
+    const auto compare = [&](uint64_t key, bool by_queue) {
+        uint64_t old = 42, now = 42;
+        const bool found = control.lookup(key, by_queue, old);
+        REQUIRE(queue_fences.lookup(key, by_queue, now) == found);
+        REQUIRE(now == old);
+    };
+    const auto submit = [&](uint64_t queue, uint64_t value) {
+        const auto start = allocations;
+        control.submit(queue, value);
+        const auto mid = allocations;
+        queue_fences.submit(queue, value);
+        old_nodes += mid - start;
+        new_nodes += allocations - mid;
+        compare(queue, true);
+        compare(value, false);
+    };
+    for (uint64_t i = 1; i <= 3 * 8192; ++i) {
+        submit(i & 1 ? b : c, i * 3);
+        compare(i * 3 - 1, false);   // a hole
+        if (i >= 8192) compare((i - 8192) * 3, false);
+    }
+    std::printf("24576 named submits, C++ reverse-map allocations %zu -> %zu\n", old_nodes, new_nodes);
+    CHECK(old_nodes >= 24576);
+#ifdef LS_NVN_PARITY
+    CHECK(new_nodes == 0);
+#else
+    CHECK(new_nodes == old_nodes);
+#endif
+    CHECK(fence_q(a) == 0);   // Its last submission no longer has a reverse entry.
+    CHECK_FALSE(queue_recorded(0));
+    // Replace a duplicate, fill a hole, and wrap. Evict by value, not age.
+    submit(b, 60000);
+    submit(c, 60001);
+    submit(b, UINT64_MAX);
+    submit(c, 1);
+    for (uint64_t v = 49000; v < 74000; ++v) compare(v, false);
+    CHECK_FALSE(queue_recorded(1));
+    CHECK(fence_q(c) == 1);
+    qruns[c].value = 1;
+    CHECK(queue_recorded(60000));
+    CHECK_FALSE(queue_recorded(60001));
+    qruns[b].value = 60000;
+    CHECK_FALSE(queue_recorded(60000));
+    qruns[b].value = 60001;
+    CHECK(queue_recorded(60000));
+    qruns[b].value = 0;
+    CHECK(queue_recorded(UINT64_MAX));
+}
+}  // namespace fence_fixture
+
+TEST_CASE("queue switches clone bindings once and keep query runs and all stage stamps separate") {
+    constexpr uint64_t a = 7, b = 0x100000007ull;
+    const nvn_replay_ops* routes[] = {nullptr,
+#ifdef LS_NVN_PARITY
+                                      &test_ops,
+#endif
+    };
+    for (const auto* ops : routes) {
+        mkwvk_nvn_replay_v2(ops, ops ? sizeof *ops : 0);
+        REQUIRE(cur_state == &state);
+#ifdef LS_NVN_PARITY
+        if (ops) REQUIRE(mkwvk_nvn_lifecycle_v1(&lifecycle_ops, sizeof lifecycle_ops));
+        if (ops) CHECK(published_lifecycle_ops.load() == &lifecycle_ops);
+#endif
+        uint64_t epoch = 0;
+        const auto change = [&](uint64_t queue) {
+            use_queue_state(queue);
+            epoch += uint64_t{1} << 32;
+            CHECK(cur_state->bind_gen == epoch);
+            CHECK(cur_state->rt_serial == epoch);
+            CHECK(state_ubo_gen(*cur_state) == cur_ubo_gen);
+            for (int k = 0; k < kNvnStages; ++k) {
+                CHECK(cur_state->tex_gen[k] == epoch);
+                CHECK(cur_state->ssbo_gen[k] == epoch);
+                CHECK(cur_ubo_gen[k] == epoch);
+            }
+        };
+        state.tex[7][127] = 17;
+        state.occ_on = state.occ_color = state.occ_overflow = true;
+        state.occ_first = 30;
+        state.occ_next = 31;
+        state_ubo_gen_arr.fill(123);
+        change(a);
+        auto* const first = cur_state;
+        auto* const stamps = cur_ubo_gen;
+        CHECK(first->tex[7][127] == 17);
+        CHECK_FALSE(first->occ_on);
+        CHECK_FALSE(first->occ_overflow);
+        CHECK_FALSE(first->occ_color);
+        CHECK(first->occ_first == 31);
+        CHECK(occ_open_oldest(first) == 30);
+        first->occ_on = true;
+        first->occ_first = 8;
+        first->tex[7][127] = 29;
+        stamps[7] = 42;
+        use_queue_state(a);
+        CHECK(cur_state == first);
+        CHECK(cur_state->bind_gen == epoch);
+        CHECK(cur_ubo_gen[7] == 42);
+        change(b);
+        CHECK(cur_state->tex[7][127] == 29);
+        CHECK_FALSE(cur_state->occ_on);
+        CHECK(occ_open_oldest(cur_state) == 8);
+        cur_state->tex[7][127] = 51;
+        qstates.rehash(qstates.bucket_count() * 2);
+        q_ubo_gens.rehash(q_ubo_gens.bucket_count() * 2);
+        CHECK(state_ubo_gen(*first) == stamps);
+        CHECK(ubo_gen_for(*first)[7] == 42);
+        CHECK(state_ubo_gen(state)[7] == 123);
+        change(a);
+        CHECK(cur_state == first);
+        CHECK(cur_ubo_gen == stamps);
+        CHECK(cur_state->tex[7][127] == 29);
+        CHECK(cur_state->occ_on);
+        change(0);
+        CHECK(cur_state == &state);
+        CHECK(cur_state->tex[7][127] == 17);
+        CHECK(qstates.size() == 2);
+        CHECK(q_ubo_gens.size() == 2);
+        q_ubo_gens.clear();
+        qstates.clear();
+        mkwvk_nvn_replay_v2(nullptr, 0);
+#ifdef LS_NVN_PARITY
+        CHECK_FALSE(mkwvk_nvn_lifecycle_v1(&lifecycle_ops, sizeof lifecycle_ops));
+        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+        CHECK(mkwvk_nvn_lifecycle_v1(&lifecycle_ops, sizeof lifecycle_ops) == int(ops != nullptr));
+        change(a);
+        change(0);
+        q_ubo_gens.clear();
+        qstates.clear();
+        mkwvk_nvn_replay_v2(nullptr, 0);
+#endif
+        // Emulate a fresh renderer for the other arm. Production never switches a live owner.
+        std::destroy_at(&replay_lifecycle);
+        std::construct_at(&replay_lifecycle);
+    }
+}
+}  // namespace queue_fixture
+
 static int failures = 0;
 #define PCHECK(cond, ...) do { if (!(cond)) { failures++; std::printf("FAIL %s: ", __func__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
@@ -1660,7 +2491,7 @@ static void fallback_batch_case() {
         bytes[at + 1] = 0x80;
         for (uint32_t n = 0; n <= 48; ++n) {
             const bool direct = at < 24 || at >= 40 || n <= at;
-            const auto step = fallback_step(NOP_DRAW_MESH, bytes + 1, n);
+            const auto step = fallback_step(NOP_DRAW_MESH, bytes + 1, n, dispatch_masks());
             CHECK(step == (direct ? FallbackStep::Direct : FallbackStep::Flush));
             unsigned queries = 0;
             CHECK_FALSE(fallback_batch_goes_on(step, [&] { ++queries; return false; }));
@@ -1671,7 +2502,7 @@ static void fallback_batch_case() {
     for (const uint32_t op : {uint32_t(NOP_RESET_COUNTER), uint32_t(NOP_REPORT_COUNTER), uint32_t(NOP_BIND_TEX),
                               uint32_t(NOP_SET_TEX_POOL), uint32_t(NOP_SET_SAMP_POOL),
                               uint32_t(NOP_UPDATE_UB), uint32_t(NOP_BARRIER), uint32_t(NOP_WAIT_EVENT), UINT32_MAX}) {
-        const auto step = fallback_step(op, nullptr, 0);
+        const auto step = fallback_step(op, nullptr, 0, dispatch_masks());
         const bool state = op == NOP_RESET_COUNTER || op == NOP_REPORT_COUNTER || op == NOP_BIND_TEX;
         CHECK(step == (state ? FallbackStep::State : FallbackStep::Flush));
         CHECK(fallback_batch_goes_on(step, [] { FAIL("only a direct mesh draw can query room"); return true; }) == state);
@@ -1971,17 +2802,18 @@ static void planned_binds() {
 #endif
 }
 
-static void planned_buffer_arrays() {
+static void planned_descriptor_binds(uint32_t first) {
     fresh();
     Stream st;
     for (int i = 0; i < 64; ++i) {
         const nvn_p_bind_bufs b{i % 2, i % 8, i % 16, 2, UINT64_MAX,
                                 {{uint64_t(i + 1), 256}, {uint64_t(i + 2), 128}}};
-        st.raw(NOP_BIND_BUFS, &b, 56);
-        st.op(i % 2 ? NOP_BIND_UBO : NOP_BIND_SSBO, nvn_p_bind_buf{i % 8, i % 16, uint64_t(i + 3), 64});
         const nvn_p_bind_handles h{i % 8, i % 32, 1, 0, UINT64_MAX, {uint64_t(i + 4)}};
         const uint32_t ops[]{NOP_BIND_TEX, NOP_BIND_IMG, NOP_BIND_SAMP};
-        st.raw(ops[i % 3], &h, 32);
+        if (first == NOP_BIND_BUFS) st.raw(NOP_BIND_BUFS, &b, 56);
+        if (first == NOP_BIND_TEX) st.raw(ops[i % 3], &h, 32);
+        st.op(i % 2 ? NOP_BIND_UBO : NOP_BIND_SSBO, nvn_p_bind_buf{i % 8, i % 16, uint64_t(i + 3), 64});
+        if (first != NOP_BIND_TEX) st.raw(ops[i % 3], &h, 32);
     }
     st.dispatch();
     const auto at = st.end();
@@ -2000,10 +2832,16 @@ static void planned_buffer_arrays() {
     if (replay_ops.load()) {
         std::printf("mixed descriptor callbacks: scalar replay %u, planner scalar %u, runs %u\n",
                     scalar_binds + scalar_handles - planned, planned, buffer_runs + handle_runs + descriptor_runs);
-        PCHECK(scalar_binds == 128 && scalar_handles == 64 && planned == 0 && !buffer_runs && !handle_runs && descriptor_runs == 1,
-               "unexpected mixed descriptor calls");
+        const unsigned binds = first == NOP_BIND_BUFS ? 128 : 64;
+        PCHECK(scalar_binds == binds && scalar_handles == 64 && planned == 0 && !buffer_runs && !handle_runs && descriptor_runs == 1,
+               "first op %u: replay %u buffers and %u handles, planner %u scalar, %u buffer, %u handle, %u mixed",
+               first, scalar_binds, scalar_handles, planned, buffer_runs, handle_runs, descriptor_runs);
     }
 #endif
+}
+
+static void planned_buffer_arrays() {
+    for (auto first : {NOP_BIND_BUFS, NOP_BIND_SSBO, NOP_BIND_TEX}) planned_descriptor_binds(first);
 }
 
 static void uniform_updates() {
@@ -2191,6 +3029,7 @@ TEST_CASE("the part plan's walk against a model of the replay") {
     walk();
 #ifdef LS_NVN_PARITY
     mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    REQUIRE(mkwvk_nvn_dispatch_v1(&test_dispatch, sizeof test_dispatch));
     walk();
     mkwvk_nvn_replay_v2(nullptr, 0);
 #endif

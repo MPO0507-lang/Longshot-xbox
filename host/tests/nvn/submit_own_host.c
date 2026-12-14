@@ -36,7 +36,8 @@ int fx_replayed_reads(void) {
     return fx_tex_reads == 3 && fx_buf_reads == 1;
 #endif
 }
-static _Thread_local unsigned cmd_reads, handle_checks;
+static _Thread_local unsigned cmd_reads, slot_reads, handle_checks;
+static _Thread_local uint64_t expected_handle;
 static void *hos_guest_range(uint64_t a, uint64_t n) {
     if (a == CMD_G) ++cmd_reads;
     if (a == TEX_G) ++fx_tex_reads;
@@ -163,11 +164,12 @@ static size_t fx_recycle(void *eligible, size_t count) {
 }
 #define hos_nvn_recycle_copies fx_recycle
 #endif
-static cmd_rec host_rec;
-static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
+static cmd_rec first_chunk[1u << CMD_CHUNK_BITS];
+static cmd_rec *cmd_chunks[CMD_CHUNKS] = {first_chunk};
+#define host_rec first_chunk[1]
+static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; ++slot_reads; return &host_rec; }
 static SRWLOCK cmd_lock = SRWLOCK_INIT;   /* (recording_lists': the one command buffer, slot 1) */
 static uint32_t cmd_next = 2;
-static cmd_rec *cmd_slot(uint32_t s) { return s == 1 ? &host_rec : NULL; }
 static void check_handle(uint64_t h);
 static unsigned nwatch_handles, watches;
 static const char *watch_action;
@@ -178,6 +180,11 @@ static void watch_handle_called(Ctx *c, uint64_t h, const char *how, unsigned n)
     if (watches < c->x[1]) memcpy(fx_mem + c->x[2] + 8 * watches, &h, sizeof h);
 }
 static unsigned fx_retire_scans, fx_bucket_visits, fx_remove_calls, fx_release_visits;
+static _Thread_local unsigned fx_unlocks[2];
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static _Thread_local unsigned fx_drains;
+#define hos_nvn_drain_retired(...) (++fx_drains, hos_nvn_drain_retired(__VA_ARGS__))
+#endif
 static _Thread_local unsigned fx_prior_checks, fx_copy_checks, fx_copy_callbacks;
 static _Thread_local unsigned fx_segment_updates;
 static _Thread_local unsigned fx_inline_calls;
@@ -189,12 +196,15 @@ static LONG64 fx_add(volatile LONG64 *p, LONG64 delta) {
 #define InterlockedAdd64 fx_add
 #define pool_put fx_pool_put
 #define hos_nvn_inline_recording(...) (++fx_inline_calls, hos_nvn_inline_recording(__VA_ARGS__))
+#define hos_nvn_inline_copy(...) (++fx_inline_calls, hos_nvn_inline_copy(__VA_ARGS__))
 #define hos_nvn_inline_programs(...) (++fx_inline_calls, hos_nvn_inline_programs(__VA_ARGS__))
 #define hos_nvn_prog_record(...) (++fx_inline_calls, hos_nvn_prog_record(__VA_ARGS__))
 #include "cut/nvn_own_host.inc"
+#undef hos_nvn_drain_retired
 #undef hos_nvn_prog_record
 #undef hos_nvn_inline_programs
 #undef hos_nvn_inline_recording
+#undef hos_nvn_inline_copy
 #undef pool_put
 #undef hos_nvn_recycle_copies
 #undef InterlockedAdd64
@@ -222,6 +232,7 @@ static uint64_t mark_position(uint64_t q) { return hos_nvn_mark_position(q, &hel
 #endif
 static void check_handle(uint64_t h) {
     ++handle_checks;
+    if (expected_handle && h != expected_handle) die("read the next handle before charging the previous one");
     if (((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC) die("command handle %#llx is not a live recording", (unsigned long long)h);
 }
 
@@ -260,7 +271,7 @@ int fx_recording_pool(void) {
         size_t limit = (size_t)1 << c;
         if (pool_class(limit - 1) != c || pool_class(limit) != c || pool_class(limit + 1) != c + 1) return 0;
     }
-    cmd_rec r = {0};
+    cmd_rec *r = &host_rec;
     const size_t used = 65536 - OP_RESERVE;
     uint8_t *seed = NULL;
     if (!pool_off()) {
@@ -268,19 +279,38 @@ int fx_recording_pool(void) {
         pool_put(seed, 16);
     }
     fx_segment_updates = 0;
-    cmd_reserve_rec(&r, used);
-    uint8_t *first = r.seg;
-    if (seed && first != seed) return 0;
+    uint8_t *first = cmd_space_rec(r, used - 8, NULL);
+    if (r->seg != first || r->cur != first + used - 8 || (seed && first != seed)) return 0;
     memset(first, 0xab, used);
-    r.cur += used;
-    cmd_reserve_rec(&r, 0);
-    if (r.seg != first || r.end - r.seg != 65536 || fx_segment_updates != 1) return 0;
+    if (cmd_space_rec(r, 8, NULL) != first + used - 8 || r->cur != first + used) return 0;
+    if (cmd_space_rec(r, 0, NULL) != first + used || r->seg != first || r->end - r->seg != 65536 || fx_segment_updates != 1)
+        return 0;
     fx_segment_updates = 0;
-    cmd_reserve_rec(&r, 1);
+    /* END needs a new segment. BEGIN rewinds it and wraps the physical count.
+       Neither marker charges the guest's hardware budget. */
+    const nvn_op_hdr end = {NOP_END, 8}, begin = {NOP_BEGIN, 8};
+    nvn_cmd o = {.recording = 1, .cmd_used = UINT64_MAX - 15, .hw_used = UINT64_MAX};
+    rec_node *node = finish_recording(&o, r);
+    copy_prefix *p = (copy_prefix *)node->copy - 1;
+    if (node->marked || node->ctl != UINT64_MAX || o.ctl_used != 64 || p->bytes != sizeof *p + used + 8 ||
+        memcmp(node->copy, r->seg, used + 8)) return 0;
+    if (!node->embedded) free(node);
+    AcquireSRWLockExclusive(&copy_lock);
+    dead_copy_add(p, 0, 0);
+    free_dead_copies(0);
+    copy_unlock_let_go();
+    if (ndead || copy_bytes) return 0;
     printf("segment byte counter updates on growth: %u\n", fx_segment_updates);
-    if (fx_segment_updates != 1) return 0;
-    if (r.end - r.seg != 131072 || (size_t)(r.cur - r.seg) != used || seg_bytes != 131072 || seg_count != 1) return 0;
-    for (size_t i = 0; i < used; ++i) if (r.seg[i] != 0xab) return 0;
+    if (fx_segment_updates != 1 || o.recording || o.cmd_used != UINT64_MAX - 7 || o.last_rec != 8 || o.hw_used != UINT64_MAX)
+        return 0;
+    if (r->end - r->seg != 131072 || r->cur != r->seg + used + 8 || seg_bytes != 131072 || seg_count != 1 ||
+        memcmp(r->seg + used, &end, sizeof end)) return 0;
+    for (size_t i = 0; i < used; ++i) if (r->seg[i] != 0xab) return 0;
+    o.recording = 1;
+    cmd_boundary(&o, r, NOP_BEGIN);
+    if (fx_segment_updates != 1 || !o.recording || o.cmd_used || o.rec_start != UINT64_MAX - 7 ||
+        o.hw_start != UINT64_MAX || o.hw_used != UINT64_MAX || o.last_rec != 8 || r->cur != r->seg + 8 ||
+        memcmp(r->seg, &begin, sizeof begin)) return 0;
     if (!pool_off()) {
         unsigned cls;
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
@@ -291,13 +321,63 @@ int fx_recording_pool(void) {
         if (block != first || cls != 16) return 0;
         free(block);
     }
-    free(r.seg);
+    free(r->seg);
+    r->seg = r->cur = r->end = NULL;
     return 1;
 }
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static void *fx_reject_node(size_t n, const char *what) {
+    return !strcmp(what, "native NVN: recording node") ? NULL : hos_xmalloc(n, what);
+}
+static unsigned mark_probes;
+static void *fx_reject_mark(uint64_t a, uint64_t n) {
+    if (a != WINDOW - 8 || n != 16 || mark_probes++) abort();
+    return NULL;
+}
+static void *fx_no_mark(uint64_t a, uint64_t n) {
+    (void)a;
+    (void)n;
+    die("marked a failed descriptor");
+    return NULL;
+}
+#endif
 int fx_recording_copies(void) {
     const nvn_op_hdr ops[] = {{NOP_BEGIN, 8}, {NOP_END, 8}};
     const uint64_t ids[] = {7, 0x100000007ull, 11};
     const LONG64 before = copy_bytes;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    /* A separate node can fail after END and the copy. Retire that copy once. */
+    _Alignas(8) uint8_t bytes[sizeof ops + OP_RESERVE];
+    memcpy(bytes, ops, 8);
+    cmd_rec slot = {.seg = bytes, .cur = bytes + 8, .end = bytes + sizeof bytes};
+    nvn_cmd cmd = {.recording = 1, .ctl = CTL_G, .ctl_size = 64};
+    const nvn_end_host host = {cmd_grow_rec, fx_reject_node, progs_count, unpublish_progs, fx_no_mark};
+    const nvn_finished failed = hos_nvn_end_recording(&slot, &cmd, 1, &host, (volatile int64_t *)&copy_bytes);
+    if (failed.node || !failed.copy || cmd.ctl_used != 64 || cmd.recording || copy_bytes != before + 48 ||
+        memcmp(failed.copy, ops, sizeof ops)) return 0;
+    AcquireSRWLockExclusive(&copy_lock);
+    dead_copy_add((copy_prefix *)failed.copy - 1, 0, 0);
+    free_dead_copies(0);
+    copy_unlock_let_go();
+    if (ndead || copy_bytes != before) return 0;
+    /* A failed range check happens after the descriptor charge. Both
+       objects remain private and the caller can retire the copy once. */
+    slot.cur = bytes + 8;
+    cmd = (nvn_cmd){.recording = 1, .ctl = WINDOW - 8, .ctl_size = 64};
+    const nvn_end_host checked = {cmd_grow_rec, hos_xmalloc, progs_count, unpublish_progs, fx_reject_mark};
+    mark_probes = 0;
+    const nvn_finished rejected = hos_nvn_end_recording(&slot, &cmd, 1, &checked, (volatile int64_t *)&copy_bytes);
+    if (!rejected.node || !rejected.copy || rejected.node->copy != rejected.copy || rejected.node->embedded ||
+        rejected.node->marked != HOS_NVN_MARK_RANGE || rejected.node->ctl != WINDOW - 8 || mark_probes != 1 ||
+        cmd.ctl_used != 64 || cmd.recording || copy_bytes != before + 48 || memcmp(rejected.copy, ops, sizeof ops))
+        return 0;
+    free(rejected.node);
+    AcquireSRWLockExclusive(&copy_lock);
+    dead_copy_add((copy_prefix *)rejected.copy - 1, 0, 0);
+    free_dead_copies(0);
+    copy_unlock_let_go();
+    if (ndead || copy_bytes != before) return 0;
+#endif
     for (unsigned k = 1; k <= 3; ++k) {
         /* 56, 64 and 72 bytes. Only the last needs the next size class. */
         const unsigned cls = pool_off() ? POOL_MAX + 1 : k == 3 ? 7 : 6;
@@ -313,7 +393,26 @@ int fx_recording_copies(void) {
         if ((seed && p != seed) || p->cls != cls || p->magic != COPY_MAGIC || p->queued ||
             p->bytes != sizeof *p + sizeof ops || p->nprogs != k || copy_bytes - before != 48 + 8 * k ||
             memcmp(copy, ops, sizeof ops) || memcmp(copy_progs(p), ids, 8 * k)) return 0;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        /* A resubmission owns a separate count and mark, even on a bad header.
+           The host can retire both allocations without touching the old mark. */
+        uint8_t *again = NULL;
+        nvn_op_hdr bad = {0};
+        p->queued = SUBMIT_MARK | 7;
+        if (k == 3) put_hdr(copy, NOP_COUNT_, 8);
+        const int result = hos_nvn_submit_copy(p, pool_off(), hos_xmalloc, progs_count, (volatile int64_t *)&copy_bytes,
+                                               gw, &bad, &again);
+        if (!again || again == copy || p->queued != (SUBMIT_MARK | 7) || result != (k == 3 ? -1 : 0) ||
+            (k == 3 && (bad.op != NOP_COUNT_ || bad.size != 8))) return 0;
+        const copy_prefix *other = (const copy_prefix *)again - 1;
+        if (other->queued || other->nprogs != k || other->bytes != p->bytes || copy_bytes - before != 2 * (48 + 8 * k) ||
+            memcmp(again, copy, sizeof ops) || memcmp(copy_progs(other), ids, 8 * k)) return 0;
+        p->queued = 0;
+#endif
         AcquireSRWLockExclusive(&copy_lock);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        dead_copy_add((copy_prefix *)again - 1, 0, 1);
+#endif
         dead_copy_add(p, 0, 0);
         free_dead_copies(0);
         copy_unlock_let_go();
@@ -351,11 +450,7 @@ static void fx_release_middle(unsigned step, int sweep, unsigned stride) {
         handles[i] = (uintptr_t)copy;
         rec_node *n = recording_node(&cmd, copy);
         AcquireSRWLockExclusive(&copy_lock);
-        rec_node **bucket = &rec_buckets[rec_bucket(n->ctl)];
-        n->next = *bucket;
-        *bucket = n;
-        ++ncopies;
-        live_handle_add(handles[i]);
+        publish_recording(n);
         ReleaseSRWLockExclusive(&copy_lock);
     }
     fx_remove_calls = fx_release_visits = 0;
@@ -377,6 +472,9 @@ static void fx_release_middle(unsigned step, int sweep, unsigned stride) {
     if (fx_release_visits != (pool_off() ? 32u : 16u)) die("incorrect standalone node count");
 #endif
     if (dead_first != fx_pushed) die("release boundary position");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (dead_first_owned != UINT64_MAX) die("an original advanced the owned-copy threshold");
+#endif
     for (size_t i = 0; i < ndead; ++i)
         if (dead[i].own || dead[i].after != fx_pushed) die("release ownership or position");
     release_copies(1, 2);
@@ -483,25 +581,39 @@ int fx_recording_nodes(void) {
     fx_release_middle(13, 1, 64);
     fx_sweep_wrap();
     node_allocations = 0;
+    fx_unlocks[0] = fx_unlocks[1] = 0;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    fx_drains = 0;
+#endif
     const nvn_op_hdr ops[] = {{NOP_BEGIN, 8}, {NOP_END, 8}};
     const uint64_t ids[] = {7, 0x100000007ull, 11, 12, 13, 14, 15};
+    _Alignas(8) uint8_t segment[sizeof ops + OP_RESERVE];
+    host_rec.seg = host_rec.cur = segment;
+    host_rec.end = segment + sizeof segment;
     for (int sweep = 0; sweep < 2; ++sweep) {
         for (unsigned k = 2; k <= 7; ++k) {
-            progs_count(ids, k, 1);
-            uint8_t *copy = flatten((const uint8_t *)ops, sizeof ops, ids, k);
-            copy_prefix *p = (copy_prefix *)copy - 1;
-            nvn_cmd cmd = {.ctl = CTL_G, .ctl_size = 128, .ctl_used = 64};
+            nvn_cmd cmd = {.recording = 1, .ctl = CTL_G, .ctl_size = 128, .ctl_used = 64};
             if (!sweep && k == 2) cmd.ctl_size = 64;   /* exhausted, tied to the base */
             if (!sweep && k == 3) cmd.ctl_size = 96;   /* partial descriptor */
             if (!sweep && k == 4) cmd.ctl = 0;
+            if (k == 7) ++cmd.ctl;   /* marks need not be word-aligned */
             memset(fx_mem + CTL_G, 0, 128);
-            rec_node *n = recording_node(&cmd, copy);
-            const uint64_t *mark = (const uint64_t *)(fx_mem + CTL_G + 64);
-            const uint64_t at = !cmd.ctl ? UINT64_MAX : cmd.ctl_size == 64 ? CTL_G : CTL_G + 64;
+            cmd_boundary(&cmd, &host_rec, NOP_BEGIN);
+            for (unsigned i = 0; i < k; ++i) rec_prog(&host_rec, ids[i]);
+            rec_node *n = finish_recording(&cmd, &host_rec);
+            uint8_t *copy = n->copy;
+            copy_prefix *p = (copy_prefix *)copy - 1;
+            if (cmd.recording || cmd.cmd_used != sizeof ops || cmd.hw_used || host_rec.nprogs || p->nprogs != k ||
+                p->bytes != sizeof *p + sizeof ops || memcmp(copy, ops, sizeof ops) ||
+                memcmp(copy_progs(p), ids, k * sizeof *ids)) die("finished recording");
+            const uint64_t mark_at = CTL_G + 64 + (k == 7);
+            uint64_t mark[2];
+            memcpy(mark, fx_mem + mark_at, sizeof mark);
+            const uint64_t at = !cmd.ctl ? UINT64_MAX : cmd.ctl_size == 64 ? CTL_G : mark_at;
             const int marked = sweep || k >= 5;
-            if (cmd.ctl_used != 128 || n->ctl != at || n->copy != copy || n->marked != marked ||
+            if (cmd.ctl_used != 128 || n->ctl != at || n->marked != marked ||
                 mark[0] != (marked ? COPY_MARK : 0) || mark[1] != (marked ? (uintptr_t)copy : 0) ||
-                fx_mem[CTL_G]) die("recording descriptor");
+                fx_mem[CTL_G] || fx_mem[mark_at - 1] || fx_mem[mark_at + sizeof mark]) die("recording descriptor");
             int fits = 0;
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
             /* 64 and 104 bytes lack room. 72 through 96 fit with their serials in 128 bytes. */
@@ -510,16 +622,12 @@ int fx_recording_nodes(void) {
             if (n->embedded != fits || (fits && (void *)n != (void *)(copy_progs(p) + k))) die("node placement");
             p->queued = SUBMIT_MARK | 7;
             AcquireSRWLockExclusive(&copy_lock);
-            rec_node **bucket = &rec_buckets[rec_bucket(n->ctl)];
-            n->next = *bucket;
-            *bucket = n;
-            ++ncopies;
-            live_handle_add((uintptr_t)copy);
-            if (!cmd.ctl) unlink_recording(bucket, 0);   /* no guest range can cover the sentinel */
+            publish_recording(n);
+            if (!cmd.ctl) unlink_recording(&rec_buckets[rec_bucket(n->ctl)], 0);   /* no range covers the sentinel */
             if (sweep) {
                 for (unsigned i = 0; i < REC_BUCKETS; i += SWEEP_SLICE) sweep_overwritten_copies();
                 if (!ncopies) die("swept a live mark");
-                fx_mem[CTL_G + 64] ^= 1;
+                fx_mem[mark_at] ^= 1;
                 for (unsigned i = 0; i < REC_BUCKETS; i += SWEEP_SLICE) sweep_overwritten_copies();
             }
             copy_unlock_let_go();
@@ -540,7 +648,16 @@ int fx_recording_nodes(void) {
             if (ndead || prog_used || copy_bytes) die("settled recording");
         }
     }
+    free(host_rec.progs - PSEEN);
+    host_rec.progs = NULL;
+    host_rec.cap_progs = 0;
+    host_rec.seg = host_rec.cur = host_rec.end = NULL;
     printf("recording node allocations: %u / 12\n", node_allocations);
+    printf("retirement unlocks: %u empty, %u with serials\n", fx_unlocks[0], fx_unlocks[1]);
+    if (fx_unlocks[0] != 30 || fx_unlocks[1] != 12) die("unexpected retirement batches");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_drains != fx_unlocks[1]) die("empty batch crossed into Rust");
+#endif
     unsigned expected = 12;
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
     if (!pool_off()) expected = 4;
@@ -567,7 +684,7 @@ void fx_arrays(uint64_t k) {   /* (the game fills its arrays: two handles and tw
 static uint64_t fx_end(nvn_cmd *o) {   /* (EndRecording's END and copy; the live set and control memory are not the case's) */
     const uint64_t hw = o->hw_used;
     cmd_boundary(o, &host_rec, NOP_END);
-    o->recording = 0;
+    if (o->recording) die("END left command recording");
     const size_t n = (size_t)(host_rec.cur - host_rec.seg);
     uint8_t *copy = flatten(host_rec.seg, n, NULL, 0);
     const copy_prefix *pre = (const copy_prefix *)copy - 1;
@@ -595,6 +712,16 @@ uint64_t fx_recording(void) {   /* (the game's: deferred texture binds of stage 
     return fx_end((nvn_cmd *)(fx_mem + CMD_G));
 }
 void fx_present(void) { const uint64_t none = 0; rx_nvn_submit(&none, 0); }
+int fx_invalid_mark(void) {
+    fx_open();
+    _Alignas(8) uint8_t bytes[16 + OP_RESERVE] = {0};
+    const nvn_op_hdr begin = {NOP_BEGIN, 8};
+    memcpy(bytes, &begin, sizeof begin);
+    cmd_rec slot = {.seg = bytes, .cur = bytes + 8, .end = bytes + sizeof bytes};
+    nvn_cmd cmd = {.recording = 1, .ctl = WINDOW - 8, .ctl_size = 64};
+    (void)finish_recording(&cmd, &slot);
+    return 0;
+}
 int fx_invalid_commands(int truncated, int submit) {
     fx_open();
     Ctx c = {.x = {submit ? QUEUE_G : CMD_G, 2, truncated ? WINDOW - 8 : 0}};
@@ -602,6 +729,13 @@ int fx_invalid_commands(int truncated, int submit) {
     else n_nvnCommandBufferCallCommands(&c, NULL);
     return 0;
 }
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static unsigned list_allocations, fail_at;
+static void *fail_list(void *old, size_t size, const char *what) {
+    if (old) die("resized a published program list in place");
+    return ++list_allocations == fail_at ? NULL : hos_xrealloc(NULL, size, what);
+}
+#endif
 uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by another: what the call adds to GetCommandMemoryUsed) */
     Ctx c;
     memset(&c, 0, sizeof c);
@@ -611,10 +745,13 @@ uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by a
     c.x[1] = PROG_G, c.x[2] = 0x1f;
     n_nvnCommandBufferBindProgram(&c, NULL);
     const uint64_t called = fx_end(o);
+    const size_t body = host_rec.cur - host_rec.seg - 16;
+    n_nvnCommandBufferBeginRecording(&c, NULL);
+    const uint64_t empty = fx_end(o);
     c.x[1] = c.x[2] = 0;
     n_nvnCommandBufferBeginRecording(&c, NULL);
     const uint64_t hw0 = o->hw_used;
-    inline_recording(o, called);
+    inline_recording(o, called, NULL);
     const uint64_t charge = o->hw_used - hw0;
     for (int copy = 0; copy <= 1; ++copy) {
         watch_action = copy ? "copied" : "called";
@@ -622,16 +759,57 @@ uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by a
         const uint64_t start = o->hw_used;
         void (*invoke)(Ctx *, void *) = copy ? n_nvnCommandBufferCopyCommands : n_nvnCommandBufferCallCommands;
         c.x[1] = c.x[2] = 0;
-        cmd_reads = handle_checks = watches = 0;
+        cmd_reads = slot_reads = handle_checks = watches = 0;
         invoke(&c, NULL);
-        if (cmd_reads || handle_checks || watches || o->hw_used != start) die("empty inline batch changed state");
+        if (cmd_reads || slot_reads || handle_checks || watches || o->hw_used != start) die("empty inline batch changed state");
         c.x[1] = 8, c.x[2] = LIST_G + copy;   /* also exercise an unaligned array */
         memset(fx_mem + c.x[2], 0, 64);
         memcpy(fx_mem + c.x[2], &called, sizeof called);
         invoke(&c, NULL);
-        printf("%s: command lookups %u, handle checks %u, watches %u\n", watch_action, cmd_reads, handle_checks, watches);
-        if (cmd_reads != 1 || handle_checks != 8 || watches != 8 || o->hw_used - start != 8 * charge)
+        printf("%s: command lookups %u, slot lookups %u, handle checks %u, watches %u\n",
+               watch_action, cmd_reads, slot_reads, handle_checks, watches);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        const unsigned watched_slots = 1, mixed_slots = 1;
+#else
+        const unsigned watched_slots = 8, mixed_slots = 509;
+#endif
+        if (cmd_reads != 1 || slot_reads != watched_slots || handle_checks != 8 || watches != 8 || o->hw_used - start != 8 * charge)
             die("incorrect inline batch");
+        /* Empty bodies validate their handles but never acquire a slot. The
+           mixed batch crosses the initial 64 KiB segment with snapshot binds. */
+        nwatch_handles = 0;
+        c.x[1] = 1, c.x[2] = LIST_G;
+        memcpy(fx_mem + LIST_G, &empty, 8);
+        cmd_reads = slot_reads = handle_checks = 0;
+        const size_t used = host_rec.cur - host_rec.seg;
+        const uint64_t old = o->cmd_used, hw = o->hw_used;
+        o->last_rec = 7;
+        invoke(&c, NULL);
+        if (cmd_reads != 1 || slot_reads || handle_checks != 1 || o->last_rec != 7 || o->cmd_used != old || o->hw_used != hw)
+            die("empty recording changed state");
+        c.x[1] = 512;
+        for (unsigned i = 0; i < 512; ++i)
+            memcpy(fx_mem + LIST_G + 8 * i, i == 0 || i == 256 || i == 511 ? &empty : &called, 8);
+        cmd_reads = slot_reads = handle_checks = fx_inline_calls = 0;
+        invoke(&c, NULL);
+        printf("%s: 512 handles, 509 nonempty, %u slot lookups\n", watch_action, slot_reads);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        if (fx_inline_calls != 509) die("expected one inline call per nonempty recording");
+#endif
+        if (cmd_reads != 1 || slot_reads != mixed_slots || handle_checks != 512 || o->last_rec ||
+            o->cmd_used - old != 509 * body || o->hw_used - hw != 509 * charge || host_rec.cur != host_rec.seg + used + 509 * body)
+            die("incorrect mixed inline batch");
+        for (unsigned i = 0; i < 509; ++i)
+            if (memcmp(host_rec.seg + used + i * body, (const uint8_t *)(uintptr_t)called + 8, body)) die("incorrect inline bytes");
+        /* The first copy makes the next word a valid handle. Also check
+           unsigned wraparound of the guest's separate hardware charge. */
+        c.x[1] = 2, c.x[2] = CMD_G + offsetof(nvn_cmd, game_size);
+        o->game_size = expected_handle = called;
+        o->cmd_used = called - body;
+        o->hw_used = UINT64_MAX;
+        invoke(&c, NULL);
+        expected_handle = 0;
+        if (o->cmd_used != called + body || o->hw_used != 2 * charge - 1 || o->last_rec) die("aliased inline accounting");
     }
     /* A recording with a serial tail. All 33 filter indices are distinct. */
     nwatch_handles = 0;
@@ -643,16 +821,52 @@ uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by a
         n_nvnCommandBufferBindProgram(&c, NULL);
     }
     cmd_boundary(o, &host_rec, NOP_END);
-    o->recording = 0;
+    if (o->recording) die("END left serial batch recording");
     const unsigned count = host_rec.nprogs;
-    if (count != 33 && count != 0) die("inline source serials");
+    const unsigned kept = env_on_or("HOS_NVN_PROG_COPY", 1) && env_on_or("HOS_NVN_PROG_KEEP", 1);
+    if (count != (kept ? 33 : 0)) die("inline source serials");
     const size_t bytes = (size_t)(host_rec.cur - host_rec.seg);
     uint8_t *batch = flatten(host_rec.seg, bytes, host_rec.progs, count);
     n_nvnCommandBufferBeginRecording(&c, NULL);
     const int64_t moved = prog_moved;
     const uint64_t before = o->hw_used;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    const hos_nvn_inline_host failing = {prog_seen, &prog_moved, fail_list, publish_progs, cmd_grow_rec};
+    /* Reject unrepresentable copy bounds before a single body read, growth
+       callback or counter change. The queued field is independent metadata. */
+    copy_prefix bad = {.bytes = sizeof bad + 15, .queued = UINT64_MAX};
+    const uint64_t initial = o->cmd_used;
+    uint8_t *const cursor = host_rec.cur;
+    if (hos_nvn_inline_copy(o, &host_rec, &bad, &failing) != -1) die("short recording accepted");
+    bad.bytes = sizeof bad + 17, bad.nprogs = 1;
+    if (hos_nvn_inline_copy(o, &host_rec, &bad, &failing) != -1) die("misaligned program tail accepted");
+    bad.bytes = PTRDIFF_MAX - 7;
+    if (hos_nvn_inline_copy(o, &host_rec, &bad, &failing) != -1 || host_rec.cur != cursor ||
+        o->cmd_used != initial || o->hw_used != before || prog_moved != moved || bad.queued != UINT64_MAX)
+        die("overflowing program tail changed recording");
+    for (fail_at = 1; count && fail_at <= 2; ++fail_at) {
+        /* Each successful append is visible even if the next growth fails.
+           The cursor, guest charges and transfer counter commit only at the end. */
+        cmd_rec slot = {.seg = host_rec.seg, .cur = host_rec.cur, .end = host_rec.end};
+        const uint64_t used = o->cmd_used, last = o->last_rec;
+        const unsigned published = fail_at == 1 ? 0 : 16;
+        list_allocations = 0;
+        if (hos_nvn_inline_copy(o, &slot, (const copy_prefix *)batch - 1, &failing) ||
+            list_allocations != fail_at || slot.cur != host_rec.cur || prog_moved != moved ||
+            o->cmd_used != used || o->hw_used != before || o->last_rec != last)
+            die("failed inline allocation %u committed a recording", fail_at);
+        if (slot.nprogs != published || slot.cap_progs != published || !!slot.progs != !!published)
+            die("failed inline allocation %u changed the published prefix", fail_at);
+        if (published) {
+            for (unsigned i = 0; i < published; ++i)
+                if (slot.progs[i] != 42 + i) die("lost inline serial %u on growth failure", i);
+            unpublish_progs(&slot);
+            free(slot.progs - PSEEN);
+        }
+    }
+#endif
     fx_inline_calls = 0;
-    inline_recording(o, (uintptr_t)batch);
+    inline_recording(o, (uintptr_t)batch, NULL);
     printf("Rust calls to inline %u program serials: %u\n", count, fx_inline_calls);
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
     if (fx_inline_calls != 1) die("expected one inline call");
@@ -701,12 +915,24 @@ int fx_mark_batch(void) {
     }
     fx_arrays(1);
     uint64_t prior = fx_recording(), a = fx_recording(), b = fx_recording();
-    fx_submit(prior);
+    /* A handle can alias the queue's counter. Copy before incrementing. */
+    nvn_queue *queue = (nvn_queue *)(fx_mem + QUEUE_G);
+    queue->submits = prior;
+    Ctx first = {.x = {QUEUE_G, 1, QUEUE_G + offsetof(nvn_queue, submits)}};
+    n_nvnQueueSubmitCommands(&first, NULL);
     held_flush();
+    if (fx_pushed != 1 || fx_jobs[0].n != 1 || fx_jobs[0].h[0] != prior || queue->submits != prior + 1) return 0;
+    /* A single submission can append more than one doubling's worth of
+       owned copies. Seed a small list, as the release-range fixture does. */
+    if (ndead || dead || cap_dead) return 0;
+    cap_dead = 2;
+    dead = hos_xcalloc(cap_dead, sizeof *dead, "owned retirement fixture");
+    const size_t originals_before = ncopies;
     fx_arrays(2);
-    uint64_t *list = (uint64_t *)(fx_mem + LIST_G);
+    uint64_t list[64];
     for (int i = 0; i < 64; ++i) list[i] = i % 3 == 0 ? prior : i % 3 == 1 ? a : b;
-    Ctx c = {.x = {QUEUE_G, 64, LIST_G}};
+    memcpy(fx_mem + LIST_G + 1, list, sizeof list);
+    Ctx c = {.x = {QUEUE_G, 64, LIST_G + 1}};
     fx_prior_checks = fx_copy_checks = 0;
     n_nvnQueueSubmitCommands(&c, NULL);
     held_flush();
@@ -727,7 +953,17 @@ int fx_mark_batch(void) {
             ++copies;
         }
     }
-    return copies == 22 && ndead == copies;
+    if (copies != 22 || ndead != copies || cap_dead != 32 || dead_first != 2 || ncopies != originals_before) return 0;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (dead_first_owned != 2) return 0;
+#endif
+    /* Empty batches still receive tokens and are both pushed at flush. */
+    Ctx empty = {.x = {QUEUE_G, 0, 0}};
+    n_nvnQueueSubmitCommands(&empty, NULL);
+    empty.x[2] = WINDOW - 1;
+    n_nvnQueueSubmitCommands(&empty, NULL);
+    held_flush();
+    return fx_pushed == 4 && !fx_jobs[2].n && !fx_jobs[3].n && queue->submits == prior + 4 && submit_tokens == 4;
 }
 static void fx_first_push(void) {
     if (held_count() != 256 || held_gen != 0) die("flush was published before its pushes completed");
@@ -775,10 +1011,8 @@ void fx_release(uint64_t h) {   /* (EndRecording's entry of the recording at its
     if (!rec_buckets) rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
     rec_node *n = (rec_node *)calloc(1, sizeof *n);
     if (!rec_buckets || !n) exit(4);
-    const unsigned b = rec_bucket(CTL_G);
-    n->ctl = CTL_G, n->copy = (uint8_t *)(uintptr_t)h, n->next = rec_buckets[b], rec_buckets[b] = n;
-    ncopies++;
-    live_handle_add(h);
+    n->ctl = CTL_G, n->copy = (uint8_t *)(uintptr_t)h;
+    publish_recording(n);
     ReleaseSRWLockExclusive(&copy_lock);
     release_copies(CTL_G, CTL_G + 64);
 }

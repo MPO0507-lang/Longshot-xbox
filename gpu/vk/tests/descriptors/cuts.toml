@@ -1,6 +1,10 @@
 # Pieces of the descriptor code its checks compile (tests/README.md, "Cuts"). Each is debt: a function a check needs belongs
 # in a small header it can include.
 
+[descriptor_counts]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{block = "bool program_ubo_delta_safe("}, {block = "bool descriptor_counts("}]
+
 [uniform_rounded]
 source = "gpu/vk/vk_draw.cpp"
 between = [
@@ -24,12 +28,22 @@ block = "template <class D>\nuint32_t handle_of("
 source = "gpu/vk/vk_draw.cpp"
 block = "struct Pushed {"
 
+[registry_install]
+source = "gpu/vk/vk_bank.cpp"
+between = ["static const nvn_registry_ops* registry_ops;", "const void* descriptor_ok("]
+
+[registry_api]
+source = "host/nvn_records.h"
+between = ["nvn_registry *hos_nvn_registry_create(void);", "nvn_texture_answer_fn hos_nvn_replay_texture_answer;"]
+
 [texture_registration]
 source = "gpu/vk/vk_bank.cpp"
 parts = [{block = "void register_texture_copy("}, {block = "uint32_t texture_slot_version("},
          {block = "uint64_t registrations_generation("}, {block = "void texture_released(uint64_t serial)"},
-         {block = "bool texture_of(int id,"}]
+         {block = "bool texture_of(int id,"}, {block = "bool texture_answer_source("}]
 replace = [
+  ["regs_by_serial.find(r.t.serial)", "(++lookups, regs_by_serial.find(r.t.serial))"],
+  ["slot_versions[id].fetch_add(1);", "released_ids.push_back(id); slot_versions[id].fetch_add(1);"],
   ["std::erase(it->second, id);", "++erases; std::erase(it->second, id);"],
   ["regs_by_serial[t->serial].push_back(id);", "++inserts; regs_by_serial[t->serial].push_back(id);"],
   ["reg_gen++;   // (after the slot's version", "reg_gen++; visible3 = slot_versions[3].load(); // (after the slot's version"],
@@ -96,6 +110,8 @@ parts = [
 [handle_stage]
 source = "gpu/vk/vk_shader.cpp"
 parts = [
+  { block = "template <bool WithSize>\nstatic nvn_bank_range stage_storage_words(" },
+  { block = "uint64_t stage_storage_address(" },
   { block = "uint64_t stage_storage_base(" },
   { block = "uint32_t stage_storage_word(" },
   { block = "uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint32_t element)" },
@@ -222,8 +238,11 @@ source = "gpu/vk/vk_shader.cpp"
 parts = [
   { block = "uint32_t stage_cbuf_word(" },
   { block = "uint32_t stage_c2_pair(" },
+  { block = "template <bool WithSize>\nstatic nvn_bank_range stage_storage_words(" },
+  { block = "uint64_t stage_storage_address(" },
+  { block = "nvn_bank_range stage_storage_range(" },
 ]
-replace = [["if (index == 1) {", "++word_lookups; if (index == 1) {"]]
+replace = [["uint32_t index, uint32_t offset) {", "uint32_t index, uint32_t offset) { ++word_lookups;"]]
 
 [[hb_readers.mutant]]
 name = "a bound bank read from the game's memory as it is now"
@@ -260,6 +279,13 @@ parts = [
 [tdm_memo]
 source = "gpu/vk/tex_desc_memo.h"
 whole = true
+replace = [
+  ["if (offset >= 0x568u", "++range_probes; if (offset >= 0x568u"],
+  ["if (offset >= 0x168u", "++range_probes; if (offset >= 0x168u"],
+  ["if (offset >= 0x120u", "++range_probes; if (offset >= 0x120u"],
+  ["if (offset >= 0x20u", "++range_probes; if (offset >= 0x20u"],
+  ["maps->handles[offset >> 3]", "(++map_reads, maps->handles[offset >> 3])"],
+]
 
 [[tdm_memo.mutant]]
 name = "ignore_view_type"
@@ -310,7 +336,7 @@ replace = [
 [[tdm_memo.mutant]]
 name = "broken_c2_handle"
 replace = [
-  ["uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step);", "uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step) ^ 1u;"],
+  ["uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step, maps);", "uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step, maps) ^ 1u;"],
 ]
 
 [[tdm_memo.mutant]]
@@ -333,6 +359,14 @@ replace = [["FINE_N(FC_BANK_FILLS, 1);", "++fills;"]]
 source = "gpu/vk/vk_bank.cpp"
 parts = [{between = ["struct CsLayout {", "\nCsLayout cs_layout_of("]}, {block = "CsLayout cs_layout_of("}]
 
+[bank_pointer]
+source = "gpu/vk/vk_shader.cpp"
+parts = [{block = "u32 ReadCbufValue(u32 index, u32 offset)"}, {block = "bool IsCbufStorageBufferPointer("}]
+replace = [
+  ["u32 ReadCbufValue(u32 index, u32 offset) override", "u32 ReadCbufValue(u32 index, u32 offset)"],
+  ["bool IsCbufStorageBufferPointer(u32 index, u32 offset) override", "bool IsCbufStorageBufferPointer(u32 index, u32 offset)"],
+]
+
 [bank_texture_fill]
 source = "gpu/vk/vk_bank.cpp"
 parts = [{block = "static nvn_bank_source bank_source("}, {block = "uint32_t shader_bank_word("},
@@ -341,11 +375,14 @@ parts = [{block = "static nvn_bank_source bank_source("}, {block = "uint32_t sha
 replace = [
   ["std::memset(d, 0, n);", "cpp_bytes += n; std::memset(d, 0, n);"],
   ["if (off + 4 <= n) std::memcpy(d + off, &v, 4);", "if (off + 4 <= n) { cpp_bytes += 4; std::memcpy(d + off, &v, 4); }"],
+  ["uint32_t shader_bank_word(const NvnState& s, int bank, int stage, uint32_t offset) {",
+   "uint32_t shader_bank_word(const NvnState& s, int bank, int stage, uint32_t offset) { ++bank_words;"],
+  ["result = decode(stage, offset, &src);", "++bank_ranges; result = decode(stage, offset, &src);"],
 ]
 
 [stage_storage_range]
 source = "gpu/vk/vk_draw.cpp"
-block = "static nvn_bank_range stage_storage_range("
+block = "uint64_t turf_list_address("
 
 [[bank_cache_range.mutant]]
 name = "keep_unchecked_bank_tail"

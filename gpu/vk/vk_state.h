@@ -69,6 +69,7 @@ void register_sampler_copy(int id, const nvn_samp_par& p);
 const void* descriptor_ok(const void* p, size_t n);
 void texture_released(uint64_t serial);
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view);
+bool texture_answer_source(int id, int* target, int* format);
 void cs_slot_counts(const NvnState& s, uint32_t* tex, uint32_t* img);   // (longshot) the compute program's slot counts
 /// (longshot) set while a seed compute program is translated: its control section, which the c0 layout is read from in place of
 /// the bound program's (vk_bank.cpp)
@@ -110,6 +111,11 @@ nvn_inline_range_fn* transfer_inline_range();
 nvn_user_words_fn* transfer_user_words();
 nvn_sampler_store_fn* transfer_sampler_store();
 nvn_texture_store_fn* transfer_texture_store();
+nvn_desc_stages_fn* transfer_desc_stages();
+nvn_desc_plan_fn* transfer_desc_plan();
+nvn_image_shape_fn* transfer_image_shape();
+nvn_mesh_registers_fn* transfer_mesh_registers();
+nvn_portable_answers_fn* transfer_portable_answers();
 nvn_texture_answer_fn* transfer_texture_answer();
 nvn_handle_table_fn* transfer_handle_table();
 using PointerEntry = nvn_bank_range;

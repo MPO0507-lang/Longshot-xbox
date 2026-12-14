@@ -13,16 +13,23 @@
 static uint8_t *A64_MEM;
 #define GP(a) ((void *)(A64_MEM + (uint64_t)(a)))
 #define HOS_SPACE_END ((uint64_t)WINDOW)
-typedef int SRWLOCK;
+/* Keep the native slot stride even though the fixture only counts lock calls. */
+#ifdef _WIN32
+typedef void *SRWLOCK;
+#define SRWLOCK_INIT NULL
+#else
+#include <pthread.h>
+typedef pthread_rwlock_t SRWLOCK;
+#define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
+#endif
 typedef long LONG;
 typedef long long LONG64;
-#define SRWLOCK_INIT 0
 static unsigned exclusive_locks;
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; ++exclusive_locks; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static SRWLOCK copy_lock;
-static unsigned locked_lookups;
-static void AcquireSRWLockShared(SRWLOCK *l) { if (l == &copy_lock) ++locked_lookups; }
+static unsigned locked_lookups, shared_locks;
+static void AcquireSRWLockShared(SRWLOCK *l) { ++shared_locks; if (l == &copy_lock) ++locked_lookups; }
 static void ReleaseSRWLockShared(SRWLOCK *l) { (void)l; }
 static LONG InterlockedIncrement(volatile LONG *v) { return ++*v; }
 static LONG64 InterlockedAdd64(volatile LONG64 *v, LONG64 d) { return *v += d; }
@@ -34,10 +41,14 @@ static int dying;
 static void die(const char *fmt, ...) { (void)fmt; if (dying) longjmp(died, 1); fprintf(stderr, "unexpected die\n"); exit(3); }
 static uint64_t h2g(const void *p) { return p ? (uint64_t)((const uint8_t *)p - A64_MEM) : 0; }
 #define POOL_MAX 26
-static int pool_off(void) { return 0; }
+static int no_pool;
+static int pool_off(void) { return no_pool; }
+static void observed_free(void *allocation);
+#if !defined(A64_RUNTIME) || defined(LS_NVN_C)
 static unsigned pool_class(size_t n) { (void)n; return 0; }
 static int puts_count;
-static void pool_put(void *b, unsigned c) { (void)c; free(b); puts_count++; }
+static void pool_put(void *b, unsigned c) { (void)c; observed_free(b); puts_count++; }
+#endif
 /* (host/mkw_glue.c's: never NULL; host/tests/memory/alloc_wait.c checks their wait and notice) */
 static void *hos_xmalloc(size_t s, const char *what) { void *p = malloc(s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
 static unsigned chunks, growths;
@@ -55,9 +66,24 @@ static void *hos_xrealloc(void *o, size_t s, const char *what) {
 }
 #include "cut/bs_range.inc"
 static volatile LONG64 seg_bytes, seg_count;
+#define free observed_free
 #include "cut/nvn_host_tables.inc"
+#undef free
 
 static void require(int ok, const char *m) { if (!ok) { fprintf(stderr, "FAIL: %s\n", m); exit(1); } }
+static uint64_t *retiring_filter;
+static cmd_rec *retiring_slot;
+static uint8_t *retiring_segment;
+static unsigned cleared_words;
+static void observed_free(void *allocation) {
+    if (retiring_segment && allocation == retiring_segment) retiring_segment = NULL;
+    if (retiring_filter && allocation == retiring_filter) {
+        require(!retiring_slot->nprogs, "programs still published at free");
+        for (unsigned i = 0; i < PSEEN; ++i) cleared_words += retiring_filter[i] == 0;
+        retiring_filter = NULL;
+    }
+    free(allocation);
+}
 static int dies(void *(*f)(uint64_t, uint64_t), uint64_t a, uint64_t n) {
     dying = 1;
     if (setjmp(died)) { dying = 0; return 1; }
@@ -108,6 +134,38 @@ static void check_live_textures(void) {
     live_del(&t);
     require(nvn_tex_live_at(t.gpu, &out) && out.serial == 4, "first-hole insertion changed");
 }
+static void check_pending_slots(void) {
+    /* Two complete chunks and four slots in the last one. Poison both
+       excluded endpoints, then check the first and last live slot of each. */
+    const uint32_t indices[] = {0, 1, 1023, 1024, 2047, 2048, cmd_next - 1, cmd_next};
+    uint64_t serials[8];
+    for (unsigned i = 0; i < 8; ++i) {
+        cmd_rec *r = i ? cmd_slot(indices[i]) : cmd_chunks[0];
+        serials[i] = (1ull << 40) + indices[i];
+        r->progs = &serials[i];
+        r->nprogs = 1;
+    }
+    require(!recording_lists(serials[0]) && !recording_lists(serials[7]), "scanned a reserved or unused slot");
+    for (unsigned i = 1; i < 7; ++i) {
+        shared_locks = 0;
+        require(recording_lists(serials[i]), "missed a program at a chunk boundary");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        require(shared_locks == i + 1, "locked an empty list or continued past the match");
+#else
+        require(shared_locks == indices[i] + 1, "scalar list traversal order");
+#endif
+    }
+    printf("pending programs: %u shared locks through slot %u\n", shared_locks, indices[6]);
+    cmd_rec *middle = cmd_chunks[1];
+    cmd_chunks[1] = NULL;
+    require(!recording_lists(serials[3]) && recording_lists(serials[6]), "missing chunk hid later slots");
+    cmd_chunks[1] = middle;
+    for (unsigned i = 0; i < 8; ++i) {
+        cmd_rec *r = i ? cmd_slot(indices[i]) : cmd_chunks[0];
+        r->nprogs = 0;
+        r->progs = NULL;
+    }
+}
 static void check_command_slots(void) {
     enum { count = 2051 };
     nvn_cmd *cmd = GP(0x10000);
@@ -122,10 +180,17 @@ static void check_command_slots(void) {
     for (unsigned i = 0; i < count; ++i)
         require(cmd_host(&cmd[i]) == records[i], "unstable chunk");
     require(exclusive_locks == count, "locked command lookup");
+    check_pending_slots();
     nvn_cmd *other = GP(0x6000);
-    other->slot = cmd[1023].slot;
-    cmd_release(other);
-    require(!other->slot && cmd_host(&cmd[1023]) == records[1023], "foreign release retired a live slot");
+    const uint32_t stale[] = {0, cmd[1023].slot, count + 1, 3u << CMD_CHUNK_BITS,
+                              (CMD_CHUNKS << CMD_CHUNK_BITS) - 1, CMD_CHUNKS << CMD_CHUNK_BITS, UINT32_MAX};
+    for (size_t i = 0; i < sizeof stale / sizeof *stale; ++i) {
+        other->slot = stale[i];
+        cmd_release(other);
+        require(!other->slot && exclusive_locks == count && cmd_next == count + 1, "invalid release claimed a slot");
+    }
+    printf("command slot stride: %zu, invalid releases: %zu\n", sizeof(cmd_rec), sizeof stale / sizeof *stale);
+    require(cmd_host(&cmd[1023]) == records[1023], "foreign release retired a live slot");
     records[1023]->progs = calloc(PSEEN + 16, sizeof(uint64_t));
     require(records[1023]->progs != NULL, "test program list");
     records[1023]->progs += PSEEN;
@@ -144,7 +209,30 @@ static void check_command_slots(void) {
         require(r == records[count - 1 - i] && r->owner == h2g(&cmd[i]), "slot reuse order");
         require(!r->seg && !r->cur && !r->end && !r->progs && !r->nprogs && !r->cap_progs, "stale recording");
     }
-    for (unsigned i = 0; i < count; ++i) cmd_release(&cmd[i]);
+    /* Finalize the last slot of the partial chunk with a full program filter. */
+    cmd_rec *last = records[count - 1];
+    retiring_slot = last;
+    retiring_filter = calloc(2 * PSEEN, sizeof(uint64_t));
+    require(retiring_filter != NULL, "pending programs on reused slot");
+    last->progs = retiring_filter + PSEEN;
+    uint64_t serial = (1ull << 40) + count;
+    for (unsigned i = 0; i < PSEEN; ++i) {
+        while ((serial * 0x9E3779B97F4A7C15ull >> 58) != i) ++serial;
+        retiring_filter[i] = last->progs[i] = serial;
+    }
+    last->nprogs = last->cap_progs = PSEEN;
+    require(recording_lists(serial), "missed a pending program after slot reuse");
+    const unsigned before = exclusive_locks;
+    cmd_release(&cmd[0]);
+    require(!retiring_filter && exclusive_locks == before + 2, "missing list retirement or slot lock");
+    require(!recording_lists(serial), "retired slot still listed a program");
+    printf("filter words cleared immediately before free: %u\n", cleared_words);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    require(!cleared_words, "wrote to a retired program filter");
+#else
+    require(cleared_words == PSEEN, "C filter reset missing");
+#endif
+    for (unsigned i = 1; i < count; ++i) cmd_release(&cmd[i]);
     require(chunks == 3 && cmd_next == count + 1, "reused slots allocated new chunks");
 }
 static int rejected(uint64_t h) {
@@ -177,7 +265,7 @@ int main(void) {
     nvn_cmd *a = (nvn_cmd *)GP(0x4000), *b = (nvn_cmd *)GP(0x5000);
     cmd_rec *ra = cmd_adopt(a), *rb = cmd_adopt(b);
     require(ra != rb && a->slot && b->slot && a->slot != b->slot, "two command buffers share a slot");
-    ra->seg = ra->cur = malloc(64), ra->end = ra->seg + 64;
+    ra->seg = ra->cur = hos_xmalloc(64, "pooled segment"), ra->end = ra->seg + 64;
     seg_bytes = 64;
     seg_count = 1;
     require(cmd_host(a) == ra, "a command buffer lost its own slot");
@@ -190,12 +278,32 @@ int main(void) {
     require(fresh != ra && fresh->seg == NULL, "an out-of-range slot was used");
     a->slot = a_slot;
     require(cmd_host(a) == ra, "the object's own slot was not found again");
-    puts_count = 0;
+    retiring_segment = ra->seg;
     cmd_release(a);
-    require(puts_count == 1 && a->slot == 0 && ra->owner == 0, "Finalize did not give the slot and buffer back");
+    require(!a->slot && !ra->owner, "Finalize did not give the slot back");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    unsigned cls;
+    require(retiring_segment && hos_nvn_pool_take(64, &cls) == retiring_segment && cls == 6, "segment not pooled");
+    observed_free(retiring_segment);
+#else
+    require(puts_count == 1, "Finalize did not give the buffer back");
+#endif
     require(!seg_count && !seg_bytes, "Finalize left a segment in the recording counters");
     b->slot = a_slot;   /* a freed slot is no one's */
     require(cmd_host(b) == ra && !ra->seg && !ra->cur && !ra->end, "a freed slot's buffer was used");
+    no_pool = 1;
+    retiring_segment = ra->seg = ra->cur = hos_xmalloc(128, "unpooled segment");
+    ra->end = ra->seg + 128;
+    seg_bytes = 128;
+    seg_count = 1;
+    cmd_release(b);
+    require(!b->slot && !ra->owner && !seg_count && !seg_bytes && !retiring_segment, "unpooled segment still live");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    require(!hos_nvn_pool_take(128, &cls), "unpooled segment returned to pool");
+#else
+    require(puts_count == 2, "unpooled segment not returned");
+#endif
+    no_pool = 0;
 
     /* recording handles */
     require(rejected(0) && rejected(UINT64_MAX), "unknown handle dereferenced");
@@ -233,6 +341,8 @@ int main(void) {
     require(nlive == after_growth, "duplicate handle inserted after growth");
     copy_prefix prefix = {.magic = COPY_MAGIC};
     uint64_t handle = (uint64_t)(uintptr_t)(&prefix + 1);
+    locked_lookups = 0;
+    require(rejected(0) && rejected(UINT64_MAX) && locked_lookups == 2, "unpublished values bypassed retry");
     require(rejected(handle), "unpublished handle accepted on magic alone");
     live_handle_add(handle);
     locked_lookups = 0;
@@ -243,9 +353,10 @@ int main(void) {
     require(live_handle_seen(h[1]) && !live_handle_seen(handle), "old publication changed");
     check_handle(handle);
     require(locked_lookups == 1, "miss was not checked under copy_lock");
-    live_pub = current;
     prefix.magic = 0;
-    require(rejected(handle), "cleared magic accepted");
+    require(rejected(handle) && locked_lookups == 2, "cleared magic accepted after retry");
+    live_pub = current;
+    require(rejected(handle) && locked_lookups == 2, "cleared magic accepted or locked on a direct hit");
     live_handle_remove(handle);
     for (int i = 0; i < 40000; i++) require(live_handle_seen(g[i]) && live_handle_has(g[i]), "a handle lost in the growth");
     for (int i = 0; i < 5000; i++) require(live_handle_seen(h[i]) == (i % 3 != 0), "the growth changed the older handles");

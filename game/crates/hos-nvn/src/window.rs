@@ -183,25 +183,34 @@ struct PresentHost {
     flush: extern "C" fn(),
     away: extern "C" fn() -> i32,
     back: extern "C" fn(),
-    texture: unsafe extern "C" fn(*const Window, i32, *mut u64) -> *const c_void,
+    texture: unsafe extern "C" fn(*const Window, *const u64, *mut u64) -> *const c_void,
     present: unsafe extern "C" fn(*const c_void, *const i32),
     trial: unsafe extern "C" fn(*const c_void, *const i32, u64),
     completed: extern "C" fn(&[i64; 4]),
 }
 
 /// # Safety
-/// The caller checks the window and index and owns the presentation counter.
-/// The host resolves a live texture at use, consumes the crop synchronously and
-/// retains no borrowed pointers. No reference into guest memory spans a callback.
+/// The caller checks the stable guest window and its declared count, owns the
+/// presentation counter and supplies a disjoint diagnostic output. The host
+/// translates a slot at use, consumes the crop synchronously and retains no
+/// pointers. No reference into guest memory spans a callback.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_present(win: *mut Window, index: i32, trace: i32, host: &PresentHost) {
+unsafe extern "C" fn hos_nvn_present(
+    win: *mut Window,
+    index: i32,
+    trace: i32,
+    host: &PresentHost,
+    rejected: &mut core::mem::MaybeUninit<u64>,
+) -> i32 {
     // SAFETY: both paths use the checked window and the same synchronous callbacks.
-    unsafe {
-        if trace != 0 {
-            present::<true>(win, index, host);
-        } else {
-            present::<false>(win, index, host);
+    let result =
+        unsafe { if trace != 0 { present::<true>(win, index, host) } else { present::<false>(win, index, host) } };
+    match result {
+        Ok(()) => 1,
+        Err(address) => {
+            rejected.write(address);
+            0
         }
     }
 }
@@ -209,17 +218,27 @@ unsafe extern "C" fn hos_nvn_present(win: *mut Window, index: i32, trace: i32, h
 /// # Safety
 /// Same checked window, index and synchronous callbacks as hos_nvn_present.
 #[allow(unsafe_code)]
-unsafe fn present<const TRACE: bool>(win: *mut Window, index: i32, host: &PresentHost) {
+unsafe fn present<const TRACE: bool>(win: *mut Window, index: i32, host: &PresentHost) -> Result<(), u64> {
     let stamp = || if TRACE { (host.now)() } else { 0 };
     let start = stamp();
     (host.flush)();
     let away = (host.away)();
     let before = stamp();
     let mut generation = 0;
-    // SAFETY: resolve only after the flush. Both renderer entry points borrow
-    // the same checked texture and the four guest crop fields for this call.
+    // SAFETY: a corrupted guest count cannot enlarge the four slots. Form
+    // only a checked raw pointer into the stable window. The host acquires
+    // the preview generation before it reads that slot, then checks the
+    // texture range. Both renderer calls consume their inputs immediately.
     unsafe {
-        let texture = (host.texture)(win, index, &raw mut generation);
+        let slot = if (0..4).contains(&index) { &raw const (*win).textures[index as usize] } else { ptr::null() };
+        let texture = (host.texture)(win, slot, &raw mut generation);
+        if texture.is_null() {
+            // On failure the host returned the rejected address instead.
+            if away != 0 {
+                (host.back)();
+            }
+            return Err(generation);
+        }
         let crop = (&raw const (*win).crop).cast();
         if generation == 0 {
             (host.present)(texture, crop);
@@ -239,4 +258,5 @@ unsafe fn present<const TRACE: bool>(win: *mut Window, index: i32, host: &Presen
     } else {
         (host.completed)(&[0; 4]);
     }
+    Ok(())
 }

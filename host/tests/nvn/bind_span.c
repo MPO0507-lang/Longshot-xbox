@@ -257,7 +257,11 @@ int bind_span_main(int argc, char **argv) {
         else if (!strcmp(k, "negative")) count_line = 1, first = -1;
         else { fprintf(stderr, "unknown case %s\n", k); return 2; }
     } else if (!strcmp(k, "edge")) keep = 1, n = max, array = WINDOW - (uint64_t)elem * max;
-    else if (!strcmp(k, "zero")) keep = 1, array = WINDOW - (uint64_t)elem, first = kind == RANGES ? 16 : first;
+    else if (kind == HANDLES && !strcmp(k, "odd")) {
+        const uint64_t watched = UINT64_C(0xabcd00000000beef);
+        keep = 1, n = max, array = WINDOW - (uint64_t)elem * max - 1;
+        memcpy(GP(array + (uint64_t)elem * (n - 1)), &watched, sizeof watched);
+    } else if (!strcmp(k, "zero")) keep = 1, array = WINDOW - (uint64_t)elem, first = kind == RANGES ? 16 : first;
     else if (!strcmp(k, "zero-null")) keep = 1;
     else if (!strcmp(k, "null")) null_line = 1, n = 2;
     else if (!strcmp(k, "past")) n = 2, array = WINDOW - (uint64_t)elem;

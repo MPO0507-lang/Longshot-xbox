@@ -11,7 +11,27 @@
 #include "vk_state.h"
 #include "vk_texture.h"
 
+namespace mkwvk {
+const nvn_memo_maps* transfer_memo_maps();
+}
+
 namespace mkwvk::tex_desc_memo {
+
+// Fetch the host's immutable layout once per descriptor build, including
+// a missing provider. Skip the lookup when no stage uses either memo.
+class BankMaps {
+    const nvn_memo_maps* maps = nullptr;
+    bool loaded = false;
+public:
+    const nvn_memo_maps* for_stage(int mode) {
+        if (!mode) return nullptr;
+        if (!loaded) {
+            maps = transfer_memo_maps();
+            loaded = true;
+        }
+        return maps;
+    }
+};
 
 constexpr size_t kSets = 2048;
 constexpr size_t kWays = 4;
@@ -83,8 +103,17 @@ struct PeekResult {
     uint32_t tex_epoch;
 };
 
-[[gnu::always_inline]] inline uint32_t c2_read_word(const NvnState& s, int stage, uint32_t offset) {
-    if ((unsigned)stage >= (unsigned)kNvnStages || offset + 4 > 0xA00u || (offset & 7u)) return 0;
+[[gnu::always_inline]] inline uint32_t c2_read_word(const NvnState& s, int stage, uint32_t offset, const nvn_memo_maps* maps) {
+    if ((unsigned)stage >= (unsigned)kNvnStages || offset >= 0xA00u || (offset & 7u)) return 0;
+    if (maps) {
+        const uint16_t source = maps->handles[offset >> 3];
+        switch (source >> 8) {
+        case 1: return (uint32_t)s.tex[stage][source & 127];
+        case 2: return (uint32_t)s.img[stage][source & 31];
+        case 3: return (uint32_t)s.samp[stage][source & 127];
+        default: return 0;
+        }
+    }
     if (offset >= 0x568u && offset < 0x568u + 8u * 128u) return (uint32_t)s.samp[stage][(offset - 0x568u) >> 3];
     if (offset >= 0x168u && offset < 0x168u + 8u * 128u) return (uint32_t)s.tex[stage][(offset - 0x168u) >> 3];
     if (offset >= 0x120u && offset < 0x120u + 8u * 9u) return (uint32_t)s.img[stage][(offset - 0x120u) >> 3];
@@ -101,11 +130,12 @@ struct PeekResult {
 }
 
 [[gnu::always_inline]] inline uint32_t c2_handle_of(const NvnState& s, int ns, const Shader::TextureDescriptor& d,
-                                                      uint32_t k) {
+                                                    uint32_t k, const nvn_memo_maps* maps) {
     const uint32_t step = 1u << d.size_shift;
-    uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step);
+    uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step, maps);
     if (d.has_secondary) {
-        h = (h << d.shift_left) | (c2_read_word(s, ns, d.secondary_cbuf_offset + k * step) << d.secondary_shift_left);
+        const auto second = c2_read_word(s, ns, d.secondary_cbuf_offset + k * step, maps);
+        h = (h << d.shift_left) | (second << d.secondary_shift_left);
     } else if (d.shift_single_word) {   // (as vk_draw.cpp's handle_of)
         h <<= d.shift_left;
     }
@@ -114,17 +144,15 @@ struct PeekResult {
 
 inline constexpr uint32_t kSsboTable[kNvnStages] = {0x110, 0x510, 0x410, 0x210, 0x310, 0, 0x670, 0x770};
 
-[[gnu::always_inline]] inline bool c0_ssbo_can_read(int ns, uint32_t cbuf_index, uint32_t off) {
+[[gnu::always_inline]] inline bool c0_ssbo_read(const NvnState& s, int ns, uint32_t cbuf_index, uint32_t off,
+                                              uint64_t& addr, uint64_t& size, const nvn_memo_maps* maps) {
     if ((unsigned)ns >= (unsigned)kNvnStages || cbuf_index != 0) return false;
-    const uint32_t base = kSsboTable[ns];
-    return base != 0 && off - base < 256u && ((off - base) & 15u) == 0;
-}
-
-[[gnu::always_inline]] inline void c0_ssbo_read(const NvnState& s, int ns, uint32_t off, uint64_t* addr_out,
-                                                uint64_t* size_out) {
-    const nvn_p_bind_buf& e = s.ssbo[ns][(off - kSsboTable[ns]) >> 4];
-    *addr_out = e.addr;
-    *size_out = (uint32_t)e.size;
+    const uint32_t base = maps ? maps->ssbo_base[ns] : kSsboTable[ns];
+    if (!base || off - base >= 256u || ((off - base) & 15u)) return false;
+    const nvn_p_bind_buf& e = s.ssbo[ns][(off - base) >> 4];
+    addr = e.addr;
+    size = (uint32_t)e.size;
+    return true;
 }
 
 template <typename SlotVerFn>

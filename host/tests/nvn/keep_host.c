@@ -98,18 +98,17 @@ static void *pool_get(size_t n, unsigned *cls, const char *what) {
     return b;
 }
 static void pool_put(void *b, unsigned cls) { (void)cls; free(b); }
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
 static void *hos_xmalloc(size_t n, const char *what) {
     unsigned cls;
     return pool_get(n, &cls, what);
 }
-#endif
 #include "cut/nvn_keep_types.inc"
-static cmd_rec host_rec;
+static cmd_rec first_chunk[1u << CMD_CHUNK_BITS];
+static cmd_rec *cmd_chunks[CMD_CHUNKS] = {first_chunk};
+#define host_rec first_chunk[1]
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
 static SRWLOCK cmd_lock = SRWLOCK_INIT;   /* (recording_lists': the one command buffer, slot 1) */
 static uint32_t cmd_next = 2;
-static cmd_rec *cmd_slot(uint32_t s) { return s == 1 ? &host_rec : NULL; }
 void (*fx_settle)(void);   /* (a case's: once, in copy_unlock_let_go, between the unlock and the count down) */
 int fx_copy_lock_free(void);
 static void fx_down_locked(void) {   /* (progs_count's: a count down with copy_lock held, which no caller may make) */
@@ -131,6 +130,7 @@ int fx_remap_check, fx_remapped;   /* (a case's: another thread tries a remap du
 static int fx_mid;   /* (a copy ended at a virtual page's end: the next page's copy is to come) */
 static _Thread_local unsigned fx_list_unlocks;
 static _Thread_local unsigned fx_list_writes;
+static _Thread_local unsigned fx_count_up;
 static _Thread_local unsigned fx_shared_locks;
 static void (*fx_before_list)(void);
 static void fx_acquire_shared(SRWLOCK *l) {
@@ -241,8 +241,22 @@ void fx_vmap_page(int i, uint64_t g) {   /* (a remap, under the lock as nvnMemor
 }
 static uint64_t fx_watch;
 static int32_t fx_refs_at;
-static void fx_note_refs(void) { const prog_ref *e = prog_at(fx_watch); fx_refs_at = e ? e->n : 0; }
+static void fx_note_refs(void) {
+    const prog_ref *e = prog_at(fx_watch);
+    fx_refs_at = e ? e->n : 0;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (!env_on_or("HOS_NVN_PROG_KEEP", 1) && fx_count_up) die("empty submission counted programs");
+#endif
+}
 static void fx_abandon_list(void) { rec_progs_let_go(&host_rec); }
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static int fx_saw_transfer;
+static void *fx_reject_copy(size_t n, const char *what) {
+    (void)what;
+    fx_saw_transfer = n == sizeof(copy_prefix) + 8 + 33 * 8 && host_rec.nprogs == 33 && prog_used == 33;
+    return NULL;
+}
+#endif
 int fx_pending_drop(void) {
     fx_list_writes = 0;
     for (uint64_t serial = 42; serial <= 74; ++serial) {
@@ -262,12 +276,50 @@ int fx_pending_drop(void) {
     for (unsigned i = 0; i < 33; ++i)
         if (host_rec.progs[i] != 42 + i) return 0;
     if (nvn_program_bound(42) != 2 || nvn_program_bound(74) != 2) return 0;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    /* A failed allocation rolls back only the counts. Readers still see the list. */
+    _Alignas(8) uint8_t end[8 + OP_RESERVE];
+    host_rec.seg = host_rec.cur = end;
+    host_rec.end = end + sizeof end;
+    nvn_cmd cmd = {.recording = 1};
+    const nvn_end_host host = {cmd_grow_rec, fx_reject_copy, progs_count, unpublish_progs, gw};
+    fx_saw_transfer = 0;
+    const nvn_finished failed = hos_nvn_end_recording(&host_rec, &cmd, 1, &host, (volatile int64_t *)&copy_bytes);
+    if (failed.copy || failed.node || cmd.recording || cmd.cmd_used != 8 || cmd.ctl_used) return 0;
+    host_rec.seg = host_rec.cur = host_rec.end = NULL;
+    if (!fx_saw_transfer || prog_used || copy_bytes || fx_list_writes != 3) return 0;
+    rec_prog(&host_rec, 42);
+    if (host_rec.nprogs != 33 || nvn_program_bound(74) != 2) return 0;
+#endif
     fx_before_list = fx_abandon_list;   /* the writer clears the list just before the reader takes plock */
     int status = nvn_program_bound(74);
     free(host_rec.progs - PSEEN);
     host_rec.progs = NULL;
     host_rec.cap_progs = 0;
     return !fx_before_list && status == 1 && !host_rec.nprogs;
+}
+/* Simulate unrelated recordings moving between the list and count checks.
+   The eighth change keeps the code. Seven allow a stable last look. */
+static unsigned moves_left;
+static void fx_move_again(void) {
+    __atomic_fetch_add(&prog_moved, 1, __ATOMIC_SEQ_CST);
+    if (--moves_left) fx_between = fx_move_again;
+}
+void fx_arm_moves(unsigned n) {
+    moves_left = n;
+    fx_between = fx_move_again;
+}
+int fx_pending_moves(void) {
+    const uint64_t absent = UINT64_MAX;
+    fx_shared_locks = 0;
+    if (nvn_program_bound(0) || fx_shared_locks) return 0;
+    for (unsigned n = 7; n <= 8; ++n) {
+        fx_arm_moves(n);
+        const int result = nvn_program_bound(absent);
+        fx_between = NULL;
+        if (moves_left || result != (n == 8 ? 2 : 0)) return 0;
+    }
+    return nvn_program_bound(absent) == 0;
 }
 /* A batch that grows twice, including exact duplicates and many serials sharing a seen slot. */
 int fx_count_batches(void) {
@@ -291,7 +343,45 @@ int fx_count_batches(void) {
     progs_count(serials, 1536, -1);
     return prog_used == 0;
 }
-void fx_watch_copy(uint64_t serial) { fx_watch = serial, fx_refs_at = -1, fx_on_pool = fx_note_refs; }   /* (the next block) */
+/* A later walk may overwrite every reusable word before progs_count runs.
+   The preceding batch must have detached its large allocation by then. */
+static void fx_reuse_serials(void) {
+    if (!TryAcquireSRWLockExclusive(&copy_lock)) die("still locked at retirement");
+    if (nlet_go || (prog_used > 256 ? let_go != NULL || cap_let_go : !let_go || cap_let_go != 257))
+        die("incorrect retirement ownership");
+    if (!let_go) {
+        cap_let_go = 257;
+        let_go = malloc(cap_let_go * sizeof *let_go);
+        if (!let_go) exit(4);
+    }
+    memset(let_go, 0, cap_let_go * sizeof *let_go);
+    let_go[0] = 8888;
+    nlet_go = 1;
+    ReleaseSRWLockExclusive(&copy_lock);
+}
+int fx_retire_batches(void) {
+    const unsigned sizes[] = {0, 1, 2, 255, 256, 257};
+    cap_let_go = 257;
+    let_go = malloc(cap_let_go * sizeof *let_go);
+    if (!let_go) exit(4);
+    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        nlet_go = sizes[i];
+        for (size_t j = 0; j < nlet_go; ++j) let_go[j] = j + 1;
+        progs_count(let_go, nlet_go, 1);
+        fx_settle = fx_reuse_serials;
+        AcquireSRWLockExclusive(&copy_lock);
+        copy_unlock_let_go();
+        if (fx_settle || prog_used || nlet_go != 1 || let_go[0] != 8888) return 0;
+    }
+    free(let_go);
+    let_go = NULL;
+    nlet_go = cap_let_go = 0;
+    return 1;
+}
+void fx_watch_copy(uint64_t serial) {
+    fx_count_up = 0;
+    fx_watch = serial, fx_refs_at = -1, fx_on_pool = fx_note_refs;
+}
 int32_t fx_refs_at_copy(void) { return fx_refs_at; }
 static void check_handle(uint64_t h) {
     if (((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC) die("command handle %#llx is not a live recording", (unsigned long long)h);
@@ -350,14 +440,22 @@ static void fx_bind_obj(Ctx *c, uint64_t obj) {
     n_nvnCommandBufferBindProgram(c, NULL);
 }
 static void fx_bind(Ctx *c) { fx_bind_obj(c, PROG_G); }
-static uint64_t fx_end(void) {   /* (EndRecording's END and copy; the live set and control memory are not the case's) */
+static uint64_t fx_end(void) {   /* The fixture tracks the copy without publishing a live handle. */
     nvn_cmd *o = (nvn_cmd *)(fx_mem + CMD_G);
     cmd_rec *r = cmd_host(o);
-    cmd_boundary(o, r, NOP_END);
-    o->recording = 0;
     const unsigned listed = r->nprogs;
     fx_list_writes = 0;
-    uint8_t *copy = recording_copy(r);
+    fx_count_up = 0;
+    rec_node *node = finish_recording(o, r);
+    uint8_t *copy = node->copy;
+    if (!node->embedded) free(node);
+    if (o->recording) die("END left command recording");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    const unsigned expected = listed != 0;
+#else
+    const unsigned expected = 1;
+#endif
+    if (fx_count_up != expected) die("program transfer: %u serials, %u count calls", listed, fx_count_up);
     if (fx_list_writes != (listed != 0))
         die("program list: %u serials, %u writer locks at end", listed, fx_list_writes);
     return (uint64_t)(uintptr_t)copy;
@@ -377,7 +475,7 @@ uint64_t fx_record_prog(uint64_t obj) { Ctx c; fx_begin(&c); fx_bind_obj(&c, obj
 uint64_t fx_record_calling(uint64_t called) {   /* (CallCommands of a recording) */
     Ctx c;
     fx_begin(&c);
-    inline_recording((nvn_cmd *)(fx_mem + CMD_G), called);
+    inline_recording((nvn_cmd *)(fx_mem + CMD_G), called, NULL);
     return fx_end();
 }
 void fx_begin_bind(void) { Ctx c; fx_begin(&c); fx_bind(&c); }   /* (a recording left before its end) */
@@ -427,7 +525,7 @@ static uint64_t fx_moving;
 static void fx_move(void) {   /* (a caller, not ended, calls fx_moving, which is then let go) */
     Ctx c;
     fx_begin(&c);
-    inline_recording((nvn_cmd *)(fx_mem + CMD_G), fx_moving);
+    inline_recording((nvn_cmd *)(fx_mem + CMD_G), fx_moving, NULL);
     fx_kill(fx_moving);
     fx_free_dead();
 }

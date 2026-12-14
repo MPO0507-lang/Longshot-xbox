@@ -26,11 +26,21 @@ fn probe(slots: &[AtomicU64], handle: u64, order: Ordering) -> Option<(usize, bo
     None
 }
 
-fn insert(slots: &[AtomicU64], handle: u64, order: Ordering) -> bool {
-    // Both insertion paths already hold the exclusive writer lock.
-    if let Some((i, false)) = probe(slots, handle, Ordering::Relaxed) {
-        slots[i].store(handle, order);
-        return true;
+pub(super) fn insert(slots: &[AtomicU64], handle: u64, order: Ordering) -> bool {
+    // Both paths hold the exclusive writer lock. Check the common vacant
+    // slot first and store there without testing the handle twice.
+    let mask = slots.len() - 1;
+    let mut i = home(handle, mask);
+    for _ in 0..slots.len() {
+        let value = slots[i].load(Ordering::Relaxed);
+        if value == 0 {
+            slots[i].store(handle, order);
+            return true;
+        }
+        if value == handle {
+            break;
+        }
+        i = (i + 1) & mask;
     }
     false
 }
@@ -95,6 +105,32 @@ unsafe extern "C" fn hos_nvn_handles_has(slots: *const AtomicU64, cap: usize, ha
     // SAFETY: neither growth nor retirement invalidates the slot storage.
     let slots = unsafe { slice::from_raw_parts(slots, cap) };
     i32::from(matches!(probe(slots, handle, Ordering::Acquire), Some((_, true))))
+}
+
+/// A lock-free miss can race a backward shift or a new publication. Retry
+/// that miss under the host's read lock, then check the recording's tag.
+/// Never derive a pointer from an unrecognized guest value.
+///
+/// # Safety
+/// The published table is retained as for hos_nvn_handles_has, or absent
+/// when cap is zero. Only host copies can be members. A hit from either
+/// probe guarantees its prefix remains allocated through the tag read.
+/// The retry must release its lock and return normally.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_check_handle(
+    slots: *const AtomicU64,
+    cap: usize,
+    handle: u64,
+    retry: extern "C" fn(u64) -> i32,
+) -> i32 {
+    // SAFETY: slots and capacity belong to the same immutable publication.
+    let seen = handle != 0 && cap != 0 && unsafe { hos_nvn_handles_has(slots, cap, handle) } != 0;
+    if !seen && retry(handle) == 0 {
+        return 0;
+    }
+    // SAFETY: either probe established membership before accessing the prefix.
+    i32::from(unsafe { super::recording::copy_is_live(handle) })
 }
 
 /// # Safety

@@ -107,7 +107,8 @@ between = ["std::atomic<uint64_t> ev_cpu_signals{0}, ev_cpu_settled{0};", "std::
 
 [rb_look]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{block = "bool waits_on_memory_event() {"}, {block = "void schedule() {"}, {block = "void burst_end() {"}]
+parts = [{between = ["struct StoppedQueues {", "void update_blocked() {"]}, {between = ["struct DrainChoice {", "/// Every stopped queue on now"]},
+         {block = "void burst_end() {"}]
 
 [[rb_look.mutant]]
 name = "a look in a burst counts before the burst's recording is finished"

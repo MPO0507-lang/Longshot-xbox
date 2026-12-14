@@ -2,15 +2,16 @@
 //! therefore fits in 24 bits. Pack it with the physical page's 40-bit guest
 //! address so a reader always observes an address and length from one update.
 
-use super::{Pool, Range};
+use super::{Pool, PoolHost, Range, VIRTUAL, hos_nvn_pool_end, hos_nvn_pool_live};
 use core::cell::Cell;
+use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::RwLock;
 
-const PAGE: u64 = 1 << 16;
+pub(super) const PAGE: u64 = 1 << 16;
 const ADDRESS_BITS: u32 = 40;
-const BASE: u64 = 1 << ADDRESS_BITS;
+pub(super) const BASE: u64 = 1 << ADDRESS_BITS;
 const ADDRESS: u64 = BASE - 1;
 
 struct Mapping {
@@ -79,6 +80,7 @@ extern "C" fn hos_nvn_map_create(size: u64) -> u64 {
 
 /// A borrowed view for the host's remap and readback callbacks. Never
 /// expose a table for an interior address supplied as a pool's base.
+#[derive(Default)]
 #[repr(C)]
 struct MapView {
     gpu: u64,
@@ -91,8 +93,61 @@ struct MapView {
 extern "C" fn hos_nvn_map_find(gpu: u64) -> MapView {
     match lookup(gpu) {
         Some((m, _)) if m.gpu == gpu => MapView { gpu, size: m.end - gpu, page: m.pages.as_ptr() },
-        _ => MapView { gpu: 0, size: 0, page: core::ptr::null() },
+        _ => MapView::default(),
     }
+}
+
+/// # Safety
+/// The host supplies a checked pool. Only a virtual pool's GPU address is read.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_pool_view(pool: *const Pool) -> MapView {
+    // SAFETY: a virtual pool stores its address, never its page table.
+    let gpu = unsafe {
+        if (*pool).flags & VIRTUAL == 0 {
+            return MapView::default();
+        }
+        (*pool).gpu
+    };
+    if gpu < BASE { MapView::default() } else { hos_nvn_map_find(gpu) }
+}
+
+#[repr(i32)]
+enum PoolRelease {
+    Stale = 0,
+    Finished = 1,
+    Retire = 2,
+    Notify = 3,
+}
+
+/// Untrack a physical pool once. A virtual pool stays live until the host
+/// notifies replay, retires the table under its lock and clears the tag.
+///
+/// # Safety
+/// The host owns the pool and supplies disjoint output storage. A live pool
+/// has initialized fields. Retained page tables outlive the returned view.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_pool_release(
+    pool: *mut Pool,
+    host: &PoolHost,
+    out: &mut MaybeUninit<MapView>,
+) -> PoolRelease {
+    // SAFETY: check the tag before touching any other guest fields.
+    if unsafe { hos_nvn_pool_live(pool, 0) } == 0 {
+        return PoolRelease::Stale;
+    }
+    // SAFETY: a live pool supplies a readable flag and GPU address.
+    let map = unsafe { hos_nvn_pool_view(pool) };
+    if map.page.is_null() {
+        // SAFETY: publish removal while the tag is still live.
+        unsafe { hos_nvn_pool_end(pool, Some(host)) };
+        return PoolRelease::Finished;
+    }
+    // SAFETY: the view describes every page of the retained table.
+    let mapped = unsafe { hos_nvn_mapped(map.page, map.size) };
+    out.write(map);
+    if mapped != 0 { PoolRelease::Notify } else { PoolRelease::Retire }
 }
 
 #[allow(unsafe_code)]
@@ -125,9 +180,38 @@ struct Request {
     size: u64,
 }
 
+impl Request {
+    fn valid(&self, capacity: u64) -> bool {
+        self.offset >= 0
+            && self.physical >= 0
+            && self.size != 0
+            && self.size <= capacity
+            && self.offset as u64 <= capacity - self.size
+            && (self.offset as u64 | self.physical as u64 | self.size).is_multiple_of(PAGE)
+    }
+}
+
+#[repr(C)]
+struct MapChange {
+    request: Request,
+    storage: *const Pool,
+    physical: u64,
+}
+
+#[repr(i32)]
+enum MapResult {
+    Ready = 0,
+    Notify = 1,
+    InvalidRequest = 2,
+    MissingPool = 3,
+    UnalignedPool = 4,
+    InvalidPhysical = 5,
+}
+
 const _: () = {
     assert!(size_of::<MapView>() == 24 && size_of::<Guest>() == 24);
     assert!(size_of::<Request>() == 32);
+    assert!(size_of::<MapChange>() == 48 && core::mem::offset_of!(MapChange, physical) == 40);
     assert!(size_of::<AtomicU64>() == 8 && align_of::<AtomicU64>() == 8);
 };
 
@@ -139,12 +223,7 @@ const _: () = {
 unsafe extern "C" fn hos_nvn_map_request(src: *const Request, capacity: u64, out: *mut Request) -> i32 {
     // SAFETY: the four words need not be aligned. All bit patterns are valid.
     let r = unsafe { src.read_unaligned() };
-    let valid = r.offset >= 0
-        && r.physical >= 0
-        && r.size != 0
-        && r.size <= capacity
-        && r.offset as u64 <= capacity - r.size
-        && (r.offset as u64 | r.physical as u64 | r.size).is_multiple_of(PAGE);
+    let valid = r.valid(capacity);
     // SAFETY: the output is a checked host local.
     unsafe { out.write(r) };
     i32::from(valid)
@@ -162,6 +241,52 @@ unsafe extern "C" fn hos_nvn_map_physical(pool: *const Pool, offset: u64, size: 
         return 0;
     }
     memory.checked_add(offset).filter(|&p| p < BASE && size <= BASE - p).unwrap_or(0)
+}
+
+/// Prepare exactly one request. The host notifies replay before taking its
+/// write lock, then publishes this change before decoding the next request.
+/// A later rejection leaves all earlier publications visible.
+///
+/// # Safety
+/// The host supplies a retained page table and a checked array containing
+/// entry `index`. The non-throwing guest translator returns a readable pool
+/// or null. No guest borrow survives notification or remapping.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_map_prepare(
+    map: &MapView,
+    requests: *const u8,
+    index: u32,
+    guest: extern "C" fn(u64, u64) -> *mut c_void,
+    out: &mut MaybeUninit<MapChange>,
+) -> MapResult {
+    // SAFETY: the host checked all 40 bytes. Only the prefix is initialized,
+    // and it may start at an odd address.
+    let request = unsafe { requests.add(index as usize * 40).cast::<Request>().read_unaligned() };
+    let change = out.write(MapChange { request, storage: core::ptr::null(), physical: 0 });
+    let r = &change.request;
+    if !r.valid(map.size) {
+        return MapResult::InvalidRequest;
+    }
+    if r.pool != 0 {
+        let pool = guest(r.pool, size_of::<Pool>() as u64).cast::<Pool>();
+        if pool.is_null() {
+            return MapResult::MissingPool;
+        }
+        if !pool.is_aligned() {
+            return MapResult::UnalignedPool;
+        }
+        // SAFETY: the pool is in the guest window and suitably aligned.
+        let address = unsafe { hos_nvn_map_physical(pool, r.physical as u64, r.size) };
+        if address == 0 || guest(address, r.size).is_null() {
+            return MapResult::InvalidPhysical;
+        }
+        change.storage = pool;
+        change.physical = address;
+    }
+    // SAFETY: the entire page-aligned subrange fits this retained table.
+    let mapped = unsafe { hos_nvn_mapped(map.page.add((r.offset as u64 / PAGE) as usize), r.size) };
+    if mapped != 0 { MapResult::Notify } else { MapResult::Ready }
 }
 
 fn entry(address: u64, next: u64) -> u64 {
@@ -329,6 +454,21 @@ unsafe extern "C" fn hos_nvn_gpu_write(guest: &Guest, gpu: u64, src: *const u8, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_bounds_are_checked_before_adding_offsets() {
+        let mut r = Request { pool: 0, physical: 0, offset: PAGE as i64, size: PAGE };
+        assert!(r.valid(2 * PAGE));
+        assert!(!r.valid(2 * PAGE - 1));
+        r.physical = -(PAGE as i64);
+        assert!(!r.valid(2 * PAGE));
+        r.physical = 0;
+        r.offset = i64::MIN;
+        assert!(!r.valid(BASE));
+        r.offset = PAGE as i64;
+        r.size = u64::MAX - PAGE + 1;
+        assert!(!r.valid(BASE));
+    }
 
     #[test]
     fn alternating_pools_and_remote_retirement() {

@@ -197,7 +197,7 @@ replace = [["list.push_back(addr);", "list.push_back((uint32_t)addr);"]]
 # (the submit's handoff to the replay, the first stop and the resume, as the queue's jobs carry them)
 [occ_queues]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{between = ["struct CapturedSubmit {", "uint64_t frame_first_value"]}, {between = ["struct QueueRun {", "std::atomic<int> blocked_n"]},
+parts = [{between = ["struct CapturedSubmit {", "std::atomic<uint64_t> replayed_hold"]}, {between = ["struct QueueRun {", "std::atomic<int> blocked_n"]},
          {between = ["enum JobKind {", "std::mutex q_mu;"]}, {between = ["std::atomic<bool> occ_pool_ready", "bool occ_queries_on() {"]},
          {block = "nvn_p_wait_event wait_at("}]
 
@@ -205,6 +205,10 @@ parts = [{between = ["struct CapturedSubmit {", "uint64_t frame_first_value"]}, 
 source = "gpu/vk/vk_replay.cpp"
 between = ["bool run_submit(", ") {\n    std::lock_guard lk(replay_mu);"]
 end_first = true
+
+[occ_run_memory]
+source = "gpu/vk/vk_replay.cpp"
+block = "if (memory_work) {"
 
 [occ_run_stop]
 source = "gpu/vk/vk_replay.cpp"
@@ -280,6 +284,21 @@ replace = [["r.newest = dev.policy.readback_late_newest;", ""]]
 [part_max_parts]
 source = "gpu/vk/vk_replay.cpp"
 between = ["constexpr int kMaxParts = ", ";"]
+
+[part_lifecycle]
+source = "gpu/vk/vk_replay.cpp"
+between = ["struct ReplayLifecycle {", "// ---- NVN state (the draw path's, vk_state.h) ----"]
+
+[part_fences]
+source = "gpu/vk/vk_replay.cpp"
+between = ["class QueueFences {", "// (longshot, RX_VK_LOG_READBACK_RANGES: gf_note_value)"]
+replace = [["std::map<uint64_t, uint64_t> value_queue;", "CountedOwners value_queue;"]]
+
+[part_queues]
+source = "gpu/vk/vk_replay.cpp"
+parts = [{block = "void occ_state_copied(NvnState& s) {"},
+         {between = ["NvnState state;\nstd::array<uint64_t, 8> state_ubo_gen_arr{};", "/// payload's copy of a payload shorter"]},
+         {block = "const uint64_t* state_ubo_gen(const NvnState& s) {"}]
 
 [part_occ_run]
 source = "gpu/vk/vk_replay.cpp"
@@ -363,6 +382,7 @@ parts = [{between = ["std::unordered_map<uint64_t, uint32_t> ev_values;", "int64
          {between = ["struct {\n    int64_t walks", "\nstd::atomic<int64_t> st_early_splits"]}]
 replace = [["std::memcpy(s.cs_push + u.offset, src, u.size);", "push_bytes += u.size; std::memcpy(s.cs_push + u.offset, src, u.size);"],
            ["auto it = ev.find(gpu);", "++event_lookups; auto it = ev.find(gpu);"],
+           ["ev_values[e.first]", "ev_values[signal_key(e.first)]"],
            ["auto it = ev_values.find(e.gpu);", "++event_lookups; auto it = ev_values.find(e.gpu);"],
            ["for (BhWait& w : bh_waits) {", "for (BhWait& w : bh_waits) { ++signal_scans;"],
            ["for (const BhWait& w : bh_waits) {", "for (const BhWait& w : bh_waits) { ++present_scans;"],
@@ -544,8 +564,10 @@ block = "        case NOP_RESET_COUNTER: {"
 [occ_ring]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{between = ["constexpr uint64_t kOccPool", "bool occ_can_list() {"]},
-         {between = ["void occ_reset(uint64_t first, uint64_t n) {", "/// The next recording slot, begun"]}]
-replace = [["tail = std::min(tail, o.first);", "++room_visits, tail = std::min(tail, o.first);"],
+         {between = ["void occ_reset(uint64_t first, uint64_t n) {", "/// The next recording slot, begun"]},
+         {block = "uint64_t occ_open_oldest("}, {block = "void occ_begin_current("}]
+replace = [["uint64_t occ_open_oldest(const NvnState* except) {", "uint64_t occ_open_oldest(const NvnState* except) { ++open_scans;"],
+           ["tail = std::min(tail, o.first);", "++room_visits, tail = std::min(tail, o.first);"],
            ["tail = std::min(tail, f.first);", "++room_visits, tail = std::min(tail, f.first);"],
            ["if (o.first != end) break;", "++span_visits; if (o.first != end) break;"],
            ["if (!got[2 * i + 1]) all = false;", "++sum_visits; if (!got[2 * i + 1]) all = false;"],
@@ -598,6 +620,18 @@ between = ["present_value = ++q_values;", "\n"]
 source = "gpu/vk/vk_replay.cpp"
 between = ["if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;", "\n"]
 
+[tm_queues]
+source = "gpu/vk/vk_replay.cpp"
+parts = [{between = ["struct CapturedSubmit {", "std::vector<CapturedSubmit> frame_submits;"]},
+         {between = ["struct QueueRun {", "std::unordered_map<uint64_t, QueueRun> qruns;"]}]
+
+[tm_drain]
+source = "gpu/vk/vk_replay.cpp"
+parts = [{block = "uint64_t oldest_unfinished() {"},
+         {between = ["bool burst_open = false;", "void finish_recording(uint64_t value);"]},
+         {block = "void burst_end() {"}, {between = ["struct DrainChoice {", "/// Every stopped queue on now"]},
+         {block = "void drain(int why) {"}]
+
 # (replay_bench: the bench tool whole, for its self-test's mutants; vk_loader.h's device function lists it loads)
 [replay_bench_tool]
 source = "gpu/vk/tests/replay/replay_bench.cpp"
@@ -634,12 +668,16 @@ block = "bool sync_watch_event_on() {"
 
 [swe_fns]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{block = "void update_blocked() {"}, {between = ["std::atomic<int> gpu_waiters{0};", "void sync_watch() {"]}, {block = "void sync_watch() {"},
+parts = [{between = ["struct StoppedQueues {", "void update_blocked() {"]}, {block = "void update_blocked() {"},
+         {between = ["std::atomic<int> gpu_waiters{0};", "void sync_watch() {"]}, {block = "void sync_watch() {"},
          {block = "struct GpuWaiter {"}]
 
 [swe_signal]
 source = "gpu/vk/vk_replay.cpp"
-block = "void event_signal_queued(uint64_t gpu, uint32_t value) {"
+parts = [{between = ["struct CpuSignalHistory {", "void ev_cpu_apply() {"]}, {block = "void ev_cpu_apply() {"},
+         {block = "bool cpu_signal_uncaptured(uint64_t gpu) {"}, {block = "void event_signal_queued(uint64_t gpu, uint32_t value) {"}]
+replace = [["ev_values[pending[i].gpu]", "ev_values[signal_key(pending[i].gpu)]"],
+           ["ev_values[e.first]", "ev_values[signal_key(e.first)]"]]
 
 [[wo_fill.mutant]]
 name = "small clear missing from timeline"

@@ -1,7 +1,6 @@
 //! NVN2 native images. The host supplies guest storage for a linear display
 //! surface. The builder's external handle is diagnostic only.
 
-use crate::layout::Desc;
 use crate::texture::{Object, TextureHost};
 use core::ffi::c_void;
 use core::mem::offset_of;
@@ -96,22 +95,34 @@ unsafe extern "C" fn hos_nvn_image_finalize(dst: *mut Image) {
 
 /// # Safety
 /// Both guest spans remain valid throughout the callbacks. The caller owns
-/// the texture and the image fields are readable. The host sets the packed
-/// swizzle and computes the layout without retaining guest pointers.
+/// the texture and the image fields are readable. An optional host layout
+/// override must finish synchronously without retaining the texture.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn hos_nvn_image_texture(
     dst: *mut Object,
     image: *const Image,
     host: &TextureHost,
-    layout: unsafe extern "C" fn(*mut Object),
+    layout: Option<unsafe extern "C" fn(*mut Object)>,
 ) -> i32 {
     // SAFETY: use fields only between callbacks. Even an invalid image tag
     // is reported after publishing the texture, matching the native API.
     unsafe {
         host.begin(dst);
-        (*dst).desc.fields = Desc::display((*image).format, (*image).width as u32, (*image).height as u32);
-        layout(dst);
+        // Interleave loads and stores in guest order. The image may overlap
+        // the texture, so even the stride reads the width again.
+        (*dst).desc.fields.target = 1; // NVN_TEXTURE_TARGET_2D
+        (*dst).desc.fields.format = (*image).format;
+        (*dst).desc.fields.flags = 0x41; // DISPLAY | LINEAR_RENDER_TARGET
+        (*dst).desc.fields.width = (*image).width as u32;
+        (*dst).desc.fields.height = (*image).height as u32;
+        (*dst).desc.fields.levels = 1;
+        (*dst).desc.fields.depth = 1;
+        (*dst).desc.fields.stride = ((*image).width as u32).wrapping_mul(4);
+        match layout {
+            Some(apply) => apply(dst),
+            None => Object::display_layout(dst),
+        }
         (*dst).gpu = (*image).storage;
         host.finish(dst, true);
         i32::from((*image).magic == MAGIC)

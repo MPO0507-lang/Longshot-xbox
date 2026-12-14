@@ -149,6 +149,7 @@ void gpu_copies() {
     copies_recorded.clear();
 }
 static size_t sum_visits, scratch_zeros, room_visits, span_visits, take_calls, publish_calls;
+static std::atomic<const nvn_dispatch_ops*> dispatch_ops{nullptr};
 #ifdef LS_NVN_PARITY
 extern "C" void hos_nvn_query_copy(uint64_t*, const volatile uint64_t*, uint64_t, size_t);
 extern "C" void hos_nvn_query_clear(volatile uint64_t*, size_t);
@@ -161,6 +162,21 @@ extern "C" void hos_nvn_query_reset(void*, int);
 extern "C" int hos_nvn_query_take(void*, int, int (*)());
 extern "C" nvn_reset_counter_fn hos_nvn_reset_counter;
 extern "C" nvn_counter_fn hos_nvn_replay_counter;
+extern "C" nvn_counter_report_fn hos_nvn_counter_report;
+static unsigned command_reports;
+static const nvn_dispatch_ops report_ops = [] {
+    nvn_dispatch_ops ops{};
+    ops.counter_report = [](void* query, const uint8_t* payload, uint32_t bytes, uint64_t samples,
+                            nvn_counter_clock* clock, uint64_t anchor, uint64_t (*ticks)(), nvn_counter_update* out) {
+        ++command_reports;
+        hos_nvn_counter_report(query, payload, bytes, samples, clock, anchor, ticks, out);
+        nvn_p_counter expected{};
+        std::memcpy(&expected, payload, std::min<size_t>(bytes, sizeof expected));
+        EXPECT(out->log_type == uint32_t(expected.type));
+        EXPECT(out->timestamp_only == ((expected.type & NVN_COUNTER_WRITTEN) != 0));
+    };
+    return ops;
+}();
 static const nvn_replay_ops test_ops = [] {
     nvn_replay_ops ops{};
     ops.query_copy = hos_nvn_query_copy;
@@ -192,6 +208,10 @@ static std::atomic<const nvn_replay_ops*> replay_ops{&test_ops};
 #else
 static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
 #endif
+static NvnState state;
+static std::unordered_map<uint64_t, NvnState> qstates;
+static NvnState* cur_state = &state;
+static size_t open_scans;
 #include "cut/occ_ring.inc"
 #include "cut/occ_payload.inc"
 #include "cut/occ_guard.inc"
@@ -854,6 +874,96 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     EXPECT(occ_room(UINT64_MAX));
 }
 
+TEST_CASE("open runs on other queues share the capacity scan and survive a rewind") {
+    const uint64_t saved_next = occ_next_all, saved_splits = occ_st.split;
+    const bool saved_queries = queries_enabled;
+    auto pending = std::move(occ_pending);
+    auto freeing = std::move(occ_freeing);
+    occ_pending = {};
+    occ_freeing.clear();
+    constexpr uint64_t base = 1ull << 50, capacity = kOccPool - kOccBuffer;
+    NvnState& stopped = qstates[7];
+    NvnState& running = qstates[0x100000007ull];
+    stopped.occ_on = true;
+    stopped.occ_first = base;
+    stopped.occ_next = occ_next_all = base + 1;
+    cur_state = &running;
+    queries_enabled = true;
+    // Replay the original eager expression against the same starting states.
+    const auto* decode = replay_ops.exchange(nullptr);
+    open_scans = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+        occ_begin_buffer(running, value, occ_open_oldest(&running));
+        CHECK(running.occ_limit == occ_next_all + kOccBuffer);
+    }
+    CHECK(open_scans == 128);
+    running = {};
+    replay_ops.store(decode);
+    open_scans = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+        occ_begin_current(*cur_state, value);
+        CHECK(running.occ_limit == occ_next_all + kOccBuffer);
+    }
+    std::printf("open queue scans over 128 starts, eager 128, current %zu\n", open_scans);
+    CHECK(open_scans == (decode ? 1u : 128u));
+    open_scans = 0;
+    NvnState independent{};
+    occ_begin_current(independent, value);
+    CHECK(open_scans == 1);
+    CHECK(independent.occ_limit == occ_next_all + kOccBuffer);
+    open_scans = 0;
+    queries_enabled = false;
+    occ_begin_current(*cur_state, value);
+    CHECK(running.occ_limit == 0);
+    CHECK(open_scans == 0);
+    queries_enabled = true;
+    occ_next_all = base + capacity;
+    occ_begin_current(*cur_state, value);
+    CHECK(running.occ_limit == occ_next_all + kOccBuffer);
+    ++occ_next_all;
+    occ_begin_current(*cur_state, value);
+    CHECK(running.occ_limit == 0);
+
+    // Resuming the stopped queue retires its previous run before scanning.
+    cur_state = &stopped;
+    occ_begin_current(*cur_state, value);
+    occ_begin_current(*cur_state, value);
+    CHECK(stopped.occ_limit == 0);
+    CHECK(occ_st.split == saved_splits + 1);
+    CHECK(occ_pending.live().size() == 1);
+    if (!occ_pending.live().empty()) {
+        CHECK(occ_pending.live().front().first == base);
+        occ_pending.consume(1);
+    }
+    occ_freeing.push_back({base, 1, value});
+    occ_begin_current(*cur_state, value);
+    CHECK(stopped.occ_limit == 0);
+    occ_freeing.clear();
+    occ_begin_current(*cur_state, value);
+    CHECK(stopped.occ_limit == occ_next_all + kOccBuffer);
+
+    // A lower next number invalidates the remembered floor. The queue-less
+    // state, too, can own a run outside the newly available window.
+    occ_next_all = base + 3;
+    state.occ_on = true;
+    state.occ_first = occ_next_all - capacity - 1;
+    open_scans = 0;
+    occ_begin_current(*cur_state, value);
+    CHECK(open_scans == 1);
+    CHECK(stopped.occ_limit == 0);
+    state.occ_on = false;
+    occ_begin_current(*cur_state, value);
+    CHECK(stopped.occ_limit == occ_next_all + kOccBuffer);
+    cur_state = &state;
+    state = {};
+    qstates.clear();
+    occ_pending = std::move(pending);
+    occ_freeing = std::move(freeing);
+    occ_next_all = saved_next;
+    occ_st.split = saved_splits;
+    queries_enabled = saved_queries;
+}
+
 TEST_CASE("reset compares the entire counter type and retires only an abandoned range") {
     NvnState s;
     s.samples_passed = 70;
@@ -895,18 +1005,21 @@ TEST_CASE("counter commands close before the tick and own both guest words befor
     const auto dump_on = [] { return false; };
     const auto dump_seq = [] { return 0; };
     unsigned written = 0, owned = 0;
-    for (uint64_t type : {uint64_t{1}, 1 | uint64_t(NVN_COUNTER_WRITTEN), uint64_t{0}, uint64_t{1} << 34 | 1}) {
-        const nvn_p_counter input{type, UINT64_MAX - 7};
-        const auto* a = reinterpret_cast<const uint8_t*>(&input);
-        const uint32_t avail = sizeof input;
-        samples = (uint32_t)type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
-        const bool flag = (type & NVN_COUNTER_WRITTEN) != 0;
+    const auto command = [&](uint64_t type, uint32_t avail) {
+        const nvn_p_counter raw{type, UINT64_MAX - 7};
+        alignas(uint64_t) uint8_t bytes[1 + sizeof raw]{};
+        std::memcpy(bytes + 1, &raw, sizeof raw);
+        const auto* a = bytes + 1;
+        nvn_p_counter input{};
+        std::memcpy(&input, a, avail);
+        samples = (uint32_t)input.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
+        const bool flag = (input.type & NVN_COUNTER_WRITTEN) != 0;
         s.occ_first = 7, s.occ_next = 12, s.occ_on = true, s.occ_overflow = false;
         seq = occ_seq;
         phase = 0;
         auto guest_cpu_write = [&](uint64_t at, const uint64_t* rec, uint64_t bytes) {
             EXPECT(phase == 1 && seq == occ_seq);
-            EXPECT(at == (flag ? 0 : input.addr) && bytes == (flag ? 8 : 16));
+            EXPECT(at == input.addr + (flag ? 8 : 0) && bytes == (flag ? 8 : 16));
             if (!flag) EXPECT(rec[0] == (samples ? kOccVisible : 0));
             EXPECT(rec[flag ? 0 : 1] == 1344);  // (60000 + (160000 - 60000) / 10) * 12 / 625
             ++written;
@@ -915,7 +1028,7 @@ TEST_CASE("counter commands close before the tick and own both guest words befor
         };
         auto memory_cpu_owned = [&](uint64_t guest_addr, uint64_t bytes) {
             EXPECT(phase == 2 && seq == occ_seq && occ_pending.live().empty());
-            EXPECT(guest_addr == 0xff8 && bytes == 16);
+            EXPECT(guest_addr == input.addr + 0x1000 && bytes == 16);
             ++owned;
             phase = 3;
         };
@@ -931,8 +1044,26 @@ TEST_CASE("counter commands close before the tick and own both guest words befor
             EXPECT(r.ts == 1344 && r.seq == occ_seq && r.value == rec_cur_value);
             occ_pending.consume(1);
         }
-    }
-    EXPECT(written == 4 && owned == 4);
+    };
+    const auto prefixes = [&] {
+        written = owned = 0;
+        constexpr uint64_t types[] = {1, 1 | NVN_COUNTER_WRITTEN, 0, NVN_COUNTER_WRITTEN, (uint64_t{1} << 34) | 1};
+        for (auto type : types)
+            for (uint32_t n = 0; n <= sizeof(nvn_p_counter); ++n) command(type, n);
+        EXPECT(written == 85 && owned == 85);
+    };
+    const auto* prior = replay_ops.exchange(nullptr);
+    prefixes();
+    replay_ops.store(prior);
+#ifdef LS_NVN_PARITY
+    command_reports = 0;
+    prefixes();   // v2 receives the subtype from replay.
+    EXPECT(command_reports == 0);
+    dispatch_ops.store(&report_ops);
+    prefixes();   // v1 receives the unaligned command itself.
+    dispatch_ops.store(nullptr);
+    EXPECT(command_reports == 85);
+#endif
     occ_pool = pool;
 }
 
@@ -1031,14 +1162,14 @@ TEST_CASE("the wiring: every draw takes its query before it is recorded; each dr
                         "decode_draw(da, h.op, a, avail);", "if (da.mesh) da.op = p;", "draw(cmd, s, da);", "s.samples_passed += 16;"});
     CHECK(!src_has(draws.substr(std::min(draws.size(), draws.find("occ_take(s, da);"))), "DrawArgs da;"));
     src_in_order(src_block(loop, "case NOP_REPORT_COUNTER: {"),
-                 {"counter_words(s, ", "guest_cpu_write(", "memory_cpu_owned(",
-                  "occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);"});
+                 {"dispatch->counter_report(", "counter_words(s, ", "guest_cpu_write(", "memory_cpu_owned(",
+                  "occ_reported(report.run, report.addr, report.words[1], report.timestamp_only != 0, rec_cur_value);"});
     CHECK(src_has(src_block(loop, "case NOP_RESET_COUNTER: {"), "occ_counter_reset(s, rec_cur_value);"));
     CHECK(!src_has(replay, "occ_value"));
     const std::string handle = src_block(replay, "const uint8_t* replay_handle(");
-    src_in_order(handle, {"occ_begin_buffer(state, rec_cur_value, occ_open_oldest(&state));", "replay(cmd, state, h, turf_actor);"});
+    src_in_order(handle, {"occ_begin_current(state, rec_cur_value);", "replay(cmd, state, h, turf_actor);"});
     src_in_order(handle, {"~OccEnd() { occ_end_buffer(s); }", "replay(cmd, state, h, turf_actor);"});
-    CHECK(src_has(src_block(replay, "void bench_replay("), "occ_begin_buffer(*cur_state"));
+    CHECK(src_has(src_block(replay, "void bench_replay("), "occ_begin_current(*cur_state, value);"));
     CHECK(src_has(src_block(replay, "void use_queue_state(uint64_t queue) {"), "occ_state_copied(it->second);"));
     src_in_order(src_block(replay, "bool run_submit("), {"if (value > q.ahead_upto) {", "occ_visible_ahead(handles, n, cb, stop, occ_list);"});
     src_in_order(src_block(replay, "void submit_job("), {"occ_visible_ahead(", "later.push_back("});

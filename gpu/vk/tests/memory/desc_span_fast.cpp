@@ -460,7 +460,8 @@ struct EpochCounter {
 };
 #include "cut/ds_ub_update.inc"
 ;
-static std::deque<UbUpdate> ub_updates;
+constexpr int kNvnStages = 8;
+static std::deque<UbUpdate> ub_control;
 static EpochCounter ub_list_epoch;
 static thread_local size_t ub_limit = SIZE_MAX;
 static size_t ub_first_of_recording = 0;
@@ -485,14 +486,15 @@ static nvn_ub_word_fn* transfer_ub_word() { return nullptr; }
 
 TEST_CASE("ub_overlay leaves at once with nothing to overlay") {
     uint8_t buf[256]{};
-    ub_updates.clear();
+    ub_updates.trim(NVN_UB_REWIND, 0);
     ub_first_of_recording = 0;
     g_epoch_reads = 0;
     g_cap_view_reads = 0;
     g_alloc_calls = 0;
     EXPECT(ub_overlay(0x1000, 64, buf, test_alloc, 16) == UINT64_MAX);
     EXPECT(g_epoch_reads == 0 && g_cap_view_reads == 0 && g_alloc_calls == 0);
-    ub_updates.push_back({1, 0x2000, {1, 2, 3, 4}});
+    const uint8_t bytes[] = {1, 2, 3, 4};
+    ub_updates.append(1, 0x2000, bytes, sizeof bytes);
     ub_limit = 0;
     EXPECT(ub_overlay(0x2000, 16, buf, test_alloc, 16) == UINT64_MAX);
     EXPECT(g_epoch_reads == 0 && g_cap_view_reads == 0 && g_alloc_calls == 0);

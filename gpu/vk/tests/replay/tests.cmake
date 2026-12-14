@@ -23,10 +23,10 @@ if(LS_CARGO)
 endif()
 # RX_VK_OCC_LIST: a stopped queue's occlusion reports from a list made at the submit; its lists' growth refused
 ls_test(occ_report_list SOURCES occ_report_list.cpp NO_DOCTEST CUTS occ_payload occ_event occ_ahead occ_bh occ_queues occ_run_head
-        occ_run_stop occ_submit occ_submit_async occ_job_submit DEFINES _CRT_SECURE_NO_WARNINGS
+        occ_run_memory occ_run_stop occ_submit occ_submit_async occ_job_submit DEFINES _CRT_SECURE_NO_WARNINGS
         FLAGS -O2 -Wno-unused-parameter -Wno-unused-function -Wno-missing-field-initializers WARN ${replay_nvn})
 ls_test(occ_report_list_refused SOURCES occ_report_list.cpp NO_DOCTEST CUTS occ_payload occ_event occ_ahead_refused occ_bh_plain occ_queues
-        occ_run_head occ_run_stop_plain occ_submit occ_submit_async occ_job_submit DEFINES OCC_REFUSED _CRT_SECURE_NO_WARNINGS
+        occ_run_head occ_run_memory occ_run_stop_plain occ_submit occ_submit_async occ_job_submit DEFINES OCC_REFUSED _CRT_SECURE_NO_WARNINGS
         FLAGS -O2 -Wno-unused-parameter -Wno-unused-function -Wno-missing-field-initializers WARN ${replay_nvn})
 ls_test(hold_gpu SOURCES hold_gpu.cpp WARN)
 ls_test(replay_copies SOURCES replay_copies.cpp CUTS occ_payload FLAGS -O1 WARN)
@@ -41,7 +41,7 @@ endif()
 ls_test(readback_late SOURCES readback_late.cpp NO_DOCTEST CUTS readback_late_wanted WARN)
 # (batch 15-16: RX_VK_PART_PLAN's walk)
 ls_test(part_plan SOURCES part_plan.cpp CUTS part_max_parts part_occ_run part_occ_report part_draw_args part_dispatch
-        part_payload part_occ_struct wo_decode_clear part_walk part_wait
+        part_payload part_occ_struct wo_decode_clear part_walk part_wait part_lifecycle part_fences part_queues
         INCLUDES "${REPO}/gpu/vk" FLAGS -O1 -Wall -Wno-unused-function -Wno-unused-variable TIMEOUT 300 ${replay_nvn})
 # (batch 21-22: the same binding kept, a split submission's uniform updates and plain-draw ends, Skip Upscaler Wait, slow
 # frames logged, the status line)
@@ -64,12 +64,13 @@ ls_test(occlusion_switch SOURCES occlusion_switch.cpp NO_DOCTEST CUTS occ_gate o
 # (left-2: a submit refused for want of memory made again, #1879; -3 after a GPU reset a lost device)
 ls_test(submit_retry SOURCES submit_retry.cpp NO_DOCTEST CUTS submit_or_retry WARN
         FLAGS -Wno-missing-field-initializers -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable)
-ls_test(timeline_modes SOURCES timeline_modes.cpp CUTS tm_do_submit tm_direct_present tm_ordered_submit tm_ordered_present tm_enqueue FLAGS -O2)
+ls_test(timeline_modes SOURCES timeline_modes.cpp CUTS tm_do_submit tm_direct_present tm_ordered_submit tm_ordered_present tm_enqueue
+        tm_queues tm_drain FLAGS -O2)
 # (left-2: the replay bench's self-test; the bench itself is run by hand, scripts/replay_bench.py)
 ls_test(replay_bench SOURCES replay_bench_selftest.cpp "${REPO}/host/nvn_layout.c" CUTS replay_bench_tool vkx_lists NO_DOCTEST
         ARGS --selftest NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" LIBS ${CMAKE_DL_LIBS} TIMEOUT 120
         FLAGS -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)
 # (batch 23-24: RX_VK_SYNC_WATCH_EVENT's watch, one process a case, and its switch's read)
 ls_test(sync_watch_event SOURCES sync_watch_event.cpp CUTS swe_kick swe_fns swe_signal NO_DOCTEST INCLUDES "${REPO}/gpu/vk"
-        FLAGS -O1 -fwrapv -Wno-unused-function WARN TIMEOUT 300)
+        FLAGS -O1 -fwrapv -Wno-unused-function WARN TIMEOUT 300 ${replay_nvn})
 ls_test(sync_watch_switch SOURCES sync_watch_switch.cpp CUTS swe_switch NO_DOCTEST)

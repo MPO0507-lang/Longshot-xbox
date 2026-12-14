@@ -158,6 +158,52 @@ unsafe extern "C" fn hos_nvn_submit_start(
     Submission { submits, sequence }
 }
 
+#[derive(Debug, Eq, PartialEq)]
+#[repr(i32)]
+enum Admission {
+    Ready,
+    BadCount,
+    Null,
+    Range,
+}
+
+/// # Safety
+/// The caller supplies space for 64 handles separate from the queue and
+/// guest array, and live counters as in hos_nvn_submit_start. The nonthrowing
+/// translator returns a readable span or null. No error advances a counter.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_submit_batch(
+    dst: *mut u64,
+    address: u64,
+    n: i32,
+    count: *mut u64,
+    tokens: &AtomicI64,
+    guest: extern "C" fn(u64, u64) -> *mut c_void,
+    batch: &mut MaybeUninit<Submission>,
+) -> Admission {
+    if !(0..=64).contains(&n) {
+        return Admission::BadCount;
+    }
+    // PN still checks a nonzero address for an empty submission.
+    let src = if address == 0 {
+        if n != 0 {
+            return Admission::Null;
+        }
+        core::ptr::null()
+    } else {
+        let src = guest(address, n as u64 * 8);
+        if src.is_null() {
+            return Admission::Range;
+        }
+        src.cast::<u8>().cast_const()
+    };
+    // SAFETY: the translator covered all n handles. A null source with
+    // zero count is never dereferenced, but still needs a submission token.
+    batch.write(unsafe { hos_nvn_submit_start(dst, src, n as usize, count, tokens) });
+    Admission::Ready
+}
+
 #[repr(C)]
 struct Sync {
     magic: u32,
@@ -380,6 +426,43 @@ fn shared_queue_counts_each_submission_across_wraparound() {
     });
     assert_eq!(count.into_inner(), 3900);
     assert_eq!(tokens.into_inner(), 4000);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn submit_validates_before_advancing_either_counter() {
+    extern "C" fn translate(address: u64, bytes: u64) -> *mut c_void {
+        static HANDLES: [u8; 9] = [7; 9];
+        if address == 1 && bytes <= 8 {
+            HANDLES.as_ptr().wrapping_add(1).cast_mut().cast()
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+    let count = AtomicU64::new(0);
+    let tokens = AtomicI64::new(0);
+    let mut dst = [0; 64];
+    let mut batch = MaybeUninit::uninit();
+    // SAFETY: both outputs are disjoint, the translator bounds the source
+    // and both counters live through every call.
+    let mut submit = |addr, n| unsafe {
+        hos_nvn_submit_batch(dst.as_mut_ptr(), addr, n, count.as_ptr(), &tokens, translate, &mut batch)
+    };
+    assert_eq!(submit(0, -1), Admission::BadCount);
+    assert_eq!(submit(2, 65), Admission::BadCount);
+    assert_eq!(submit(0, 1), Admission::Null);
+    assert_eq!(submit(1, 2), Admission::Range);
+    assert_eq!(submit(2, 0), Admission::Range);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    assert_eq!(tokens.load(Ordering::Relaxed), 0);
+    assert_eq!(submit(0, 0), Admission::Ready);
+    assert_eq!(submit(1, 0), Admission::Ready);
+    assert_eq!(submit(1, 1), Admission::Ready);
+    assert_eq!(dst[0], u64::from_ne_bytes([7; 8]));
+    assert_eq!(dst[1], 0);
+    // SAFETY: the last successful submission initialized both fields.
+    let batch = unsafe { batch.assume_init() };
+    assert_eq!((batch.submits, batch.sequence), (3, 3));
 }
 
 #[test]

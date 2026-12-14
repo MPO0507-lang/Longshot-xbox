@@ -19,6 +19,18 @@ pub(crate) struct Desc {
 }
 
 impl Desc {
+    /// # Safety
+    /// The caller lends a writable guest layout. Match nvn_tex_layout's
+    /// initialized prefix, including tile_d but excluding the tail padding.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn write_layout(&self, package: i32, dst: *mut Layout) {
+        const BYTES: usize = core::mem::offset_of!(Layout, tile_d) + size_of::<u32>();
+        let value = ffi::hos_nvn_layout(self, package);
+        // SAFETY: the first 36 bytes are contiguous initialized fields. The
+        // disjoint guest span includes them all, with no trailing store.
+        unsafe { core::ptr::copy_nonoverlapping((&raw const value).cast::<u8>(), dst.cast::<u8>(), BYTES) };
+    }
+
     pub(crate) fn apply_scene_format(&mut self, enabled: bool, packaged: bool) {
         const R11G11B10F: i32 = 0x3f;
         const RGBX16F: i32 = 0x71;
@@ -32,20 +44,6 @@ impl Desc {
             && !packaged
         {
             self.format = RGBX16F;
-        }
-    }
-
-    pub(crate) fn display(format: i32, width: u32, height: u32) -> Self {
-        Self {
-            target: 1, // NVN_TEXTURE_TARGET_2D
-            format,
-            flags: 0x41, // DISPLAY | LINEAR_RENDER_TARGET
-            width,
-            height,
-            depth: 1,
-            levels: 1,
-            stride: width.wrapping_mul(4),
-            ..Self::default()
         }
     }
 }
@@ -209,7 +207,7 @@ impl Desc {
         (tiled.offset(level), tiles.h, tiles.d)
     }
 
-    fn shape(&self) -> (u32, u32, bool) {
+    pub(crate) fn shape(&self) -> (u32, u32, bool) {
         let (height, depth, layered) = match self.target {
             0 => (1, 1, false),
             3 => (1, self.height, true),
@@ -518,6 +516,18 @@ mod tests {
         let desc = Desc { target: 1, format: 0x41, width: 128, height: 160, ..Desc::default() };
         let layout = hos_nvn_layout(&desc, 0);
         assert_eq!((layout.tile_h, layout.layer_size), (2, 16384));
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn guest_layout_preserves_tail_padding() {
+        let desc = Desc { target: 2, format: 0x25, flags: 0x200, depth: 33, ..Desc::default() };
+        let mut bytes = [0xa5; size_of::<Layout>()];
+        // SAFETY: the complete byte buffer is exclusive. write_layout copies bytes.
+        unsafe { desc.write_layout(-127, bytes.as_mut_ptr().cast()) };
+        assert_eq!(&bytes[..8], &32768_u64.to_ne_bytes());
+        assert_eq!(&bytes[32..36], &5_u32.to_ne_bytes());
+        assert_eq!(&bytes[36..], &[0xa5; 4]);
     }
 
     #[test]

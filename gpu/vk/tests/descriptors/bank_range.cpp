@@ -26,6 +26,7 @@ nvn_control_layout_fn* transfer_control_layout() { return nullptr; }
 #endif
 #include "cut/bank_layout.inc"
 unsigned cpp_bytes, layouts, pointers, fills;
+unsigned bank_words, bank_ranges;
 CsLayout layout;
 CsLayout cs_layout(const NvnState&) { ++layouts; return layout; }
 using PointerEntry = nvn_bank_range;
@@ -55,6 +56,40 @@ nvn_handle_bank_fn* transfer_handle_bank() { return nullptr; }
 #endif
 #include "cut/tdm_bank.inc"
 #include "cut/bank_texture_fill.inc"
+
+using u32 = uint32_t;
+namespace Shader { enum class Stage { Graphics, Compute }; }
+struct PointerEnv {
+    const NvnState& s;
+    struct Code { int stage; std::vector<uint8_t> c1; } nvn;
+    Shader::Stage stage;
+    struct Tokens { u32 lo, hi; };
+    const Tokens* forced = nullptr;
+    bool seed = false;
+    bool has_seed_cs_control() const { return seed; }
+    bool seed_cs_buffer_word(u32 offset) const { return offset == 0x40; }
+    std::unordered_map<uint64_t, bool> pointer_answers;
+    struct Host {
+        unsigned reads = 0, checks = 0;
+        uint64_t last = 0;
+        void gpu_read(uint64_t a, void* dst, uint64_t n) {
+            ++reads;
+            REQUIRE(n == 4);
+            const uint32_t value = a == 0x5000 ? 0x100u : 7u;
+            std::memcpy(dst, &value, 4);
+        }
+        bool gpu_guest(uint64_t value) {
+            ++checks;
+            last = value;
+            return value != 8;
+        }
+    } memory;
+    Host* host = &memory;
+    uint64_t gpu_pool_end(uint64_t value) const { return value == 12 ? value : value + 1; }
+    PointerEnv(const NvnState& state, int ns) : s(state), nvn{ns, {}},
+        stage(ns == 5 ? Shader::Stage::Compute : Shader::Stage::Graphics) {}
+#include "cut/bank_pointer.inc"
+};
 
 struct Stage { int nvn_stage; };
 struct Range { VkBuffer buf; uint64_t at, size; };
@@ -147,6 +182,65 @@ static void check_bank(int bank, int stage, const NvnState& s) {
         if (n == size && bank == 0 && stage == 5 && layout.push == 96)
             CHECK(cpp_bytes == (transfer_constant_bank() ? 0u : size + 12 + 96 + 5 * 12 + 5 * 4 + 3 * 12));
     }
+}
+
+TEST_CASE("shader pointer classification resolves aligned c0 once, preserving seed and scalar cases") {
+    NvnState s{};
+    layout = {};
+    unsigned old_calls = 0, new_calls = 0;
+    for (int stage = 0; stage < kNvnStages; ++stage) {
+        PointerEnv env(s, stage);
+        for (unsigned i = 0; i < 16; ++i) {
+            s.ssbo[stage][i].addr = i < 4 ? i * 4 : 0x1212340000ull + 3u * i;
+            s.ssbo[stage][i].size = i * 4;
+        }
+        const auto check = [&](uint32_t off) {
+            bank_words = bank_ranges = 0;
+            const auto v = env.ReadCbufValue(0, off) | (uint64_t)env.ReadCbufValue(0, off + 4) << 32;
+            const bool aligned = !(off & 15u) && off < 0xa00 && stage != 5;
+            if (aligned) old_calls += bank_words;
+            const bool asked = v && !(v & 3);
+            const bool expected = asked && v != 8 && v != 12;
+            bank_words = bank_ranges = pointers = layouts = 0;
+            env.memory = {};
+            CHECK(env.IsCbufStorageBufferPointer(0, off) == expected);
+            if (aligned) new_calls += bank_words + bank_ranges;
+            const bool captured = aligned && transfer_bank_range();
+            CHECK(bank_ranges == unsigned(captured));
+            CHECK(bank_words == (captured ? 0u : 2u));
+            CHECK(env.memory.checks == unsigned(asked));
+            if (asked) CHECK(env.memory.last == v);
+            if (off == kPointerTable && stage >= 5) CHECK(pointers == (captured ? 1u : 2u));
+            if (stage == 5 && off == 0) CHECK(layouts == 2);
+            bank_words = bank_ranges = 0;
+            CHECK(env.IsCbufStorageBufferPointer(0, off) == expected);
+            CHECK((!bank_words && !bank_ranges && env.memory.checks == unsigned(asked)));
+        };
+        for (uint32_t off = 0; off < 0xa00; off += 4) check(off);
+        for (auto off : {1u, 3u, 0xa00u, UINT32_MAX - 15, UINT32_MAX - 3}) check(off);
+    }
+    CHECK(old_calls == 2 * 7 * 160);
+    CHECK(new_calls == (transfer_bank_range() ? old_calls / 2 : old_calls));
+    std::printf("aligned shader pointer bank calls %u -> %u\n", old_calls, new_calls);
+    PointerEnv compute(s, 5);
+    compute.seed = true;
+    bank_words = bank_ranges = 0;
+    CHECK(compute.IsCbufStorageBufferPointer(0, 0x40));
+    CHECK_FALSE(compute.IsCbufStorageBufferPointer(1, 0x40));
+    CHECK_FALSE(compute.IsCbufStorageBufferPointer(3, 0x40));
+    CHECK((!bank_words && !bank_ranges && compute.pointer_answers.empty()));
+    compute.seed = false;
+    const PointerEnv::Tokens tokens{0x40, 0x50};
+    compute.forced = &tokens;
+    CHECK(compute.IsCbufStorageBufferPointer(0, 0x40));
+    CHECK((compute.memory.last == 0x8040 && !bank_ranges && bank_words == 1));
+    s.ubo[5][0].addr = 0x5000;
+    s.ubo[5][0].size = 8;
+    CHECK(compute.IsCbufStorageBufferPointer(3, 0));
+    CHECK((compute.memory.last == 0x700000100ull && compute.memory.reads == 2));
+    s.ubo[5][1].addr = 0x5000;
+    CHECK_FALSE(compute.IsCbufStorageBufferPointer(4, 0)); // zero size is not unbounded in the translator
+    CHECK(compute.memory.reads == 2);
 }
 
 TEST_CASE("every c0 and c2 prefix matches full low words, zero padding and guard bytes") {

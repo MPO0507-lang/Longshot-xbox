@@ -8,6 +8,7 @@
 #include <regex>
 #include "std_all.h"
 #include <array>
+#include <exception>
 #include <new>
 #include <random>
 #define _Static_assert static_assert   // (rx_nvn.h is C)
@@ -34,7 +35,14 @@ bool log_occlusion = true;
 bool occ_log_on() { return log_occlusion; }
 using mkwvk::NewNothrow;
 std::vector<uint64_t> calls;   // (occ_slot_visible's slots, in the order it was called)
-void occ_slot_visible(uint64_t addr) { calls.push_back(addr); }
+static bool fail_slot;
+void occ_slot_visible(uint64_t addr) {
+    if (fail_slot && calls.size() == 1) {
+        fail_slot = false;
+        throw std::bad_alloc();
+    }
+    calls.push_back(addr);
+}
 std::array<nvn_report_slot, 1 << 14> occ_slots{};
 uint64_t occ_seq;
 struct { uint64_t ahead; } occ_st;
@@ -57,7 +65,19 @@ int64_t bh_now() { return 0; }
 
 // ---- cut from gpu/vk/vk_replay.cpp ----
 static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
+static std::atomic<const nvn_dispatch_ops*> dispatch_ops{nullptr};
 #ifdef LS_NVN_PARITY
+extern "C" nvn_report_walk_fn hos_nvn_report_walk;
+static size_t report_walks;
+static const nvn_dispatch_ops test_dispatch{
+    .report_walk = [](const uint64_t* handles, int n, int cb, const uint8_t* p, void* ctx, void (*report)(void*, uint64_t)) {
+        ++report_walks;
+        hos_nvn_report_walk(handles, n, cb, p, ctx, report);
+    },
+    .portable_answers = [](const void*, size_t, size_t, uint32_t*) -> uint64_t {
+        EXPECT(false);   // a report walk never consults shader answers
+        return 0;
+    }};
 extern "C" int hos_nvn_capture_submit(const uint64_t*, int, void*, nvn_append_reports);
 extern "C" int hos_nvn_capture_signal(uint64_t, uint32_t);
 extern "C" size_t hos_nvn_report_first(const uint64_t*, size_t, uint64_t, uint64_t);
@@ -253,6 +273,7 @@ void equivalence() {
         std::vector<uint64_t> got;
         EXPECT(bh_note_waits(s.handles.data(), n, &got));
         EXPECT(got == list);
+        dispatch_ops.store(&test_dispatch);
 #endif
         empty_lists += list.empty();
         for (const Stop& st : stops_of(s, rng)) {
@@ -266,6 +287,12 @@ void equivalence() {
             EXPECT(calls == want);
             const std::vector<uint64_t> walked = calls;
 #ifdef LS_NVN_PARITY
+            // Compare against a separately selected C++ walk, even with no index.
+            dispatch_ops.store(nullptr);
+            calls.clear();
+            occ_visible_ahead(s.handles.data(), n, st.cb, st.p);
+            EXPECT(calls == walked);
+            dispatch_ops.store(&test_dispatch);
             replay_ops.store(nullptr);
             calls.clear();
             occ_ahead_listed(list, s.handles.data(), st.cb, st.p);
@@ -290,11 +317,15 @@ void equivalence() {
             stops++, nonempty += !want.empty(), visited += want.size();
         }
         replay_ops.store(nullptr);
+        dispatch_ops.store(nullptr);
     }
     std::printf("report index: %zu nonempty lookups, %zu at the start\n", searches, origins);
 #ifdef LS_NVN_PARITY
     EXPECT(index_calls == (mode == 2 ? searches - origins : 0));
     EXPECT(visible_calls == (mode == 1 ? searches : 0));
+    // Missing index always walks. Check mode compares the independent C++ walk to the list.
+    EXPECT(report_walks == stops * (mode == 0 ? 2 : 1));
+    std::printf("Rust stopped-queue walks: %zu\n", report_walks);
     EXPECT(occ_seq == (mode == 1 ? visited : 0) && occ_st.ahead == occ_seq);
     std::printf("Rust visibility batches: %zu for %llu slots\n", visible_calls, (unsigned long long)occ_seq);
     std::printf("Rust index searches: %zu\n", index_calls);
@@ -438,13 +469,14 @@ void empty_check() {
 }
 
 
-struct TurfActorSnapshot {};
+struct TurfActorSnapshot { uint64_t marker = 0; };
 #include "cut/occ_queues.inc"
 
 std::mutex replay_mu, ev_cpu_mu, submit_order_mu;
 std::unordered_map<uint64_t, uint32_t> ev_values, cpu_events;
+bool cpu_event_known(uint64_t gpu) { return cpu_events.count(gpu) != 0; }
 uint32_t event_value_in(const std::unordered_map<uint64_t, uint32_t>&, uint64_t) { return 0; }
-uint64_t frame_first_value, st_stops, st_resume_captures, st_forced_waits, st_resumed, done_max, st_submits;
+uint64_t st_stops, st_resume_captures, st_forced_waits, st_resumed, done_max, st_submits;
 std::atomic<uint64_t> pushed;
 std::vector<uint64_t> rec_open_values, memory_values;
 const uint8_t* met_resumed_at = nullptr;
@@ -485,6 +517,7 @@ const uint8_t* replay_handle(VkCommandBuffer, const uint8_t* op, const TurfActor
 }
 #include "cut/occ_run_head.inc"
 ) {
+#include "cut/occ_run_memory.inc"
     VkCommandBuffer cmd = 0;
 #ifdef OCC_REFUSED
 #include "cut/occ_run_stop_plain.inc"
@@ -551,6 +584,7 @@ void wiring(bool cold) {
     const uint64_t first_handles[] = {handle(a), 0, handle(b)};
     submit_async(first_handles, 3, queue);
     Job j = take_job();
+    const uint64_t first_value = j.value;
     EXPECT(j.occ_listed == first_listed && j.occ_list.size() == (first_listed ? 12u : 0u));
     if (first_listed) EXPECT(j.occ_list[6] == 2 && j.occ_list[8] == 0x30);
     if (cold) {
@@ -562,6 +596,8 @@ void wiring(bool cold) {
     dispatch(j);
     QueueRun& q = qruns.at(queue);
     EXPECT(q.waiting && q.cb == 2 && q.p == b.b.data() + first && q.ahead_upto == j.value);
+    // The initial job retains its original handle count for frame diagnostics.
+    EXPECT(j.handles.size() == 3 && q.handles == j.handles);
     EXPECT((calls == std::vector<uint64_t>{0x30, 0x40}));
     EXPECT(j.occ_list.capacity() == 0 && (occ_retained_bytes > 0) == first_listed && occ_list_st.live_bytes == 0);
     EXPECT(occ_ahead_st.lookups == (first_listed ? 1u : 0u) && occ_ahead_st.walks == (first_listed ? 0u : 1u));
@@ -576,17 +612,86 @@ void wiring(bool cold) {
     const unsigned lookups = (first_listed ? 1u : 0u) + (listed ? 1u : 0u);
     EXPECT(occ_ahead_st.lookups == lookups && occ_ahead_st.walks == 2u - lookups);
 
+    const auto first_storage = reinterpret_cast<uintptr_t>(q.handles.data());
+    const auto later_storage = reinterpret_cast<uintptr_t>(q.later.front().handles.data());
     calls.clear();
     resume_queue(queue, true);
     EXPECT(q.waiting && q.cb == 2 && q.p == b.b.data() + second && q.value < j.value);
+    EXPECT(reinterpret_cast<uintptr_t>(q.handles.data()) == first_storage);
+    EXPECT(q.handles.size() == 3 && q.handles[0] == handle(a) && q.handles[1] == 0 && q.handles[2] == handle(b));
     resume_queue(queue, false);
     EXPECT(q.waiting && q.cb == 0 && q.p == c.b.data() + later_stop && q.value == j.value && q.later.empty());
+    EXPECT(reinterpret_cast<uintptr_t>(q.handles.data()) == later_storage);
+    EXPECT(q.handles.size() == 1 && q.handles.front() == later_handle);
     resume_queue(queue, true);
-    EXPECT(!q.blocked() && done_max == j.value && calls.empty());
+    EXPECT(!q.blocked() && q.handles.empty() && done_max == j.value && calls.empty());
     EXPECT(occ_ahead_st.calls == 2);
-    EXPECT((memory_values == std::vector<uint64_t>{j.value}));
+    EXPECT((memory_values == std::vector<uint64_t>{first_value, j.value}));
     std::puts(cold ? "cold submit walks on replay, later submit uses the list"
                    : "job handoff, first stop, already stopped queue, and resume");
+}
+
+void bench_history(bool enabled) {
+    Writer end, stop;
+    end.put(NOP_END, nullptr, 0);
+    wait(stop);
+    stop.put(NOP_END, nullptr, 0);
+    constexpr uint64_t first = 0x100000011ull, queue = 23;
+    constexpr size_t count = 128;
+    auto stream = [&](size_t i) { return handle(i == count - 2 ? stop : end); };
+    for (size_t i = 0; i < count; ++i) {
+        std::vector<uint64_t> handles{0, stream(i), 0};
+        submit_job(handles, first + i, queue, TurfActorSnapshot{first + i + 1});
+    }
+    // The penultimate submit stopped, the last queued behind it. Their live
+    // handles and actor snapshots must survive independently of the benchmark.
+    const QueueRun& q = qruns.at(queue);
+    EXPECT(q.waiting && q.later.size() == 1);
+    EXPECT(q.handles.size() == 3 && q.handles[1] == handle(stop) && q.turf_actor.marker == first + count - 1);
+    EXPECT(q.later.front().handles.size() == 3 && q.later.front().handles[1] == handle(end));
+    EXPECT(q.later.front().turf_actor.marker == first + count);
+    resume_queue(queue, true);
+    EXPECT(!q.blocked() && done_max == first + count - 1);
+    EXPECT(memory_values.size() == count);
+    for (size_t i = 0; i < count; ++i) EXPECT(memory_values[i] == first + i);
+    size_t copies = 0;
+    for (const auto& submit : frame_submits) copies += submit.handles.size();
+    std::printf("benchmark history retained %zu submits and %zu handles\n", frame_submits.size(), copies);
+    EXPECT(frame_submits.size() == (enabled ? count : 0));
+    EXPECT(copies == (enabled ? count * 3 : 0));
+    EXPECT(frame_first_value == (enabled ? first : 0));
+    for (size_t i = 0; i < frame_submits.size(); ++i) {
+        const auto& submit = frame_submits[i];
+        EXPECT((submit.handles == std::vector<uint64_t>{0, stream(i), 0}));
+        EXPECT(submit.value == first + i && submit.turf_actor.marker == first + i + 1);
+    }
+}
+
+void repeated_stops() {
+    Writer w;
+    constexpr size_t repeats = 128;
+    for (size_t i = 0; i <= repeats; ++i) wait(w);
+    report(w, 0x100000030ull);
+    w.put(NOP_END, nullptr, 0);
+    const uint64_t handles[] = {0, handle(w), 0};
+    constexpr uint64_t queue = 19;
+    EXPECT(!run_submit(handles, 3, 1, queue, false, TurfActorSnapshot{}, 0, nullptr, true));
+    QueueRun& q = qruns.at(queue);
+    size_t reused = 0;
+    for (size_t i = 0; i < repeats; ++i) {
+        const auto before = reinterpret_cast<uintptr_t>(q.handles.data());
+        resume_queue(queue, (i & 1) != 0);
+        EXPECT(q.waiting && q.cb == 1 && q.p == w.b.data() + w.waits[i + 1]);
+        EXPECT(q.handles.size() == 3 && q.handles[0] == 0 && q.handles[1] == handles[1] && q.handles[2] == 0);
+        EXPECT(!met_resumed_at);
+        reused += reinterpret_cast<uintptr_t>(q.handles.data()) == before;
+    }
+    resume_queue(queue, false);
+    EXPECT(!q.blocked() && q.handles.empty() && done_max == 1);
+    EXPECT(calls == std::vector<uint64_t>{0x100000030ull});
+    EXPECT(st_resumed == 65 && st_forced_waits == 64);
+    std::printf("handle arrays retained through consecutive stops: %zu of %zu\n", reused, repeats);
+    EXPECT(reused == repeats);
 }
 
 void failed_growth() {
@@ -638,6 +743,46 @@ void burst_flush() {
 
 static int run_case(const std::string& what) {
 #ifdef LS_NVN_PARITY
+    if (what == "rust_walk") {
+        const nvn_p_counter counter{NVN_COUNTER_TYPE_SAMPLES_PASSED, UINT64_C(0xface3456789abcde)};
+        const nvn_op_hdr end{NOP_END, sizeof(nvn_op_hdr)};
+        for (uint32_t len = 0; len <= sizeof counter; ++len) {
+            const nvn_op_hdr h{NOP_REPORT_COUNTER, uint32_t(sizeof(nvn_op_hdr) + len)};
+            std::vector<uint8_t> bytes(1 + h.size + sizeof end);
+            auto* p = bytes.data() + 1;
+            std::memcpy(p, &h, sizeof h);
+            std::memcpy(p + sizeof h, &counter, len);
+            std::memcpy(p + h.size, &end, sizeof end);
+            const uint64_t handles[] = {0, reinterpret_cast<uintptr_t>(p), 0};
+            dispatch_ops.store(nullptr);
+            calls.clear();
+            occ_visible_ahead(handles, 3, 1, p);
+            const auto expected = calls;
+            dispatch_ops.store(&test_dispatch);
+            calls.clear();
+            occ_visible_ahead(handles, 3, 1, p);
+            EXPECT(calls == expected);
+        }
+        EXPECT(report_walks == sizeof counter + 1);
+        // A C++ write failure propagates only after the visitor has returned to C++.
+        Writer w;
+        report(w, 10);
+        report(w, 20);
+        report(w, 30);
+        w.put(NOP_END, nullptr, 0);
+        const uint64_t h = handle(w);
+        calls.clear();
+        fail_slot = true;
+        bool caught = false;
+        try {
+            occ_visible_ahead(&h, 1, 0, nullptr);
+        } catch (const std::bad_alloc&) {
+            caught = true;
+        }
+        EXPECT(caught && !fail_slot && calls == std::vector<uint64_t>{10});
+        EXPECT(report_walks == sizeof counter + 2);
+        return 0;
+    }
     if (what == "rust_far") {
         replay_ops.store(&test_ops);
         far_offsets();
@@ -645,7 +790,9 @@ static int run_case(const std::string& what) {
     }
     if (what == "rust_failed_growth") {
         replay_ops.store(&test_ops);
+        dispatch_ops.store(&test_dispatch);
         failed_growth();
+        EXPECT(report_walks == 1);
         return 0;
     }
 #endif
@@ -656,6 +803,8 @@ static int run_case(const std::string& what) {
     else if (what == "storage") storage();
     else if (what == "default") default_list();
     else if (what == "empty_check") empty_check();
+    else if (what == "bench_on" || what == "bench_off") bench_history(what == "bench_on");
+    else if (what == "repeated_stops") repeated_stops();
     else if (what == "failed_growth") failed_growth();
     else if (what == "burst_flush") burst_flush();
     else if (what == "wiring") wiring(false);
@@ -701,10 +850,19 @@ TEST_CASE("the list makes the walk's calls; check and 0 walk whatever it says") 
     pass("far", nullptr);
 #ifdef LS_NVN_PARITY
     pass("rust_far", nullptr);
+    pass("rust_walk", nullptr);
 #endif
 }
 
+TEST_CASE("only RX_VK_BENCH keeps a second copy of the frame's submissions") {
+    for (const char* value : {(const char*)nullptr, "1,3"}) {
+        ScopedEnv bench("RX_VK_BENCH", value);
+        pass(value ? "bench_on" : "bench_off", nullptr);
+    }
+}
+
 TEST_CASE("the submit's handoff, the first stop, an already stopped queue and the resume") {
+    pass("repeated_stops", nullptr);
     pass("wiring", nullptr);
     pass("wiring", "0");
     pass("cold_submit", nullptr);

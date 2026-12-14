@@ -68,11 +68,14 @@ unsafe extern "C" fn hos_nvn_replay_texels(
     let slice = band.wrapping_mul(u64::from(height.div_ceil(8 << th)));
     for k in 0..r.depth.max(1) as u32 {
         let z = r.z.max(0) as u32 + k;
-        let layer = if d.target == 2 {
+        let layer = if d.target != 2 {
+            u64::from(a.layer.wrapping_add(z)).wrapping_mul(a.layer_size)
+        } else if linear {
+            // Linear volumes advance the caller's image, but reuse the same guest rows.
+            0
+        } else {
             let outer = u64::from(z >> td).wrapping_mul(slice);
             outer.wrapping_add(u64::from(z & ((1 << td) - 1)) << (9 + th))
-        } else {
-            u64::from(a.layer.wrapping_add(z)).wrapping_mul(a.layer_size)
         };
         let start = base.wrapping_add(layer);
         for i in 0..rows {

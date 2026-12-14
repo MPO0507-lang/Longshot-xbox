@@ -54,7 +54,7 @@ bool sync_waits_on() { return ordered; }
 struct FpsRender {};
 struct ReplayPin {};
 std::mutex sync_order_mu, submit_order_mu;
-std::map<uint64_t, uint64_t> q_last, value_queue;
+struct { void submit(uint64_t, uint64_t) {} } queue_fences;
 uint64_t q_values = 0;
 void memory_capture_submit() { live_x += 100; live_valid = false; }
 uint64_t memory_check_capture_seq() { return 0; }

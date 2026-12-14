@@ -12,10 +12,13 @@ ls_test(program_cache_record OPTIMIZE SOURCES cache_record.cpp CUTS pc_stage pc_
         FLAGS -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter DEFINES _CRT_SECURE_NO_WARNINGS)
 ls_test(program_stamp_knobs OPTIMIZE SOURCES stamp_knobs.cpp)
 ls_test(program_hooks OPTIMIZE SOURCES hooks.cpp WARN)
-set(answer_case SOURCES answer_domains.cpp CUTS program_answers NEEDS vulkan_headers spirv_headers
+set(answer_case SOURCES answer_domains.cpp CUTS program_answers storage_pointer descriptor_views descriptor_answer_request
+    NEEDS vulkan_headers spirv_headers
     INCLUDES "${REPO}/gpu/vk" $<$<NOT:$<PLATFORM_ID:Windows>>:${REPO}/host/posix>)
 if(LS_CARGO)
   ls_test(program_answer_domains_rust ${answer_case} DEFINES NDEBUG VK_NO_PROTOTYPES LS_NVN_PARITY LIBS ls_recompiler_ir ls_hos_nvn)
+  ls_test(program_answer_domains_strict_rust ${answer_case} DEFINES NDEBUG VK_NO_PROTOTYPES LS_NVN_PARITY ANSWERS_STRICT
+          LIBS ls_recompiler_ir ls_hos_nvn ENV RX_VK_CAPTURE=0)
 endif()
 foreach(v "" "_strict" "_capture1")
   set(d "")

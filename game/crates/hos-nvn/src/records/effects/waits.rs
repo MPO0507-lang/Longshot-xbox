@@ -27,6 +27,50 @@ struct WaitResult {
     action: u32,
 }
 
+const UNMET: u32 = 0;
+const READY: u32 = 1;
+const RECAPTURE: u32 = 2;
+const SKIP: u32 = 3;
+const CHECK_CAPTURE: u32 = 4;
+
+#[repr(C)]
+struct WaitCommand {
+    event: Event,
+    have: u32,
+    action: u32,
+}
+
+const _: () = assert!(size_of::<WaitCommand>() == 24);
+
+/// Decide how to replay this wait. The renderer applies pending signals before
+/// entering and checks the capture epoch afterwards, outside this call. A
+/// resumed wait can block again if its value changed, but already had its
+/// chance to recapture. A replay without queue ordering skips an unmet wait.
+///
+/// # Safety
+/// At least min(bytes, 16) payload bytes are readable, with arbitrary alignment.
+/// The synchronous read cannot unwind. No command borrow survives the read.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_wait_command(
+    payload: *const u8,
+    bytes: u32,
+    suspendable: u32,
+    resumed: u32,
+    read: extern "C" fn(u64) -> u32,
+) -> WaitCommand {
+    // SAFETY: the command holds integer words, zero-filled when short.
+    let event: Event = unsafe { read_payload(payload, bytes) };
+    let have = read(event.gpu);
+    let action = match (event.met(have), suspendable != 0, resumed != 0) {
+        (false, false, _) => SKIP,
+        (false, true, _) => UNMET,
+        (true, true, false) => CHECK_CAPTURE,
+        (true, _, _) => READY,
+    };
+    WaitCommand { event, have, action }
+}
+
 /// # Safety
 /// The payload has at least min(bytes, 16) readable bytes. The synchronous
 /// callbacks neither unwind nor retain the command. Read on every retry since
@@ -43,11 +87,11 @@ unsafe extern "C" fn hos_nvn_replay_wait(
     let wait: Event = unsafe { read_payload(payload, bytes) };
     let have = read(wait.gpu);
     let action = if !wait.met(have) {
-        0 // NVN_WAIT_UNMET
+        UNMET
     } else if recapture.is_some_and(|check| check(wait.gpu) != 0) {
-        2 // NVN_WAIT_RECAPTURE
+        RECAPTURE
     } else {
-        1 // NVN_WAIT_READY
+        READY
     };
     WaitResult { have, action }
 }

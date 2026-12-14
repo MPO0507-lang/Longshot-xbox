@@ -1,16 +1,18 @@
 //! Event and counter commands normally take effect at replay. HOS_COND_RECORD can
 //! instead snapshot a condition or clear its report word during recording.
 
-use super::{Record, replay::read_payload};
+use super::{Record, pool, record, recording, replay::read_payload};
 use crate::event::{ADD, hos_nvn_event_value};
 use crate::{Read, Write};
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+mod events;
 mod queries;
 mod waits;
 
+const SIGNAL_EVENT: u32 = 4;
 const REPORT_COUNTER: u32 = 5;
 const CLEAR_BUF: u32 = 50;
 const RENDER_COND: u32 = 42;
@@ -47,6 +49,30 @@ extern "C" fn hos_nvn_event(dst: &mut MaybeUninit<Record<Event>>, op: u32, gpu: 
     dst.write(Record::new(op, Event { gpu, mode, value }));
 }
 
+/// # Safety
+/// The caller checks the full, possibly unaligned 16-byte guest event.
+/// It may overlap the command but not the recording slot or registers.
+/// Growth makes room or terminates. The opcode is signal or wait.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_event(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    op: u32,
+    event: *const u8,
+    x: &[u64; 6],
+    grow: pool::Grow,
+) {
+    let value = x[if op == SIGNAL_EVENT { 5 } else { 3 }] as u32;
+    // SAFETY: diagnostics precede the charge, but the recorded GPU address
+    // is the second word as it stands afterwards. No guest borrow escapes.
+    unsafe {
+        let dst = recording::hos_nvn_cmd_space(slot, size_of::<Record<Event>>(), cmd, grow);
+        let gpu = event.add(8).cast::<u64>().read_unaligned();
+        hos_nvn_event(&mut *dst.cast(), op, gpu, x[2] as u32, value);
+    }
+}
+
 /// Update the value seen by queued waits and return the separate GPU write.
 ///
 /// # Safety
@@ -65,6 +91,32 @@ unsafe extern "C" fn hos_nvn_replay_signal(cmd: &Event, queued: &mut u32, first:
     let old = if first != 0 { guest() } else { *queued };
     *queued = old.wrapping_add(cmd.value);
     guest().wrapping_add(cmd.value)
+}
+
+/// # Safety
+/// Caller owns the slot and counters and lends the registers. Growth
+/// makes room or terminates. Only reset, buffer clear and buffer copy
+/// use this path. A reset never writes a guest counter at record time.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_transfer(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    op: u32,
+    x: &[u64; 8],
+    grow: pool::Grow,
+) {
+    const RESET_COUNTER: u32 = 37;
+    // SAFETY: the reservation is disjoint from all register inputs.
+    unsafe {
+        if op == RESET_COUNTER {
+            record(slot, cmd, grow, |dst| {
+                dst.write(Record::new(op, [u64::from(x[1] as u32), 0]));
+            });
+        } else {
+            record(slot, cmd, grow, |dst| hos_nvn_transfer(dst, op, x));
+        }
+    }
 }
 
 #[allow(unsafe_code)]

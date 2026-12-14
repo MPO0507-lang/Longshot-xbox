@@ -39,9 +39,13 @@ struct Parameters {
 type ParameterBytes = [u8; size_of::<Parameters>()];
 
 #[repr(C)]
-struct SamplerSlot {
+pub(crate) struct SamplerSlot {
     parameters: ParameterBytes,
     ok: u32,
+}
+
+impl SamplerSlot {
+    pub(crate) const EMPTY: Self = Self { parameters: [0; size_of::<Parameters>()], ok: 0 };
 }
 
 #[allow(unsafe_code)]
@@ -66,6 +70,17 @@ struct Builder {
 struct Sampler {
     magic: u32,
     p: Parameters,
+}
+
+// Pass the original parameter span, excluding the sampler's magic word.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_register_sampler(
+    id: u64,
+    sampler: *const Sampler,
+    register: extern "C" fn(i32, *const Parameters),
+) {
+    register(id as i32, sampler.wrapping_byte_add(offset_of!(Sampler, p)).cast());
 }
 
 const _: () = {

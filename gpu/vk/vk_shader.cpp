@@ -536,12 +536,9 @@ uint8_t read_texture_answer(uint32_t handle, bool need_format) {
     static_assert(int(T::Color1D) == 0 && int(T::ColorArray1D) == 1 && int(T::Color2D) == 2 &&
                   int(T::ColorArray2D) == 3 && int(T::Color3D) == 4 && int(T::ColorCube) == 5 &&
                   int(T::ColorArrayCube) == 6 && int(T::Buffer) == 7 && int(T::Color2DRect) == 8);
-    nvn_tex t;
-    nvn_view v;
-    bool has_view = false;
-    if (!handle || !texture_of(int(handle & 0xFFFFF), &t, &v, &has_view)) return uint8_t(T::Color2D);
-    const int target = has_view && v.set_target ? v.target : t.d.target;
-    const VkFormat f = need_format ? vk_format(has_view && v.set_format ? v.format : t.d.format).format : VK_FORMAT_UNDEFINED;
+    int target, format;
+    if (!handle || !texture_answer_source(int(handle & 0xFFFFF), &target, &format)) return uint8_t(T::Color2D);
+    const VkFormat f = need_format ? vk_format(format).format : VK_FORMAT_UNDEFINED;
     if (const auto decode = transfer_texture_answer()) return decode(target, f);
     return uint8_t(texture_type(target)) | (texture_integer(f) ? 0x80 : 0);
 }
@@ -684,7 +681,13 @@ public:
         if (stage == Shader::Stage::Compute && has_seed_cs_control()) return index == 0 && seed_cs_buffer_word(offset);
         const uint64_t key = (uint64_t)index << 32 | offset;
         if (const auto it = pointer_answers.find(key); it != pointer_answers.end()) return it->second;
-        const uint64_t v = ReadCbufValue(index, offset) | (uint64_t)ReadCbufValue(index, offset + 4) << 32;
+        // Graphics, task and mesh c0 addresses fit one aligned bank slot.
+        // Leave compute's control layout and seed tokens on the word path.
+        nvn_bank_range slot;
+        const bool captured = index == 0 && nvn.stage != 5 && stage != Shader::Stage::Compute &&
+                              try_shader_bank_range(s, nvn.stage, offset, slot);
+        const uint64_t v = captured ? slot.addr
+                                    : ReadCbufValue(index, offset) | (uint64_t)ReadCbufValue(index, offset + 4) << 32;
         // (4-byte aligned: a pointer the program reads words through. vk_bank.cpp's pointer table asks the same)
         const bool pointer = v && !(v & 3) && host->gpu_guest(v) && gpu_pool_end(v) > v;
         pointer_answers.emplace(key, pointer);
@@ -966,13 +969,46 @@ uint32_t stage_c2_pair(const NvnState& s, const Stage& st, uint32_t first, uint3
     return (primary << left) | (stage_cbuf_word(s, st, 2, second) << right);
 }
 
+// c1 is immutable stage data. For user banks the submitted-word cache must
+// see the exact reads, in order, and no length read for an address alone.
+template <bool WithSize>
+static nvn_bank_range stage_storage_words(const NvnState& s, const Stage& st, uint32_t index, uint32_t off) {
+    if (index == 1) {
+        if (const auto decode = transfer_inline_range()) return decode(st.c1.data(), st.c1.size(), off);
+    } else if (index >= 3 && index < 19 && unsigned(st.nvn_stage) < kNvnStages) {
+        if (const auto decode = transfer_user_words()) {
+            const auto& u = s.ubo[st.nvn_stage][index - 3];
+            const auto mask = decode(u.addr, u.size, off);
+            uint32_t words[3]{};
+            for (uint32_t i = 0; i < (WithSize ? 3u : 2u); ++i)
+                if (mask & (1u << i)) ub_read(u.addr + (off + 4u * i), &words[i], 4);
+            return {words[0] | uint64_t{words[1]} << 32, words[2]};
+        }
+    }
+    const uint32_t low = stage_cbuf_word(s, st, index, off);
+    const uint64_t addr = low | uint64_t{stage_cbuf_word(s, st, index, off + 4)} << 32;
+    return {addr, WithSize ? stage_cbuf_word(s, st, index, off + 8) : 0};
+}
+
+uint64_t stage_storage_address(const NvnState& s, const Stage& st, uint32_t index, uint32_t off) {
+    // Both halves of an aligned c0 address belong to the same NVN slot.
+    nvn_bank_range slot;
+    if (index == 0 && try_shader_bank_range(s, st.nvn_stage, off, slot)) return slot.addr;
+    return stage_storage_words<false>(s, st, index, off).addr;
+}
+
+nvn_bank_range stage_storage_range(const NvnState& s, const Stage& st, uint32_t index, uint32_t off) {
+    if (index == 0) return shader_bank_range(s, st.nvn_stage, off);
+    return stage_storage_words<true>(s, st, index, off);
+}
+
 namespace {
 /// Storage buffer `binding` of a stage: its address, as the stage's constant bank has it (0: none)
 uint64_t stage_storage_base(const NvnState& s, const Stage& st, uint32_t binding) {
     if (binding >= st.info.storage_buffers_descriptors.size()) return 0;
     const auto& d = st.info.storage_buffers_descriptors[binding];
     const uint32_t off = Shader::SimTurfStorageOrig(d);   // (a private one: the address it stands for, sim_turf_pool_pass.h)
-    return stage_cbuf_word(s, st, d.cbuf_index, off) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
+    return stage_storage_address(s, st, d.cbuf_index, off);
 }
 uint32_t stage_storage_word(uint64_t base, uint32_t offset) {
     uint32_t v = 0;
@@ -1192,7 +1228,12 @@ uint8_t answer_of(uint32_t handle, bool image) {
 }
 // Only ignore an answer bit when the translated module already has the corresponding type.
 // Keep the entries themselves: handle/version tracking and binding-stage masks still use them.
-uint8_t canonical_answer(const Program& p, const Program::Answer& a, uint8_t type) {
+uint8_t canonical_answer(const Program& p, const Program::Answer& a, uint8_t type, const nvn_answer_maps* maps) {
+    using F = Shader::ImageFormat;
+    static_assert(unsigned(F::Typeless) == 0 && unsigned(F::R8_UINT) == 1 && unsigned(F::R8_SINT) == 2 &&
+                  unsigned(F::R16_UINT) == 3 && unsigned(F::R16_SINT) == 4 && unsigned(F::R32_UINT) == 5 &&
+                  unsigned(F::R32G32_UINT) == 6 && unsigned(F::R32G32B32A32_UINT) == 7);
+    static_assert(unsigned(Shader::TextureType::Buffer) == 7 && unsigned(Shader::TextureType::Color2DRect) == 8);
     static const bool strict = [] {
         const char* capture = getenv("RX_VK_CAPTURE");
         return capture && atoi(capture) == 0;
@@ -1201,6 +1242,10 @@ uint8_t canonical_answer(const Program& p, const Program::Answer& a, uint8_t typ
     const auto& info = p.stages[a.stage].info;
     if (a.image) {
         const auto& d = info.image_descriptors[a.desc];
+        if (maps && unsigned(d.format) < std::size(maps->force_uint[0])) {
+            const uint8_t forced = maps->force_uint[d.is_integer][unsigned(d.format)];
+            return forced ? forced : type;
+        }
         if (d.is_integer) {
             switch (d.format) {
             case Shader::ImageFormat::R8_UINT:
@@ -1219,6 +1264,10 @@ uint8_t canonical_answer(const Program& p, const Program::Answer& a, uint8_t typ
         // view (vk_draw.cpp's view_type(d.type)), so its dimension is no answer. A rectangle and a buffer still are: the pass
         // rewrites an implicit 2D sample and a 1D fetch for them)
         const uint8_t dim = type & 0x7f;
+        if (maps) {
+            if (d.type_fixed && maps->dim[dim]) type = (uint8_t)((type & 0x80) | (uint8_t)d.type);
+            return type & maps->channels[d.is_depth][d.is_integer];
+        }
         if (d.type_fixed && dim != (uint8_t)Shader::TextureType::Color2DRect && dim != (uint8_t)Shader::TextureType::Buffer)
             type = (uint8_t)((type & 0x80) | (uint8_t)d.type);
         if (d.is_depth && !d.is_integer) return type & 0x7f;
@@ -1227,16 +1276,18 @@ uint8_t canonical_answer(const Program& p, const Program::Answer& a, uint8_t typ
 }
 
 }  // namespace
-uint64_t answers_hash(const Program& p) {
+uint64_t answers_hash_of(const std::vector<Program::Answer>& answers) {
+    using A = Program::Answer;
+    static_assert(sizeof(A) == 6 && alignof(A) == 2 && sizeof(bool) == 1 &&
+                  offsetof(A, stage) == 0 && offsetof(A, desc) == 2 && offsetof(A, type) == 4 && offsetof(A, image) == 5);
+    if (const auto decode = transfer_portable_answers()) return decode(answers.data(), answers.size(), SIZE_MAX, nullptr);
     uint64_t h = 0;
-    for (const Program::Answer& a : p.answers)
+    for (const Program::Answer& a : answers)
         h = (h ^ ((uint64_t)a.stage << 32 | (uint64_t)a.desc << 16 | (uint64_t)a.type << 1 | (uint64_t)a.image)) * 1099511628211ull;
     return h;
 }
-uint64_t answers_hash_of(const std::vector<Program::Answer>& answers) {   // (longshot: answers no program holds)
-    Program q;
-    q.answers = answers;
-    return answers_hash(q);
+uint64_t answers_hash(const Program& p) {
+    return answers_hash_of(p.answers);
 }
 // (longshot) An answer's stage as every GPU numbers it: the mesh fallback's program has a generated vertex stage after its mesh stage
 // ((task,) mesh, vertex, fragment), which asks nothing; a native mesh program has none ((task,) mesh, fragment). Counted without it,
@@ -1262,8 +1313,22 @@ std::vector<Program::Answer> answers_here(const Program& p, std::vector<Program:
         if (a.stage >= g) a.stage++;
     return portable;
 }
+uint64_t portable_variant_words(const Program& p, uint32_t* packed) {
+    const size_t g = generated_stage(p);
+    if (g == SIZE_MAX && !packed) return p.variant;
+    if (const auto decode = transfer_portable_answers()) {
+        const auto key = decode(p.answers.data(), p.answers.size(), g, packed);
+        return g == SIZE_MAX ? p.variant : key;
+    }
+    const auto answers = answers_portable(p);
+    if (packed) {
+        for (const auto& a : answers)
+            *packed++ = (uint32_t)(a.stage & 0xF) << 28 | (uint32_t)a.desc << 12 | (a.image ? 1u : 0u) << 8 | a.type;
+    }
+    return g == SIZE_MAX ? p.variant : answers_hash_of(answers);
+}
 uint64_t portable_variant(const Program& p) {
-    return generated_stage(p) == SIZE_MAX ? p.variant : answers_hash_of(answers_portable(p));
+    return portable_variant_words(p, nullptr);
 }
 namespace {
 /// What an unbound slot answers: the type its instruction declares (record_answers; program_find_plain looks for a variant whose
@@ -1300,7 +1365,8 @@ void record_answers(Program& p, const NvnState& s) {
                 p.answers.push_back({(uint16_t)k, (uint16_t)i, h ? answer_of(h, true) : declared_answer(p, k, i, true), true});
             }
     }
-    for (Program::Answer& a : p.answers) a.type = canonical_answer(p, a, a.type);
+    const auto* maps = p.answers.empty() ? nullptr : transfer_answer_maps();
+    for (Program::Answer& a : p.answers) a.type = canonical_answer(p, a, a.type, maps);
     p.variant = answers_hash(p);
 }
 bool direct_c2(const Stage& st, const Program::Answer& a) {
@@ -1316,13 +1382,14 @@ bool direct_c2(const Stage& st, const Program::Answer& a) {
 /// asked nothing stands for any, and an unbound slot takes any)
 bool still_valid(const NvnState& s, const Program& p, std::span<const uint32_t> now = std::span<const uint32_t>(),
                  bool all_direct = false) {
+    const auto* maps = p.answers.empty() ? nullptr : transfer_answer_maps();
     for (size_t i = 0; i < p.answers.size(); ++i) {
         const auto& a = p.answers[i];
         // answer_handles just read these slot/version pairs from this same state.
         // Only a nonzero c2 slot identifies a bound handle without its sampler bits.
         const uint32_t id = i < now.size() / 2 ? now[2 * i] : 0;
         const uint32_t h = id && (all_direct || direct_c2(p.stages[a.stage], a)) ? id : answer_handle(s, p, a);
-        if (h && canonical_answer(p, a, answer_of(h, a.image)) != canonical_answer(p, a, a.type)) return false;
+        if (h && canonical_answer(p, a, answer_of(h, a.image), maps) != canonical_answer(p, a, a.type, maps)) return false;
     }
     return true;
 }
@@ -2111,6 +2178,12 @@ void miss_note(uint64_t key, const char* what, uint64_t a, uint64_t b, const Nvn
 }
 
 std::array<u32, 3> mesh_registers_of(const Code* task, const Code& mesh) {
+    if (const auto decode = transfer_mesh_registers()) {
+        std::array<u32, 3> regs{};
+        decode(regs.data(), mesh.topology, mesh.max_vertices, mesh.max_primitives, mesh.mesh_threads,
+               task ? task->mesh_threads : 0, task ? task->payload_bytes : 0);
+        return regs;
+    }
     // (the control section's topology in GL's numbers: 3 triangles; 1 points, not lines. The game's four mesh programs with a 1 (the simulated turf
     // drawn into the 2400 x 2400 shadow map around Link) write one index byte per primitive, the primitive count = their vertex
     // count, and a point size. Read as lines, each joined vertex 2i to 2i + 1 of its meshlet: a mesh of long thin dark stripes on
@@ -2574,13 +2647,16 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     // (flat_map.h): nothing in between inserts into this thread's picks. program_pick takes shader_mu, which is not recursive,
     // so it cannot reach program_for again; a callback from it into the draw path would have to look pk up anew)
     Pick& pk = picks[key];
-    // A ready variant's descriptors are fixed. Its answers may see new handles,
-    // but their bank and stage mask still belong to that exact variant.
-    const ProgFast& last = prog_fast[prog_first];
-    const auto same_variant = [&](const Program* p) { return last.on && last.p == p && last.kind == (int)kind; };
-    auto keep = [&](const Program* p) {
+    // Either recent pick can describe this exact ready variant. Its banks and
+    // stage mask are fixed even when its handles must be read again.
+    const auto same_variant = [&](const Program* p) -> const ProgFast* {
+        for (const ProgFast& last : prog_fast)
+            if (last.on && last.p == p && last.kind == (int)kind) return &last;
+        return nullptr;
+    };
+    auto keep = [&](const Program* p, const ProgFast* previous) {
         if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return p;
-        const uint32_t mask = same_variant(p) ? last.inputs.amask : compute ? ~0u : answer_stage_mask(*p);
+        const uint32_t mask = previous ? previous->inputs.amask : compute ? ~0u : answer_stage_mask(*p);
         ProgFast& f = remember_program(p);
         f.kind = (int)kind, f.bind = bind, f.reg = reg, f.ub = ub;
         f.actor_turf = actor_turf;
@@ -2594,14 +2670,15 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
         return p;
     };
     if (pk.p && pk.p->ready.load(std::memory_order_acquire) && !pk.p->failed) {
-        if (pk.p->answers.empty()) return st_hit++, keep(pk.p);
+        const ProgFast* previous = same_variant(pk.p);
+        if (pk.p->answers.empty()) return st_hit++, keep(pk.p, previous);
         static thread_local std::vector<uint32_t> now;
         answer_handles(s, *pk.p, now);
-        if (now == pk.handles) return st_hit++, keep(pk.p);
+        if (now == pk.handles) return st_hit++, keep(pk.p, previous);
         st_differ++;
-        if (still_valid(s, *pk.p, now, same_variant(pk.p) && last.inputs.amask != ~0u)) {
+        if (still_valid(s, *pk.p, now, previous && previous->inputs.amask != ~0u)) {
             pk.handles.swap(now);
-            return keep(pk.p);
+            return keep(pk.p, previous);
         }
     } else {
         st_none++;
@@ -2614,7 +2691,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
         pk.p = nullptr;
     }
     if (picks.size() > 65536) picks.clear();
-    return keep(picked);
+    return keep(picked, same_variant(picked));
 }
 
 const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t color_types[8], bool actor_turf) {
@@ -3114,6 +3191,7 @@ const Program* program_find_plain(uint64_t key) {
     std::lock_guard lk(shader_mu);
     auto it = programs.find(key);
     if (it == programs.end()) return nullptr;
+    const auto* maps = transfer_answer_maps();
     for (auto& p : it->second) {
         if (!p->ready.load(std::memory_order_acquire) || p->failed) continue;
         // (an answer for each slot record_answers counts, each the type its instruction declares, as record_answers makes it with
@@ -3123,10 +3201,12 @@ const Program* program_find_plain(uint64_t key) {
             for (const auto& d : st.info.texture_descriptors) slots += d.count == 1;
             for (const auto& d : st.info.image_descriptors) slots += d.count == 1;
         }
-        bool plain = p->answers.size() == slots;
+        // Validate the borrowed list before indexing any descriptor. Avoid
+        // constructing a one-element vector for each check under shader_mu.
+        bool plain = p->answers.size() == slots && answers_fit(*p, p->answers);
         for (size_t i = 0; plain && i < p->answers.size(); i++) {
             const Program::Answer& a = p->answers[i];
-            plain = answers_fit(*p, {a}) && a.type == canonical_answer(*p, a, declared_answer(*p, a.stage, a.desc, a.image));
+            plain = a.type == canonical_answer(*p, a, declared_answer(*p, a.stage, a.desc, a.image), maps);
         }
         if (plain) return p.get();
     }

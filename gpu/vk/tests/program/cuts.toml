@@ -32,18 +32,39 @@ replace = [["bool keep) {", "bool keep = false) {"]]
 name = "a compute key's variants read whole"
 replace = [["if (keep || whole || recs.empty() || !(recs[0].kind & 1)) {", "if (true) {"]]
 
+[descriptor_views]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{block = "VkImageViewType view_type("}, {block = "VkFormat image_format("}]
+
+[descriptor_answer_request]
+source = "gpu/vk/vk_draw.cpp"
+between = ["const auto* answer_maps = nimg ?", "FINE_N(FC_DESCS,"]
+
+[storage_pointer]
+source = "gpu/vk/vk_draw.cpp"
+between = ["struct HandleSuppression {", "/// The view a texture handle samples"]
+replace = [
+  ["for (const auto& sb : info.storage_buffers_descriptors) {", "for (const auto& sb : info.storage_buffers_descriptors) { ++storage_probes;"],
+  ["const uint32_t a = sb.cbuf_offset + j * 16;", "++candidate_probes; const uint32_t a = sb.cbuf_offset + j * 16;"],
+]
+
 [program_answers]
 source = "gpu/vk/vk_shader.cpp"
 parts = [{between = ["thread_local const std::vector<Program::Answer>* answers_in", "   // (and the variant's answers then)"]},
          {block = "uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::TextureDescriptor& d)"},
          {block = "uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::ImageDescriptor& d)"},
          {block = "uint32_t answer_handle("}, {block = "uint8_t answer_of("}, {block = "uint8_t canonical_answer("},
-         {block = "bool answers_fit("}, {block = "uint8_t declared_answer("}, {block = "uint64_t answers_hash("},
+         {block = "bool answers_fit("}, {block = "uint8_t declared_answer("}, {block = "const Program* program_find_plain("},
+         {block = "uint64_t answers_hash_of("}, {block = "uint64_t answers_hash("},
          {block = "size_t generated_stage("}, {block = "std::vector<Program::Answer> answers_here("},
          {block = "void record_answers("}, {block = "bool direct_c2("}, {block = "bool still_valid("}, {block = "void answer_handles("},
          {between = ["struct Pick {", "void answer_handles("]},
          {between = ["[[gnu::noinline, gnu::cold]] uint64_t prog_stage_sig(", "const Program* program_pick("]}]
-replace = [["bool direct_c2(const Stage& st, const Program::Answer& a) {", "bool direct_c2(const Stage& st, const Program::Answer& a) { ++classifications;"]]
+replace = [
+  ["bool direct_c2(const Stage& st, const Program::Answer& a) {", "bool direct_c2(const Stage& st, const Program::Answer& a) { ++classifications;"],
+  ["bool answers_fit(const Program& p, const std::vector<Program::Answer>& answers) {",
+   "bool answers_fit(const Program& p, const std::vector<Program::Answer>& answers) { ++fit_calls; if (&answers != &p.answers) ++temporary_lists;"],
+]
 
 [[program_answers.mutant]]
 name = "a replacement variant uses the previous stage mask"

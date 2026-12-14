@@ -20,8 +20,9 @@ enum VkPrimitiveTopology { VK_PRIMITIVE_TOPOLOGY_POINT_LIST = 0, VK_PRIMITIVE_TO
                            VK_PRIMITIVE_TOPOLOGY_LINE_STRIP = 2, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3,
                            VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP = 4, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN = 5,
                            VK_PRIMITIVE_TOPOLOGY_PATCH_LIST = 10 };
-static nvn_quad_indices_fn* transfer_quad_indices() { return nullptr; }
 #ifdef LS_NVN_PARITY
+extern "C" nvn_quad_indices_fn hos_nvn_replay_quad_indices;
+static nvn_quad_indices_fn* transfer_quad_indices() { return hos_nvn_replay_quad_indices; }
 extern "C" nvn_u8_extent_fn hos_nvn_replay_u8_extent;
 extern "C" nvn_u8_widen_fn hos_nvn_replay_u8_widen;
 static unsigned scans, widens;
@@ -38,6 +39,7 @@ static nvn_u8_widen_fn* transfer_u8_widen() {
     };
 }
 #else
+static nvn_quad_indices_fn* transfer_quad_indices() { return nullptr; }
 static nvn_u8_extent_fn* transfer_u8_extent() { return nullptr; }
 static nvn_u8_widen_fn* transfer_u8_widen() { return nullptr; }
 #endif
@@ -306,6 +308,7 @@ int main(int argc, char** argv) {
     d.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, d.count = 1 << 24;
     guest[0x10000 + (1 << 24) - 1] = 0x7b;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.count == (1u << 24) && index_at((1 << 24) - 1) == 0x7b);
+    CHECK(u8_scratch().capacity() == 0);
     d.count = (1 << 24) + 1;
     CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false));
     CHECK(reads == 0 && stream_allocs == 0);   // (left out before anything is read or allocated)
@@ -486,10 +489,19 @@ int main(int argc, char** argv) {
     gpu_writes = {}, bind_from_stream = false, d.count_addr = 0;
     d.indirect = 0, d.max = 0, d.stride = 0;
 
-    // (quads and draws without indices: as before)
+    // Indirect widening left its records in scratch. The quad and the next
+    // direct widening each use only the bytes read for that draw.
+    const uint8_t* const storage = u8_scratch().data();
     d.prim = NVN_DRAW_PRIMITIVE_QUADS, d.ibuf = 0x100, d.count = 8;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.type == VK_INDEX_TYPE_UINT32 && dc.count == 12);
     CHECK(index_at(0) == 0 && index_at(2) == 2 && index_at(5) == 3);
+    CHECK(u8_scratch().data() == storage && reads == 1 && stream_allocs == 1);
+    d.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, d.ibuf = 0x110;
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.type == VK_INDEX_TYPE_UINT16 && dc.count == 8);
+    CHECK(u8_scratch().data() == storage && index_at(0) == 16 && index_at(7) == 23);
+    d.prim = NVN_DRAW_PRIMITIVE_QUADS, d.itype = 2, d.ibuf = 0x100, d.count = (1 << 18) + 4;
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.type == VK_INDEX_TYPE_UINT32);
+    CHECK(u8_scratch().capacity() == 0 && index_at(0) == 0x03020100 && index_at(5) == 0x0f0e0d0c);
     d.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, d.indexed = false, d.first = 3, d.count = 9;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.kind == kPlain && dc.count == 9 && dc.first == 3);
     return fails ? 1 : 0;

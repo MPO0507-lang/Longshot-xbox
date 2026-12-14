@@ -86,7 +86,16 @@ constexpr uint32_t kRbWriterUb = 0x10000;
 void memory_writer_note(uint32_t, uint64_t) {}
 #include "cut/ub_update_struct.inc"
 };
-std::deque<UbUpdate> ub_updates;
+constexpr int kNvnStages = 8;
+#include "cut/ub_lifecycle.inc"
+std::deque<UbUpdate> ub_control;
+#include "cut/ub_history.inc"
+#ifdef LS_NVN_PARITY
+extern "C" {
+#include "cut/ub_owner_defs.inc"
+}
+#include "cut/ub_owner_table.inc"
+#endif
 size_t ub_first_of_recording = 0;
 #include "cut/inline_work_note.inc"
 thread_local uint64_t work_epoch = 0;
@@ -154,7 +163,8 @@ TEST_CASE("a uniform insert must miss every earlier destination byte") {
 
 uint8_t seed;
 void reset() {
-  pending.clear(), copy_regions.clear(), ub_updates.clear();
+  pending.clear(), copy_regions.clear();
+  ub_updates.trim(NVN_UB_REWIND, 0);
   barriers = updates = hazards = region_overlaps = cpu_writes = 0;
   stream_now = 0, stream_used = stream_move_at = 0, stream_full = false;
   ub_first_of_recording = 0, last_barrier_cmd = VK_NULL_HANDLE, seed = 0;
@@ -166,7 +176,7 @@ void update(int pool, uint64_t off, uint64_t n) {
   ++seed;
   for (uint64_t i = 0; i < n; i++) b[i] = (uint8_t)(seed * 37 + i * 3 + 1);
   if (pool < 2) memcpy(want[pool].data() + off, b.data(), std::min(n, kPool - off));
-  ub_updates.push_back({1, pool < 2 ? kBase[pool] + off : 0x180000 + off, std::move(b)});
+  ub_updates.append(1, pool < 2 ? kBase[pool] + off : 0x180000 + off, b.data(), uint32_t(b.size()));
 }
 void flush(const char* name, std::vector<unsigned> regions, unsigned want_updates = 0, unsigned want_cpu = 0) {
   INFO(name);
@@ -183,6 +193,10 @@ void flush(const char* name, std::vector<unsigned> regions, unsigned want_update
 
 TEST_CASE("uniform updates: one copy behind one barrier, split in stream order") {
   using namespace mkwvk;
+#ifdef LS_NVN_PARITY
+  static const nvn_replay_ops host{};
+  REQUIRE(replay_lifecycle.install(&lifecycle, sizeof lifecycle, &host));
+#endif
   reset();
   for (int i = 0; i < 80; i++) update(0, 0x1000 + i * 0x140 + (i % 5 == 0), 0x100 + (i % 3));
   flush("80 updates of different bytes", {80});

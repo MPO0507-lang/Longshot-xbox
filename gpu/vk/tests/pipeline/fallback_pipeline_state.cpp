@@ -48,7 +48,7 @@ struct NvnState {
     struct { bool a2c = false; } ms;
     struct { uint32_t blend_en = 0; } color;
     nvn_blend_st blend[8]{};
-    uint64_t tex_gen[8]{}, ssbo_gen[8]{};
+    uint64_t tex_gen[8]{}, ssbo_gen[8]{}, bind_gen{};
 };
 struct Texture;
 #include "cut/pstate_targets.inc"
@@ -156,6 +156,15 @@ auto& dw() { return writer; }
 uint64_t stamps[8]{};
 const uint64_t* generations = stamps;
 const uint64_t* state_ubo_gen(const NvnState&) { return generations; }
+bool enable_delta = true;
+bool desc_delta_on() { return enable_delta; }
+unsigned stage_queries;
+#ifdef LS_NVN_PARITY
+extern "C" nvn_desc_stages_fn hos_nvn_desc_stages;
+nvn_desc_stages_fn* transfer_desc_stages() { ++stage_queries; return hos_nvn_desc_stages; }
+#else
+nvn_desc_stages_fn* transfer_desc_stages() { ++stage_queries; return nullptr; }
+#endif
 unsigned fingerprint_reads, slot_version;
 bool desc_fp_on = true, desc_fp_dummy = false;
 uint64_t desc_samp_seen = 2, desc_destroy_seen = 3;
@@ -168,6 +177,64 @@ const std::vector<uint64_t>& desc_fp() {
     return slots;
 }
 #include "cut/pstate_descriptors.inc"
+
+TEST_CASE("descriptor generations compare the active NVN stages and reject compute") {
+    NvnState s{};
+    DescBound k{};
+    uint64_t ug[8]{};
+    for (unsigned mask = 0; mask < 256; ++mask) {
+        k.stage_mask = static_cast<uint8_t>(mask);
+        const bool compute = (mask & (1u << 5)) != 0;
+        const auto unchanged = compute ? DescReuse::Rebuild : DescReuse::Keep;
+        CHECK(desc_stages_match(k, s, ug) == unchanged);
+        CHECK(desc_stages_match(k, s, nullptr) == (compute ? DescReuse::Rebuild : DescReuse::Uniforms));
+        for (int i = 0; i < 8; ++i) {
+            const bool active = (mask & (1u << i)) != 0;
+            ug[i] = UINT64_MAX;
+            CHECK(desc_stages_match(k, s, ug) == (active && !compute ? DescReuse::Uniforms : unchanged));
+            ug[i] = 0;
+            const auto changed = active ? DescReuse::Rebuild : unchanged;
+            s.tex_gen[i] = uint64_t{1} << 48;
+            CHECK(desc_stages_match(k, s, ug) == changed);
+            s.tex_gen[i] = 0;
+            k.ssbo_gen[i] = 1;
+            CHECK(desc_stages_match(k, s, ug) == changed);
+            k.ssbo_gen[i] = 0;
+        }
+    }
+}
+
+TEST_CASE("one stage check covers uniform refresh and a later incompatible binding") {
+    NvnState s{};
+    DescBound k{};
+    k.stage_mask = (1 << 1) | (1 << 7);
+    stage_queries = 0;
+    CHECK(desc_reuse(k, s, 0, 0, false) == DescReuse::Keep);
+    CHECK(stage_queries == 0);
+    ++s.bind_gen;
+    ++k.ubo_gen[1];
+    CHECK(desc_reuse(k, s, 0, 0, false) == DescReuse::Uniforms);
+    CHECK(stage_queries == 1);
+    ++s.tex_gen[7];
+    CHECK(desc_reuse(k, s, 0, 0, false) == DescReuse::Rebuild);
+    CHECK(stage_queries == 2);
+    --s.tex_gen[7];
+    --k.ubo_gen[1];
+    CHECK(desc_reuse(k, s, 0, 0, false) == DescReuse::Keep);
+    CHECK(desc_reuse(k, s, 1, 0, false) == DescReuse::Uniforms);
+    CHECK(desc_reuse(k, s, 1, 1, false) == DescReuse::Rebuild);
+    CHECK(desc_reuse(k, s, 1, 0, true) == DescReuse::Rebuild);   // no fingerprint
+    generations = nullptr;
+    CHECK(desc_reuse(k, s, 0, 0, false) == DescReuse::Uniforms);
+    generations = stamps;
+    enable_delta = false;
+    CHECK(desc_reuse(k, s, 0, 0, false) == DescReuse::Rebuild);
+    k.bind = s.bind_gen;
+    CHECK(desc_reuse(k, s, 1, 0, false) == DescReuse::Rebuild);
+    CHECK(desc_reuse(k, s, 0, 0, false) == DescReuse::Keep);
+    enable_delta = true;
+    CHECK(desc_reuse(k, s, 1, 0, false) == DescReuse::Uniforms);
+}
 
 TEST_CASE("uniform-only publication keeps the same build's slot and stage checks") {
     Program p, other;
@@ -183,10 +250,9 @@ TEST_CASE("uniform-only publication keeps the same build's slot and stage checks
     for (unsigned i = 1; i <= 128; ++i) {
         stamps[1] = i;
         ++s.tex_gen[7];   // unused by this program
-        REQUIRE(desc_stages_match(k, s, p, true));
-        CHECK_FALSE(desc_stages_match(k, s, p, false));
+        REQUIRE(desc_stages_match(k, s, generations) == DescReuse::Uniforms);
         desc_record_build(k, s, p, true);
-        CHECK(desc_stages_match(k, s, p, false));
+        CHECK(desc_stages_match(k, s, generations) == DescReuse::Keep);
         CHECK(desc_slots_kept(k, 0));
     }
     CHECK(fingerprint_reads == 0);
@@ -203,15 +269,15 @@ TEST_CASE("uniform-only publication keeps the same build's slot and stage checks
     ++desc_destroy_seen;
     CHECK_FALSE(desc_slots_kept(k, 0));
     ++s.ssbo_gen[1];
-    CHECK_FALSE(desc_stages_match(k, s, p, true));
+    CHECK(desc_stages_match(k, s, generations) == DescReuse::Rebuild);
     ++writer.build_id;
     desc_record_build(k, s, p, true);
     CHECK(desc_slots_kept(k, 0));
-    CHECK(desc_stages_match(k, s, p, false));
+    CHECK(desc_stages_match(k, s, generations) == DescReuse::Keep);
     generations = nullptr;
     desc_record_build(k, s, p, true);
     CHECK(k.ubo_gen[1] == 0);
-    CHECK_FALSE(desc_stages_match(k, s, p, false));
+    CHECK(desc_stages_match(k, s, generations) == DescReuse::Uniforms);
     generations = stamps;
     other.stages.push_back({VK_SHADER_STAGE_MESH_BIT_EXT});
     other.stages[0].nvn_stage = 7;

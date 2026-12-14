@@ -25,5 +25,6 @@ TEST_CASE("each widened format's alpha one") {
             CHECK(a == c.alpha);
         }
     }
-    CHECK(src_has(repo_block("gpu/vk/vk_texture.cpp", "bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {"), "widen_alpha(src_vf)"));
+    const auto upload = repo_block("gpu/vk/vk_texture.cpp", "bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {");
+    src_has_all(upload, {"const auto [widen_from, alpha] = texel_expansion(tex)", "src_bpb, out_bpb, alpha)"});
 }

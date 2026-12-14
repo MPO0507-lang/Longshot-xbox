@@ -3,6 +3,9 @@
 #include "check.h"
 #include "std_all.h"
 #include "gpu/render/rx_nvn.h"
+#define TLS_OBJECT(name, ...) inline __VA_ARGS__& name() { thread_local __VA_ARGS__ object; return object; }
+#include "cut/index_scratch.inc"
+#undef TLS_OBJECT
 enum VkIndexType { VK_INDEX_TYPE_UINT16 = 0, VK_INDEX_TYPE_UINT32 = 1, VK_INDEX_TYPE_UINT8_EXT = 1000265000 };
 #ifdef LS_NVN_PARITY
 extern "C" nvn_quad_indices_fn hos_nvn_replay_quad_indices;
@@ -29,9 +32,10 @@ bool full;
 std::vector<uint8_t> game;   // (the game's index buffer)
 bool memory_read_as_submitted(uint64_t, void* dst, uint64_t n) {
     ++reads;
-    if (n > game.size()) return false;
-    std::memcpy(dst, game.data(), n);
-    return true;
+    // A later missing page can leave a copied prefix.
+    const size_t copied = std::min<size_t>(n, game.size());
+    if (copied) std::memcpy(dst, game.data(), copied);
+    return copied == n;
 }
 uint64_t stream_alloc(uint64_t bytes, uint64_t align) {
     ++reserves;
@@ -88,6 +92,51 @@ TEST_CASE("quad expansion reads only complete quads and preserves the base verte
             std::memcpy(&got, mapped + 4 * i++, 4);
             CHECK(got == want);
         }
+    }
+}
+
+TEST_CASE("indexed quads reuse storage but never consume a previous snapshot") {
+    std::vector<uint8_t>().swap(u8_scratch());
+    DrawArgs d;
+    d.count = 64;
+    game.assign(64, 0xab);
+    reset();
+    draw(d);
+    REQUIRE((draws == 1 && u8_scratch().size() == 64));
+    const uint8_t* const storage = u8_scratch().data();
+    d.count = 8;
+    for (unsigned i = 1; i <= 32; ++i) {
+        reset();
+        game.assign(8, (uint8_t)i);
+        draw(d);
+        REQUIRE((draws == 1 && reads == 1 && reserves == 1));
+        REQUIRE((u8_scratch().size() == 64 && u8_scratch().data() == storage));
+        CHECK((storage[0] == i && storage[7] == i && storage[8] == 0xab));
+        CHECK((mapped[0] == i && mapped[44] == i && mapped[48] == 0xcd));
+    }
+    reset();
+    game.assign(5, 0x7f);
+    draw(d);
+    CHECK((skipped && reads == 1 && !reserves && !draws && !binds));
+    REQUIRE((u8_scratch().size() == 64 && u8_scratch().data() == storage));
+    CHECK((storage[4] == 0x7f && storage[5] == 32 && mapped[0] == 0xcd));
+    reset();
+    d.indexed = false;
+    d.first = 19;
+    draw(d);
+    CHECK((draws == 1 && !reads && mapped[0] == 19 && mapped[44] == 26));
+    CHECK((u8_scratch().data() == storage && storage[4] == 0x7f));
+}
+
+TEST_CASE("oversized quad snapshots are released on either early return") {
+    DrawArgs d;
+    d.count = (1 << 20) + 4;
+    for (bool complete : {false, true}) {
+        reset();
+        game.resize(complete ? d.count : 4);
+        draw(d);
+        CHECK((skipped && reads == 1 && reserves == unsigned(complete) && !draws && !binds));
+        CHECK((u8_scratch().capacity() == 0 && mapped[0] == 0xcd));
     }
 }
 

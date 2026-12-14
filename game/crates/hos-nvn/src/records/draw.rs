@@ -2,7 +2,7 @@
 //! 8-byte-aligned reservation for one record. Only addresses survive an indirect
 //! call. The GPU can still change their contents before replay.
 
-use super::{END, Header, Record, replay::read_payload, state::BARRIER};
+use super::{END, Header, Record, pool, record, recording, replay::read_payload, state::BARRIER};
 use core::mem::{MaybeUninit, offset_of};
 
 const DRAW: u32 = 25;
@@ -290,6 +290,91 @@ extern "C" fn hos_nvn_draw_mesh(dst: &mut MaybeUninit<Record<Mesh>>, x: &[u64; 8
         }
     }
     dst.write(Record::new(DRAW_MESH, mesh));
+}
+
+/// # Safety
+/// The caller supplies the slot and counters as for record, after skipping
+/// any draw with a nonpositive instance count.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_draw(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    x: &[u64; 8],
+    instanced: i32,
+    grow: pool::Grow,
+) {
+    // SAFETY: the array draw uses the stored size for both counters.
+    unsafe { record(slot, cmd, grow, |dst| hos_nvn_draw(dst, x, instanced)) };
+}
+
+/// # Safety
+/// The caller has checked the instance count and run the draw watch,
+/// and supplies the slot and counters as for record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_indexed(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    x: &[u64; 8],
+    argc: u32,
+    grow: pool::Grow,
+) {
+    // SAFETY: the writer accounts for the 40-byte record and the separate
+    // 44- or 48-byte hardware charge. Do not charge during reservation.
+    unsafe { record(slot, core::ptr::null_mut(), grow, |dst| hos_nvn_draw_indexed(dst, cmd, x, argc)) };
+}
+
+/// # Safety
+/// The caller supplies the slot and counters as for record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_dispatch(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    x: &[u64; 8],
+    indirect: i32,
+    grow: pool::Grow,
+) {
+    // SAFETY: each typed writer determines its own reservation size.
+    unsafe {
+        if indirect == 0 {
+            record(slot, cmd, grow, |dst| hos_nvn_dispatch(dst, x));
+        } else {
+            record(slot, cmd, grow, |dst| hos_nvn_dispatch_indirect(dst, x[1]));
+        }
+    }
+}
+
+/// # Safety
+/// The caller supplies the slot and counters as for record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_indirect(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    x: &[u64; 8],
+    indexed: i32,
+    multi: i32,
+    grow: pool::Grow,
+) {
+    // SAFETY: the indirect writer copies addresses without reading guest data.
+    unsafe { record(slot, cmd, grow, |dst| hos_nvn_draw_indirect(dst, x, indexed, multi)) };
+}
+
+/// # Safety
+/// The caller supplies the slot and counters as for record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_mesh(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    x: &[u64; 8],
+    kind: i32,
+    grow: pool::Grow,
+) {
+    // SAFETY: all three mesh variants have the same record layout.
+    unsafe { record(slot, cmd, grow, |dst| hos_nvn_draw_mesh(dst, x, kind)) };
 }
 
 // VkPrimitiveTopology in NVN draw order. Quads expand to triangle lists

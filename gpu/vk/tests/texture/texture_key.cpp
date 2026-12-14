@@ -1,6 +1,7 @@
 // Actual texture_get with the renderer's two caches and a CPU-only image factory.
 #include "check.h"
 #include "std_all.h"
+#include <cmath>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include "gpu/render/rx_nvn.h"
@@ -15,6 +16,8 @@ int r5g5b5a1_sampled() { return dev.rgb5; }
 unsigned formats, blocks, pitches, created, touches, keys;
 bool rust;
 extern "C" nvn_texture_key_fn hos_nvn_replay_texture_key;
+extern "C" nvn_image_shape_fn hos_nvn_image_shape;
+nvn_image_shape_fn* transfer_image_shape() { return rust ? hos_nvn_image_shape : nullptr; }
 extern "C" nvn_buffer_view_fn hos_nvn_replay_buffer_view;
 nvn_texture_key_fn* transfer_texture_key() { ++keys; return rust ? hos_nvn_replay_texture_key : nullptr; }
 nvn_vk_format_fn* transfer_format() { ++formats; return nullptr; }
@@ -90,6 +93,52 @@ static void check_memo(bool use_rust) {
 TEST_CASE("raw hits bypass normalization, destruction invalidates hits, check mode compares cached images") {
     check_memo(false);
     check_memo(true);
+}
+
+TEST_CASE("NVN image shape separates array layers from spatial mip dimensions") {
+    for (int target = -1; target <= NVN_TEXTURE_TARGET_BUFFER + 1; ++target) {
+        for (int flags : {0, 0x10, 0x40, 0x50, 0x80}) {
+            for (uint32_t dim : {0u, 1u, 5u, 6u, 7u, 12u, 31u, 32u, 33u, UINT32_MAX}) {
+                for (uint32_t levels : {0u, 3u, UINT32_MAX}) {
+                    INFO("target " << target << " flags " << flags << " dim " << dim << " levels " << levels);
+                    const nvn_texdesc d{target, NVN_FORMAT_RGBA8, flags, 1, dim / 2, dim / 3, dim, levels};
+                    rust = false;
+                    const auto ref = image_shape(d);
+                    rust = true;
+                    const auto got = image_shape(d);
+                    CHECK(got.type == ref.type);
+                    CHECK(got.width == ref.width);
+                    CHECK(got.height == ref.height);
+                    CHECK(got.depth == ref.depth);
+                    CHECK(got.layers == ref.layers);
+                    CHECK(got.levels == ref.levels);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("only spatial dimensions extend the NVN mip chain") {
+    for (bool use_rust : {false, true}) {
+        rust = use_rust;
+        const auto shape = [](int target, int flags = 0) {
+            return image_shape({target, NVN_FORMAT_RGBA8, flags, 1, 2, 32, 1024, 99});
+        };
+        const auto row = shape(NVN_TEXTURE_TARGET_1D_ARRAY);
+        CHECK(row.height == 1);
+        CHECK(row.layers == 32);
+        CHECK(row.levels == 2);
+        const auto plane = shape(NVN_TEXTURE_TARGET_2D_ARRAY);
+        CHECK(plane.layers == 1024);
+        CHECK(plane.levels == 6);
+        const auto volume = shape(NVN_TEXTURE_TARGET_3D);
+        CHECK(volume.layers == 1);
+        CHECK(volume.depth == 1024);
+        CHECK(volume.levels == 11);
+        CHECK(shape(NVN_TEXTURE_TARGET_2D, 0x40).levels == 1);
+        CHECK(shape(NVN_TEXTURE_TARGET_CUBEMAP).layers == 6);
+        CHECK(shape(NVN_TEXTURE_TARGET_CUBEMAP_ARRAY).layers == 1024);
+    }
 }
 
 TEST_CASE("NVN storage keys preserve the physical layout and image sharing classes") {

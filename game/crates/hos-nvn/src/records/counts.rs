@@ -1,9 +1,38 @@
 //! Exact counts of program serials held by recordings and submission copies.
 
-use super::HASH;
-use super::pool::{Reallocate, Slot};
+use super::pool::{Grow, Reallocate, Slot};
+use super::{HASH, inline_body, recording};
 use core::slice;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+pub(super) const PROG_SLOTS: usize = 65536;
+
+// The host probes pending lists before counted copies, under separate locks.
+// Inlining can move a serial back to a list between those probes. After eight
+// unstable misses keep the code for one more present.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_program_bound(
+    serial: u64,
+    moves: &AtomicI64,
+    history: &[AtomicU64; PROG_SLOTS],
+    live: extern "C" fn(u64) -> i32,
+) -> i32 {
+    if serial == 0 {
+        return 0;
+    }
+    for _ in 0..8 {
+        let before = moves.load(Ordering::Acquire);
+        if live(serial) != 0 {
+            return 2;
+        }
+        if moves.load(Ordering::Acquire) == before {
+            let seen = history[serial as usize % PROG_SLOTS].load(Ordering::Acquire);
+            return i32::from(seen >= serial);
+        }
+    }
+    2
+}
 
 /// # Safety
 /// The caller holds the slot's read lock over a nonempty array of count serials.
@@ -21,9 +50,7 @@ fn filter_index(serial: u64) -> usize {
 
 // Only the recording thread reads the filter. With one serial in its list,
 // exactly one word could have been written since the previous reset.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-extern "C" fn hos_nvn_prog_clear(filter: &mut [u64; 64], only_serial: u64) {
+pub(super) fn clear_filter(filter: &mut [u64; 64], only_serial: u64) {
     if only_serial == 0 {
         filter.fill(0);
     } else {
@@ -78,22 +105,24 @@ unsafe extern "C" fn hos_nvn_prog_record(
 
 /// # Safety
 /// Same spans as hos_nvn_inline_recording. The source stays live through the
-/// aligned serial array following its 8-byte END. As in hos_nvn_prog_record,
-/// only the caller writes this slot. The history table is accessed atomically.
+/// nonempty aligned serial array following its 8-byte END. As in hos_nvn_prog_record,
+/// only the caller writes this slot. History and the transfer counter are atomic.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_inline_programs(
-    dst: *mut u8,
+pub(super) unsafe extern "C" fn hos_nvn_inline_programs(
+    cmd: *mut recording::Command,
+    slot: *mut Slot,
     src: *const u8,
     len: usize,
     count: u32,
-    slot: *mut Slot,
-    history: &[AtomicU64; 65536],
+    history: &[AtomicU64; PROG_SLOTS],
+    moves: &AtomicI64,
     allocate: Reallocate,
     publish: extern "C" fn(*mut Slot, *mut u64, u32),
-) -> usize {
-    // SAFETY: the host validated the handle and reserved the body before entry.
-    let charge = unsafe { super::hos_nvn_inline_recording(dst, src, len) };
+    grow: Grow,
+) -> i32 {
+    // SAFETY: the host validated the handle and exclusively owns the recording.
+    let charge = unsafe { inline_body(slot, src, len, grow) };
     // SAFETY: only the tail is a fully initialized u64 slice. Never borrow
     // the queued word or the possibly padded command body as part of it.
     let serials = unsafe { slice::from_raw_parts(src.add(len + 8).cast::<u64>(), count as usize) };
@@ -101,10 +130,14 @@ unsafe extern "C" fn hos_nvn_inline_programs(
         let seen = &history[serial as usize % history.len()];
         // SAFETY: the immutable source is disjoint from the destination slot.
         if unsafe { hos_nvn_prog_record(slot, serial, seen.as_ptr(), allocate, publish) } == 0 {
-            return usize::MAX;
+            return 0;
         }
     }
-    charge
+    // Publish one transfer after the entire list is visible to hos_nvn_program_bound.
+    moves.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: publication may replace only the list, never the segment.
+    unsafe { recording::finish_inline(cmd, slot, len, charge) };
+    1
 }
 
 #[derive(Clone, Copy, Default)]

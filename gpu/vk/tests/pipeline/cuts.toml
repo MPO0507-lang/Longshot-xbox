@@ -40,7 +40,8 @@ block = "struct CmdBound {"
 
 [pstate_descriptors]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{block = "bool desc_slots_kept("}, {block = "void desc_record_build("}, {block = "bool desc_stages_match("}]
+parts = [{block = "bool desc_slots_kept("}, {block = "void desc_record_build("},
+         {between = ["enum class DescReuse", "// Keep the byte representation"]}]
 
 [[pstate_descriptors.mutant]]
 name = "a rebuilt writer keeps the old resolved slots"
@@ -439,6 +440,7 @@ block = "namespace {\nconstexpr int kAstcBw"
 [portable_r5g5]
 source = "gpu/vk/vk_formats.cpp"
 block = "int r5g5b5a1_sampled()"
+replace = [["int r5g5b5a1_sampled() {", "int r5g5b5a1_sampled() { ++r5_queries;"]]
 
 [portable_formats]
 source = "gpu/vk/vk_formats.cpp"
@@ -454,7 +456,14 @@ source = "gpu/vk/vk_texture.cpp"
 parts = [{block = "bool is_bc(VkFormat f)"}, {block = "bool is_astc(VkFormat f)"}, {block = "VkFormat linear_twin(VkFormat f)"},
          {block = "VkFormat widened(VkFormat f, int* from_bpb)"}, {block = "VkFormat storage_view_format(VkFormat f)"},
          {block = "VkFormat image_format_of("}, {block = "static nvn_view_choice view_choice("},
-         {block = "VkFormat view_format_of("}, {block = "VkFormat attachment_format("}]
+         {block = "uint32_t widen_alpha("}, {between = ["static void init_image_storage(", "void widen_rows("]},
+         {block = "void widen_rows("},
+         {block = "VkFormat view_format_of("}, {block = "VkFormat attachment_format("},
+         {block = "static VkFormat texture_view_format("}, {block = "VkComponentMapping pack_components("}]
+
+[portable_answer_source]
+source = "gpu/vk/vk_bank.cpp"
+parts = [{block = "bool texture_of("}, {block = "bool texture_answer_source("}]
 
 [portable_texture_answers]
 source = "gpu/vk/vk_shader.cpp"
@@ -465,7 +474,7 @@ parts = [{block = "Shader::TextureType texture_type(int target)"}, {block = "boo
 
 [portable_answers]
 source = "gpu/vk/vk_shader.cpp"
-parts = [{block = "uint64_t answers_hash(const Program& p)"}, {block = "uint64_t answers_hash_of("}]
+parts = [{block = "uint64_t answers_hash_of("}, {block = "uint64_t answers_hash(const Program& p)"}]
 
 [portable_generated]
 source = "gpu/vk/vk_shader.cpp"
@@ -474,7 +483,8 @@ block = "size_t generated_stage(const Program& p)"
 [portable_shaders]
 source = "gpu/vk/vk_shader.cpp"
 parts = [{block = "std::vector<Program::Answer> answers_portable(const Program& p)"}, {block = "std::vector<Program::Answer> answers_here("},
-         {block = "uint64_t portable_variant(const Program& p)"}]
+         {block = "uint64_t portable_variant_words("}, {block = "uint64_t portable_variant(const Program& p)"}]
+replace = [["std::vector<Program::Answer> out = p.answers;", "++answer_copies; std::vector<Program::Answer> out = p.answers;"]]
 
 [portable_types]
 source = "gpu/vk/vk_draw.cpp"
@@ -618,7 +628,7 @@ block = "struct Reader {"
 
 [give_back_answers]
 source = "gpu/vk/vk_shader.cpp"
-parts = [{block = "uint64_t answers_hash("}, {block = "bool answers_fit("}]
+parts = [{block = "uint64_t answers_hash_of("}, {block = "uint64_t answers_hash("}, {block = "bool answers_fit("}]
 
 [give_back_cache]
 source = "gpu/vk/vk_progcache.cpp"

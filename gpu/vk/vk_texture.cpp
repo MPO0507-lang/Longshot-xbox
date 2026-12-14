@@ -162,6 +162,8 @@ VkFormat widened(VkFormat f, int* from_bpb) {
 VkFormat storage_view_format(VkFormat f) {
     f = linear_twin(f);
     if (format_props(f).optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) return f;
+    if ((uint32_t)f < 256)
+        if (const auto* defaults = transfer_view_defaults()) return (VkFormat)defaults->storage[(uint32_t)f];
     switch (f) {   // (same class, a format storage can be)
     case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
     case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32: case VK_FORMAT_R8G8B8A8_SNORM: return VK_FORMAT_R32_UINT;
@@ -1572,6 +1574,33 @@ uint32_t widen_alpha(VkFormat f) {
     default: return 0xFF;
     }
 }
+// The storage key or output trial already resolved device-dependent formats.
+// Retain the source width and alpha even if the image is recreated as BC.
+static void init_image_storage(Texture& tex, VkFormat source, bool astc) {
+    if (const auto decode = transfer_image_storage()) {
+        const auto storage = decode((uint32_t)source, astc);
+        tex.format = (VkFormat)storage.vk;
+        tex.widened_from = (uint8_t)storage.widened_from;
+        tex.widened_alpha = storage.alpha;
+    } else {
+        int from = 0;
+        tex.format = image_format_of(widened(source, &from), astc);
+        tex.widened_from = (uint8_t)from;
+        tex.widened_alpha = widen_alpha(source);
+    }
+    // Expanded RGB samples use the RGBA image. Otherwise retain the source
+    // format, including sRGB when the backing image uses its linear twin.
+    tex.sampled_format = tex.widened_from ? tex.format : source;
+}
+struct TexelExpansion { int from; uint32_t alpha; };
+static TexelExpansion texel_expansion(const Texture& tex) {
+    if (tex.d.format && tex.widened_from != UINT8_MAX) return {tex.widened_from, tex.widened_alpha};
+    // Independent textures can lack a guest descriptor or creation metadata.
+    const VkFormat source = tex.d.format ? vk_format(tex.nvn_format).format : tex.format;
+    int from = 0;
+    widened(source, &from);
+    return {from, widen_alpha(source)};
+}
 void widen_rows(uint8_t* dst, const uint8_t* src, size_t texels, int from, int to, uint32_t alpha) {
     const int n = to - from;
     for (size_t i = 0; i < texels; i++) {
@@ -2622,9 +2651,7 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
         is_bc(tex.format) || is_astc(tex.format) || is_depth_format(tex.format) || nvn_tex_is_linear(&tex.d))
         return false;
     if (total < (8u << 20) || tex.block_w != 1 || tex.block_h != 1) return false;
-    int widen_from = 0;
-    widened(tex.d.format ? vk_format(tex.nvn_format).format : tex.format, &widen_from);
-    if (widen_from) return false;
+    if (texel_expansion(tex).from) return false;
     VkFormat vf;
     switch (tex.bpb) {
     case 1: vf = VK_FORMAT_R8_UINT; break;
@@ -3150,6 +3177,15 @@ PackFormat pack_format(VkFormat f) {
 /// without what the game's own image needs for its storage (the 5-5-5 formats' R and B, RX_VK_9E5_SWAP): the pack's image
 /// is plain RGBA. A channel the game's format lacks reads as it would there: G and B zero, A one
 VkComponentMapping pack_components(const unsigned sw[4], int channels) {
+    if ((unsigned)channels <= 4) {
+        if (const auto* defaults = transfer_view_defaults()) {
+            const auto& row = defaults->pack[channels];
+            const auto select = [&](unsigned s) {
+                return s <= NVN_TEXTURE_SWIZZLE_A ? (VkComponentSwizzle)row[s] : VK_COMPONENT_SWIZZLE_ZERO;
+            };
+            return {select(sw[0]), select(sw[1]), select(sw[2]), select(sw[3])};
+        }
+    }
     VkComponentSwizzle out[4];
     for (int i = 0; i < 4; i++) {
         const int c = sw[i] == NVN_TEXTURE_SWIZZLE_R ? 0 : sw[i] == NVN_TEXTURE_SWIZZLE_G ? 1
@@ -4131,9 +4167,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
         return up_route = UP_GPU, true;
     if (moved) *moved = 0;   // Discard work from a GPU route that fell back to the CPU.
     const bool linear = nvn_tex_is_linear(&tex.d);
-    int widen_from = 0;
-    const VkFormat src_vf = tex.d.format ? vk_format(tex.nvn_format).format : tex.format;
-    widened(src_vf, &widen_from);
+    const auto [widen_from, alpha] = texel_expansion(tex);
     bool large_zero_checked = false;
     if (upload_all_zero(tex, total, dirty, widen_from != 0, large_zero_checked)) return true;
     {   // (RX_VK_DEPTH_ZERO) a depth buffer read before the GPU drew it, its storage all zero: cleared on the GPU, not
@@ -4314,7 +4348,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
                         astc_bad_blocks += (uint64_t)bad;
                     }
                 } else if (widen_from) {
-                    widen_rows(out, blocks, (size_t)g.tw * th * g.td, src_bpb, out_bpb, widen_alpha(src_vf));
+                    widen_rows(out, blocks, (size_t)g.tw * th * g.td, src_bpb, out_bpb, alpha);
                 }
                 st_bytes += (int64_t)out_bytes;
                 // (a sparse image: only its blocks this holds texels other than zero get memory; the others read
@@ -4623,6 +4657,25 @@ static std::unique_ptr<Texture> probe_texture_metadata() {
     return std::unique_ptr<Texture>(new (std::nothrow) Texture);
 }
 
+// The NVN target defines the image shape before any device-specific mip limits.
+static nvn_image_shape image_shape(const nvn_texdesc& d) {
+    if (const auto decode = transfer_image_shape()) return decode(&d);
+    nvn_image_shape x{VK_IMAGE_TYPE_2D, std::max(1u, d.width), std::max(1u, d.height), 1, 1, 1};
+    switch (d.target) {
+    case NVN_TEXTURE_TARGET_1D: x.type = VK_IMAGE_TYPE_1D, x.height = 1; break;
+    case NVN_TEXTURE_TARGET_1D_ARRAY: x.type = VK_IMAGE_TYPE_1D, x.layers = std::max(1u, d.height), x.height = 1; break;
+    case NVN_TEXTURE_TARGET_2D_ARRAY: case NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY: x.layers = std::max(1u, d.depth); break;
+    case NVN_TEXTURE_TARGET_CUBEMAP: x.layers = 6; break;
+    case NVN_TEXTURE_TARGET_CUBEMAP_ARRAY: x.layers = std::max(6u, d.depth); break;
+    case NVN_TEXTURE_TARGET_3D: x.type = VK_IMAGE_TYPE_3D, x.depth = std::max(1u, d.depth); break;
+    default: break;
+    }
+    const uint32_t max_dim = std::max({x.width, x.height, x.depth});
+    const uint32_t max_levels = 1 + (uint32_t)std::floor(std::log2((double)max_dim));
+    x.levels = nvn_tex_is_linear(&d) ? 1 : std::clamp<uint32_t>(d.levels, 1, max_levels);
+    return x;
+}
+
 Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw, int bh, int bpb, bool as_target,
                 OutputTrialBacking::Image* output_probe = nullptr) {
 #ifdef TRACY_ENABLE
@@ -4638,29 +4691,18 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     x.guest = host->gpu_guest(t->gpu);
     x.guest_size = t->L.size;
     x.astc = astc, x.block_w = bw, x.block_h = bh, x.bpb = bpb;
-    int from = 0;
-    vf = widened(vf, &from);
+    init_image_storage(x, vf, astc);
+    const int from = x.widened_from;
     const bool depth = is_depth_format(vf);
-    x.format = image_format_of(vf, astc);
     x.aspect = !depth ? VK_IMAGE_ASPECT_COLOR_BIT
              : vf == VK_FORMAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT
              : has_stencil(vf) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
                                : VK_IMAGE_ASPECT_DEPTH_BIT;
     const nvn_texdesc& d = t->d;
-    x.width = std::max(1u, d.width);
-    x.height = std::max(1u, d.height);
-    switch (d.target) {
-    case NVN_TEXTURE_TARGET_1D: x.type = VK_IMAGE_TYPE_1D, x.height = 1; break;
-    case NVN_TEXTURE_TARGET_1D_ARRAY: x.type = VK_IMAGE_TYPE_1D, x.layers = std::max(1u, d.height), x.height = 1; break;
-    case NVN_TEXTURE_TARGET_2D_ARRAY: case NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY: x.layers = std::max(1u, d.depth); break;
-    case NVN_TEXTURE_TARGET_CUBEMAP: x.layers = 6; break;
-    case NVN_TEXTURE_TARGET_CUBEMAP_ARRAY: x.layers = std::max(6u, d.depth); break;
-    case NVN_TEXTURE_TARGET_3D: x.type = VK_IMAGE_TYPE_3D, x.depth = std::max(1u, d.depth); break;
-    default: break;
-    }
-    const uint32_t max_dim = std::max({x.width, x.height, x.depth});
-    const uint32_t max_levels = 1 + (uint32_t)std::floor(std::log2((double)max_dim));
-    x.levels = nvn_tex_is_linear(&d) ? 1 : std::clamp<uint32_t>(d.levels, 1, max_levels);
+    const auto shape = image_shape(d);
+    x.type = static_cast<VkImageType>(shape.type);
+    x.width = shape.width, x.height = shape.height, x.depth = shape.depth;
+    x.layers = shape.layers, x.levels = shape.levels;
     {   // huge textures leave out their top levels: wider than RX_VK_TEX_MAX_DIM (default 2048) once they would take
         // 64 MB, and down to RX_VK_TEX_MAX_MB (default 1536) whatever their size (MKW's terrain material arrays are
         // 8192 x 8192 x 68 ASTC: 24 GB as RGBA8)
@@ -6205,11 +6247,17 @@ static int texture_view_range(const Texture* tex, const nvn_view* v, VkImageView
     return view_range_cpp(tex, v, type, use, out);
 }
 
+static VkFormat texture_view_format(const Texture& tex, int nf, ViewUse use, VkFormat force_format) {
+    if (use == ViewUse::Sample && !tex.bc && nf == tex.nvn_format && tex.sampled_format != VK_FORMAT_UNDEFINED)
+        return tex.sampled_format;
+    return view_format_of(tex.format, tex.astc, tex.bc, nf, use, force_format);
+}
+
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
-                         VkFormat* format_out, VkFormat force_format) {
+                         VkFormat* format_out, VkFormat force_format, uint32_t* level_out) {
     if (!tex) return VK_NULL_HANDLE;
     const int nf = view_nvn_format(t, v);
-    const VkFormat f = view_format_of(tex->format, tex->astc, tex->bc, nf, use, force_format);
+    const VkFormat f = texture_view_format(*tex, nf, use, force_format);
     if (f == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
     const bool depth = is_depth_format(tex->format);
 
@@ -6226,6 +6274,7 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     }
     type = (VkImageViewType)range.type;
     const uint32_t level0 = range.level, nlevels = range.levels, layer0 = range.layer, nlayers = range.layers;
+    if (level_out) *level_out = level0;
     VkImageAspectFlags aspect = tex->aspect;
     if (use != ViewUse::Attachment && aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
         aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -6269,10 +6318,22 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     });
 }
 
-TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v) {
+// The temporary block image represents one retained mip of the BC volume.
+// Select the same slice an attachment of the original volume would expose.
+static bool block_attachment_slice(const Texture* tex, const nvn_view* v, uint32_t& level, uint32_t& depth, uint32_t& slice) {
+    nvn_view_range range;
+    if (texture_view_range(tex, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment, range) != NVN_VIEW_OK || range.level >= 32)
+        return false;
+    level = range.level;
+    depth = std::max(1u, tex->depth >> level);
+    slice = range.layer;
+    return true;
+}
+
+TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v, uint32_t* level_out) {
     TextureAttachment out;
     if (tex->type != VK_IMAGE_TYPE_3D || !is_bc(tex->format)) {
-        out.view = texture_view(tex, t, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment, &out.format);
+        out.view = texture_view(tex, t, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment, &out.format, VK_FORMAT_UNDEFINED, level_out);
         return out;
     }
 
@@ -6288,9 +6349,9 @@ TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_v
         !(format_props(format).optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
         return out;
 
-    const uint32_t level = image_level(tex, view_level(v));
-    const uint32_t depth = std::max(1u, tex->depth >> level);
-    const uint32_t slice = std::min(view_layer(v), depth - 1);
+    uint32_t level, depth, slice;
+    if (!block_attachment_slice(tex, v, level, depth, slice)) return out;
+    if (level_out) *level_out = level;
     const uint64_t key = mix(mix(0xbc3d, format), (uint64_t)level << 32 | slice);
     auto attachment = std::find_if(tex->block_attachments.begin(), tex->block_attachments.end(), [&](const auto& a) {
         return a.level == level && a.format == format;
@@ -6455,9 +6516,7 @@ bool flushable(const Texture& t) {
         t.samples != VK_SAMPLE_COUNT_1_BIT || t.aspect != VK_IMAGE_ASPECT_COLOR_BIT || t.bpb <= 0 || !t.image ||
         (nvn_tex_is_linear(&t.d) && (t.levels != 1 || t.type == VK_IMAGE_TYPE_3D)))   // (linear: one level, rows)
         return false;
-    int from = 0;
-    widened(t.d.format ? vk_format(t.nvn_format).format : t.format, &from);
-    return !from;   // (the image's texels as the storage's: no 3-byte formats kept as four)
+    return !texel_expansion(t).from;   // (the image's texels as the storage's: no 3-byte formats kept as four)
 }
 void vw_note(Texture& t) {
     if (t.vw_listed || !flushable(t)) return;

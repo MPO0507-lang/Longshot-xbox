@@ -3,7 +3,9 @@
 // (RX_VK_CAPTURE=0) keeps every answer raw. One process each: canonical_answer reads the switch once.
 #include "check.h"
 #include <memory>
+#include <mutex>
 #include <span>
+#include <unordered_map>
 #include "flat_map.h"
 #include "vk_shader.h"
 namespace mkwvk {
@@ -23,6 +25,10 @@ uint32_t stage_handle(const NvnState&, const Stage&, uint32_t program, uint32_t)
 uint8_t texture_answer(uint32_t h) { return h ? answers[h & 0xfffff] : 0xff; }
 uint32_t texture_slot_version(int id) { return 10 + id; }
 static unsigned classifications, selections;
+static unsigned fit_calls, temporary_lists;
+static unsigned answer_map_requests;
+static std::mutex shader_mu;
+static std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;
 static const Program* selected;
 void logf(const char*, ...) {}
 const program_hooks::Table* program_hooks_now() { return nullptr; }
@@ -33,9 +39,15 @@ uint64_t turf_program_key(uint64_t key, bool actor) { return key ^ uint64_t(acto
 #ifdef LS_NVN_PARITY
 extern "C" nvn_pick_key_fn hos_nvn_replay_pick_key;
 extern "C" nvn_match_pick_fn hos_nvn_replay_match_pick;
+extern "C" nvn_portable_answers_fn hos_nvn_portable_answers;
+extern "C" const nvn_answer_maps hos_nvn_answer_maps;
+const nvn_answer_maps* transfer_answer_maps() { ++answer_map_requests; return &hos_nvn_answer_maps; }
+nvn_portable_answers_fn* transfer_portable_answers() { return hos_nvn_portable_answers; }
 nvn_pick_key_fn* transfer_pick_key() { return hos_nvn_replay_pick_key; }
 nvn_match_pick_fn* transfer_match_pick() { return hos_nvn_replay_match_pick; }
 #else
+const nvn_answer_maps* transfer_answer_maps() { ++answer_map_requests; return nullptr; }
+nvn_portable_answers_fn* transfer_portable_answers() { return nullptr; }
 nvn_pick_key_fn* transfer_pick_key() { return nullptr; }
 nvn_match_pick_fn* transfer_match_pick() { return nullptr; }
 #endif
@@ -44,6 +56,9 @@ const Program* program_pick(const NvnState&, ProgramKind, const uint8_t*, bool) 
     return selected;
 }
 #include "cut/program_answers.inc"
+#include "cut/descriptor_views.inc"
+static unsigned storage_probes, candidate_probes;
+#include "cut/storage_pointer.inc"
 }   // namespace mkwvk
 using namespace mkwvk;
 using Shader::ImageFormat;
@@ -72,6 +87,211 @@ static std::unique_ptr<Program> sampled(bool depth, bool integer = false, bool f
 }
 static NvnState s{};
 static void record(Program& p) { record_answers(p, s); }
+
+TEST_CASE("descriptor views use a single answer table for all image slots") {
+    auto request = [](size_t nimg) {
+#include "cut/descriptor_answer_request.inc"
+        return answer_maps;
+    };
+    answer_map_requests = 0;
+    CHECK(request(0) == nullptr);
+    CHECK(answer_map_requests == 0);
+    const auto* maps = request(257);
+#ifdef LS_NVN_PARITY
+    REQUIRE(maps == &hos_nvn_answer_maps);
+#else
+    REQUIRE(maps == nullptr);
+#endif
+    auto compare = [&](unsigned index) {
+        const auto texture = Shader::TextureType(index);
+        const auto format = ImageFormat(index);
+        CHECK(view_type(texture, maps) == view_type(texture, nullptr));
+        CHECK(image_format(format, maps) == image_format(format));
+        if (index >= 9) CHECK(view_type(texture, maps) == VK_IMAGE_VIEW_TYPE_2D);
+        if (index >= 8) CHECK(image_format(format, maps) == VK_FORMAT_UNDEFINED);
+    };
+    for (unsigned index = 0; index < 256; ++index) compare(index);
+    compare(~0u);
+    CHECK(answer_map_requests == 1);
+    // Detect a path that skips the table and happens to return the same values.
+    nvn_answer_maps changed{};
+    changed.view_type[2] = VK_IMAGE_VIEW_TYPE_CUBE;
+    changed.image_format[5] = VK_FORMAT_R8_SINT;
+    CHECK(view_type(Shader::TextureType::Color2D, &changed) == VK_IMAGE_VIEW_TYPE_CUBE);
+    CHECK(image_format(ImageFormat::R32_UINT, &changed) == VK_FORMAT_R8_SINT);
+}
+
+TEST_CASE("variant groups request the answer rules once, even across candidate programs") {
+    unbind();
+    auto& variants = programs[74];
+    auto& bad = variants.emplace_back(image(ImageFormat::R32_UINT));
+    record(*bad);
+    REQUIRE(bad->answers.size() == 3);
+    bad->ready = true;
+    bad->answers.front().type ^= 0x80;
+    auto& good = variants.emplace_back(image(ImageFormat::R32_UINT));
+    answer_map_requests = 0;
+    CHECK(still_valid(s, *good));
+    CHECK(answer_map_requests == 0);
+    record(*good);
+    good->ready = true;
+    REQUIRE(good->answers.size() == 3);
+    CHECK(answer_map_requests == 1);
+    bind();
+    answers[3] = 0x82;
+    CHECK(still_valid(s, *good));
+    CHECK(answer_map_requests == 2);
+    CHECK(program_find_plain(74) == good.get());
+    CHECK(answer_map_requests == 3);
+    std::printf("answer rule requests for record, validate and two-candidate search: %u\n", answer_map_requests);
+    programs.erase(74);
+    unbind();
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("every sampled and storage answer byte matches the native rules") {
+    const auto* maps = transfer_answer_maps();
+    REQUIRE(maps);
+    auto p = image(ImageFormat::Typeless);
+    auto& info = p->stages[0].info;
+    auto compare = [&](bool storage) {
+        const Program::Answer a{0, 0, 0, storage};
+        for (unsigned value = 0; value < 256; ++value) {
+            const auto type = uint8_t(value);
+            CHECK(canonical_answer(*p, a, type, maps) == canonical_answer(*p, a, type, nullptr));
+        }
+    };
+    auto& tex = info.texture_descriptors[0];
+    auto& img = info.image_descriptors[0];
+    for (unsigned kind : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, ~0u}) {
+        CAPTURE(kind);
+        img.format = ImageFormat(kind);
+        for (bool integer : {false, true}) {
+            img.is_integer = integer;
+            compare(true);
+            tex.type = Shader::TextureType(kind);
+            tex.is_integer = integer;
+            for (bool depth : {false, true}) {
+                tex.is_depth = depth;
+                for (bool fixed : {false, true}) {
+                    tex.type_fixed = fixed;
+                    compare(false);
+                }
+            }
+        }
+    }
+}
+#endif
+
+TEST_CASE("fragment handle suppression agrees with the original storage record walk") {
+    auto p = sampled(false);
+    auto& info = p->stages[0].info;
+    auto& d = info.texture_descriptors[0];
+    auto& buffers = info.storage_buffers_descriptors;
+    unsigned old_descriptors = 0, old_records = 0;
+    auto old_pointer = [&](uint32_t k) {
+        if (d.handle_program != ~0u) return false;
+        if (d.handle_is_pointer_word) return true;
+        const uint32_t at = d.cbuf_offset + (k << d.size_shift);
+        for (const auto& sb : buffers) {
+            ++old_descriptors;
+            if (sb.cbuf_index != d.cbuf_index) continue;
+            for (uint32_t j = 0; j < sb.count; ++j) {
+                ++old_records;
+                const uint32_t a = sb.cbuf_offset + j * 16;
+                if (at >= a && at < a + 8) return true;
+            }
+        }
+        return false;
+    };
+    auto compare = [&](uint32_t k, bool fragment = true) {
+        const bool direct = fragment && old_pointer(k);
+        const bool memo = fragment && (d.handle_is_pointer_word || (!buffers.empty() && old_pointer(k)));
+        const auto got = storage_pointer_suppression(info, d, k, fragment);
+        CHECK(got.direct == direct);
+        CHECK(got.memo == memo);
+        return got;
+    };
+    d.cbuf_index = 0, d.cbuf_offset = 0x520, d.count = 64, d.size_shift = 4;
+    buffers.push_back(Shader::StorageBufferDescriptor{0, 0x520, 64, false});
+    storage_probes = candidate_probes = 0;
+    for (unsigned k = 0; k < d.count; ++k) CHECK(compare(k).direct);
+    std::printf("64 fragment entries, descriptor probes %u -> %u, record probes %u -> %u\n",
+                old_descriptors, storage_probes, old_records, candidate_probes);
+    CHECK(old_descriptors == 128);
+    CHECK(storage_probes == 64);
+    CHECK(old_records == 4160);
+    CHECK(candidate_probes == 64);
+
+    // A translated pointer may be marked even with no storage descriptors.
+    // Handle programs take precedence only for the direct lookup.
+    buffers.clear();
+    d.handle_is_pointer_word = true;
+    CHECK(compare(0).direct);
+    d.handle_program = 7;
+    const auto computed = compare(0);
+    CHECK((!computed.direct && computed.memo));
+    CHECK_FALSE(compare(0, false).memo);
+    d.handle_is_pointer_word = false;
+    CHECK_FALSE(compare(0).memo);
+    d.handle_program = ~0u;
+    CHECK_FALSE(compare(0).direct);
+
+    buffers.push_back(Shader::StorageBufferDescriptor{1, 0, 16, false});
+    buffers.push_back(Shader::StorageBufferDescriptor{0, 0, 0, true});
+    auto& sb = buffers.back();
+    for (uint32_t base : {0u, 3u, 0x520u, 0xffffffe3u, 0xfffffff0u, 0xfffffff7u, 0xfffffff8u, 0xfffffffdu}) {
+        sb.cbuf_offset = base;
+        for (uint32_t count : {0u, 1u, 2u, 7u}) {
+            sb.count = count;
+            for (uint32_t shift : {0u, 2u, 4u, 31u}) {
+                d.size_shift = shift;
+                for (uint32_t offset : {0u, 1u, 4u, 7u, 8u, 15u, 16u, 31u, 96u, UINT32_MAX}) {
+                    d.cbuf_offset = base + offset;
+                    for (uint32_t k : {0u, 1u, 2u, 7u, 0x80000000u, UINT32_MAX}) compare(k);
+                }
+            }
+        }
+    }
+    sb.cbuf_offset = 0xfffffff8u, sb.count = 2;
+    d.cbuf_offset = 0xfffffffcu, d.size_shift = 2;
+    CHECK_FALSE(compare(0).direct);   // a + 8 wraps, unlike the last record before it
+    CHECK(compare(3).direct);         // next record starts at byte 8
+    CHECK_FALSE(compare(3, false).direct);
+}
+
+TEST_CASE("a plain variant validates the complete borrowed descriptor list before use") {
+    unbind();
+    auto& p = programs[73].emplace_back(image(ImageFormat::R32_UINT));
+    record(*p);
+    REQUIRE(p->answers.size() == 3);
+    CHECK(program_find_plain(73) == nullptr);
+    p->ready = true;
+    fit_calls = temporary_lists = 0;
+    for (const auto& a : p->answers) REQUIRE(answers_fit(*p, {a}));
+    const unsigned before = temporary_lists;
+    CHECK(before == 3);
+    fit_calls = temporary_lists = 0;
+    CHECK(program_find_plain(73) == p.get());
+    CHECK(fit_calls == 1);
+    CHECK(temporary_lists == 0);
+    std::printf("plain answer temporary lists: %u before, %u now\n", before, temporary_lists);
+    const auto last = p->answers.back();
+    p->answers.back().desc = 1;   // only one image descriptor
+    CHECK(program_find_plain(73) == nullptr);
+    p->answers.back() = last;
+    p->answers.back().stage = 1;
+    CHECK(program_find_plain(73) == nullptr);
+    p->answers.back() = last;
+    p->answers.front().type ^= 0x80;
+    CHECK(program_find_plain(73) == nullptr);
+    p->answers.front().type ^= 0x80;
+    p->answers.pop_back();
+    CHECK(program_find_plain(73) == nullptr);
+    p->answers.push_back(last);
+    CHECK(program_find_plain(73) == p.get());
+    programs.erase(73);
+}
 
 TEST_CASE("changing bindings reuse a ready variant until its answers change") {
     unbind();
@@ -123,6 +343,39 @@ TEST_CASE("changing bindings reuse a ready variant until its answers change") {
     CHECK(pick() == b.get());
     CHECK(reads == 2);   // a user bank must be read again during validation
     CHECK(selections == 2);
+    picks.clear();
+    prog_fast[0] = prog_fast[1] = {};
+    selected = nullptr;
+    unbind();
+}
+
+TEST_CASE("alternating graphics variants keep both direct-bank masks across rebinds") {
+    unbind();
+    bind();
+    auto a = image(ImageFormat::Typeless, false);
+    auto b = image(ImageFormat::Typeless, false);
+    b->stages[0].nvn_stage = 1;
+    record(*a);
+    record(*b);
+    a->ready = true;
+    b->ready = true;
+    NvnState draw{};
+    draw.has_prog = true;
+    uint8_t colors[8]{};
+    classifications = selections = reads = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+        const unsigned stage = i & 1;
+        draw.prog.serial = stage + 1;
+        selected = stage ? b.get() : a.get();
+        handles[0] = 1 + ((i >> 1) & 1);
+        ++draw.bind_gen;
+        ++draw.tex_gen[stage];
+        REQUIRE(program_for(draw, ProgramKind::Graphics, colors) == selected);
+        CHECK(prog_fast[prog_first].inputs.amask == (1u << stage));
+    }
+    CHECK(selections == 2);
+    CHECK(reads == 3 * 128);
+    CHECK(classifications == 6);
     picks.clear();
     prog_fast[0] = prog_fast[1] = {};
     selected = nullptr;

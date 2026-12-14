@@ -28,6 +28,17 @@ extern "C" fn hos_nvn_guest_one(x0: &mut MaybeUninit<u64>, _: *mut c_void) {
     x0.write(1);
 }
 
+// Texture depth selection and ordinary blending only support mode zero.
+// The guest need not extend the signed 32-bit argument into the upper word.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_default_mode(x1: u64, reject: extern "C" fn(i32)) {
+    let mode = x1 as i32;
+    if mode != 0 {
+        reject(mode);
+    }
+}
+
 struct Procedure {
     index: usize,
     address: OnceLock<u64>,

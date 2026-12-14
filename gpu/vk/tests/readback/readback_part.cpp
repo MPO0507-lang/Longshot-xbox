@@ -100,11 +100,18 @@ static uint64_t readback(uint64_t guest, uint64_t size) {
 }
 
 // ---- the look at the stopped queues ----
-struct QueueRun { bool waiting = false; const uint8_t* p = nullptr; };
+static unsigned blocked_checks, selection_checks;
+struct QueueRun {
+    bool waiting = false;
+    const uint8_t* p = nullptr;
+    bool blocked() const { ++blocked_checks; return waiting; }
+    uint64_t oldest() const { ++selection_checks; return 1; }
+};
 std::map<uint64_t, QueueRun> qruns;
 std::atomic<int> blocked_n{0};
 #include "cut/rb_counters.inc"
 std::unordered_map<uint64_t, uint32_t> ev_values;   // (the events the stream or nvnEventSignal has set)
+static bool stream_event_known(uint64_t gpu) { return ev_values.count(gpu) != 0; }
 struct WaitEvent { uint64_t gpu; };
 static WaitEvent wait_at(const uint8_t* p) { return {*reinterpret_cast<const uint64_t*>(p)}; }
 std::mutex replay_mu;
@@ -222,7 +229,7 @@ TEST_CASE("the readback looks at the stopped queues only after a CPU signal nobo
     const uint64_t event = 0x1000;
     ev_values[event] = 1;   // (an event the stream has set: its value is the replay's)
     qruns[1].waiting = true, qruns[1].p = reinterpret_cast<const uint8_t*>(&event);
-    CHECK_FALSE(waits_on_memory_event());
+    CHECK_FALSE(stopped_queues().guest_memory);
     CHECK_FALSE(sync_settle_met());   // (nothing stopped)
     blocked_n = 1;
     CHECK_FALSE(sync_settle_met());   // (no signal since the last look)
@@ -248,13 +255,15 @@ TEST_CASE("the readback looks at the stopped queues only after a CPU signal nobo
     CHECK_FALSE(sync_settle_met());
     // an event nobody set: its value is guest memory's, a store meets the wait with no signal. A look every time
     ev_values.clear();
-    CHECK(waits_on_memory_event());
-    ev_wait_in_memory = waits_on_memory_event();   // (as update_blocked stores it)
+    ev_wait_in_memory = stopped_queues().guest_memory;   // (as update_blocked stores it)
+    CHECK(ev_wait_in_memory.load());
     CHECK((sync_settle_met() && sync_settle_met() && looks == 5));
     qruns[1].waiting = false;
-    ev_wait_in_memory = waits_on_memory_event();
+    ev_wait_in_memory = stopped_queues().guest_memory;
     CHECK_FALSE(sync_settle_met());
     CHECK(looks == 5);
+    CHECK(blocked_checks == 3);      // Only the three explicit snapshots above.
+    CHECK(selection_checks == 0);   // Ordinary looks need no oldest submission.
 }
 
 TEST_CASE("the readback's wait for a value ends after RX_VK_READBACK_WAIT_MS and says so; 0 waits without a limit") {
@@ -279,9 +288,13 @@ TEST_CASE("the readback's wiring: its settle before the lookup, the CPU signal's
     const std::string before = inv.substr(0, src_at(inv, "memory_writeback_value(host->gpu_guest(gpu), size, nullptr, &part, &whole);"));
     CHECK_FALSE(src_has(before, "!no_catchup && !unforced"));   // (per-queue fences settle too)
     CHECK(src_at(before, "if (behind0 && !no_catchup) {") < src_at(before, "else if (sync_settle_met())"));
-    CHECK(src_has(src_block(replay, "void update_blocked() {"), "ev_wait_in_memory.store(n && waits_on_memory_event()"));
+    const auto update = src_block(replay, "void update_blocked() {");
+    const auto publish = src_at(update, "ev_wait_in_memory.store(n && in_memory, std::memory_order_release);");
+    CHECK(src_at(update, "stopped_queues();") < publish);
+    CHECK(publish < src_at(update, "blocked_n = n;"));
     const std::string signal = src_block(replay, "void event_signal_queued(");   // (counted after it is in the list)
     CHECK(src_at(signal, "ev_cpu_pending.emplace_back") < src_at(signal, "ev_cpu_signals.fetch_add"));
+    CHECK(src_at(signal, "ops->signals_enqueue(") < src_at(signal, "ev_cpu_signals.fetch_add"));
     // every read of a guest pool's own buffer by the GPU notes itself for the part wait (memory_in_place_part)
     int noted = 0;
     for (const char* site : {"return remember({p->buffer, off, size, 0});", "vkCmdCopyBuffer(upload_command_buffer(), p.buffer, p.mirror,",

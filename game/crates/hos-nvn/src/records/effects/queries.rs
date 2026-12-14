@@ -1,7 +1,7 @@
 //! Samples-passed reports. The renderer owns the ring, the report slots and
 //! their submission lifetimes. An uncertain count must leave the slot visible.
 
-use super::{REPORT_COUNTER, SAMPLES_PASSED};
+use super::{COUNTER_WRITTEN, REPORT_COUNTER, SAMPLES_PASSED};
 use crate::Read;
 use crate::records::{HASH, Header, replay::read_payload};
 
@@ -188,19 +188,17 @@ impl CounterClock {
 }
 
 /// # Safety
-/// Replay lends its exclusive query state, separate clock and two output
-/// words. The tick source only observes the already closed run.
+/// Replay lends its exclusive query state and separate clock. The tick
+/// source only observes the already closed run.
 #[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_replay_counter(
+unsafe fn counter_result(
     state: *mut QueryState,
     kind: u64,
     samples: u64,
-    clock: &mut CounterClock,
+    clock: *mut CounterClock,
     anchor: u64,
     ticks: extern "C" fn() -> u64,
-    words: &mut core::mem::MaybeUninit<[u64; 2]>,
-) -> QueryRun {
+) -> (QueryRun, [u64; 2]) {
     // The high bits include COUNTER_WRITTEN. They affect the guest write,
     // never the kind of run being closed.
     let passed = kind as u32 == SAMPLES_PASSED as u32;
@@ -212,10 +210,73 @@ unsafe extern "C" fn hos_nvn_replay_counter(
             run = close(s);
         }
     }
-    let timestamp = clock.timestamp(ticks(), anchor);
+    let now = ticks();
+    // SAFETY: the tick callback has returned and the clock is exclusive.
+    let clock = unsafe { &mut *clock };
+    let timestamp = clock.timestamp(now, anchor);
     let value = if passed { u64::try_from(clock.fixed).unwrap_or(samples) } else { 0 };
-    words.write([value, timestamp]);
+    (run, [value, timestamp])
+}
+
+/// # Safety
+/// The v2 caller supplies counter_result's inputs and two writable words.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_replay_counter(
+    state: *mut QueryState,
+    kind: u64,
+    samples: u64,
+    clock: *mut CounterClock,
+    anchor: u64,
+    ticks: extern "C" fn() -> u64,
+    words: *mut [u64; 2],
+) -> QueryRun {
+    // SAFETY: the state, clock and two-word output are distinct.
+    let (run, data) = unsafe { counter_result(state, kind, samples, clock, anchor, ticks) };
+    // SAFETY: v2 guarantees space for both guest words.
+    unsafe { words.write(data) };
     run
+}
+
+#[repr(C)]
+struct CounterUpdate {
+    addr: u64,
+    write_addr: u64,
+    words: [u64; 2],
+    run: QueryRun,
+    log_type: u32,
+    timestamp_only: u32,
+}
+
+const _: () = {
+    assert!(size_of::<CounterUpdate>() == 64);
+    assert!(core::mem::offset_of!(CounterUpdate, run) == 32);
+    assert!(core::mem::offset_of!(CounterUpdate, log_type) == 56);
+};
+
+/// # Safety
+/// The caller supplies counter_result's inputs, a readable command prefix
+/// and separate output storage. Guest memory and pending reports stay in C++.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_counter_report(
+    state: *mut QueryState,
+    payload: *const u8,
+    bytes: u32,
+    samples: u64,
+    clock: *mut CounterClock,
+    anchor: u64,
+    ticks: extern "C" fn() -> u64,
+    out: *mut CounterUpdate,
+) {
+    // SAFETY: the submitted payload is two integers, possibly short or unaligned.
+    let [kind, addr] = unsafe { read_payload::<[u64; 2]>(payload, bytes) };
+    // SAFETY: the callback observes only the closed state. No payload borrow survives.
+    let (run, words) = unsafe { counter_result(state, kind, samples, clock, anchor, ticks) };
+    let timestamp_only = u32::from(kind & COUNTER_WRITTEN != 0);
+    let write_addr = if timestamp_only != 0 { addr.wrapping_add(8) } else { addr };
+    // SAFETY: the caller owns this output and writes guest memory after return.
+    unsafe { out.write(CounterUpdate { addr, write_addr, words, run, log_type: kind as u32, timestamp_only }) };
 }
 
 /// The last scan included every open run. A newly queued run started at or after that

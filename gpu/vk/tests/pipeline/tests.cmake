@@ -55,7 +55,7 @@ ls_test(pipeline_state_counts SOURCES pipeline_state_counts.cpp CUTS state_count
         FLAGS -Wno-unused-function -Wno-unused-parameter WARN)
 ls_test(pipelines_drawn SOURCES pipelines_drawn.cpp NO_DOCTEST CUTS drawn_record DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -O1 WARN TIMEOUT 120)
 set(portable_case SOURCES pipeline_state_portable.cpp CUTS portable_astc portable_r5g5 portable_formats portable_scene_view
-        portable_texture portable_texture_answers portable_answers portable_generated portable_shaders key_targets portable_types portable_topology state_targets_ok
+        portable_texture portable_answer_source portable_texture_answers portable_answers portable_generated portable_shaders key_targets portable_types portable_topology state_targets_ok
         state_recs portable_states state_list_read NEEDS vulkan_headers DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -Wno-unused-function WARN)
 ls_test(pipeline_state_portable ${portable_case})
 find_program(LS_CARGO cargo)

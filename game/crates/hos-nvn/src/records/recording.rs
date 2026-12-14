@@ -1,9 +1,9 @@
 //! Boundaries of a recording and the flat copy handed to replay.
 
-use super::{Buffer, Header, Range, Record, hos_nvn_resolve_deferred, pool};
+use super::{Buffer, Header, Range, Record, counts, hos_nvn_inline_recording, hos_nvn_resolve_deferred, pool};
 use core::ffi::c_void;
 use core::mem::{MaybeUninit, offset_of};
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 const BEGIN: u32 = 2;
 const COPY_MAGIC: u64 = 0x59504f43444d43;
@@ -33,7 +33,7 @@ unsafe extern "C" fn hos_nvn_watch_calls(handles: *const u64, count: u32, handle
 pub(super) struct Command {
     magic: u32,
     recording: u32,
-    slot: u32,
+    pub(super) slot: u32,
     slot_pad: u32,
     guest_flags: u64,
     reserved_18: u64,
@@ -51,6 +51,68 @@ pub(super) struct Command {
     hw_used: u64,
     last_rec: u64,
     hw_start: u64,
+}
+
+/// Reserve an aligned record. A null command leaves the charge to the writer
+/// when the driver's encoding differs from the stored record.
+///
+/// # Safety
+/// The recorder owns the segment and, if supplied, the checked command's
+/// counters. Growth must make room for the record and reserve or terminate.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn hos_nvn_cmd_space(
+    slot: *mut pool::Slot,
+    size: usize,
+    cmd: *mut Command,
+    grow: pool::Grow,
+) -> *mut u8 {
+    // SAFETY: the recorder owns this segment. The borrow ends before growth.
+    if !unsafe { (*slot).fits(size) } {
+        return unsafe { grow_space(slot, size, cmd, grow) };
+    }
+    // SAFETY: the checked record fits, including the reserve.
+    unsafe { take_space(slot, size, cmd) }
+}
+
+// Keep allocation and its stack frame off the ordinary record path.
+#[cold]
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn grow_space(slot: *mut pool::Slot, size: usize, cmd: *mut Command, grow: pool::Grow) -> *mut u8 {
+    grow(slot, size);
+    // SAFETY: growth replaces the segment or terminates.
+    unsafe { take_space(slot, size, cmd) }
+}
+
+#[allow(unsafe_code)]
+unsafe fn take_space(slot: *mut pool::Slot, size: usize, cmd: *mut Command) -> *mut u8 {
+    // SAFETY: the recorder owns size reserved bytes.
+    let dst = unsafe { pool::Slot::advance(slot, size) };
+    if !cmd.is_null() {
+        // SAFETY: charge before a guest source overlapping these fields can be read.
+        unsafe {
+            (*cmd).cmd_used = (*cmd).cmd_used.wrapping_add(size as u64);
+            (*cmd).hw_used = (*cmd).hw_used.wrapping_add(size as u64);
+            (*cmd).last_rec = size as u64;
+        }
+    }
+    dst
+}
+
+/// # Safety
+/// The recorder owns the checked counters and the slot's reserved len bytes.
+/// Commit only after the body and any attached program list have been copied.
+#[allow(unsafe_code)]
+pub(super) unsafe fn finish_inline(cmd: *mut Command, slot: *mut pool::Slot, len: usize, charge: usize) {
+    // SAFETY: the command may overlap the guest handle array. Touch only these
+    // fields, in order, before the host reads the next handle.
+    unsafe {
+        pool::Slot::advance(slot, len);
+        (*cmd).cmd_used = (*cmd).cmd_used.wrapping_add(len as u64);
+        (*cmd).hw_used = (*cmd).hw_used.wrapping_add(charge as u64);
+        (*cmd).last_rec = 0;
+    }
 }
 
 /// # Safety
@@ -100,7 +162,7 @@ impl<T> Record<T> {
 /// the first range in separate storage before acquiring the command slot.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_bind_ranges(
+pub(super) unsafe extern "C" fn hos_nvn_bind_ranges(
     dst: *mut MaybeUninit<Record<Buffer>>,
     cmd: *mut Command,
     src: *const Range,
@@ -143,6 +205,79 @@ struct CopyPrefix {
     queued: u64,
 }
 
+/// # Safety
+/// Only inspect a handle found in a published table. The host keeps its
+/// prefix allocated through this read, even if a concurrent removal clears it.
+#[allow(unsafe_code)]
+pub(super) unsafe fn copy_is_live(handle: u64) -> bool {
+    let copy = core::ptr::with_exposed_provenance_mut::<CopyPrefix>(handle as usize);
+    // SAFETY: published handles point just past an aligned host prefix. Only
+    // the tag is borrowed, atomically, matching release at removal.
+    let magic = unsafe { AtomicU64::from_ptr(&raw mut (*copy.sub(1)).magic) };
+    magic.load(Ordering::Acquire) == COPY_MAGIC
+}
+
+#[repr(C)]
+struct InlineHost<'a> {
+    history: &'a [AtomicU64; counts::PROG_SLOTS],
+    moves: &'a AtomicI64,
+    allocate: pool::Reallocate,
+    publish: extern "C" fn(*mut pool::Slot, *mut u64, u32),
+    grow: pool::Grow,
+}
+
+/// Inline the body of one checked recording. Its byte count includes the
+/// prefix, BEGIN and END, excluding the optional program list after END.
+/// The caller checks empty bodies before acquiring a slot.
+///
+/// # Safety
+/// The host supplies a readable prefix. Representable lengths describe a
+/// complete recording and optional program tail kept live by the host. Only
+/// this thread writes the disjoint destination slot and command counters.
+/// Growth must make space or terminate. List publication cannot move the body.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_inline_copy(
+    cmd: *mut Command,
+    slot: *mut pool::Slot,
+    prefix: *const CopyPrefix,
+    host: &InlineHost<'_>,
+) -> i32 {
+    // SAFETY: immutable metadata only. Never borrow the concurrently updated
+    // submission mark or magic while looking up the body and serial count.
+    let (bytes, count) = unsafe { ((*prefix).bytes as usize, (*prefix).programs) };
+    let Some(len) = bytes.checked_sub(size_of::<CopyPrefix>() + 2 * size_of::<Header>()) else {
+        return -1;
+    };
+    if !len.is_multiple_of(size_of::<Header>()) || bytes > isize::MAX as usize - count as usize * size_of::<u64>() {
+        return -1;
+    }
+    if len == 0 {
+        return 1;
+    }
+    // SAFETY: skip BEGIN and leave END in place for the tail calculation.
+    // Each writer commits the cursor only after its complete copy succeeds.
+    unsafe {
+        let src = prefix.add(1).cast::<u8>().add(size_of::<Header>());
+        if count == 0 {
+            hos_nvn_inline_recording(cmd, slot, src, len, host.grow);
+            return 1;
+        }
+        counts::hos_nvn_inline_programs(
+            cmd,
+            slot,
+            src,
+            len,
+            count,
+            host.history,
+            host.moves,
+            host.allocate,
+            host.publish,
+            host.grow,
+        )
+    }
+}
+
 #[repr(C)]
 struct RecordingNode {
     control: u64,
@@ -159,6 +294,8 @@ struct Retired {
     owned: i32,
 }
 
+const REUSABLE_SERIALS: usize = 256;
+
 #[repr(C)]
 struct Retirement {
     serials: *mut u64,
@@ -174,21 +311,26 @@ struct Releases {
     len: usize,
     capacity: usize,
     after: u64,
-    grow: unsafe extern "C" fn(*mut usize) -> *mut Retired,
+    grow: pool::Reallocate,
+    originals: usize,
+    first: u64,
+    first_owned: u64,
 }
 
 const _: () = {
-    assert!(size_of::<Command>() == 144 && offset_of!(Command, cmd_used) == 96);
+    assert!(size_of::<Command>() == 144 && offset_of!(Command, slot) == 8 && offset_of!(Command, cmd_used) == 96);
     assert!(offset_of!(Command, callback) == 48 && offset_of!(Command, ctl) == 72);
     assert!(offset_of!(Command, rec_start) == 112 && offset_of!(Command, hw_start) == 136);
     assert!(offset_of!(Command, hw_used) == 120 && offset_of!(Command, last_rec) == 128);
     assert!(size_of::<CopyPrefix>() == 32 && offset_of!(CopyPrefix, queued) == 24);
+    assert!(size_of::<InlineHost<'_>>() == 40 && offset_of!(InlineHost<'_>, grow) == 32);
     assert!(size_of::<RecordingNode>() == 32 && align_of::<RecordingNode>() == 8);
     assert!(offset_of!(RecordingNode, copy) == 8 && offset_of!(RecordingNode, next) == 16);
     assert!(offset_of!(RecordingNode, marked) == 24 && offset_of!(RecordingNode, embedded) == 28);
     assert!(size_of::<Retired>() == 24 && offset_of!(Retired, owned) == 16);
     assert!(size_of::<Retirement>() == 40 && offset_of!(Retirement, grow) == 32);
-    assert!(size_of::<Releases>() == 40 && offset_of!(Releases, grow) == 32);
+    assert!(size_of::<Releases>() == 64 && offset_of!(Releases, grow) == 32);
+    assert!(offset_of!(Releases, originals) == 40 && offset_of!(Releases, first_owned) == 56);
 };
 
 const HELD: u64 = 1 << 63;
@@ -207,8 +349,9 @@ const _: () = {
 };
 
 /// # Safety
-/// The host holds held_lock and has flushed a full queue. The three arrays
-/// describe the same 0..=64 entries. Originals satisfy hos_nvn_publish_marks.
+/// The host holds held_lock. The three arrays describe the same 0..=64
+/// entries. Originals satisfy hos_nvn_publish_marks. On a full queue the
+/// host flushes after this call and retries with the new generation.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn hos_nvn_hold(
@@ -220,9 +363,9 @@ unsafe extern "C" fn hos_nvn_hold(
     made: *const i32,
     count: usize,
     token: u64,
-) {
+) -> i32 {
     let index = pending.load(Ordering::Relaxed);
-    let batch = &mut batches[index as usize];
+    let Some(batch) = batches.get_mut(index as usize) else { return 0 };
     batch.count = count as i32;
     // SAFETY: capture the replay handles separately from the originals whose
     // marks we settle. No slot is visible until the release store below.
@@ -231,6 +374,7 @@ unsafe extern "C" fn hos_nvn_hold(
         batch.copies = hos_nvn_publish_marks(originals, made, count, token, HELD | generation);
     }
     pending.store(index + 1, Ordering::Release);
+    1
 }
 
 /// # Safety
@@ -426,13 +570,62 @@ extern "C" fn hos_nvn_mark_position(mark: u64, generation: &AtomicU64, flushes: 
     }
 }
 
+fn release_capacity(mut capacity: usize, len: usize, extra: usize) -> Option<usize> {
+    let needed = len.checked_add(extra)?;
+    while capacity < needed {
+        if capacity > isize::MAX as usize / size_of::<Retired>() / 2 {
+            return None;
+        }
+        capacity = if capacity == 0 { 1024 } else { capacity * 2 };
+    }
+    Some(capacity)
+}
+
+impl Releases {
+    /// # Safety
+    /// The caller holds copy_lock. The host allocator owns the buffer and
+    /// preserves its initialized prefix. No entry borrow may survive growth.
+    #[allow(unsafe_code)]
+    unsafe fn reserve(&mut self, extra: usize) -> bool {
+        if extra <= self.capacity - self.len {
+            return true;
+        }
+        let Some(capacity) = release_capacity(self.capacity, self.len, extra) else {
+            self.len = usize::MAX;
+            return false;
+        };
+        // SAFETY: the doubled capacity covers the whole batch and fits ptrdiff_t.
+        let entries = unsafe {
+            (self.grow)(
+                self.entries.cast(),
+                capacity * size_of::<Retired>(),
+                c"native NVN: recording copies let go".as_ptr(),
+            )
+        };
+        if entries.is_null() {
+            self.len = usize::MAX;
+            return false;
+        }
+        self.capacity = capacity;
+        self.entries = entries.cast();
+        true
+    }
+}
+
 /// # Safety
-/// Under copy_lock, the host reserves one free entry per set bit. Each bit
-/// selects a valid submission-owned handle with an allocated prefix. The
-/// handle array is disjoint from the destination and lives for this call.
+/// Under copy_lock, each set bit selects a valid submission-owned handle
+/// with an allocated prefix. The array is disjoint from the retirement
+/// buffer described by out. The host treats a returned SIZE_MAX len as fatal.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_add_copies(mut dead: *mut Retired, handles: *const u64, mut copies: u64, after: u64) {
+unsafe extern "C" fn hos_nvn_add_copies(out: &mut Releases, handles: *const u64, mut copies: u64) {
+    let count = copies.count_ones() as usize;
+    // SAFETY: the sole writer has no outstanding borrow of the array.
+    if count == 0 || !unsafe { out.reserve(count) } {
+        return;
+    }
+    // SAFETY: room for every selected submission, in original slot order.
+    let mut dead = unsafe { out.entries.add(out.len) };
     while copies != 0 {
         let index = copies.trailing_zeros() as usize;
         // SAFETY: only set bits are read. The guest's originals are never
@@ -440,11 +633,15 @@ unsafe extern "C" fn hos_nvn_add_copies(mut dead: *mut Retired, handles: *const 
         unsafe {
             let handle = handles.add(index).read();
             let prefix = core::ptr::with_exposed_provenance_mut::<CopyPrefix>(handle as usize).sub(1);
-            dead.write(Retired { prefix, after, owned: 1 });
+            dead.write(Retired { prefix, after: out.after, owned: 1 });
             dead = dead.add(1);
         }
         copies &= copies - 1;
     }
+    // Copies can be retired by either kind of walk. Original handles stay live.
+    out.len += count;
+    out.first = out.first.min(out.after);
+    out.first_owned = out.first_owned.min(out.after);
 }
 
 /// # Safety
@@ -516,7 +713,7 @@ unsafe extern "C" fn hos_nvn_retire(
     if end > out.capacity {
         // The entire large array goes to the post-unlock reader. Only small
         // batches reuse their allocation across retirement walks.
-        let capacity = end.max(256);
+        let capacity = end.max(REUSABLE_SERIALS);
         // SAFETY: the previous buffer belongs to this allocator and no
         // references survive relocation. The checked capacity fits ptrdiff_t.
         let data = unsafe {
@@ -549,6 +746,55 @@ unsafe extern "C" fn hos_nvn_retire(
         }
     }
     pending
+}
+
+/// Protect the retired serials from the next walk before dropping copy_lock.
+/// The host frees a detached allocation only after the count adjustment.
+///
+/// # Safety
+/// Under exclusive copy_lock the host supplies a nonempty list of initialized
+/// serials. The callback unlocks, then reads exactly the supplied words during
+/// this call. No borrow of shared state may survive that unlock.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_drain_retired(
+    serials: *mut *mut u64,
+    len: *mut usize,
+    capacity: *mut usize,
+    settle: extern "C" fn(*const u64, usize),
+) -> *mut u64 {
+    // SAFETY: the three host fields are private to this walk until settle.
+    let (src, count) = unsafe { (serials.read(), len.replace(0)) };
+    if count > REUSABLE_SERIALS {
+        // SAFETY: detach the whole allocation. The next walk starts empty.
+        unsafe {
+            serials.write(core::ptr::null_mut());
+            capacity.write(0);
+        }
+        settle(src, count);
+        return src;
+    }
+    if count == 1 {
+        // SAFETY: take a private copy before the shared list can be reused.
+        let one = unsafe { src.read() };
+        settle(&one, 1);
+    } else {
+        // SAFETY: the nonempty list fits the bounded scratch space.
+        unsafe { settle_batch(src, count, settle) };
+    }
+    core::ptr::null_mut()
+}
+
+// Keep the 2 KiB scratch space off the single-serial and detached paths.
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn settle_batch(src: *const u64, count: usize, settle: extern "C" fn(*const u64, usize)) {
+    let mut batch = MaybeUninit::<[u64; REUSABLE_SERIALS]>::uninit();
+    let dst = batch.as_mut_ptr().cast::<u64>();
+    // SAFETY: count fits, the stack is disjoint and the callback reads only
+    // the initialized prefix before returning.
+    unsafe { dst.copy_from_nonoverlapping(src, count) };
+    settle(dst, count);
 }
 
 /// Return retired blocks to their bins in the same order as the scalar host.
@@ -673,22 +919,88 @@ command_query!(hos_nvn_cmd_memory_used, c => (*c).hw_used.min((*c).game_size));
 command_query!(hos_nvn_cmd_memory_free, c => (*c).game_size.saturating_sub((*c).hw_used));
 
 /// # Safety
-/// The recording thread owns the checked command object and a separate aligned
-/// header slot. The op is BEGIN or END. Only the counters below are accessed.
+/// The recorder owns the checked command and slot. The grow callback must
+/// provide space or terminate. Neither marker has a hardware charge.
 #[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_boundary(dst: *mut Header, cmd: *mut Command, op: u32) {
-    // SAFETY: the caller checked both spans. The guest may have changed unrelated fields.
+unsafe fn boundary(slot: *mut pool::Slot, cmd: *mut Command, op: u32, grow: pool::Grow) {
+    // SAFETY: the caller owns the slot. The borrow ends before growth.
+    if !unsafe { (*slot).fits(8) } {
+        return unsafe { grow_boundary(slot, cmd, op, grow) };
+    }
+    // SAFETY: the segment has room for the marker and reserve.
+    unsafe { write_boundary(slot, cmd, op) }
+}
+
+#[cold]
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn grow_boundary(slot: *mut pool::Slot, cmd: *mut Command, op: u32, grow: pool::Grow) {
+    grow(slot, 8);
+    // SAFETY: growth replaces the segment or terminates.
+    unsafe { write_boundary(slot, cmd, op) }
+}
+
+#[allow(unsafe_code)]
+unsafe fn write_boundary(slot: *mut pool::Slot, cmd: *mut Command, op: u32) {
+    // SAFETY: advance exactly one reserved, aligned header. Other guest
+    // fields need not be initialized and are never borrowed.
     unsafe {
-        dst.write(Header { op, size: 8 });
+        let dst = pool::Slot::advance(slot, 8);
+        dst.cast::<Header>().write(Header { op, size: 8 });
         if op == BEGIN {
             (*cmd).rec_start = (*cmd).cmd_used;
             (*cmd).hw_start = (*cmd).hw_used;
         }
-        // Neither marker consumes guest command memory.
         (*cmd).cmd_used = (*cmd).cmd_used.wrapping_add(8);
         (*cmd).last_rec = 8;
+        if op == super::END {
+            (*cmd).recording = 0;
+        }
     }
+}
+
+/// # Safety
+/// As for boundary. On restart only, unpublish abandons the previous live
+/// list under the host lock. No program counts move to a copy in this case.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_cmd_begin(
+    slot: *mut pool::Slot,
+    cmd: *mut Command,
+    grow: pool::Grow,
+    unpublish: extern "C" fn(*mut pool::Slot),
+) {
+    // SAFETY: the host marked the command recording before acquiring the slot.
+    if unsafe { pool::Slot::rewind(slot) } {
+        return unsafe { abandon_and_begin(slot, cmd, grow, unpublish) };
+    }
+    // SAFETY: there are no outstanding serials in this slot.
+    unsafe { boundary(slot, cmd, BEGIN, grow) }
+}
+
+#[cold]
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn abandon_and_begin(
+    slot: *mut pool::Slot,
+    cmd: *mut Command,
+    grow: pool::Grow,
+    unpublish: extern "C" fn(*mut pool::Slot),
+) {
+    // SAFETY: only the recorder touches this nonempty list's filter.
+    unsafe { (*slot).hos_nvn_prog_clear() };
+    unpublish(slot);
+    // SAFETY: all readers have drained under the host's list lock.
+    unsafe { boundary(slot, cmd, BEGIN, grow) }
+}
+
+/// # Safety
+/// As for boundary. The list must stay published until the copy owns its counts.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_cmd_end(slot: *mut pool::Slot, cmd: *mut Command, grow: pool::Grow) {
+    // SAFETY: this writer owns the command and segment through copy publication.
+    unsafe { boundary(slot, cmd, super::END, grow) }
 }
 
 fn copy_size(len: usize, count: usize) -> Option<(usize, u32)> {
@@ -696,6 +1008,161 @@ fn copy_size(len: usize, count: usize) -> Option<(usize, u32)> {
     let serials = (count as usize).checked_mul(size_of::<u64>())?;
     let size = len.checked_add(size_of::<CopyPrefix>())?.checked_add(serials)?;
     (len.is_multiple_of(8) && size <= isize::MAX as usize).then_some((size, count))
+}
+
+/// A writer's segment and separate list, or the two spans in a submitted copy.
+/// Record payloads may contain padding. Only the serials are initialized words.
+pub(super) struct Recorded {
+    pub(super) src: *const u8,
+    pub(super) len: usize,
+    pub(super) programs: *const u64,
+    pub(super) count: usize,
+}
+
+impl Recorded {
+    /// # Safety
+    /// Both spans stay readable across callbacks. The allocator provides fresh
+    /// aligned memory or null. The host serializes edits to the counted table.
+    // Keep the four span fields in the two callers. A plain inline hint still
+    // spills both spans and repeats the size checks on resubmission on x64.
+    #[allow(unsafe_code)]
+    #[inline(always)]
+    unsafe fn counted_copy(
+        &self,
+        pool_off: i32,
+        allocate: pool::Allocate,
+        adjust: extern "C" fn(*const u64, usize, i32),
+        copy_bytes: &AtomicI64,
+    ) -> *mut u8 {
+        let Self { src, len, programs, count } = *self;
+        // A release can interleave with allocation. Retain the programs first.
+        if count != 0 {
+            adjust(programs, count, 1);
+        }
+        // SAFETY: the source remains live until both spans have been copied.
+        let dst = unsafe { hos_nvn_copy_recording(src, len, programs, count, pool_off, allocate) };
+        if dst.is_null() {
+            if count != 0 {
+                adjust(programs, count, -1);
+            }
+            return dst;
+        }
+        // copy_size checked the entire allocation, including the non-replayed tail.
+        let bytes = size_of::<CopyPrefix>() + len + count * size_of::<u64>();
+        copy_bytes.fetch_add(bytes as i64, Ordering::SeqCst);
+        // SAFETY: the public handle starts immediately after the prefix.
+        unsafe { dst.add(size_of::<CopyPrefix>()) }
+    }
+}
+
+#[repr(C)]
+struct EndHost {
+    grow: pool::Grow,
+    allocate: pool::Allocate,
+    adjust: extern "C" fn(*const u64, usize, i32),
+    unpublish: extern "C" fn(*mut pool::Slot),
+    guest: unsafe extern "C" fn(u64, u64) -> *mut c_void,
+}
+
+#[repr(C)]
+struct Finished {
+    copy: *mut u8,
+    node: *mut RecordingNode,
+}
+
+// Only an unpublished node may carry this status. The host needs its
+// control address to report the failing range after returning from Rust.
+const MARK_RANGE: i32 = -1;
+
+const _: () = {
+    assert!(size_of::<EndHost>() == 40 && offset_of!(EndHost, guest) == 32);
+    assert!(size_of::<Finished>() == 16 && offset_of!(Finished, node) == 8);
+};
+
+/// Close the writer's stream, transfer the serials, then mark the control
+/// descriptor. The caller publishes the node under copy_lock after return.
+///
+/// # Safety
+/// The writer owns the slot and guest command as for boundary. Callbacks
+/// satisfy Recorded::counted_copy and keep the list live until unpublish
+/// resets its count under the list lock. Guest returns a writable range or
+/// null without unwinding. Do not publish a negative mark. The counter is
+/// shared atomically.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_end_recording(
+    slot: *mut pool::Slot,
+    cmd: *mut Command,
+    pool_off: i32,
+    host: &EndHost,
+    copy_bytes: &AtomicI64,
+) -> Finished {
+    // SAFETY: growth can move the segment. Read the spans only after END.
+    unsafe { boundary(slot, cmd, super::END, host.grow) };
+    let recording = unsafe { (*slot).recorded() };
+    // SAFETY: the segment and list stay readable through the copy.
+    let copy = unsafe { recording.counted_copy(pool_off, host.allocate, host.adjust, copy_bytes) };
+    if copy.is_null() {
+        return Finished { copy, node: core::ptr::null_mut() };
+    }
+    if recording.count != 0 {
+        // SAFETY: only this writer touches the filter. Readers still see the list.
+        unsafe { (*slot).hos_nvn_prog_clear() };
+        (host.unpublish)(slot);
+    }
+    // SAFETY: this copy and its descriptor remain private until publication.
+    let node = unsafe { hos_nvn_record_node(cmd, copy, host.allocate) };
+    // SAFETY: a successful node has initialized control fields. Guest memory
+    // need not be aligned and may alias the command. No borrow survives here.
+    unsafe {
+        if !node.is_null() && (*node).marked != 0 {
+            let mark = [COPY_MARK, copy as u64];
+            let dst = (host.guest)((*node).control, size_of::<[u64; 2]>() as u64);
+            if dst.is_null() {
+                (*node).marked = MARK_RANGE;
+            } else {
+                dst.cast::<[u64; 2]>().write_unaligned(mark);
+            }
+        }
+    }
+    Finished { copy, node }
+}
+
+/// Make a private submission without changing the original's mark or bindings.
+/// Returns -1 for a corrupt stream. The host owns any allocated copy on return.
+///
+/// # Safety
+/// As for hos_nvn_claim. The host holds resolve_lock and keeps the original
+/// and its serial tail live. The copy callbacks satisfy Recorded::counted_copy.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_submit_copy(
+    prefix: *const CopyPrefix,
+    pool_off: i32,
+    allocate: pool::Allocate,
+    adjust: extern "C" fn(*const u64, usize, i32),
+    copy_bytes: &AtomicI64,
+    guest: unsafe extern "C" fn(u64, u64) -> *mut c_void,
+    bad: &mut Header,
+    out: &mut MaybeUninit<*mut u8>,
+) -> i32 {
+    out.write(core::ptr::null_mut());
+    // SAFETY: these two fields are immutable. Never borrow the concurrent mark.
+    let (bytes, count) = unsafe { ((*prefix).bytes as usize, (*prefix).programs as usize) };
+    let Some(len) = bytes.checked_sub(size_of::<CopyPrefix>()) else { return -1 };
+    if copy_size(len, count).is_none() {
+        return -1;
+    }
+    let src = prefix.wrapping_add(1).cast::<u8>();
+    let recording = Recorded { src, len, programs: src.wrapping_add(len).cast(), count };
+    // SAFETY: replay may read the original. Only the new stream will be written.
+    let copy = unsafe { recording.counted_copy(pool_off, allocate, adjust, copy_bytes) };
+    out.write(copy);
+    if copy.is_null() {
+        return 0;
+    }
+    // SAFETY: exclude the program tail. No reader can see the new bindings yet.
+    unsafe { hos_nvn_resolve_deferred(copy, len, 1, guest, bad) }
 }
 
 /// Build one private copy for EndRecording or a deferred resubmission.
@@ -808,13 +1275,95 @@ const BUCKETS: usize = 65536;
 const SWEEP_SLICE: usize = 2688;
 const COPY_MARK: u64 = 0x4b52_414d_5950_4f43;
 
+fn control_bucket(page: u64) -> usize {
+    (page.wrapping_mul(super::HASH) >> 48) as usize
+}
+
+/// Link the control descriptor before making its handle visible to readers.
+///
+/// # Safety
+/// The caller holds copy_lock. The new node and its copy are live and
+/// disjoint from buckets and slots. The shift is a startup setting in 12..=24.
+/// The handle table satisfies hos_nvn_handles_add and has room for this copy.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_publish_recording(
+    buckets: &mut [*mut RecordingNode; BUCKETS],
+    shift: u32,
+    node: &mut RecordingNode,
+    slots: *const AtomicU64,
+    cap: usize,
+) -> i32 {
+    let handle = node.copy.addr() as u64;
+    let head = &mut buckets[control_bucket(node.control >> shift)];
+    node.next = *head;
+    *head = node;
+    // SAFETY: the host reserved the slot under the same lock. Concurrent
+    // readers see the copy and its retained serials via the release store.
+    let slots = unsafe { core::slice::from_raw_parts(slots, cap) };
+    i32::from(super::handles::insert(slots, handle, Ordering::Release))
+}
+
+#[repr(C)]
+struct Publication {
+    number: u64,
+    inserted: i32,
+    sweep: u16,
+    report: u16,
+}
+
+impl Publication {
+    fn after(previous: u64, inserted: i32) -> Self {
+        let number = previous.wrapping_add(1);
+        Self {
+            number,
+            inserted,
+            sweep: u16::from(number.is_multiple_of(1024)),
+            report: u16::from(number.is_multiple_of(50_000)),
+        }
+    }
+}
+
+/// # Safety
+/// Same publication and lock requirements as hos_nvn_publish_recording.
+/// The caller sweeps under the same lock but reports only after unlocking.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_publish_command(
+    buckets: &mut [*mut RecordingNode; BUCKETS],
+    shift: u32,
+    node: &mut RecordingNode,
+    slots: *const AtomicU64,
+    cap: usize,
+    previous: u64,
+) -> Publication {
+    // SAFETY: the host has made room for this handle before publishing.
+    let inserted = unsafe { hos_nvn_publish_recording(buckets, shift, node, slots, cap) };
+    Publication::after(previous, inserted)
+}
+
+#[test]
+fn publication_cadence_includes_wraparound() {
+    let step = |previous| {
+        let p = Publication::after(previous, 1);
+        (p.number, p.inserted, p.sweep, p.report)
+    };
+    assert_eq!(step(1022), (1023, 1, 0, 0));
+    assert_eq!(step(1023), (1024, 1, 1, 0));
+    assert_eq!(step(49_999), (50_000, 1, 0, 1));
+    assert_eq!(step(u64::MAX), (0, 1, 1, 1));
+    assert_eq!(step(0), (1, 1, 0, 0));
+}
+
 // Exactly BUCKETS pages still use hash order, including repeated buckets.
 // Only wider ranges walk the table in index order.
 fn range_buckets(first: u64, last: u64) -> impl Iterator<Item = usize> {
     let pages = last - first + 1;
-    (0..pages.min(BUCKETS as u64)).map(move |i| {
-        if pages > BUCKETS as u64 { i as usize } else { ((first + i).wrapping_mul(super::HASH) >> 48) as usize }
-    })
+    (0..pages.min(BUCKETS as u64)).map(
+        move |i| {
+            if pages > BUCKETS as u64 { i as usize } else { control_bucket(first + i) }
+        },
+    )
 }
 
 /// Queue releases in traversal order. Return only standalone nodes for the
@@ -825,7 +1374,7 @@ fn range_buckets(first: u64, last: u64) -> impl Iterator<Item = usize> {
 /// names one live copy with an aligned prefix. The published handle table has
 /// cap atomic slots, one writer, live entries and at least one empty slot.
 /// The separate retirement array has len initialized entries and capacity
-/// slots. On growth the host preserves them and provides at least one more.
+/// slots. Its host allocator preserves those entries. SIZE_MAX len is fatal.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn hos_nvn_release_range(
@@ -897,7 +1446,8 @@ unsafe fn detach(
 ) -> *mut RecordingNode {
     let mut removed = core::ptr::null_mut();
     let mut tail = &mut removed;
-    for index in indices {
+    let before = out.len;
+    'buckets: for index in indices {
         let mut head = &mut buckets[index];
         while !head.is_null() {
             let current = *head;
@@ -906,6 +1456,10 @@ unsafe fn detach(
             if !remove(node) {
                 head = &mut node.next;
                 continue;
+            }
+            // SAFETY: the locked retirement array is disjoint from these chains.
+            if !unsafe { out.reserve(1) } {
+                break 'buckets;
             }
             // SAFETY: the first prefix word is the live marker. Invalidate it before
             // removing the handle, even for a reader that already saw the old slot.
@@ -916,12 +1470,8 @@ unsafe fn detach(
                 *live -= 1;
             }
             *head = node.next;
-            // SAFETY: no reference into the old array survives growth. The
-            // exclusive writer owns the next slot, even if the buffer moved.
+            // SAFETY: the exclusive writer just reserved this slot.
             unsafe {
-                if out.len == out.capacity {
-                    out.entries = (out.grow)(&raw mut out.capacity);
-                }
                 out.entries.add(out.len).write(Retired { prefix, after: out.after, owned: 0 });
             }
             out.len += 1;
@@ -935,7 +1485,59 @@ unsafe fn detach(
         }
     }
     *tail = core::ptr::null_mut();
+    if out.len != before && out.len != usize::MAX {
+        // A release of originals cannot advance a submission-only walk.
+        out.originals -= out.len - before;
+        out.first = out.first.min(out.after);
+    }
     removed
+}
+
+#[test]
+fn release_capacity_covers_the_batch_before_multiplying_bytes() {
+    let limit = isize::MAX as usize / size_of::<Retired>();
+    assert_eq!(release_capacity(0, 0, 64), Some(1024));
+    assert_eq!(release_capacity(2, 1, 64), Some(128));
+    assert_eq!(release_capacity(64, 63, 1), Some(64));
+    assert_eq!(release_capacity(limit, limit, 1), None);
+    assert_eq!(release_capacity(usize::MAX, usize::MAX, 1), None);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn owned_release_tracks_wrapped_positions_and_rejected_growth() {
+    extern "C" fn fail(_: *mut u8, _: usize, _: *const core::ffi::c_char) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    let mut entries = [const { MaybeUninit::<Retired>::uninit() }; 2];
+    let mut out = Releases {
+        entries: entries.as_mut_ptr().cast(),
+        len: 0,
+        capacity: 2,
+        after: u64::MAX,
+        grow: fail,
+        originals: 3,
+        first: 5,
+        first_owned: u64::MAX,
+    };
+    let mut prefixes = [const { CopyPrefix { magic: COPY_MAGIC, bytes: 32, class: 0, programs: 0, queued: 0 } }; 2];
+    let mut handles = [0; 64];
+    let base = prefixes.as_mut_ptr();
+    handles[0] = base.wrapping_add(1).expose_provenance() as u64;
+    handles[63] = base.wrapping_add(2).expose_provenance() as u64;
+    // SAFETY: both prefix addresses remain live, the two distinct slots are
+    // exclusive, and the rejecting allocator leaves the old array intact.
+    unsafe {
+        hos_nvn_add_copies(&mut out, handles.as_ptr(), 1 << 63);
+        assert_eq!((out.len, out.first, out.first_owned), (1, 5, u64::MAX));
+        out.after = 0;
+        hos_nvn_add_copies(&mut out, handles.as_ptr(), 1);
+        assert_eq!((out.len, out.first, out.first_owned), (2, 0, 0));
+        hos_nvn_add_copies(&mut out, handles.as_ptr(), 1);
+        assert_eq!((out.len, out.capacity, out.originals), (usize::MAX, 2, 3));
+        assert_eq!(entries[0].assume_init_ref().prefix, base.add(1));
+        assert_eq!(entries[1].assume_init_ref().prefix, base);
+    }
 }
 
 #[test]
@@ -961,14 +1563,24 @@ fn last_recording_stops_the_full_table_walk() {
     slots[(handle.wrapping_mul(super::HASH) >> 24) as usize & 1].store(handle, Ordering::Relaxed);
     let mut live = 1;
     let mut entry = Retired { prefix: core::ptr::null_mut(), after: 0, owned: 1 };
-    extern "C" fn no_growth(_: *mut usize) -> *mut Retired {
+    extern "C" fn no_growth(_: *mut u8, _: usize, _: *const core::ffi::c_char) -> *mut u8 {
         unreachable!()
     }
-    let mut out = Releases { entries: &raw mut entry, len: 0, capacity: 1, after: 17, grow: no_growth };
+    let mut out = Releases {
+        entries: &raw mut entry,
+        len: 0,
+        capacity: 1,
+        after: 17,
+        grow: no_growth,
+        originals: 1,
+        first: u64::MAX,
+        first_owned: 33,
+    };
     // SAFETY: the aligned prefix and single locked node outlive the detached chain.
     let removed = unsafe { detach(&mut buckets, 0..BUCKETS, &slots, &mut live, &mut out, |_| true) };
     assert_eq!(removed, &raw mut node);
     assert_eq!((out.len, entry.after, entry.owned), (1, 17, 0));
+    assert_eq!((out.originals, out.first, out.first_owned), (0, 17, 33));
     assert_eq!(entry.prefix.cast::<u64>(), storage.as_mut_ptr());
     assert!(buckets[0].is_null());
     assert_eq!((live, storage[0]), (0, 0));
@@ -996,7 +1608,7 @@ fn held_batches_copy_only_the_used_handles_before_publication() {
     for n in [0, 1] {
         // SAFETY: two free slots, disjoint arrays. All handles are copies,
         // so their retired originals cannot be followed.
-        unsafe {
+        let accepted = unsafe {
             hos_nvn_hold(
                 &mut batches,
                 &pending,
@@ -1006,14 +1618,30 @@ fn held_batches_copy_only_the_used_handles_before_publication() {
                 made.as_ptr(),
                 n,
                 SUBMITTING | 3,
-            );
-        }
+            )
+        };
+        assert_eq!(accepted, 1);
         assert_eq!(pending.load(Ordering::Acquire), 255 + n as i32);
     }
     let empty = &batches[254];
     assert_eq!((empty.count, empty.copies, empty.handles[0]), (0, 0, 17));
     let one = &batches[255];
     assert_eq!((one.count, one.copies, one.handles[0], one.handles[1]), (1, 1, 81, 17));
+
+    let token = SUBMITTING | 4;
+    let mut prefix = CopyPrefix { magic: COPY_MAGIC, bytes: 32, class: 0, programs: 0, queued: token };
+    let handle = (&raw mut prefix).wrapping_add(1).expose_provenance() as u64;
+    let mut enqueue = |generation| {
+        // SAFETY: this one original holds a unique claim throughout the retry.
+        unsafe { hos_nvn_hold(&mut batches, &pending, generation, &handle, &handle, &0, 1, token) }
+    };
+    assert_eq!(enqueue(4), 0);
+    assert_eq!((pending.load(Ordering::Acquire), prefix.queued), (256, token));
+    // The host flushes under the same lock, outside the Rust borrow.
+    pending.store(0, Ordering::Release);
+    assert_eq!(enqueue(5), 1);
+    assert_eq!((pending.load(Ordering::Acquire), prefix.queued), (1, HELD | 5));
+    assert_eq!((batches[0].count, batches[0].handles[0], batches[0].copies), (1, handle, 0));
 }
 
 #[test]

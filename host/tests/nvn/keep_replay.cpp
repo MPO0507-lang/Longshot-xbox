@@ -45,6 +45,7 @@ uint64_t fx_end_recording(void);
 void fx_bind_more(uint64_t obj);
 void fx_list(uint64_t *list, uint32_t *n, uint32_t *cap, size_t *slot);
 void fx_arm_move(uint64_t called);
+void fx_arm_moves(unsigned n);
 int fx_moved(void);
 extern void (*fx_settle)(void);
 void fx_submit(uint64_t h);
@@ -166,6 +167,31 @@ extern "C" void program_released_locked_c(const nvn_prog *p) { program_released_
 static constexpr bool kReal = true;   // (apply_state<true>: the replay, not plan_run's walk ahead of it)
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
 extern "C" nvn_program_update hos_nvn_replay_program(nvn_prog*, uint64_t*, uint32_t, const uint8_t*, uint32_t);
+extern "C" nvn_lifecycle *hos_nvn_lifecycle_create();
+extern "C" void hos_nvn_lifecycle_destroy(nvn_lifecycle *);
+extern "C" void hos_nvn_lifecycle_select(nvn_lifecycle *, uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *);
+extern "C" void hos_nvn_lifecycle_release(nvn_lifecycle *, uint64_t);
+extern "C" int hos_nvn_lifecycle_contains(const nvn_lifecycle *, uint64_t);
+extern "C" nvn_ub_append_fn hos_nvn_lifecycle_ub_append;
+extern "C" nvn_ub_trim_fn hos_nvn_lifecycle_ub_trim;
+extern "C" nvn_ub_entry_fn hos_nvn_lifecycle_ub_entry;
+extern "C" nvn_ub_search_fn hos_nvn_lifecycle_ub_search;
+extern "C" nvn_ub_apply_fn hos_nvn_lifecycle_ub_apply;
+extern "C" nvn_fence_create_fn hos_nvn_fence_create;
+extern "C" nvn_fence_destroy_fn hos_nvn_fence_destroy;
+extern "C" nvn_fence_submit_fn hos_nvn_fence_submit;
+extern "C" nvn_fence_lookup_fn hos_nvn_fence_lookup;
+extern "C" nvn_signals_create_fn hos_nvn_signals_create;
+extern "C" nvn_signals_destroy_fn hos_nvn_signals_destroy;
+extern "C" nvn_signals_enqueue_fn hos_nvn_signals_enqueue;
+extern "C" nvn_signals_pending_fn hos_nvn_signals_pending;
+extern "C" nvn_signals_ack_fn hos_nvn_signals_ack;
+extern "C" nvn_signals_uncaptured_fn hos_nvn_signals_uncaptured;
+extern "C" nvn_events_create_fn hos_nvn_events_create;
+extern "C" nvn_events_destroy_fn hos_nvn_events_destroy;
+extern "C" nvn_events_apply_fn hos_nvn_events_apply;
+extern "C" nvn_events_status_fn hos_nvn_events_status;
+extern "C" nvn_events_signal_fn hos_nvn_events_signal;
 static const nvn_replay_ops ops{.program = hos_nvn_replay_program};
 static std::atomic<const nvn_replay_ops*> replay_ops{&ops};
 #else
@@ -238,11 +264,26 @@ constexpr uint32_t A_TAG = 0xa0a0, A_CTL_TAG = 0xac0c, JUNK = 0xdead, JUNK_CTL =
 static void stage_type(uint64_t ctl, uint16_t st) { std::memcpy(fx_mem + ctl + 0x56, &st, 2); }   // (1 fragment, 5 compute)
 
 int program_keep_case(const char *k) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    {
+        static const nvn_lifecycle_ops lifecycle_ops{
+            hos_nvn_lifecycle_create, hos_nvn_lifecycle_destroy, hos_nvn_lifecycle_select,
+            hos_nvn_lifecycle_release, hos_nvn_lifecycle_contains,
+            hos_nvn_lifecycle_ub_append, hos_nvn_lifecycle_ub_trim, hos_nvn_lifecycle_ub_entry,
+            hos_nvn_lifecycle_ub_search, hos_nvn_lifecycle_ub_apply,
+            hos_nvn_fence_create, hos_nvn_fence_destroy, hos_nvn_fence_submit, hos_nvn_fence_lookup,
+            hos_nvn_signals_create, hos_nvn_signals_destroy, hos_nvn_signals_enqueue,
+            hos_nvn_signals_pending, hos_nvn_signals_ack, hos_nvn_signals_uncaptured,
+            hos_nvn_events_create, hos_nvn_events_destroy, hos_nvn_events_apply, hos_nvn_events_status, hos_nvn_events_signal};
+        std::lock_guard lk(replay_mu);
+        if (!replay_lifecycle.install(&lifecycle_ops, sizeof lifecycle_ops, &ops)) return 2;
+    }
+#endif
     fx_open();
     fx_stage(A_CODE, A_CTL, A_TAG, A_CTL_TAG);
     fx_stage(B_CODE, B_CTL, B_TAG, B_CTL_TAG);
     const uint64_t a = fx_set_shaders(A_CODE, A_CTL);
-    if (!std::strcmp(k, "reuse")) {
+    if (!std::strcmp(k, "reuse") || !std::strcmp(k, "retry_drop")) {
         const uint64_t r = fx_record(0);
         fx_record_none();   // (its command buffer records again)
         fx_set_shaders(B_CODE, B_CTL);   // (serial a released: kept while r binds it)
@@ -257,6 +298,15 @@ int program_keep_case(const char *k) {
         fx_free_dead();
         fx_submit(fx_record(0));   // (the queue's state binds the new program)
         replay_until(2);
+        if (!std::strcmp(k, "retry_drop")) {
+            std::lock_guard lk(replay_mu);
+            // The first host probe missed. Unrelated transfers make the locked recheck unstable.
+            const auto d = program_kept_drop([](uint64_t serial) {
+                fx_arm_moves(8);
+                return bound_now(serial);
+            });
+            CHECK(fx_moved() && !d.programs && d.now == 1, "FAIL: own memory: unstable recheck lost the released program");
+        }
         present();
         CHECK(kept_n() == 0, "FAIL: own memory: %zu programs' code kept at a present once the replay passed the only recording that "
               "bound them, it was let go and the queue's state binds another", kept_n());
@@ -633,9 +683,48 @@ int program_keep_case(const char *k) {
         fx_set_shaders(B_CODE, B_CTL);
         fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
         replay_until(1);   // (the release, in order)
+        constexpr uint64_t high = 1ull << 32, other = high + 1, queue = high + 7;
         {
-            std::lock_guard lk(replay_mu);   // (4096 releases since: PR 3346's rebound no longer knows it, its bind is not noted)
-            released_serials.clear(), released_order.clear();
+            std::lock_guard lk(replay_mu);
+            nvn_prog p{};
+            note_released(p);
+            CHECK(!replay_lifecycle.contains(0), "FAIL: a zero serial entered the release history");
+            // Exercise the real FIFO boundary. Some serials share their low word with a.
+            for (uint64_t i = 1; i < 4096; ++i) {
+                p.serial = high + i;
+                note_released(p);
+            }
+            p.serial = a;
+            note_released(p);   // (a duplicate must not refresh the oldest entry)
+            CHECK(replay_lifecycle.contains(a),
+                  "FAIL: oldest serial lost or refreshed before 4096 newer releases");
+
+            // A second release while bound must keep the original snapshot even though
+            // the serial already occurs in the FIFO. The caller can reuse p immediately.
+            p.serial = other;
+            p.nstage = 1;
+            p.sd[0] = {A_CODE, A_CTL};
+            State &q = qstates[queue];
+            q.has_prog = true;
+            q.prog = p;
+            note_released(p);
+            p.sd[0].data = B_CODE;
+            note_rebound(p);
+            CHECK(rebound.count(other) && rebound.at(other).sd[0].data == A_CODE,
+                  "FAIL: bound release lost its first program snapshot");
+
+            p.serial = high + 4096;
+            note_released(p);
+            CHECK(!replay_lifecycle.contains(a), "FAIL: 4096 newer releases did not evict the oldest serial");
+            for (uint64_t i = 1; i <= 4096; ++i)
+                CHECK(replay_lifecycle.contains(high + i), "FAIL: release %llu missing", (unsigned long long)i);
+            p.serial = a;
+            note_rebound(p);
+            CHECK(!rebound.count(a), "FAIL: a bind resurrected an evicted release");
+            p.serial = high + 4097;
+            note_released(p);
+            CHECK(!replay_lifecycle.contains(other) && rebound.count(other),
+                  "FAIL: evicting a serial lost a queue's retained program");
         }
         fx_submit(r);
         replay_until(1);
@@ -652,6 +741,16 @@ int program_keep_case(const char *k) {
         }
         CHECK(kept_n() == 0 && !left, "FAIL: own memory: program %#llx at a present once nothing binds it: %zu programs kept, its code "
               "by serial %s", (unsigned long long)a, kept_n(), left ? "left" : "gone");
+        {
+            std::lock_guard lk(replay_mu);
+            CHECK(rebound.count(other), "FAIL: present dropped another queue's bound program");
+            qstates.at(queue).has_prog = false;
+        }
+        present();
+        {
+            std::lock_guard lk(replay_mu);
+            CHECK(!rebound.count(other), "FAIL: present retained a program after the last queue unbound it");
+        }
         if (!fails) std::printf("PASS: %s: the code by serial goes with the kept code\n", k);
         return fails ? 1 : 0;
     }

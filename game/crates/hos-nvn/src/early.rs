@@ -6,6 +6,36 @@ use std::sync::Mutex;
 
 type Bytes<const N: usize> = [MaybeUninit<u8>; N];
 
+// Guest views are byte-aligned. The renderer copies a C nvn_view, which
+// also contains 16-bit fields. Keep the usual aligned path zero-copy.
+#[repr(C, align(2))]
+struct AlignedView(Bytes<16>);
+type RegisterTexture = extern "C" fn(i32, *const Bytes<128>, *const AlignedView);
+
+// Keep the temporary and its call frame off the aligned path.
+#[cold]
+#[inline(never)]
+fn register_odd_view(id: i32, texture: *const Bytes<128>, view: &Bytes<16>, register: RegisterTexture) {
+    register(id, texture, &AlignedView(*view));
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_register_texture(
+    id: u64,
+    texture: *const Bytes<128>,
+    view: Option<&Bytes<16>>,
+    register: RegisterTexture,
+) {
+    let Some(view) = view else { return register(id as i32, texture, core::ptr::null()) };
+    let ptr = core::ptr::from_ref(view).cast::<AlignedView>();
+    if ptr.is_aligned() {
+        register(id as i32, texture, ptr);
+    } else {
+        register_odd_view(id as i32, texture, view, register);
+    }
+}
+
 // rx_backend.c only reads the fields selected by kind. Snapshot those
 // directly into queue storage, including any padding in embedded objects.
 #[derive(Clone, Copy)]

@@ -80,7 +80,7 @@ static char *fixture_getenv(const char *name) {
 static uint64_t rng = 0xD1B54A32D192ED03ull;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
 
-static void bind_tex(Ctx *c, uint64_t lr, uint64_t fp, const uint64_t *h, int n) {
+static void bind_tex(Ctx *c, uint64_t lr, uint64_t fp, const void *h, int n) {
     c->x[30] = lr, c->x[29] = fp;
     watch_tex(c, h, n);
 }
@@ -122,7 +122,10 @@ static int match(void) {
     h[0] = 0x5678, h[2] = 0x1234;
     bind_tex(&c, 0x100, 0, h, 4);   /* (the same chain, the handle third of four) */
     CHECK(logs == 1);
-    bind_tex(&c, 0x101, 0, h, 4);   /* (a new chain) */
+    _Alignas(8) uint8_t odd[1 + 4 * sizeof *h];
+    h[2] |= UINT64_C(0xaabbccdd00000000);
+    memcpy(odd + 1, h, sizeof odd - 1);
+    bind_tex(&c, 0x101, 0, odd + 1, 4);   /* (a new chain, unaligned handle array) */
     CHECK(logs == 2 && expect_line("101 < 0 < 0 < 0 < 0 < 0 < 0 < 0"));
     /* a count of 33 (the bind stops the game next): the watch reads none of them, the 33rd matches */
     h[2] = 0x5678, h[32] = 0x1234;

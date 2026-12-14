@@ -5,6 +5,7 @@
 #include "std_all.h"
 #include <condition_variable>
 #include "texture_pack.h"
+#include "gpu/render/rx_nvn.h"
 using namespace mkwvk;
 // (the Vulkan and NVN names the cut code uses, with Vulkan's values: the ASTC formats' sRGB ones are the odd ones after 4x4)
 enum VkFormat {
@@ -24,8 +25,7 @@ enum VkFormat {
 enum VkComponentSwizzle { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE,
                           VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A };
 struct VkComponentMapping { VkComponentSwizzle r, g, b, a; };
-enum { NVN_TEXTURE_SWIZZLE_ZERO, NVN_TEXTURE_SWIZZLE_ONE, NVN_TEXTURE_SWIZZLE_R, NVN_TEXTURE_SWIZZLE_G, NVN_TEXTURE_SWIZZLE_B,
-       NVN_TEXTURE_SWIZZLE_A };
+static const nvn_view_defaults* transfer_view_defaults() { return nullptr; }
 struct PackImage {
     uint64_t hash = 0;
     int index = -1;

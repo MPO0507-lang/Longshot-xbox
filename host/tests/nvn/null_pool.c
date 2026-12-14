@@ -7,7 +7,11 @@
 #include <string.h>
 typedef struct { uint64_t x[32]; } Ctx;
 static unsigned lookups;
-static void *gw(uint64_t a, uint64_t n) { (void)n; ++lookups; return (void *)(uintptr_t)a; }
+static void *gw(uint64_t a, uint64_t n) {
+    (void)n;
+    ++lookups;
+    return a == UINT64_MAX ? NULL : (void *)(uintptr_t)a;
+}
 #define hos_guest_range gw
 #define HOS_SYSTEM_BASE 0x1000000ull
 #define HOS_SPACE_END 0x8000000000ull
@@ -84,10 +88,16 @@ static int live_mapping(const nvn_pool *p) {
 }
 static uint64_t pages[PAGES], changing_at, changing_size;
 static unsigned changing;
+static uint8_t *next_request;
 void rx_nvn_vmap_changing(uint64_t a, uint64_t n) {
-    if (vmap_lock || changing++ || a != changing_at || n != changing_size) abort();
+    if (vmap_lock || !observed->magic || changing++ || a != changing_at || n != changing_size) abort();
     for (unsigned j = 0; j < PAGES; ++j)
         if (nvn_gpu_guest(observed->gpu + j * VPAGE) != pages[j]) abort();
+    /* A later request is guest memory. It must still be read after this notification. */
+    if (next_request) {
+        memset(next_request + 24, 0, 8);
+        next_request = NULL;
+    }
 }
 static int remaps(void) {
     nvn_pool_builder b = {.flags = NVN_MEMORY_POOL_FLAGS_VIRTUAL, .size = PAGES * VPAGE};
@@ -130,9 +140,30 @@ static int remaps(void) {
     for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i)
         CHECK(rejected(n_nvnMemoryPoolMapVirtual, (Ctx){.x = {h2g(&p), 1, h2g(invalid[i])}}));
     CHECK(nvn_vmap_generation() == generation + STEPS);
+    /* The notification for an unmap invalidates the second request. Keep the
+       first publication and generation bump when the now-empty request fails. */
+    unsigned at = 0;
+    while (at < PAGES && !pages[at]) ++at;
+    CHECK(at < PAGES);
+    uint64_t pair[][5] = {{0, 0, at * VPAGE, VPAGE, UINT64_MAX}, {h2g(&storage), 0, at * VPAGE, VPAGE, 0}};
+    _Alignas(8) uint8_t batch[1 + sizeof pair];
+    memcpy(batch + 1, pair, sizeof pair);
+    next_request = batch + 1 + sizeof *pair;
+    changing_at = p.gpu + at * VPAGE;
+    changing_size = VPAGE;
+    changing = 0;
+    CHECK(rejected(n_nvnMemoryPoolMapVirtual, (Ctx){.x = {h2g(&p), 2, h2g(batch + 1)}}));
+    CHECK(!next_request && changing == 1 && !vmap_lock && !nvn_gpu_guest(changing_at));
+    CHECK(nvn_vmap_generation() == generation + STEPS + 1);
+    pages[at] = 0;
 #ifdef A64_RUNTIME
     CHECK(pool_vmap(&p).size == p.size);
     CHECK(rejected(n_nvnMemoryPoolMapVirtual, (Ctx){.x = {h2g(&p), 1, 0}}));
+    uint64_t malformed[] = {h2g(&storage) + 1, 0, 0, VPAGE, 0};
+    CHECK(rejected(n_nvnMemoryPoolMapVirtual, (Ctx){.x = {h2g(&p), 1, h2g(malformed)}}));
+    malformed[0] = UINT64_MAX;
+    CHECK(rejected(n_nvnMemoryPoolMapVirtual, (Ctx){.x = {h2g(&p), 1, h2g(malformed)}}));
+    CHECK(nvn_vmap_generation() == generation + STEPS + 1 && !vmap_lock);
 #endif
     changing_at = p.gpu;
     changing_size = p.size;
@@ -140,7 +171,7 @@ static int remaps(void) {
     c = (Ctx){.x = {h2g(&p)}};
     n_nvnMemoryPoolFinalize(&c, NULL);
     CHECK(changing == 1 && !nvn_gpu_guest(p.gpu) && !vmap_lock);
-    printf("virtual pool: %u page checks, %u generation changes\n", PAGES * STEPS, STEPS);
+    printf("virtual pool: %u page checks, %u generation changes\n", PAGES * STEPS, STEPS + 1);
     return 0;
 }
 static int transfers(void) {
@@ -226,6 +257,13 @@ static int lifecycle(void) {
     CALL(BuilderSetFlags, builder, 0x100000040ull);
     CHECK(b.dev == &p && b.flags == 0x40);
     CHECK(rejected(n_nvnMemoryPoolInitialize, (Ctx){.x = {obj, builder}}));
+    CHECK(p.magic == NVN_MAGIC('P','O','O','L') && p.flags == 0x40 && !p.size && !p.mem && !events);
+#ifdef A64_RUNTIME
+    /* A rejected guest span preserves the initialized header but cannot publish. */
+    CALL(BuilderSetStorage, builder, UINT64_MAX, 8);
+    CHECK(rejected(n_nvnMemoryPoolInitialize, (Ctx){.x = {obj, builder}}));
+    CHECK(p.size == 8 && !p.mem && !p.gpu && !events);
+#endif
     lookups = 0;
     for (unsigned i = 0; i < 256; ++i) CALL(BuilderSetStorage, builder, 0x6000000, (i + 1) * 4096);
     printf("pool storage lookups: %u\n", lookups);
@@ -253,13 +291,46 @@ static int lifecycle(void) {
     CHECK(rejected(n_nvnMemoryPoolInitialize, (Ctx){.x = {obj, builder}}));
     CALL(BuilderSetStorage, builder, 0, VPAGE - 1);
     CHECK(rejected(n_nvnMemoryPoolInitialize, (Ctx){.x = {obj, builder}}));
+    CALL(BuilderSetStorage, builder, 0, VBASE);
+    CHECK(rejected(n_nvnMemoryPoolInitialize, (Ctx){.x = {obj, builder}}));
+    CHECK(!vmap_lock && !p.mem && !p.gpu && p.size == VBASE);
     CALL(BuilderSetStorage, builder, 0, VPAGE * 2);
     CHECK(CALL(Initialize, obj, builder) == 1 && !p.mem && p.gpu == VBASE && !p.reserved);
     CHECK(rejected(n_nvnMemoryPoolMap, (Ctx){.x = {obj}}));
+    p.flags |= NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS;
+    CHECK(!CALL(Map, obj));
     CHECK(live_mapping(&p) && !vmap_lock);
     CALL(Finalize, obj);
     CHECK(!p.magic && !live_mapping(&p) && !strcmp(order, "+cpi-g") && !vmap_lock);
+    const uint32_t generation = nvn_vmap_generation();
+    CALL(Finalize, obj);
+    CHECK(nvn_vmap_generation() == generation && !vmap_lock);
 #undef CALL
+    return 0;
+}
+
+/* The tracking table counts registrations by range. Retiring one of two
+   pools twice must not untrack its peer, even when both spans are identical. */
+static int shared_storage(void) {
+    events = 0;
+    memset(order, 0, sizeof order);
+    nvn_pool pools[2];
+    nvn_pool_builder b = {.mem = 0x6000000, .size = 4096};
+    for (unsigned i = 0; i < 2; ++i) {
+        observed = &pools[i];
+        Ctx c = {.x = {h2g(observed), h2g(&b)}};
+        n_nvnMemoryPoolInitialize(&c, NULL);
+        CHECK(c.x[0] == 1 && observed->mem == b.mem);
+    }
+    observed = &pools[0];
+    Ctx c = {.x = {h2g(observed)}};
+    n_nvnMemoryPoolFinalize(&c, NULL);
+    n_nvnMemoryPoolFinalize(&c, NULL);
+    CHECK(!observed->magic && pools[1].magic && !strcmp(order, "+cp+cp-g"));
+    observed = &pools[1];
+    c.x[0] = h2g(observed);
+    n_nvnMemoryPoolFinalize(&c, NULL);
+    CHECK(!observed->magic && !strcmp(order, "+cp+cp-g-g"));
     return 0;
 }
 int main(void) {
@@ -277,5 +348,5 @@ int main(void) {
         if (i < 4 && c.x[0] != real[i]) return fprintf(stderr, "FAIL: accessor %d of a real pool = %#llx\n", i, (unsigned long long)c.x[0]), 1;
     }
     CHECK(logs == 4);
-    return lifecycle() || remaps() || transfers() || alternating();
+    return lifecycle() || remaps() || transfers() || alternating() || shared_storage();
 }

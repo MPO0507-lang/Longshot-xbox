@@ -337,6 +337,192 @@ NVN_STATIC_ASSERT(sizeof(nvn_texture_slot) == 152 && offsetof(nvn_texture_slot, 
 /* Under the renderer's registration lock. Copy the disjoint texture and optional view.
    Return one if this id needs moving to the end of the new serial's slot list. */
 typedef int nvn_texture_store_fn(nvn_texture_slot *slot, const nvn_tex *src, const nvn_view *view, int at_tail);
+/* Optional mkwvk_nvn_registry_v1, separate from the immutable replay v2 ABI.
+   The renderer owns one registry until shutdown. All accesses hold reg_mu.
+   A non-null serial reserves the texture's place in release order. The caller
+   must fill a reserved slot before the next operation. Reads never grow storage.
+   A returned pointer is borrowed only until the next registry operation. */
+typedef struct nvn_registry nvn_registry;
+typedef struct {
+    nvn_registry *(*create)(void);
+    void (*destroy)(nvn_registry *);
+    nvn_texture_slot *(*texture)(nvn_registry *, int id, const uint64_t *serial);
+    nvn_sampler_slot *(*sampler)(nvn_registry *, int id, int reserve);
+    int (*release)(nvn_registry *, uint64_t serial, void (*publish)(int id));
+} nvn_registry_ops;
+typedef int (*nvn_install_registry_fn)(const nvn_registry_ops *, size_t);
+/* Optional mkwvk_nvn_lifecycle_v1. Pick the replay owner before the first
+ * queue switch, program release or uniform write. Fence history is separate
+ * under sync_order_mu. The renderer destroys each owner under its own rules. */
+typedef struct nvn_lifecycle nvn_lifecycle;
+/* Uniform history is serialized by replay_mu. Append copies nonempty data or
+ * returns zero without publication. Entry data expires on the next mutation. */
+enum { NVN_UB_PRUNE = 0, NVN_UB_REWIND = 1 };
+typedef struct { size_t count; uint64_t oldest, lo, hi; } nvn_ub_extent;
+typedef struct { uint64_t dst; const uint8_t *data; size_t size; } nvn_ub_entry;
+typedef struct { uint64_t lo, hi; size_t index; } nvn_ub_search;
+typedef int nvn_ub_append_fn(nvn_lifecycle *, uint64_t value, uint64_t dst, const uint8_t *data, uint32_t size);
+/* Prune a completed prefix or rewind to a count. Empty has oldest = lo = UINT64_MAX, hi = 0. */
+typedef nvn_ub_extent nvn_ub_trim_fn(nvn_lifecycle *, uint32_t mode, uint64_t arg);
+typedef nvn_ub_entry nvn_ub_entry_fn(const nvn_lifecycle *, size_t index);
+/* For [first, lim), index is the first overlap, lim for a gap or SIZE_MAX on error. */
+typedef nvn_ub_search nvn_ub_search_fn(const nvn_lifecycle *, size_t first, size_t lim, uint64_t addr, uint64_t n);
+/* Overlay in stream order into a disjoint n-byte buffer, without retaining it. */
+typedef void nvn_ub_apply_fn(const nvn_lifecycle *, size_t begin, size_t lim, uint64_t addr, uint8_t *dst, uint64_t n);
+/* Keep the last value per queue and owners of the 8192 largest distinct
+ * values. Failed submit leaves both indices intact. Lookup by_queue=1 for
+ * queue -> last, 0 for value -> queue. A miss returns zero without writing. */
+typedef struct nvn_fence_history nvn_fence_history;
+typedef nvn_fence_history *nvn_fence_create_fn(void);
+typedef void nvn_fence_destroy_fn(nvn_fence_history *);
+typedef int nvn_fence_submit_fn(nvn_fence_history *, uint64_t queue, uint64_t value);
+typedef int nvn_fence_lookup_fn(const nvn_fence_history *, uint64_t key, uint32_t by_queue, uint64_t *out);
+/* Synchronous CPU signals belong to ev_cpu_mu. Sample the epoch after
+ * staging. The callback only reads an atomic and must not unwind or reenter.
+ * The borrowed pending records expire on mutation. Ack after full delivery. */
+typedef struct nvn_cpu_signals nvn_cpu_signals;
+typedef struct { uint64_t gpu; uint32_t value, reserved; } nvn_cpu_signal;
+typedef nvn_cpu_signals *nvn_signals_create_fn(void);
+typedef void nvn_signals_destroy_fn(nvn_cpu_signals *);
+typedef int nvn_signals_enqueue_fn(nvn_cpu_signals *, uint64_t gpu, uint32_t value, uint64_t (*capture_epoch)(void));
+typedef const nvn_cpu_signal *nvn_signals_pending_fn(const nvn_cpu_signals *, size_t *count);
+typedef void nvn_signals_ack_fn(nvn_cpu_signals *);
+typedef int nvn_signals_uncaptured_fn(const nvn_cpu_signals *, uint64_t gpu, uint64_t begun);
+/* Replay order owns the current event values and CPU membership. These
+ * outlive delivery of a CPU batch. Keep that batch pending on failure. */
+typedef struct nvn_replay_events nvn_replay_events;
+typedef struct { uint32_t value, flags; } nvn_event_status;
+enum { NVN_EVENT_CPU_KNOWN = 1, NVN_EVENT_HAS_VALUE = 2 };
+typedef nvn_replay_events *nvn_events_create_fn(void);
+typedef void nvn_events_destroy_fn(nvn_replay_events *);
+typedef int nvn_events_apply_fn(nvn_replay_events *, const nvn_cpu_signal *, size_t count, uint32_t flags);
+typedef nvn_event_status nvn_events_status_fn(const nvn_replay_events *, uint64_t gpu);
+typedef int nvn_events_signal_fn(nvn_replay_events *, const uint8_t *payload, uint32_t bytes,
+                                 int (*read)(uint64_t, void *, uint64_t), nvn_cpu_signal *out);
+typedef struct {
+    nvn_lifecycle *(*create)(void);
+    void (*destroy)(nvn_lifecycle *);
+    void (*select)(nvn_lifecycle *, uint64_t *bind, uint64_t *targets,
+                   uint64_t textures[8], uint64_t storage[8], uint64_t uniforms[8]);
+    void (*release)(nvn_lifecycle *, uint64_t serial);
+    int (*contains)(const nvn_lifecycle *, uint64_t serial);
+    nvn_ub_append_fn *ub_append;
+    nvn_ub_trim_fn *ub_trim;
+    nvn_ub_entry_fn *ub_entry;
+    nvn_ub_search_fn *ub_search;
+    nvn_ub_apply_fn *ub_apply;
+    nvn_fence_create_fn *fence_create;
+    nvn_fence_destroy_fn *fence_destroy;
+    nvn_fence_submit_fn *fence_submit;
+    nvn_fence_lookup_fn *fence_lookup;
+    nvn_signals_create_fn *signals_create;
+    nvn_signals_destroy_fn *signals_destroy;
+    nvn_signals_enqueue_fn *signals_enqueue;
+    nvn_signals_pending_fn *signals_pending;
+    nvn_signals_ack_fn *signals_ack;
+    nvn_signals_uncaptured_fn *signals_uncaptured;
+    nvn_events_create_fn *events_create;
+    nvn_events_destroy_fn *events_destroy;
+    nvn_events_apply_fn *events_apply;
+    nvn_events_status_fn *events_status;
+    nvn_events_signal_fn *events_signal;
+} nvn_lifecycle_ops;
+NVN_STATIC_ASSERT(sizeof(nvn_ub_extent) == 32 && offsetof(nvn_ub_extent, hi) == 24 &&
+                  sizeof(nvn_ub_entry) == 24 && offsetof(nvn_ub_entry, size) == 16 &&
+                  sizeof(nvn_ub_search) == 24 && offsetof(nvn_ub_search, index) == 16 &&
+                  sizeof(nvn_cpu_signal) == 16 && offsetof(nvn_cpu_signal, value) == 8 &&
+                  sizeof(nvn_event_status) == 8 && offsetof(nvn_event_status, flags) == 4 &&
+                  sizeof(nvn_lifecycle_ops) == 25 * sizeof(void *), "NVN lifecycle v1 layout");
+typedef int (*nvn_install_lifecycle_fn)(const nvn_lifecycle_ops *, size_t);
+/* Eight stamps per array. The current UBO stamps may be unavailable.
+   0 rebuild, 1 refresh uniforms, 2 all active stages match. */
+typedef uint32_t nvn_desc_stages_fn(uint32_t stage_mask,
+                                    const uint64_t *old_tex, const uint64_t *old_ssbo, const uint64_t *old_ubo,
+                                    const uint64_t *tex, const uint64_t *ssbo, const uint64_t *ubo);
+typedef struct { uint32_t type, width, height, depth, layers, levels; } nvn_image_shape;
+typedef nvn_image_shape nvn_image_shape_fn(const nvn_texdesc *d);
+/* Resolved device format. widened_from is the original RGB byte width, or zero. */
+typedef struct { uint32_t vk, widened_from, alpha; } nvn_image_storage;
+typedef nvn_image_storage nvn_image_storage_fn(uint32_t vk, int decoded_astc);
+/* Three output words. Zero task inputs for a mesh without a task shader. */
+typedef void nvn_mesh_registers_fn(uint32_t *out, uint32_t topology, uint32_t max_vertices, uint32_t max_primitives,
+                                   uint32_t mesh_threads, uint32_t task_threads, uint32_t payload_bytes);
+/* Borrow count six-byte Program::Answer records. SIZE_MAX means no generated
+ * vertex stage. When non-null, packed receives one state-list word per answer. */
+typedef uint64_t nvn_portable_answers_fn(const void *answers, size_t count, size_t generated_stage, uint32_t *packed);
+/* Borrowed recorded commands. The visitor is synchronous and must not unwind. */
+typedef void nvn_report_walk_fn(const uint64_t *handles, int n, int cb, const uint8_t *p, void *ctx,
+                                void (*report)(void *, uint64_t));
+/* Optional mkwvk_nvn_dispatch_v1. Immutable host data, installed after replay v2. */
+typedef struct { uint64_t fallback_state, work; } nvn_dispatch_masks;
+/* One C0 storage base per stage and one entry per aligned C2 word.
+ * Zero is unbound. High byte 1/2/3 selects texture/image/sampler, low byte the slot. */
+typedef struct { uint32_t ssbo_base[8]; uint16_t handles[320]; } nvn_memo_maps;
+/* Unsupported linear storage format -> same-class view. Packed image
+ * component by channel count and NVN ZERO, ONE, R, G, B or A. */
+typedef struct { uint8_t storage[256], pack[5][6]; } nvn_view_defaults;
+typedef struct { uint64_t first, n; uint8_t counted, color; } nvn_query_run;
+typedef struct {
+    double scale;
+    int64_t fixed;
+    uint64_t base;
+    uint8_t global;
+} nvn_counter_clock;
+typedef struct {
+    uint64_t addr, write_addr, words[2];
+    nvn_query_run run;
+    uint32_t log_type, timestamp_only;
+} nvn_counter_update;
+/* Close the run before sampling ticks. Replay writes the selected words
+ * to guest memory before assigning a sequence number to the report. */
+typedef void nvn_counter_report_fn(void *state, const uint8_t *payload, uint32_t bytes, uint64_t samples,
+                                  nvn_counter_clock *clock, uint64_t anchor, uint64_t (*ticks)(void),
+                                  nvn_counter_update *out);
+/* One status read. The caller tests late capture after releasing the read lock. */
+typedef struct { nvn_p_wait_event event; uint32_t have, action; } nvn_wait_command;
+typedef nvn_wait_command nvn_wait_command_fn(const uint8_t *payload, uint32_t bytes, uint32_t suspendable,
+                                            uint32_t resumed, uint32_t (*read)(uint64_t));
+/* Program answers by texture dimension, depth/integer and integer/image format. */
+typedef struct { uint8_t dim[128], channels[2][2], force_uint[2][8], view_type[9], image_format[8]; } nvn_answer_maps;
+/* One census of the translator's typed lists on a program cache miss.
+ * The top bit of a cached count word permits uniform-only refreshes.
+ * UINT64_MAX never enters the cache, even when all three counts fit. */
+typedef struct {
+    uint64_t buffers, images, views, stages;
+    uint32_t stage_mask, max_bank;
+    uint8_t global_bounds, writes, miss_log, sim_turf, computed_handle, storage_image;
+} nvn_desc_facts;
+typedef uint32_t nvn_desc_plan_fn(const nvn_desc_facts *, uint64_t *packed);
+typedef struct {
+    const nvn_dispatch_masks *masks;
+    nvn_desc_stages_fn *desc_stages;
+    nvn_image_shape_fn *image_shape;
+    nvn_report_walk_fn *report_walk;
+    nvn_mesh_registers_fn *mesh_registers;
+    nvn_portable_answers_fn *portable_answers;
+    nvn_image_storage_fn *image_storage;
+    const nvn_memo_maps *memo_maps;
+    const nvn_view_defaults *view_defaults;
+    nvn_counter_report_fn *counter_report;
+    nvn_wait_command_fn *wait_command;
+    const nvn_answer_maps *answer_maps;
+    nvn_desc_plan_fn *desc_plan;
+} nvn_dispatch_ops;
+NVN_STATIC_ASSERT(sizeof(nvn_image_shape) == 24 && offsetof(nvn_image_shape, levels) == 20 &&
+                  sizeof(nvn_image_storage) == 12 && offsetof(nvn_image_storage, alpha) == 8 &&
+                  sizeof(nvn_dispatch_masks) == 16 && offsetof(nvn_dispatch_masks, work) == 8 &&
+                  sizeof(nvn_memo_maps) == 672 && offsetof(nvn_memo_maps, handles) == 32 &&
+                  sizeof(nvn_view_defaults) == 286 && offsetof(nvn_view_defaults, pack) == 256 &&
+                  sizeof(nvn_counter_update) == 64 && offsetof(nvn_counter_update, run) == 32 &&
+                  offsetof(nvn_counter_update, log_type) == 56 &&
+                  sizeof(nvn_wait_command) == 24 && offsetof(nvn_wait_command, action) == 20 &&
+                  sizeof(nvn_answer_maps) == 165 && offsetof(nvn_answer_maps, channels) == 128 &&
+                  offsetof(nvn_answer_maps, force_uint) == 132 && offsetof(nvn_answer_maps, view_type) == 148 &&
+                  offsetof(nvn_answer_maps, image_format) == 157 &&
+                  sizeof(nvn_desc_facts) == 48 && offsetof(nvn_desc_facts, stage_mask) == 32 &&
+                  offsetof(nvn_desc_facts, storage_image) == 45 &&
+                  sizeof(nvn_dispatch_ops) == 13 * sizeof(void *), "NVN dispatch v1 layout");
+typedef int (*nvn_install_dispatch_fn)(const nvn_dispatch_ops *, size_t);
 /* One shader variant answer. Low seven bits hold the texture type, bit 7 the integer flag. */
 typedef uint8_t nvn_texture_answer_fn(int target, uint32_t vk_format);
 /* Only after a successful submitted header read. Unrecognized layouts keep all elements. */
@@ -514,7 +700,7 @@ NVN_STATIC_ASSERT(sizeof(nvn_pool_bounds) == 16 && sizeof(nvn_pointer_table) == 
 typedef nvn_pointer_table nvn_pointer_table_fn(const nvn_p_bind_buf storage[16], int stage, uint32_t limit,
                                                int (*read)(uint64_t, void *, uint64_t), uint64_t (*guest)(uint64_t),
                                                nvn_pool_bounds (*pool)(uint64_t));
-enum { NVN_WAIT_UNMET, NVN_WAIT_READY, NVN_WAIT_RECAPTURE };
+enum { NVN_WAIT_UNMET, NVN_WAIT_READY, NVN_WAIT_RECAPTURE, NVN_WAIT_SKIP, NVN_WAIT_CHECK_CAPTURE };
 typedef struct { uint32_t have, action; } nvn_wait_result;
 /* Read once per attempt. Only a met, suspendable wait may need a fresh capture. */
 typedef nvn_wait_result nvn_wait_fn(const uint8_t *payload, uint32_t bytes, uint32_t (*read)(uint64_t),
@@ -527,13 +713,6 @@ typedef struct { uint64_t addr, seq; } nvn_report_slot;
 typedef uint64_t nvn_report_visible_fn(nvn_report_slot *slots, uint64_t *seq, const uint64_t *words, size_t count,
                                        uint64_t cb, uint64_t offset, uint64_t visible, int (*read)(uint64_t, void *, uint64_t),
                                        int (*write)(uint64_t, const void *, uint64_t));
-typedef struct { uint64_t first, n; uint8_t counted, color; } nvn_query_run;
-typedef struct {
-    double scale;
-    int64_t fixed;
-    uint64_t base;
-    uint8_t global;
-} nvn_counter_clock;
 /* Close the run before sampling the clock. Guest writes stay with replay. */
 typedef nvn_query_run nvn_counter_fn(void *state, uint64_t type, uint64_t samples, nvn_counter_clock *clock,
                                      uint64_t anchor, uint64_t (*ticks)(void), uint64_t words[2]);

@@ -61,10 +61,20 @@ volatile LONG64 hos_present_count;
 static LONG64 InterlockedIncrement64(volatile LONG64 *n) { return ++*n; }
 static nvn_queue queue;
 static nvn_pool pool = {.gpu = 8};
+static _Alignas(nvn_pool) uint8_t pool_bytes[sizeof(nvn_pool) + 1];
+static int in_guest_window(const void *p, size_t n) {
+    if (n != sizeof(nvn_pool)) abort();
+    return p == &pool || p == pool_bytes + 1;
+}
 static uint64_t allocation;
+static uint64_t published_texture;
 static uint64_t h2g(const void *p) {
     if (p == &pool) return 7;
-    if (p == &preview_window.window) return 15;
+    if (p == &preview_window.window) {
+        /* Script a slot change during the preview metadata lookup. */
+        if (published_texture) preview_window.window.tex[2] = published_texture;
+        return 15;
+    }
     if (p == &state.window) return 3;
     if (p == &queue) return 2;
     if (p) abort();
@@ -114,13 +124,21 @@ static void *gw(uint64_t a, uint64_t n) {
     if (a == 25 && n <= 32) { sparse_span = n; return state.sparse + 1; }
     if (a == 26 && n <= sizeof state.created) { ++object_reads; return &state.created; }
     if (a >= 27 && a <= 28 && n <= sizeof(int)) return &state.view_result[a - 25];
-    if (a == 20 && n == state.image_texture.L.size && n <= 65536) {
-        static uint8_t package[65536];
+    if ((a == 20 || a == 29) && n == state.image_texture.L.size && n <= 65536) {
+        static _Alignas(uint64_t) uint8_t package[65537];
         note('G');
-        return package;
+        return package + (a & 1);
     }
     if (trace_value && a == 0x1234) { ++translations; return &queue; }
     abort();
+}
+static void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (a == UINT64_MAX && n == sizeof tex) return NULL;
+    if (a == UINT64_MAX && n == state.image_texture.L.size) {
+        note('G');
+        return NULL;
+    }
+    return gw(a, n);
 }
 static int env_on(const char *k) {
     if (strcmp(k, "HOS_NVN_SYNC_BLOCK") && strcmp(k, "HOS_SIZE_TRACE")) abort();
@@ -128,10 +146,15 @@ static int env_on(const char *k) {
 }
 static jmp_buf rejected;
 static const char *expect_error;
+static int plane_rejected;
 static int failed_write;
 static void die(const char *message, ...) {
-    if (expect_error && !strcmp(message, expect_error)) longjmp(rejected, 1);
-    abort();
+    if (!expect_error || strcmp(message, expect_error)) abort();
+    if (strstr(message, "stencil-plane ") == message) {
+        ++plane_rejected;
+        return;  /* Do not longjmp across the Rust mode check. */
+    }
+    longjmp(rejected, 1);
 }
 static int sync_log(void) { return trace_value; }
 static void hos_log(const char *fmt, ...) {
@@ -151,6 +174,7 @@ int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
 }
 int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
     if (state.builder_tex.pkg_data) {
+        if (((uintptr_t)src & 1) != (state.builder_tex.pkg_data & 1)) abort();
         if (gpu != state.image_texture.gpu || !gpu || !src || n != state.image_texture.L.size ||
             state.image_texture.serial) abort();
         note('W');
@@ -194,7 +218,10 @@ int rx_nvn_skip_tail_wait(uint64_t fence, uint64_t timeout) {
     return tail[state.tail_reads++];
 }
 static int hos_vcore_away(void) { note('A'); return core; }
-static void hos_vcore_back(void) { note('B'); }
+static void hos_vcore_back(void) {
+    if (published_texture == UINT64_MAX) preview_window.window.tex[2] = 12;
+    note('B');
+}
 static int64_t hos_now_ns(void) { note('N'); return 10 * state.events; }
 static void wait_note(int kind, int64_t t0) { if (t0 <= 0) abort(); note("STQ"[kind]); }
 static void hos_game_icall(Ctx *c, uint64_t target) {
@@ -323,10 +350,10 @@ static int64_t merged_stamp(void) {
     int64_t now = hos_now_ns();
     return state.events == 6 ? now - 20 : now;
 }
-static void merged_render_time(nvn_win *win, int i, int trace, const hos_nvn_present_host *host) {
+static int merged_render_time(nvn_win *win, int i, int trace, const hos_nvn_present_host *host, uint64_t *bad) {
     hos_nvn_present_host broken = *host;
     broken.now = merged_stamp;
-    hos_nvn_present(win, i, trace, &broken);
+    return hos_nvn_present(win, i, trace, &broken, bad);
 }
 #define hos_nvn_present merged_render_time
 #endif
@@ -342,8 +369,10 @@ static void rust_frame(Ctx *c) { if (rust_limiter(c)) abort(); }
 typedef void (*Call)(Ctx *);
 static void expect_rejection(Call call, Ctx *c) {
     if (setjmp(rejected)) { note('E'); return; }
+    plane_rejected = 0;
     call(c);
-    abort();
+    if (plane_rejected != 1) abort();
+    note('E');
 }
 static unsigned cases, zero_checks, clocks_saved, align_layouts, view_layouts, view_reads_saved;
 static unsigned storage_reads_saved;
@@ -419,8 +448,9 @@ static void check(const char *name, Call ref, Call rust, uint64_t a, uint64_t b,
         fprintf(stderr, "%s case %u: builder reads %u vs %u\n", name, cases, ref_builders, builder_reads);
         exit(1);
     }
-    if ((rust == rust_nvnTextureBuilderGetStorageAlignment || no_layer) && layout_calls) {
-        fprintf(stderr, "%s still evaluated %u full layouts\n", name, layout_calls);
+    if ((rust == rust_nvnTextureBuilderGetStorageAlignment || rust == rust_nvnTextureInitialize ||
+         rust == rust_nvnTextureInitializeFromNativeImage || no_layer) && layout_calls) {
+        fprintf(stderr, "%s still called the host layout bridge %u times\n", name, layout_calls);
         exit(1);
     }
     if (rust == rust_nvnQueuePresentTexture && b == 15) state.window = preview_window.window;
@@ -510,6 +540,104 @@ static void reset(uint32_t fenced, uint64_t fence) {
     memset(&state, 0, sizeof state);
     state.sync = (nvn_sync){0x12345678, fenced, fence};
 }
+static void check_present_failures(void) {
+    detached_idle_enabled = 1;
+    detached_published_generation = 45;
+    for (unsigned flags = 0; flags < 16; ++flags) {
+        reset(0, 0);
+        hos_present_count = 0;
+        core = flags & 1;
+        tracing = flags & 2;
+        int index = flags & 4 ? 4 : 2;
+        published_texture = flags & 8 ? UINT64_MAX : 0;
+        const uint64_t expected = index < 4 ? published_texture : 0;
+        nvn_win *win = &preview_window.window;
+        /* A corrupted count may pass the initial guest check but cannot
+           make a fifth physical slot. The next field is the present count. */
+        *win = (nvn_win){.ntex = 5, .presents = 12};
+        uint64_t bad = 1;
+        expect_error = NULL;
+        if (hos_nvn_present(win, index, tracing, &present_host, &bad) || bad != expected ||
+            win->presents != 12 || hos_present_count || state.texture_lookups || state.last_generation != 45)
+            abort();
+        if (core && published_texture && win->tex[2] != 12) abort();
+        reset(0, 0);
+        win->tex[2] = 0;
+        expect_error = expected ? "guest memory %#llx + %#llx is outside the guest window" : "window texture %d";
+        Ctx c = {.x = {2, 15, (uint64_t)index}};
+        expect_rejection(rust_nvnQueuePresentTexture, &c);
+        const char *order = tracing ? (core ? "NFANBE" : "NFANE") : (core ? "FABE" : "FAE");
+        if (strcmp(state.order, order) || state.last_generation != 45 || win->presents != 12 ||
+            hos_present_count || state.texture_lookups) abort();
+    }
+    published_texture = 0;
+    detached_idle_enabled = tracing = core = 0;
+    reset(0, 0);
+    expect_error = "present of window texture %d";
+    Ctx c = {.x = {2, 15, UINT64_MAX}};
+    expect_rejection(rust_nvnQueuePresentTexture, &c);
+    if (strcmp(state.order, "E")) abort();
+    expect_error = NULL;
+}
+static void override_native_layout(nvn_tex *t) {
+    if (t->gpu || t->serial || t->d.swizzle_r) abort();
+    t->d.swizzle_r = 5;
+    nvn_tex_layout(&t->d, &t->L);
+    note('B');
+}
+static void check_native_layout(void) {
+    reset(0, 0);
+    nvn_tex *t = &state.image_texture;
+    t->magic = NVN_MAGIC('T', 'E', 'X', 0);
+    t->serial = 9;
+    /* With identical guest addresses, the image sees target as format,
+       format as width, flags as height and samples:width as storage.
+       Only the Rust entry reads the overlapping spans. */
+    state.image.storage = 1ull << 32;
+    const nvn_native_image *same = (const nvn_native_image *)(const void *)t;
+    if (hos_nvn_image_texture(t, same, &texture_host, NULL) || strcmp(state.order, "DRSPC") ||
+        state.released.serial != 9 || t->gpu != state.image.storage || t->d.format != 1 || t->d.width != 1 ||
+        t->d.height != 0x41 || t->d.stride != 4 || t->d.swizzle_r != 2 || t->d.swizzle_g != 3 ||
+        t->d.swizzle_b != 4 || t->d.swizzle_a != 5 || memcmp((const uint8_t *)&t->L + 36, "\0\0\0\0", 4) ||
+        memcmp(t, &state.created, sizeof *t)) abort();
+    reset(0, 0);
+    state.image = (nvn_native_image){.magic = NVN_MAGIC('N', 'I', 'M', 'G'), .format = NVN_FORMAT_RGBA8,
+                                     .width = 4, .height = 8, .storage = 123};
+    if (!hos_nvn_image_texture(t, &state.image, &texture_host, override_native_layout) ||
+        strcmp(state.order, "BSPC") || state.created.d.swizzle_r != 5 || t->gpu != 123) abort();
+}
+static void check_texture_failures(void) {
+    /* A rejected pool or package must return through Rust before the host
+       diagnoses it. A zero GPU address rejects the package before translation. */
+    const struct { const void *pool; int64_t off; int status; const char *error, *order; } failures[] = {
+        {pool_bytes, 0, HOS_NVN_TEX_POOL_RANGE, "object pointer %p is outside the guest window", "DRE"},
+        {pool_bytes + 1, 0, HOS_NVN_TEX_POOL_ALIGN, "invalid texture pool", "DRE"},
+        {&pool, 0, HOS_NVN_TEX_DATA_RANGE, "guest memory %#llx + %#llx is outside the guest window", "DRGE"},
+        {&pool, -(int64_t)pool.gpu, 0, "packaged texture data without storage", "DRE"},
+    };
+    for (size_t i = 0; i < sizeof failures / sizeof failures[0]; ++i) {
+        reset(0, 0);
+        nvn_tex_builder *b = &state.builder_tex;
+        b->d = (nvn_texdesc){.target = 2, .format = 0x25, .flags = 0x200, .depth = 33, .pkg_block_h = -127};
+        memcpy(&b->pool, &failures[i].pool, sizeof b->pool);
+        b->off = failures[i].off;
+        b->pkg_data = UINT64_MAX;
+        state.image_texture.magic = NVN_MAGIC('T', 'E', 'X', 0);
+        state.image_texture.serial = 9;
+        State before;
+        memcpy(&before, &state, sizeof before);
+        expect_error = NULL;
+        if (hos_nvn_texture_init(&state.image_texture, b, 0, &texture_host) != failures[i].status ||
+            state.serial || state.image_texture.serial) abort();
+        memcpy(&state, &before, sizeof state);
+        expect_error = failures[i].error;
+        Ctx c = {.x = {18, 19}};
+        expect_rejection(rust_nvnTextureInitialize, &c);
+        if (state.serial || state.image_texture.serial || state.image_texture.L.size != 32768 ||
+            strcmp(state.order, failures[i].order)) abort();
+    }
+    expect_error = NULL;
+}
 static void check_storage(void) {
     reset(0, 0);
     for (int i = 0; i < 3; ++i) {
@@ -581,8 +709,11 @@ static void check_views(void) {
     CHECK(nvnTextureViewSetLayers, 21, 65536, 0);
     expect_error = "texture view swizzle %u";
     CHECK(nvnTextureViewSetSwizzle, 21, 2, 3);
+    expect_error = NULL;
+    CHECK(nvnTextureViewSetDepthStencilMode, UINT64_MAX, 0xabcdef1200000000ull, 0);
     expect_error = "stencil-plane texture view sampling";
     CHECK(nvnTextureViewSetDepthStencilMode, 21, 1, 0);
+    CHECK(nvnTextureViewSetDepthStencilMode, UINT64_MAX, 0xabcdef1280000000ull, 0);
     expect_error = NULL;
     printf("%u repeated view translations avoided\n", view_reads_saved);
 }
@@ -622,8 +753,11 @@ static void check_builder(void) {
     if (state.events != (block ? 24u : 0u)) abort();
     expect_error = "texture swizzle %u";
     CHECK(nvnTextureBuilderSetSwizzle, 19, 1, 3);
+    expect_error = NULL;
+    CHECK(nvnTextureBuilderSetDepthStencilMode, UINT64_MAX, 0xabcdef1200000000ull, 0);
     expect_error = "stencil-plane texture sampling";
     CHECK(nvnTextureBuilderSetDepthStencilMode, 19, 1, 0);
+    CHECK(nvnTextureBuilderSetDepthStencilMode, UINT64_MAX, 0xabcdef1280000000ull, 0);
     expect_error = NULL;
     CHECK(nvnTextureBuilderSetStorage, 0, 7, 17);
     CHECK(nvnTextureBuilderSetSwizzle, 0, 1, 2);
@@ -833,7 +967,8 @@ int main(int argc, char **argv) {
         unsigned window = flags & 16 ? 15 : 3;
         state.window.ntex = 3;
         state.window.presents = UINT64_MAX;
-        state.window.tex[2] = 12;
+        published_texture = detached_idle_enabled && window == 15 ? 12 : 0;
+        state.window.tex[2] = published_texture ? UINT64_MAX : 12;
         state.window.crop[2] = 800;
         CHECK(nvnQueuePresentTexture, 2, window, 2);
         const char *order = tracing ? (core ? "NFANPNBND" : "NFANPNND") : (core ? "FAPBD" : "FAPD");
@@ -842,6 +977,7 @@ int main(int argc, char **argv) {
         if (state.last_generation != state.generation || state.last_window != (detached_idle_enabled ? window : 0) ||
             state.last_queue != (detached_idle_enabled ? 18u : 0) || state.last_instance != (detached_idle_enabled ? 7u : 0)) return 1;
     }
+    check_present_failures();
     for (unsigned flags = 0; flags < 8; ++flags) {
         reset(0, 0);
         memset(&state.img_builder, 0xa5, sizeof state.img_builder);
@@ -890,7 +1026,7 @@ int main(int argc, char **argv) {
         b->off = flags & 2 ? -16 : 8;
         b->has_layout = !!(flags & 4);
         memset(b->layout, 0xa5, sizeof b->layout);
-        b->pkg_data = flags & 8 ? 20 : 0;
+        b->pkg_data = flags & 8 ? (flags & 4 ? 29 : 20) : 0;
         u_ = flags & 16 ? &detached_descriptor_only : NULL;
         failed_write = !!(flags & 32);
         hos_scene_rgba16f = flags & 64 ? 1 : 0;
@@ -916,6 +1052,8 @@ int main(int argc, char **argv) {
     u_ = NULL;
     reset(0, 0);
     CHECK(nvnTextureInitialize, 18, 0, 0);
+    check_native_layout();
+    check_texture_failures();
     check_scene_format();
     check_storage();
     check_view_offsets();

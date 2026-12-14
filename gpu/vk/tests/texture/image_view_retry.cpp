@@ -24,6 +24,8 @@ struct Texture {
     VkImage image = reinterpret_cast<VkImage>(uintptr_t(1));
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM; VkImageType type = VK_IMAGE_TYPE_2D;
+    VkFormat sampled_format = VK_FORMAT_UNDEFINED;
+    int nvn_format = 0;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     uint32_t width=64, height=64, levels=4, skip=0, layers=2, depth=8, id=1;
     uint64_t gpu=0x1000, view_failed_frame=0; bool astc=false, bc=false, cube=false;
@@ -34,6 +36,8 @@ int astc_native() { return 0; }
 int r5g5b5a1_sampled() { return 0; }
 #ifdef LS_NVN_PARITY
 extern "C" nvn_view_format_fn hos_nvn_replay_view_format;
+extern "C" const nvn_view_defaults hos_nvn_replay_view_defaults;
+const nvn_view_defaults* transfer_view_defaults() { return &hos_nvn_replay_view_defaults; }
 nvn_view_format_fn* transfer_view_format() { return hos_nvn_replay_view_format; }
 extern "C" nvn_swizzle_fn hos_nvn_replay_swizzle;
 extern "C" nvn_view_range_fn hos_nvn_replay_view_range;
@@ -41,6 +45,7 @@ nvn_swizzle_fn* transfer_swizzle() { return hos_nvn_replay_swizzle; }
 nvn_view_range_fn* transfer_view_range() { return hos_nvn_replay_view_range; }
 #else
 nvn_view_format_fn* transfer_view_format() { return nullptr; }
+const nvn_view_defaults* transfer_view_defaults() { return nullptr; }
 nvn_swizzle_fn* transfer_swizzle() { return nullptr; }
 nvn_view_range_fn* transfer_view_range() { return nullptr; }
 #endif
@@ -96,13 +101,17 @@ VkImageView route(Texture& tex, const std::string& name, uint32_t level=0) {
     input.d.format=NVN_FORMAT_RGBA8; input.d.swizzle_g=1; input.d.swizzle_b=2; input.d.swizzle_a=3;
     nvn_view v{}; v.set_levels=true; v.base_level=level; v.nlevels=1;
     const auto use=name=="sample" ? ViewUse::Sample : name=="storage" ? ViewUse::Storage : ViewUse::Attachment;
-    return texture_view(&tex,&input,&v,VK_IMAGE_VIEW_TYPE_2D_ARRAY,use,nullptr,VK_FORMAT_UNDEFINED);
+    return texture_view(&tex,&input,&v,VK_IMAGE_VIEW_TYPE_2D_ARRAY,use,nullptr,VK_FORMAT_UNDEFINED,nullptr);
 }
 void verify_cache(const Texture& t) {
     for (auto [key,v] : t.views) { (void)key; require(!v || live.count(v), "cache owns only live handles"); }
 }
 int run(const std::string& name,const std::string& test) {
     Texture t;
+    if (name == "sample") {
+        t.nvn_format = NVN_FORMAT_RGBA8;
+        t.sampled_format = VK_FORMAT_R8G8B8A8_UNORM;
+    }
     if (name == "factory") {
         VkResult result=VK_SUCCESS;
         t.format=VK_FORMAT_BC3_UNORM_BLOCK;
@@ -182,15 +191,56 @@ TEST_CASE("a volume attachment selects a single slice, an unavailable sampled vi
     v.set_layers = 1, v.min_layer = 8, v.set_levels = 1, v.base_level = 3;
     creates.clear();
     dev.view_2d_of_3d = false;
-    CHECK_FALSE(texture_view(&t, &guest, &v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, nullptr, VK_FORMAT_UNDEFINED));
+    uint32_t level = UINT32_MAX;
+    CHECK_FALSE(texture_view(&t, &guest, &v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, nullptr, VK_FORMAT_UNDEFINED, &level));
+    CHECK(level == UINT32_MAX);
     CHECK(creates.empty());
     dev.view_2d_of_3d = true;
-    REQUIRE(texture_view(&t, &guest, &v, VK_IMAGE_VIEW_TYPE_3D, ViewUse::Attachment, nullptr, VK_FORMAT_UNDEFINED));
+    REQUIRE(texture_view(&t, &guest, &v, VK_IMAGE_VIEW_TYPE_3D, ViewUse::Attachment, nullptr, VK_FORMAT_UNDEFINED, &level));
+    CHECK(level == image_level(&t, view_level(&v)));
+    CHECK(view_layer(&v) == 8);
+    level = UINT32_MAX;
+    REQUIRE(texture_view(&t, &guest, &v, VK_IMAGE_VIEW_TYPE_3D, ViewUse::Attachment, nullptr, VK_FORMAT_UNDEFINED, &level));
+    CHECK(level == 1);
     REQUIRE(creates.size() == 1);
     CHECK(creates[0].viewType == VK_IMAGE_VIEW_TYPE_2D);
     CHECK(creates[0].subresourceRange.baseMipLevel == 1);
     CHECK(creates[0].subresourceRange.baseArrayLayer == 5);
     CHECK(creates[0].subresourceRange.layerCount == 1);
+}
+
+TEST_CASE("BC block attachments select the requested slice within the retained mip") {
+    using namespace fixture;
+    Texture t;
+    t.type = VK_IMAGE_TYPE_3D;
+    t.format = VK_FORMAT_BC3_UNORM_BLOCK;
+    t.layers = 1;
+    t.levels = 5;
+    for (unsigned d : {1u, 5u, 17u, 32u}) {
+        t.depth = d;
+        for (unsigned skip : {0u, 2u, 5u}) {
+            t.skip = skip;
+            for (unsigned mip : {0u, 1u, 3u, 5u, 6u, 255u}) {
+                for (unsigned layer : {0u, 1u, 4u, 16u, 65535u}) {
+                    nvn_view v{};
+                    v.set_levels = 1, v.base_level = mip;
+                    v.set_layers = 1, v.min_layer = layer;
+                    const uint32_t old_level = image_level(&t, view_level(&v));
+                    const uint32_t old_depth = std::max(1u, d >> old_level);
+                    uint32_t level, depth, slice;
+                    REQUIRE(block_attachment_slice(&t, &v, level, depth, slice));
+                    CHECK(level == old_level);
+                    CHECK(depth == old_depth);
+                    CHECK(slice == std::min(view_layer(&v), old_depth - 1));
+                }
+            }
+        }
+    }
+    uint32_t level, depth, slice;
+    REQUIRE(block_attachment_slice(&t, nullptr, level, depth, slice));
+    CHECK((level == 0 && depth == t.depth && slice == 0));
+    t.levels = 0;
+    CHECK_FALSE(block_attachment_slice(&t, nullptr, level, depth, slice));
 }
 
 #ifdef LS_NVN_PARITY

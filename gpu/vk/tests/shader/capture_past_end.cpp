@@ -29,7 +29,9 @@ static struct { int (*gpu_read)(uint64_t, void*, uint64_t); } guest, *host = &gu
 extern "C" nvn_stage_end_fn hos_nvn_replay_stage_end;
 extern "C" nvn_code_key_fn hos_nvn_replay_code_key;
 extern "C" nvn_stage_info_fn hos_nvn_replay_stage_info;
+extern "C" nvn_mesh_registers_fn hos_nvn_mesh_registers;
 static bool rust = true;
+nvn_mesh_registers_fn* transfer_mesh_registers() { return rust ? hos_nvn_mesh_registers : nullptr; }
 nvn_stage_end_fn* transfer_stage_end() { return rust ? hos_nvn_replay_stage_end : nullptr; }
 nvn_code_key_fn* transfer_code_key() { return rust ? hos_nvn_replay_code_key : nullptr; }
 nvn_stage_info_fn* transfer_stage_info() { return rust ? hos_nvn_replay_stage_info : nullptr; }
@@ -37,6 +39,7 @@ nvn_stage_info_fn* transfer_stage_info() { return rust ? hos_nvn_replay_stage_in
 nvn_stage_end_fn* transfer_stage_end() { return nullptr; }
 nvn_code_key_fn* transfer_code_key() { return nullptr; }
 nvn_stage_info_fn* transfer_stage_info() { return nullptr; }
+nvn_mesh_registers_fn* transfer_mesh_registers() { return nullptr; }
 #endif
 
 #include "cut/shader_parse_code.inc"
@@ -196,6 +199,41 @@ TEST_CASE("NVN2 compute spills require matching thread and warp sizes within 64 
             CHECK(code.local_memory == (local <= 65536 && warp == local * 32 ? local : 0));
         }
     }
+}
+
+TEST_CASE("NVN2 mesh registers preserve points, triangles, both output limits and optional task payloads") {
+    Code mesh{}, task{};
+    mesh.topology = 1;
+    mesh.max_vertices = 64;
+    mesh.max_primitives = 126;
+    mesh.mesh_threads = 65;
+    const auto points = mesh_registers_of(nullptr, mesh);
+    CHECK(points[0] == ((126u << 4) | (126u << 13)));
+    CHECK(points[1] == (63u << 20));
+    CHECK(points[2] == 0);
+    mesh.topology = 3;
+    mesh.max_vertices = 512;
+    task.mesh_threads = 7;
+    task.payload_bytes = 129;
+    const auto triangles = mesh_registers_of(&task, mesh);
+    CHECK(triangles[0] == (4u | (256u << 4) | (256u << 13)));
+    CHECK(triangles[2] == (7u | (2u << 12) | (2u << 22)));
+#ifdef LS_NVN_PARITY
+    for (uint32_t topology = 0; topology < 256; ++topology) {
+        mesh.topology = topology;
+        mesh.max_vertices = topology * 2;
+        mesh.max_primitives = 255 - topology;
+        mesh.mesh_threads = topology;
+        task.mesh_threads = 255 - topology;
+        for (uint32_t bytes : {0u, 1u, 127u, 128u, 129u, 65408u, 65409u, 65535u, UINT32_MAX - 127, UINT32_MAX}) {
+            task.payload_bytes = bytes;
+            rust = false;
+            const auto expected = mesh_registers_of(&task, mesh);
+            rust = true;
+            CHECK(mesh_registers_of(&task, mesh) == expected);
+        }
+    }
+#endif
 }
 
 TEST_CASE("task and mesh share packed limits but only mesh accepts a complete geometry header") {

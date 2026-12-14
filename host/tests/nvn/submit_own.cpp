@@ -14,8 +14,10 @@ extern "C" int fx_recording_copies(void);
 extern "C" int fx_recording_nodes(void);
 extern "C" int fx_retire_progress(void);
 extern "C" int fx_invalid_commands(int truncated, int submit);
+extern "C" int fx_invalid_mark(void);
 static int run_case(const std::string& k) {
     if (k == "nodes") return fx_recording_nodes();
+    if (k == "short-mark") return fx_invalid_mark();
     if (k == "null-list" || k == "short-list") return fx_invalid_commands(k == "short-list", 0);
     if (k == "null-submit" || k == "short-submit") return fx_invalid_commands(k == "short-submit", 1);
     return submit_own_case(k.c_str());
@@ -29,6 +31,12 @@ TEST_CASE("a nonempty command array is checked before its first handle") {
         CHECK(short_list.status == 3);
         CHECK(src_has(short_list.out, "outside the guest window"));
     }
+}
+
+TEST_CASE("a truncated control mark fails before publishing the recording") {
+    const auto rejected = run_self("short-mark");
+    CHECK(rejected.status == 3);
+    CHECK(src_has(rejected.out, "guest memory 0xffff8 + 0x10 is outside the guest window"));
 }
 
 TEST_CASE("recording growth leaves the reserve and returns the previous block") { CHECK(fx_recording_pool()); }

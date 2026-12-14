@@ -146,6 +146,48 @@ fn depth_or_stencil(vk: u32) -> bool {
     matches!(vk, 124..=127 | 129 | 130)
 }
 
+#[repr(C)]
+struct ViewDefaults {
+    storage: [u8; 256],
+    pack: [[u8; 6]; 5],
+}
+
+// Only after the device rejects storage images of the linear format.
+// Compressed formats bind a block as one integer texel of matching size.
+const fn storage_fallback(vk: u8) -> u8 {
+    match vk {
+        10 => 13,                               // R8_UINT
+        17 | 71 => 74,                          // R16_UINT
+        38 | 44 | 64 | 122 | 123 => 98,         // R32_UINT
+        91 | 92 | 131 | 133 | 139 | 140 => 101, // RG32_UINT
+        135 | 137 | 141..=145 => 107,           // RGBA32_UINT
+        _ => vk,
+    }
+}
+
+#[allow(unsafe_code)]
+#[unsafe(export_name = "hos_nvn_replay_view_defaults")]
+static VIEW_DEFAULTS: ViewDefaults = {
+    assert!(size_of::<ViewDefaults>() == 286 && offset_of!(ViewDefaults, pack) == 256);
+    let mut storage = [0; 256];
+    let mut i = 0;
+    while i < storage.len() {
+        storage[i] = storage_fallback(i as u8);
+        i += 1;
+    }
+    // The guest swizzle addresses ZERO, ONE, R, G, B, A in that order.
+    // On the replacement's RGBA image, missing color reads zero, alpha one.
+    let [zero, one, r, g, b, a] = [1, 2, 3, 4, 5, 6]; // VkComponentSwizzle
+    let pack = [
+        [zero, one, zero, zero, zero, one],
+        [zero, one, r, zero, zero, one],
+        [zero, one, r, g, zero, one],
+        [zero, one, r, g, b, one],
+        [zero, one, r, g, b, a],
+    ];
+    ViewDefaults { storage, pack }
+};
+
 // RGB images use the equivalent RGBA format. The original byte width
 // determines whether a raw view can hold one block of a BC volume.
 fn widened(vk: u32) -> (u32, u32) {
@@ -155,6 +197,45 @@ fn widened(vk: u32) -> (u32, u32) {
         104..=106 => (vk + 3, 12),
         _ => (vk, 0),
     }
+}
+
+#[repr(C)]
+struct ImageStorage {
+    vk: u32,
+    widened_from: u32,
+    alpha: u32,
+}
+
+const _: () = {
+    assert!(size_of::<ImageStorage>() == 12);
+    assert!(offset_of!(ImageStorage, widened_from) == 4 && offset_of!(ImageStorage, alpha) == 8);
+};
+
+// The caller already resolved device-dependent NVN formats. Preserve the
+// source type for alpha before converting RGB to its RGBA storage format.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_image_storage(source: u32, decoded_astc: i32) -> ImageStorage {
+    let (vk, widened_from) = widened(source);
+    let vk = if depth_or_stencil(vk) {
+        vk
+    } else if decoded_astc != 0 {
+        37 // RGBA8_UNORM
+    } else {
+        linear_twin(vk)
+    };
+    // Alpha one in the original component encoding (#923). The uploader
+    // appends the low one, two or four bytes to each widened texel.
+    let alpha = match source {
+        24 => 0x7f,                         // RGB8_SNORM
+        27 | 28 | 88 | 89 | 104 | 105 => 1, // RGB integer
+        84 => 0xffff,                       // RGB16_UNORM
+        85 => 0x7fff,                       // RGB16_SNORM
+        90 => 0x3c00,                       // RGB16_SFLOAT
+        106 => 0x3f80_0000,                 // RGB32_SFLOAT
+        _ => 0xff,                          // RGB8_UNORM, unused for other formats
+    };
+    ImageStorage { vk, widened_from, alpha }
 }
 
 #[repr(C)]

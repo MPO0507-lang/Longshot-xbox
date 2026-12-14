@@ -47,7 +47,7 @@ struct Builder {
 }
 
 /// Mutable guest representation. Only completed objects may be borrowed as
-/// immutable snapshots below. Native images still use the host's C bitfields.
+/// immutable snapshots below.
 #[repr(C)]
 pub(crate) struct Object {
     magic: u32,
@@ -79,9 +79,13 @@ pub(crate) struct TextureHost {
     insert: unsafe extern "C" fn(*const Object),
     created: unsafe extern "C" fn(*const Object),
     scene_on: extern "C" fn() -> i32,
-    layout: unsafe extern "C" fn(*mut Object) -> u64,
+    pool_base: unsafe extern "C" fn(*const c_void, *mut u64) -> i32,
     write_package: extern "C" fn(u64, u64, u64) -> i32,
 }
+
+const _: () = {
+    assert!(size_of::<TextureHost>() == 64 && offset_of!(TextureHost, pool_base) == 48);
+};
 
 // nvn_texdesc on the supported little-endian hosts: package byte, four
 // three-bit swizzles, then twelve reserved bits included in the scene hash.
@@ -266,6 +270,20 @@ unsafe extern "C" fn hos_nvn_made_desc(src: *mut Builder, scene_on: extern "C" f
     }
 }
 
+impl Object {
+    /// # Safety
+    /// The caller owns a cleared native texture with initialized display fields.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn display_layout(dst: *mut Self) {
+        // SAFETY: the display description and layout occupy disjoint fields.
+        // There is no package byte or reserved swizzle data on a fresh object.
+        unsafe {
+            (*dst).desc.packed = packed_swizzle([2, 3, 4, 5]);
+            (*dst).desc.fields.write_layout(0, &raw mut (*dst).layout);
+        }
+    }
+}
+
 impl TextureHost {
     /// # Safety
     /// The caller owns the guest object. Any previously live texture is
@@ -304,7 +322,8 @@ impl TextureHost {
 /// # Safety
 /// The caller checks both guest spans and owns the output and builder during
 /// this call. The host checks any stored pool pointer and package data span.
-/// All callbacks borrow or copy their inputs before returning.
+/// All callbacks borrow or copy their inputs before returning. The storage
+/// callbacks return 1 for success or a host diagnostic code on failure.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn hos_nvn_texture_init(
@@ -324,12 +343,29 @@ unsafe extern "C" fn hos_nvn_texture_init(
         (*dst).has_layout = (*src).has_layout;
         // The layout bytes may be unset for non-packaged textures.
         core::ptr::copy(&raw const (*src).package, &raw mut (*dst).package, 1);
-        let base = (host.layout)(dst);
-        let gpu = if (*dst).pool.is_null() { 0 } else { base.wrapping_add_signed((*dst).offset) };
+        let desc = (*dst).desc;
+        // pkg_block_h is the signed low byte of the C description's packed word.
+        desc.fields.write_layout(i32::from(desc.packed as i8), &raw mut (*dst).layout);
+        let gpu = if (*dst).pool.is_null() {
+            0
+        } else {
+            let mut base = 0;
+            let status = (host.pool_base)((*dst).pool, &raw mut base);
+            if status != 1 {
+                return status;
+            }
+            base.wrapping_add_signed((*dst).offset)
+        };
         (*dst).gpu = gpu;
         let data = (*src).package_data;
-        if data != 0 && (gpu == 0 || (host.write_package)(gpu, data, (*dst).layout.size) == 0) {
-            return 0;
+        if data != 0 {
+            if gpu == 0 {
+                return 0;
+            }
+            let status = (host.write_package)(gpu, data, (*dst).layout.size);
+            if status != 1 {
+                return status;
+            }
         }
         // Preview construction assigns a serial. Publication waits for staging.
         host.finish(dst, preview == 0);
@@ -389,7 +425,10 @@ struct LiveTexture {
     serial: u64,
 }
 
+mod registry;
+
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct TextureSlot {
     texture: LiveTexture,
     view: MaybeUninit<View>,
@@ -505,6 +544,29 @@ impl Hash for Pin<'_> {
 // The producer and replay can keep these pointers to process exit. Like the original
 // C table, this owns a permanent copy per distinct key, with no eviction or mutation.
 static PINS: LazyLock<Mutex<HashSet<Pin<'static>>>> = LazyLock::new(Mutex::default);
+
+/// # Safety
+/// The guest range covers a texture, possibly copied to an odd address.
+/// A nonzero serial identifies an initialized object, including its key bytes.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn pin_target(source: *const u8, count: &AtomicUsize) -> Option<*const c_void> {
+    let ptr = source.cast::<Texture>();
+    // SAFETY: check the serial before borrowing any part of the key.
+    if unsafe { (&raw const (*ptr).serial).read_unaligned() } == 0 {
+        return None;
+    }
+    let copy;
+    // SAFETY: only the aligned case can be borrowed directly. The pin table owns its copy.
+    let texture = unsafe {
+        if ptr.is_aligned() {
+            &*ptr
+        } else {
+            copy = ptr.read_unaligned();
+            &copy
+        }
+    };
+    Some(hos_nvn_pin_texture(texture, count).cast())
+}
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

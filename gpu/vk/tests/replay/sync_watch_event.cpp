@@ -5,8 +5,11 @@
 #include "self_run.h"
 #include "source_text.h"
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
+#include <new>
 #include <climits>
 #include <condition_variable>
+#include <unordered_set>
 #include <utility>
 #include "hold_gpu.h"
 
@@ -43,33 +46,88 @@ void schedule() {   // (a look: the CPU's signals settled)
 }
 void burst_end() {}
 struct QueueRun {
-    bool waiting = false, mem = false;   // (stopped; at an event whose value is guest memory's)
-    bool blocked() const { return waiting; }
+    bool waiting = false;
+    uint64_t p = 0;
+    bool later = false;
+    bool blocked() const { return waiting || later; }
 };
-std::unordered_map<uint64_t, QueueRun> qruns;
+struct Queues : std::unordered_map<uint64_t, QueueRun> {
+    unsigned scans = 0;
+    auto begin() {
+        ++scans;
+        return std::unordered_map<uint64_t, QueueRun>::begin();
+    }
+} qruns;
+static unsigned probes;
+struct WaitEvent { uint64_t gpu; };
+WaitEvent wait_at(uint64_t p) { ++probes; return {p}; }
 void drain(int) {
     drains++, drain_ns = ns_now();
     for (auto& [queue, q] : qruns) q.waiting = false;
 }
-bool waits_on_memory_event() {
-    for (const auto& [queue, q] : qruns)
-        if (q.waiting && q.mem) return true;
-    return false;
-}
-struct nvn_tex {};
-struct nvn_prog {};
+struct nvn_tex { int id; };
+struct nvn_prog { int id; };
 std::mutex held_mu;
 std::vector<nvn_tex> held_tex_releases;
 std::vector<nvn_prog> held_prog_releases;
-void do_texture_released(const nvn_tex*) {}
-void do_program_released(const nvn_prog*) {}
+std::vector<int> released;
+void do_texture_released(const nvn_tex* t) { released.push_back(t->id); }
+void do_program_released(const nvn_prog* p) { released.push_back(p->id); }
 // (event_signal_queued's: the replay on the submitting thread; the job half is never taken)
 bool async_on() { return false; }
 std::mutex ev_cpu_mu;
 std::vector<std::pair<uint64_t, uint32_t>> ev_cpu_pending;
 std::unordered_map<uint64_t, uint64_t> ev_cpu_captures;
+std::unordered_map<uint64_t, uint32_t> ev_values;
+std::unordered_set<uint64_t> cpu_events;
 std::atomic<bool> ev_cpu_any{false};
-uint64_t memory_captures_begun() { return 0; }
+uint64_t captures_begun, epoch_reads;
+uint64_t memory_captures_begun() { ++epoch_reads; return captures_begun; }
+std::atomic<const nvn_lifecycle_ops*> published_lifecycle_ops{nullptr};
+unsigned fail_at;
+uint64_t signal_key(uint64_t gpu) {
+    if (fail_at && --fail_at == 0) throw std::bad_alloc();
+    return gpu;
+}
+#ifdef LS_NVN_PARITY
+extern "C" nvn_signals_create_fn hos_nvn_signals_create;
+extern "C" nvn_signals_destroy_fn hos_nvn_signals_destroy;
+extern "C" nvn_signals_enqueue_fn hos_nvn_signals_enqueue;
+extern "C" nvn_signals_pending_fn hos_nvn_signals_pending;
+extern "C" nvn_signals_ack_fn hos_nvn_signals_ack;
+extern "C" nvn_signals_uncaptured_fn hos_nvn_signals_uncaptured;
+extern "C" nvn_events_create_fn hos_nvn_events_create;
+extern "C" nvn_events_destroy_fn hos_nvn_events_destroy;
+extern "C" nvn_events_apply_fn hos_nvn_events_apply;
+extern "C" nvn_events_status_fn hos_nvn_events_status;
+extern "C" nvn_events_signal_fn hos_nvn_events_signal;
+bool reject_enqueue;
+static const nvn_lifecycle_ops signal_ops = [] {
+    nvn_lifecycle_ops ops{};
+    ops.signals_create = hos_nvn_signals_create;
+    ops.signals_destroy = hos_nvn_signals_destroy;
+    ops.signals_enqueue = [](nvn_cpu_signals* p, uint64_t gpu, uint32_t value, uint64_t (*epoch)()) {
+        return reject_enqueue ? 0 : hos_nvn_signals_enqueue(p, gpu, value, epoch);
+    };
+    ops.signals_pending = hos_nvn_signals_pending;
+    ops.signals_ack = hos_nvn_signals_ack;
+    ops.signals_uncaptured = hos_nvn_signals_uncaptured;
+    ops.events_create = hos_nvn_events_create;
+    ops.events_destroy = hos_nvn_events_destroy;
+    ops.events_status = hos_nvn_events_status;
+    ops.events_signal = hos_nvn_events_signal;
+    ops.events_apply = [](nvn_replay_events* p, const nvn_cpu_signal* pending, size_t count, uint32_t flags) {
+        if (fail_at && fail_at <= count) {
+            const auto prefix = fail_at - 1;
+            fail_at = 0;
+            EXPECT(hos_nvn_events_apply(p, pending, prefix, flags));
+            return 0;
+        }
+        return hos_nvn_events_apply(p, pending, count, flags);
+    };
+    return ops;
+}();
+#endif
 enum { JOB_EVENT_SIGNAL = 1 };
 struct Job {
     explicit Job(int k) : kind(k) {}
@@ -87,6 +145,7 @@ struct { std::atomic<int64_t> sig_caps{0}; } bh_st;
 void enqueue(Job&&) {}
 std::condition_variable bh_signal_cv;
 #include "cut/swe_kick.inc"
+bool stream_event_known(uint64_t gpu);
 #include "cut/swe_fns.inc"
 ;
 #include "cut/swe_signal.inc"
@@ -97,7 +156,8 @@ void start_watch() {
 }
 void stop(uint64_t queue, bool mem = false) {
     std::lock_guard lk(sync_order_mu);
-    qruns[queue].waiting = true, qruns[queue].mem = mem;
+    qruns[queue].waiting = true, qruns[queue].p = mem ? 1 : 0;
+    if (!mem) ev_values.try_emplace(0, 0);
     update_blocked();
 }
 void go(uint64_t queue) {
@@ -126,7 +186,152 @@ void sleep_to(Clock::time_point t) { std::this_thread::sleep_until(t); }
 using namespace mkwvk;
 static int run_case(const char* name) {
     const std::string c = name;
-    if (c == "idle") {
+    if (c == "blocked") {
+        // Same snapshots for the original two scans and update_blocked.
+        // No concurrent watch in this case.
+        std::lock_guard lk(sync_order_mu);
+        constexpr uint64_t a = 0x100, b = 0x100000100ull;
+        order_watch_on = true;
+        ev_values[a] = 1;
+        qruns[0] = {true, a, false};
+        qruns[7] = {false, 0, true};
+        held_tex_releases = {{1}, {2}};
+        held_prog_releases = {{3}};
+        unsigned before = 0, after = 0;
+        const auto check = [&] {
+            qruns.scans = probes = 0;
+            int n = 0;
+            for (const auto& [queue, q] : qruns) n += q.blocked();
+            bool memory = false;
+            if (n) {
+                for (const auto& [queue, q] : qruns)
+                    if (q.waiting && !ev_values.count(wait_at(q.p).gpu)) {
+                        memory = true;
+                        break;
+                    }
+            }
+            before += qruns.scans;
+            const auto expected = probes;
+            qruns.scans = probes = 0;
+            update_blocked();
+            after += qruns.scans;
+            EXPECT(blocked_n.load() == n && ev_wait_in_memory.load() == memory && probes == expected);
+            if (n) EXPECT(released.empty());
+        };
+        check();
+        EXPECT(st_watch_kicks == 1 && blocked_gen == 1 && probes == 1);
+        qruns[8] = {true, b, false};
+        qruns[9] = {true, b, true};
+        check();
+        EXPECT(st_watch_kicks == 2 && blocked_gen == 1 && ev_wait_in_memory.load());
+        ev_values[b] = 0;
+        check();
+        EXPECT(!ev_wait_in_memory.load() && probes == 3);
+        qruns[0].waiting = qruns[8].waiting = qruns[9].waiting = false;
+        check();
+        EXPECT(blocked_n == 2 && probes == 0);
+        qruns[7].later = qruns[9].later = false;
+        check();
+        EXPECT(st_watch_kicks == 2 && blocked_gen == 1 && blocked_n == 0);
+        EXPECT((released == std::vector<int>{1, 2, 3}));
+        std::printf("blocked queue scans %u -> %u\n", before, after);
+        EXPECT(before == 9 && after == 5);
+    } else if (c == "pending" || c == "pending_rust" || c == "pending_both") {
+        // A stopped queue, without a concurrent consumer. Distinct addresses
+        // share their low 32 bits. Every signal still notifies the watch.
+        constexpr uint64_t a = 0x100, b = 0x100000100ull;
+        order_watch_on = true;
+        blocked_n = 1;
+#ifdef LS_NVN_PARITY
+        if (c != "pending") {
+            auto unavailable = signal_ops;
+            unavailable.signals_create = []() -> nvn_cpu_signals* { return nullptr; };
+            {
+                std::lock_guard lk(ev_cpu_mu);
+                CpuSignalHistory fallback;
+                published_lifecycle_ops = &unavailable;
+                fallback.choose(published_lifecycle_ops);
+                published_lifecycle_ops = &signal_ops;
+                fallback.choose(published_lifecycle_ops);
+                EXPECT(fallback.chosen && !fallback.ops && !fallback.history);
+            }
+            reject_enqueue = true;
+            bool refused = false;
+            try {
+                event_signal_queued(a, 0);
+            } catch (const std::bad_alloc&) {
+                refused = true;
+            }
+            reject_enqueue = false;
+            EXPECT(refused && !ev_cpu_any.load() && !ev_cpu_signals && !st_watch_kicks && epoch_reads == 0);
+            EXPECT(cpu_signals.ops == &signal_ops);
+        }
+#else
+        EXPECT(c == "pending");
+#endif
+        const auto batch = [] {
+            std::lock_guard lk(ev_cpu_mu);
+            if (!cpu_signals.ops) return ev_cpu_pending;
+            std::vector<std::pair<uint64_t, uint32_t>> rows;
+            size_t n = SIZE_MAX;
+            const auto* head = cpu_signals.ops->signals_pending(cpu_signals.history, &n);
+            EXPECT((head == nullptr) == (n == 0));
+            if (head) for (size_t i = 0; i < n; ++i) rows.emplace_back(head[i].gpu, head[i].value);
+            return rows;
+        };
+        EXPECT(batch().empty());
+        for (uint32_t i = 0; i < 128; ++i) {
+            ++captures_begun;
+            event_signal_queued(a, i);
+        }
+        const auto one = batch();
+        std::printf("pending entries for 128 consecutive CPU signals: %zu, epochs %llu\n",
+                    one.size(), (unsigned long long)epoch_reads);
+        EXPECT(one.size() == 1 && one.front().first == a && one.front().second == 127);
+        EXPECT(epoch_reads == 128 && ev_cpu_signals == 128 && st_watch_kicks == 128);
+        EXPECT(cpu_signal_uncaptured(a) && !cpu_signal_uncaptured(b));
+        published_lifecycle_ops = nullptr;
+        captures_begun = 129;
+        EXPECT(!cpu_signal_uncaptured(a));
+        event_signal_queued(b, UINT32_MAX);
+        captures_begun = 130;
+        event_signal_queued(b, 0);
+        captures_begun = 131;
+        event_signal_queued(a, 5);
+        const auto three = batch();
+        EXPECT((three == std::vector<std::pair<uint64_t, uint32_t>>{{a, 127}, {b, 0}, {a, 5}}));
+        EXPECT(ev_cpu_any.load() && cpu_signal_uncaptured(a) && !cpu_signal_uncaptured(b));
+        EXPECT(ev_cpu_signals == 131 && st_watch_kicks == 131);
+#ifdef LS_NVN_PARITY
+        if (c == "pending_both") published_lifecycle_ops.store(&signal_ops);
+#endif
+        fail_at = 2;
+        bool failed = false;
+        try {
+            ev_cpu_apply();
+        } catch (const std::bad_alloc&) {
+            failed = true;
+        }
+        EXPECT(failed && ev_cpu_any.load() && batch() == three);
+        EXPECT((replay_events.ops != nullptr) == (c == "pending_both"));
+        published_lifecycle_ops.store(nullptr);
+        const auto value_at = [](uint64_t gpu) {
+            return replay_events.ops ? replay_events.status(gpu).value : ev_values.at(gpu);
+        };
+        EXPECT(value_at(a) == 127 && !stream_event_known(b));
+        EXPECT(cpu_event_known(a) && !cpu_event_known(b));
+        ev_cpu_apply();
+        EXPECT(!ev_cpu_any.load() && batch().empty() && cpu_signal_uncaptured(a));
+        const size_t entries = replay_events.ops ? 0 : 2;
+        EXPECT(cpu_events.size() == entries && ev_values.size() == entries);
+        EXPECT(cpu_event_known(a) && cpu_event_known(b));
+        EXPECT(stream_event_known(a) && stream_event_known(b));
+        EXPECT(value_at(a) == 5 && value_at(b) == 0);
+        event_signal_queued(a, 6);
+        EXPECT(batch().size() == 1 && value_at(a) == 5);
+        ev_cpu_apply();
+        EXPECT(value_at(a) == 6 && ev_cpu_signals == 132 && st_watch_kicks == 132);
+    } else if (c == "idle") {
         start_watch();
         asleep_idle();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -244,6 +449,22 @@ static int run_case(const char* name) {
     if (!failures) std::printf("PASS %s\n", c.c_str());
     std::fflush(stdout), std::fflush(stderr);
     std::_Exit(failures ? 1 : 0);   // (the watch runs for good)
+}
+
+TEST_CASE("one queue scan preserves watch kicks, polling and held release order") {
+    const SelfRun r = run_self("blocked");
+    CHECK_MESSAGE(r.status == 0, r.out);
+}
+
+TEST_CASE("adjacent CPU signals retain the final value and every capture and watch notification") {
+    const SelfRun r = run_self("pending");
+    CHECK_MESSAGE(r.status == 0, r.out);
+#ifdef LS_NVN_PARITY
+    const SelfRun rust = run_self("pending_rust");
+    CHECK_MESSAGE(rust.status == 0, rust.out);
+    const SelfRun both = run_self("pending_both");
+    CHECK_MESSAGE(both.status == 0, both.out);
+#endif
 }
 
 TEST_CASE("the watch sleeps until a queue stops, a signal comes or its deadline") {

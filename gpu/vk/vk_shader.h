@@ -18,6 +18,8 @@
 
 namespace mkwvk {
 
+const nvn_answer_maps* transfer_answer_maps();
+
 struct Stage {
     int nvn_stage = 0;   // 0 vertex, 1 fragment, 5 compute (what its banks are read for)
     VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -109,7 +111,7 @@ struct Program {
     std::vector<Answer> answers;
     uint64_t variant = 0;   // (a hash of the answers: key alone names all the variants of these stages)
     mutable std::atomic<int64_t> wm_sig{-1};   // (longshot: what its write masks are made from, vk_draw.cpp program_wm_sig; -1: not asked yet)
-    // (longshot) how many buffer, image and texel view descriptors its stages have, packed (draw_key.h desc_counts_pack); ~0: not counted yet
+    // Three 21-bit counts and uniform-only update eligibility in bit 63. All ones means uncached.
     mutable std::atomic<uint64_t> desc_counts{~0ull};
     // (longshot) the translation's texture questions as answered, in the order asked: what makes this variant again with nothing
     // bound (the pipeline state list, vk_draw.cpp)
@@ -210,6 +212,8 @@ const Program* program_find(uint64_t key, uint64_t variant);
 std::vector<Program::Answer> answers_portable(const Program& p);
 std::vector<Program::Answer> answers_here(const Program& p, std::vector<Program::Answer> portable);   // (the inverse)
 uint64_t answers_hash_of(const std::vector<Program::Answer>& answers);   // (a variant's: Program::variant)
+/// If packed is supplied it has room for p.answers.size() state-list words.
+uint64_t portable_variant_words(const Program& p, uint32_t* packed);
 uint64_t portable_variant(const Program& p);
 const Program* program_find_portable(uint64_t key, uint64_t variant);
 /// (longshot) The pipeline state list (vk_draw.cpp): a program by its stages' code keys (graphics: vertex, fragment; mesh: mesh,

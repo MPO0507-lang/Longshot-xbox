@@ -8,12 +8,16 @@
 
 int program_keep_case(const char* k);
 extern "C" int fx_count_batches(void);
+extern "C" int fx_retire_batches(void);
 extern "C" int fx_pending_drop(void);
+extern "C" int fx_pending_moves(void);
 extern "C" int fx_snapshot_edges(void);
 static int run_case(const std::string& k) { return program_keep_case(k.c_str()); }
 
 TEST_CASE("a batch preserves exact counts through table growth and removals") { CHECK(fx_count_batches()); }
+TEST_CASE("a later retirement walk can reuse the list immediately after unlock") { CHECK(fx_retire_batches()); }
 TEST_CASE("a pending list cleared before the read lock leaves only its history") { CHECK(fx_pending_drop()); }
+TEST_CASE("the eighth consecutive move keeps the program for another present") { CHECK(fx_pending_moves()); }
 TEST_CASE("an empty snapshot succeeds and an unbound address leaves the output untouched") { CHECK(fx_snapshot_edges()); }
 
 TEST_CASE("a released program keeps its code for the recordings that bind it, and only for them") {
@@ -21,6 +25,7 @@ TEST_CASE("a released program keeps its code for the recordings that bind it, an
     const std::vector<Case> cases = {
         {"reuse", {}, nullptr},
         {"reuse", {{"HOS_NVN_PROG_KEEP", "0"}}, "code"},
+        {"retry_drop", {}, nullptr},
         {"drawn", {}, nullptr},
         {"drawn", {{"HOS_NVN_PROG_KEEP", "0"}}, "code"},
         {"copy", {}, nullptr},

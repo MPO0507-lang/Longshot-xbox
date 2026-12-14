@@ -516,6 +516,10 @@ replace = [
   ["if (!same) changed_stack[changed_n++] = wr.writes[wi];", "if (!same && wi != dirty_writes.back()) changed_stack[changed_n++] = wr.writes[wi];"],
 ]
 
+[index_scratch]
+source = "gpu/vk/vk_draw.cpp"
+between = ["TLS_OBJECT(u8_scratch,", "/// (longshot) An indirect draw's records read"]
+
 [uint8_quads]
 source = "gpu/vk/vk_draw.cpp"
 between = [

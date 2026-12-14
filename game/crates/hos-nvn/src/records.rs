@@ -3,6 +3,7 @@
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 
+mod bindings;
 mod counts;
 mod draw;
 mod effects;
@@ -10,6 +11,7 @@ mod handles;
 mod pool;
 mod program;
 mod recording;
+mod renderer;
 mod replay;
 mod state;
 mod textures;
@@ -49,6 +51,25 @@ struct Record<T> {
 impl<T> Record<T> {
     fn new(op: u32, payload: T) -> Self {
         Self { header: Header { op, size: size_of::<Self>() as u32 }, payload }
+    }
+}
+
+/// # Safety
+/// The caller owns the slot and optional command counters. Growth makes
+/// room or terminates. A null command leaves charging to the typed writer.
+#[allow(unsafe_code)]
+unsafe fn record<T>(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    grow: pool::Grow,
+    write: impl FnOnce(&mut MaybeUninit<Record<T>>),
+) {
+    const { assert!(align_of::<Record<T>>() <= 8 && size_of::<Record<T>>().is_multiple_of(8)) };
+    // SAFETY: the aligned reservation covers this exact record. No guest
+    // object or register array overlaps the host recording.
+    unsafe {
+        let dst = recording::hos_nvn_cmd_space(slot, size_of::<Record<T>>(), cmd, grow);
+        write(&mut *dst.cast());
     }
 }
 
@@ -153,6 +174,78 @@ unsafe extern "C" fn hos_nvn_emit_program(
 }
 
 /// # Safety
+/// The caller checks the full live program before acquiring this slot.
+/// A null program unbinds it. Growth makes room or terminates.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_live_program(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    live: *const u8,
+    stages: i32,
+    grow: pool::Grow,
+) {
+    // SAFETY: the uncharged reservation fits the complete pointer record.
+    unsafe {
+        record::<BindProgram>(slot, core::ptr::null_mut(), grow, |dst| {
+            hos_nvn_emit_program(dst.as_mut_ptr().cast(), cmd, live, stages, 0);
+        });
+    }
+}
+
+/// # Safety
+/// The caller owns the slot and counters, lends registers for a non-null
+/// snapshot and receives its serial on success. Growth makes room or
+/// terminates. The translator returns a readable program disjoint from
+/// the slot or null, without throwing or jumping across this call.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_program_snapshot(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    x: &[u64; 3],
+    guest: extern "C" fn(u64, u64) -> *mut c_void,
+    grow: pool::Grow,
+    serial: &mut MaybeUninit<u64>,
+) -> i32 {
+    const SIZE: usize = size_of::<Record<BindProgram>>() + size_of::<program::Program>();
+    // SAFETY: advance the owned slot first. A failed translation leaves
+    // the reservation in place with all command counters unchanged.
+    let dst = unsafe { recording::hos_nvn_cmd_space(slot, SIZE, core::ptr::null_mut(), grow) };
+    let source = guest(x[1], size_of::<program::Program>() as u64);
+    if source.is_null() {
+        return 0;
+    }
+    // SAFETY: the writer charges the physical size before reading the
+    // guest snapshot and retains the serial actually copied into dst.
+    serial.write(unsafe { hos_nvn_emit_program_snapshot(dst, cmd, source.cast(), x[2] as i32) });
+    1
+}
+
+/// Return the serial to retain from the recorded snapshot. The live object may
+/// already differ, even on this thread if its serial aliases a command counter.
+///
+/// # Safety
+/// The host owns the uncharged, aligned snapshot reservation and the command
+/// counters. The checked guest program is readable and disjoint from the record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_emit_program_snapshot(
+    dst: *mut u8,
+    cmd: *mut recording::Command,
+    program: *const u8,
+    stages: i32,
+) -> u64 {
+    const SERIAL: usize = size_of::<Record<BindProgram>>() + program::SERIAL_OFFSET;
+    // SAFETY: the snapshot writer initializes the entire payload before this
+    // load. A zero serial never enters the recording's retention list.
+    unsafe {
+        hos_nvn_emit_program(dst, cmd, program, stages, 1);
+        dst.add(SERIAL).cast::<u64>().read_unaligned()
+    }
+}
+
+/// # Safety
 /// The caller checks the vertex count (0..=16), command and uncharged 8-aligned reservation.
 /// The source is disjoint from the destination and may be null only for zero elements.
 #[allow(unsafe_code)]
@@ -166,12 +259,12 @@ unsafe extern "C" fn hos_nvn_emit_vertices(
     count: i32,
 ) {
     let n = count as u64;
-    let (stride, charge) = match op {
-        BIND_VATTR => (4, 68), // All 16 attribute formats plus the method word.
-        BIND_VSTREAM => (8, 4 * (16 + n)),
-        _ => (16, 24 * n), // NOP_BIND_VBUF
+    let charge = match op {
+        BIND_VATTR => 68, // All 16 attribute formats plus the method word.
+        BIND_VSTREAM => 4 * (16 + n),
+        _ => 24 * n, // NOP_BIND_VBUF
     };
-    let bytes = count as usize * stride;
+    let bytes = bindings::vertex_bytes(op, count);
     let end = size_of::<ArrayHeader>() + bytes;
     let size = end.next_multiple_of(8) as u32;
     let prefix = ArrayHeader { header: Header { op, size }, first, count };
@@ -264,13 +357,13 @@ unsafe extern "C" fn hos_nvn_emit_array(
     guest: u64,
     ssbo_or_separate: i32,
 ) {
-    let (fields, stride, guest_stride) = if op == BIND_BUFS {
-        ([ssbo_or_separate, stage, first, count], size_of::<Range>(), 16)
+    let (fields, guest_stride) = if op == BIND_BUFS {
+        ([ssbo_or_separate, stage, first, count], 16)
     } else {
-        ([stage, first, count, 0], size_of::<u64>(), if ssbo_or_separate != 0 { 8 } else { 4 })
+        ([stage, first, count, 0], if ssbo_or_separate != 0 { 8 } else { 4 })
     };
     let bind = Bind { fields, src: guest };
-    let bytes = count as usize * stride;
+    let bytes = bindings::array_bytes(op, count);
     let len = size_of::<Header>() + size_of::<Bind>();
     let header = Header { op, size: (len + bytes) as u32 };
     // SAFETY: the prefix is fully initialized, including the handle pad. Empty arrays can be null.
@@ -280,6 +373,93 @@ unsafe extern "C" fn hos_nvn_emit_array(
         let charge = 16 + guest_stride * count as u64;
         recording::copy_array(cmd, len + bytes, charge, dst.add(len), src, bytes);
     }
+}
+
+#[repr(C)]
+struct Payload {
+    target: u64,
+    bytes: i32,
+    op: u32,
+}
+
+const _: () = assert!(size_of::<Payload>() == 16 && core::mem::offset_of!(Payload, bytes) == 8);
+
+#[test]
+fn payload_limits_preserve_the_two_size_conventions() {
+    let push = hos_nvn_push_payload(&[0, 0, 1024, (1 << 32) + 1024]);
+    assert_eq!((push.target, push.bytes), (1024, 1024));
+    assert_eq!(hos_nvn_push_payload(&[0, 0, 1025, 1]).bytes, 0);
+    let update = hos_nvn_update_payload(&[0, u64::MAX, 0, 7, 65536, 1]);
+    assert_eq!((update.target, update.bytes), (6, 65536));
+    assert_eq!(hos_nvn_update_payload(&[0, 0, 0, 0, 1 << 32, 0]).bytes, -1);
+    assert_eq!(hos_nvn_update_payload(&[0, 0, 0, 0, 1, 0]).bytes, -2);
+}
+
+// Only the low word supplies the push size. The driver accepts the offset
+// and length independently, even when their sum exceeds the constant bank.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_push_payload(x: &[u64; 4]) -> Payload {
+    let len = x[3] as u32;
+    let bytes = if x[2] <= 1024 && len <= 1024 { len as i32 } else { 0 };
+    Payload { target: x[2], bytes, op: PUSH_CONST }
+}
+
+// A zero-length uniform update still emits a record. Report an oversized
+// request before checking the source, preserving the guest diagnostic.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_update_payload(x: &[u64; 6]) -> Payload {
+    let bytes = match x[4] {
+        0 => 0,
+        1..=65536 if x[5] == 0 => -2,
+        1..=65536 => x[4] as i32,
+        _ => -1,
+    };
+    Payload { target: x[1].wrapping_add(x[3]), bytes, op: UPDATE_UB }
+}
+
+/// # Safety
+/// The caller owns the slot and command counters and passes a successful
+/// plan (nonempty for pushes) with its original guest address. Growth makes
+/// room or terminates. The non-throwing translator returns readable bytes
+/// disjoint from the recording, or null for a range error.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_payload(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    payload: &Payload,
+    address: u64,
+    guest: extern "C" fn(u64, u64) -> *mut c_void,
+    grow: pool::Grow,
+) -> i32 {
+    let push = payload.op == PUSH_CONST;
+    let len = payload.bytes as u32;
+    let prefix = if push { size_of::<Record<Push>>() } else { size_of::<Record<Update>>() };
+    let size = (prefix + len as usize).next_multiple_of(8);
+    // SAFETY: charge the command before checking the complete guest span.
+    // A source overlapping the counters must observe the aligned size.
+    let dst = unsafe { recording::hos_nvn_cmd_space(slot, size, cmd, grow) };
+    let src = if address == 0 {
+        core::ptr::null_mut()
+    } else {
+        let p = guest(address, u64::from(len));
+        if p.is_null() {
+            return 0;
+        }
+        p.cast::<u8>()
+    };
+    // SAFETY: only an empty update can have a null address. The existing
+    // writers leave any bytes between the data and the aligned end alone.
+    unsafe {
+        if push {
+            hos_nvn_push_const(dst, src, len, payload.target as u32);
+        } else {
+            hos_nvn_update_ub(dst, src, len, payload.target);
+        }
+    }
+    1
 }
 
 /// # Safety
@@ -346,13 +526,37 @@ unsafe extern "C" fn hos_nvn_inline(dst: *mut u8, src: *const u8, len: usize) ->
 const PROGRAM_SNAPSHOT: usize = size_of::<Record<BindProgram>>() + size_of::<program::Program>();
 
 /// # Safety
-/// Same spans as hos_nvn_inline, from a live host recording. Its program
-/// records are either pointer binds or complete snapshots from hos_nvn_emit_program.
+/// The host checked the command and owns the slot's recording segment.
+/// Growth must make room for the entire body and reserve or terminate.
+/// The disjoint source is a live recording without BEGIN and END. Its program
+/// binds are either pointers or complete snapshots from hos_nvn_emit_program.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_inline_recording(dst: *mut u8, src: *const u8, len: usize) -> usize {
-    // SAFETY: the producer fixes the smallest expanded bind size.
-    unsafe { copy_inline(dst, src, len, PROGRAM_SNAPSHOT) }
+unsafe extern "C" fn hos_nvn_inline_recording(
+    cmd: *mut recording::Command,
+    slot: *mut pool::Slot,
+    src: *const u8,
+    len: usize,
+    grow: pool::Grow,
+) {
+    // SAFETY: the slot and guest counters have one writer. No list to publish.
+    unsafe {
+        let charge = inline_body(slot, src, len, grow);
+        recording::finish_inline(cmd, slot, len, charge);
+    }
+}
+
+/// # Safety
+/// Same segment and source as hos_nvn_inline_recording. The cursor must
+/// stay at the start of the body until any program serials are published.
+#[allow(unsafe_code)]
+unsafe fn inline_body(slot: *mut pool::Slot, src: *const u8, len: usize, grow: pool::Grow) -> usize {
+    // SAFETY: this writer owns the segment. Growth can replace all three pointers.
+    if !unsafe { (*slot).fits(len) } {
+        grow(slot, len);
+    }
+    // SAFETY: the live source is disjoint from the newly reserved bytes.
+    unsafe { copy_inline((*slot).cursor(), src, len, PROGRAM_SNAPSHOT) }
 }
 
 /// # Safety
@@ -568,10 +772,10 @@ mod tests {
                 let charge = (leading + 1) * POINTER + trailing * 16;
                 assert_eq!(scan(8), (charge, leading + 1 + trailing));
                 assert_eq!(scan(SNAPSHOT), (charge, leading + 1 + trailing.saturating_sub(8)));
-                for inline in [hos_nvn_inline, hos_nvn_inline_recording] {
+                for minimum in [size_of::<Header>(), PROGRAM_SNAPSHOT] {
                     copy.fill(0);
                     // SAFETY: complete, disjoint records of the current producer's sizes.
-                    let got = unsafe { inline(copy.as_mut_ptr().cast(), stream.as_ptr().cast(), len) };
+                    let got = unsafe { copy_inline(copy.as_mut_ptr().cast(), stream.as_ptr().cast(), len, minimum) };
                     assert_eq!(got, charge);
                     assert_eq!(copy, stream);
                 }

@@ -50,7 +50,7 @@ ls_test(draw_overhead_lean SOURCES draw_overhead_lean.cpp CUTS dol_header dol_pu
         -Wno-unused-but-set-variable -Wno-unused-function WARN)
 # (batch 23-24: the table tracker's limit; the file's thread_locals light)
 ls_test(tls_objects OPTIMIZE SOURCES tls_objects.cpp)
-set(quads_case SOURCES uint8_quads.cpp CUTS uint8_quads FLAGS -Wno-unused-variable)
+set(quads_case SOURCES uint8_quads.cpp CUTS index_scratch uint8_quads FLAGS -Wno-unused-variable)
 ls_test(uint8_quads ${quads_case})
 if(LS_CARGO)
   ls_test(uint8_quads_rust ${quads_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)

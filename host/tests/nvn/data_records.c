@@ -8,7 +8,8 @@
 
 typedef struct { uint64_t x[32], vreg[3][2]; } Ctx;
 #define RET(v) (c->x[0] = (uint64_t)(v))
-typedef struct { uint8_t *cur; } cmd_rec;
+typedef int SRWLOCK;
+#include "cut/bs_types.inc"
 static nvn_cmd cmd;
 static nvn_prog shader;
 static nvn_prog_builder builder;
@@ -28,6 +29,9 @@ static unsigned sampler_lookups;
 static _Alignas(8) uint8_t packed[32];
 static unsigned packed_lookups;
 static nvn_dpool descriptor;
+static unsigned descriptor_reads;
+static const void *odd_view;
+static int aligned_view;
 static struct {
     int calls, kind, id;
     const void *value, *view;
@@ -44,7 +48,10 @@ void rx_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v) {
     registration.kind = 2;
     registration.id = id;
     registration.value = t;
-    registration.view = v;
+    if (odd_view) {
+        if (!v || memcmp(v, odd_view, sizeof *v)) abort();
+        aligned_view = (uintptr_t)v % _Alignof(nvn_view) == 0;
+    } else registration.view = v;
 }
 void rx_nvn_register_sampler(int id, const nvn_samp_par *p) {
     ++registration.calls;
@@ -58,15 +65,71 @@ static nvn_pool pools[2];
 static nvn_view views[2];
 static NVNcopyRegion regions[2] = {{1, -2, 3, 960, 128, 4}, {8, 9, 10, 11, 12, 13}};
 static uint64_t targets[8] = {5, 6, 0, 5, 0, 6, 0, 5}, view_ids[8] = {0, 7, 8, 7, 0, 0, 8, 7};
-static cmd_rec recording;
-static int reservations, owner_lookups;
-static _Alignas(8) uint8_t guest[0x10000], bytes[0x10000 + 32], expected[sizeof bytes];
+static int reservations, owner_lookups, separate_draw_writes, separate_bind_writes;
+static int scalar_writes;
+static _Alignas(8) uint8_t guest[0x10000], bytes[0x10000 + 24 + OP_RESERVE], expected[sizeof bytes];
+static cmd_rec recording = {.seg = bytes, .cur = bytes, .end = bytes + sizeof bytes};
 static jmp_buf failed;
-static void die(const char *fmt, ...) { (void)fmt; longjmp(failed, 1); }
+static int blend_error, blend_rejected;
+static uint64_t bad_address, bad_size;
+static void die(const char *fmt, ...) {
+    if (!strcmp(fmt, "bind of %d array elements at guest address 0")) bad_address = bad_size = 0;
+    if (!strcmp(fmt, "guest memory %#llx + %#llx is outside the guest window") ||
+        !strcmp(fmt, "recording refers to an uninitialized texture object %#llx")) {
+        va_list args;
+        va_start(args, fmt);
+        bad_address = va_arg(args, unsigned long long);
+        bad_size = *fmt == 'g' ? va_arg(args, unsigned long long) : 0;
+        va_end(args);
+    }
+    if (!strcmp(fmt, "advanced blend mode %d")) {
+        va_list args;
+        va_start(args, fmt);
+        blend_error = va_arg(args, int);
+        va_end(args);
+        ++blend_rejected;
+        return;  /* Do not longjmp across the Rust mode check. */
+    }
+    longjmp(failed, 1);
+}
 #define NVN_OBJ_MIN 1u
+/* Guest translation from Rust returns null on failure. Only host code may
+   unwind to the test's error handler. */
+static void *hos_guest_range(uint64_t a, uint64_t size) {
+    static nvn_tex empty;
+    if (size == sizeof(nvn_prog)) {
+        if (a == 15) return guest + 1;
+        if (a == 29) {
+            if (owner_lookups != 1 || reservations != 1 || cmd.cmd_used || recording.cur != bytes + 136) abort();
+            return (uint8_t *)&cmd + 24;
+        }
+    }
+    if (a == 2 && size <= sizeof guest) return guest;
+    if (a == 3 && size <= 8) return guest;
+    if (a == 28 && size <= sizeof cmd - offsetof(nvn_cmd, cmd_used)) {
+        if (!reservations || !cmd.cmd_used) abort();
+        return (uint8_t *)&cmd + offsetof(nvn_cmd, cmd_used);
+    }
+    if ((a == 5 || a == sizeof(nvn_p_set_rt) + 8) && size == sizeof texture) return &texture;
+    if (a == 6 && size == sizeof texture) return guest + 1;
+    if ((a == 7 || a == 8) && size == sizeof *views) return &views[a - 7];
+    if ((a == 9 || a == 10) && size == sizeof *regions) return &regions[a - 9];
+    if (a == 32 && size == sizeof *views) return guest + 321;
+    if (a == 33 && size == sizeof texture) return &empty;
+    if (a == 35 && size == sizeof *regions) return guest + 353;
+    if (a == 36 && size == 16) return guest + 385;
+    return NULL;
+}
 static void *gw(uint64_t a, uint64_t size) {
+    if (a == 39 || a == 40)
+        die("guest memory %#llx + %#llx is outside the guest window", (unsigned long long)a, (unsigned long long)size);
+    if (a == 34) die("unmapped first byte");
+    if (a == 5 || a == 7 || a == 8 || a == 20) ++descriptor_reads;
     if (a == 1) return &cmd;
     if (a == 4 && size <= sizeof event) return &event;
+    if (a == 37 && size == sizeof event) return guest + 419;
+    if (a == 38 && size == sizeof event)
+        return (uint8_t *)&cmd + offsetof(nvn_cmd, cmd_used) - offsetof(nvn_event, gpu);
     if (a == 5 && size <= sizeof texture) return &texture;
     if (a == 6 && size <= sizeof texture) return guest + 1;
     if ((a == 7 || a == 8) && size <= sizeof *views) return &views[a - 7];
@@ -89,6 +152,9 @@ static void *gw(uint64_t a, uint64_t size) {
     if (a == 28 && size <= sizeof cmd - offsetof(nvn_cmd, cmd_used))
         return (uint8_t *)&cmd + offsetof(nvn_cmd, cmd_used);
     if (a == 29 && size <= sizeof cmd - 24) return (uint8_t *)&cmd + 24;
+    if (a == 30 && size <= sizeof targets) return guest + 161;
+    if (a == 31 && size <= sizeof view_ids) return guest + 241;
+    if (a == 32 || a == 35 || a == 36 || a == sizeof(nvn_p_set_rt) + 8) return hos_guest_range(a, size);
     if (a == 3) {
         if (size > 8) die("short guest span");
         return guest;  /* Only the first eight bytes are in the simulated window. */
@@ -113,11 +179,12 @@ static void cmd_adopt(nvn_cmd *o) {
 static void release_copies(uint64_t start, uint64_t end) { lo = start; hi = end; }
 static void cmd_reserve_rec(cmd_rec *r, size_t n) {
     ++reservations;
-    if (n > sizeof bytes - 8 - (size_t)(r->cur - bytes)) abort();
+    if (n > sizeof bytes - OP_RESERVE - (size_t)(r->cur - bytes)) abort();
 }
+static void cmd_grow_rec(void *slot, size_t size) { (void)slot; (void)size; abort(); }
 static unsigned texture_watches;
 static uint64_t watched_texture;
-static void watch_tex(Ctx *c, const uint64_t *h, int n) {
+static void watch_tex(Ctx *c, const void *h, int n) {
     (void)c;
     if (reservations) abort();
     ++texture_watches;
@@ -162,7 +229,6 @@ int nvn_gpu_write(uint64_t a, const void *p, uint64_t n) {
     return !partial;
 }
 /* The C texture oracle is single-threaded. Rust also exercises concurrent inserts in its unit tests. */
-typedef int SRWLOCK;
 #define SRWLOCK_INIT 0
 static void AcquireSRWLockExclusive(int *lock) { if ((*lock)++) abort(); }
 static void ReleaseSRWLockExclusive(int *lock) { if (--*lock) abort(); }
@@ -176,7 +242,7 @@ static size_t npins, ref_npins;
 static uint64_t retained;
 static int env_on_or(const char *s, int fallback) { (void)s; return fallback; }
 static void rec_prog(cmd_rec *r, uint64_t serial) {
-    if (r != &recording || retained || !serial || cmd.hw_used != 24) abort();
+    if (r != &recording || retained || !serial || cmd.last_rec != 24 || cmd.hw_used != 24ull * reservations) abort();
     retained = serial;
 }
 typedef struct {
@@ -205,7 +271,13 @@ static void dump_stage(uint64_t code, uint64_t ctl) {
 }
 static const char *stage_dump_dir(void) { return dumping ? "fixture" : NULL; }
 static int env_on(const char *s) { (void)s; return 1; }
+static void guest_chain(Ctx *c, char *out, size_t n) { (void)c; if (n) *out = 0; }
+uint64_t nvn_gpu_guest(uint64_t gpu) { return gpu; }
+#define watch_rt watch_rt_impl
+#define getenv(name) "4d2"
 #include "cut/nvn_data_host.inc"
+#undef getenv
+#undef watch_rt
 #define init_program ref_init_program
 #define set_shaders ref_set_shaders
 #define npins ref_npins
@@ -215,6 +287,8 @@ static int env_on(const char *s) { (void)s; return 1; }
 #define draw_idx ref_draw_idx
 #define draw_indirect ref_draw_indirect
 #define draw_mesh ref_draw_mesh
+#define vbufs_check ref_vbufs_check
+#define bind_array ref_bind_array
 #define bind_vbufs ref_bind_vbufs
 #define bind_buf ref_bind_buf
 #define bind_bufs ref_bind_bufs
@@ -225,6 +299,8 @@ static int env_on(const char *s) { (void)s; return 1; }
 #undef init_program
 #undef set_shaders
 #undef NV
+#undef vbufs_check
+#undef bind_array
 #undef bind_vbufs
 #undef bind_buf
 #undef bind_bufs
@@ -238,17 +314,98 @@ static int env_on(const char *s) { (void)s; return 1; }
 #undef bind_state
 #undef stencil
 #define A64_RUNTIME
+#define cmd_space_rec runtime_cmd_space_rec
+#define cmd_alloc runtime_cmd_alloc
+#define hos_nvn_cmd_space(...) (++reservations, hos_nvn_cmd_space(__VA_ARGS__))
+#define hos_nvn_record_vertices(...) (++reservations, hos_nvn_record_vertices(__VA_ARGS__))
+#define hos_nvn_record_vertex_buffer(...) (++reservations, hos_nvn_record_vertex_buffer(__VA_ARGS__))
+#define hos_nvn_record_buffer(...) (++reservations, hos_nvn_record_buffer(__VA_ARGS__))
+#define hos_nvn_record_handle(...) (++reservations, hos_nvn_record_handle(__VA_ARGS__))
+#define hos_nvn_record_bind_state(...) (++reservations, hos_nvn_record_bind_state(__VA_ARGS__))
+#define hos_nvn_record_flags(...) (++reservations, hos_nvn_record_flags(__VA_ARGS__))
+#define hos_nvn_record_stencil(...) (++reservations, hos_nvn_record_stencil(__VA_ARGS__))
+#define hos_nvn_bind_buffer(...) (++separate_bind_writes, hos_nvn_bind_buffer(__VA_ARGS__))
+#define hos_nvn_bind_combined(...) (++separate_bind_writes, hos_nvn_bind_combined(__VA_ARGS__))
+#define hos_nvn_bind_separate(...) (++separate_bind_writes, hos_nvn_bind_separate(__VA_ARGS__))
+#define hos_nvn_bind_state(...) (++separate_bind_writes, hos_nvn_bind_state(__VA_ARGS__))
+#define hos_nvn_flags(...) (++separate_bind_writes, hos_nvn_flags(__VA_ARGS__))
+#define hos_nvn_stencil(...) (++separate_bind_writes, hos_nvn_stencil(__VA_ARGS__))
+#define hos_nvn_record_ranges(...) (++reservations, hos_nvn_record_ranges(__VA_ARGS__))
+#define hos_nvn_record_array(...) (++reservations, hos_nvn_record_array(__VA_ARGS__))
+#define hos_nvn_record_payload(...) (++reservations, hos_nvn_record_payload(__VA_ARGS__))
+#define hos_nvn_record_live_program(...) (++reservations, hos_nvn_record_live_program(__VA_ARGS__))
+#define hos_nvn_record_program_snapshot(...) (++reservations, hos_nvn_record_program_snapshot(__VA_ARGS__))
+#define hos_nvn_record_raster(...) (++reservations, hos_nvn_record_raster(__VA_ARGS__))
+#define hos_nvn_record_vector(...) (++reservations, ++scalar_writes, hos_nvn_record_vector(__VA_ARGS__))
+#define hos_nvn_record_rectangle(...) (++reservations, ++scalar_writes, hos_nvn_record_rectangle(__VA_ARGS__))
+#define hos_nvn_record_color(...) (++reservations, ++scalar_writes, hos_nvn_record_color(__VA_ARGS__))
+#define hos_nvn_record_transfer(...) (++reservations, ++scalar_writes, hos_nvn_record_transfer(__VA_ARGS__))
+#define hos_nvn_record_stride(...) (++reservations, ++scalar_writes, hos_nvn_record_stride(__VA_ARGS__))
+#define hos_nvn_record_image(...) (++reservations, hos_nvn_record_image(__VA_ARGS__))
+#define hos_nvn_record_targets(...) (++reservations, hos_nvn_record_targets(__VA_ARGS__))
+#define hos_nvn_record_event(...) (++reservations, hos_nvn_record_event(__VA_ARGS__))
+#define hos_nvn_record_draw(...) (++reservations, hos_nvn_record_draw(__VA_ARGS__))
+#define hos_nvn_record_indexed(...) (++reservations, hos_nvn_record_indexed(__VA_ARGS__))
+#define hos_nvn_record_dispatch(...) (++reservations, hos_nvn_record_dispatch(__VA_ARGS__))
+#define hos_nvn_record_indirect(...) (++reservations, hos_nvn_record_indirect(__VA_ARGS__))
+#define hos_nvn_record_mesh(...) (++reservations, hos_nvn_record_mesh(__VA_ARGS__))
+#define hos_nvn_draw(...) (++separate_draw_writes, hos_nvn_draw(__VA_ARGS__))
+#define hos_nvn_draw_indexed(...) (++separate_draw_writes, hos_nvn_draw_indexed(__VA_ARGS__))
+#define hos_nvn_dispatch(...) (++separate_draw_writes, hos_nvn_dispatch(__VA_ARGS__))
+#define hos_nvn_dispatch_indirect(...) (++separate_draw_writes, hos_nvn_dispatch_indirect(__VA_ARGS__))
+#define hos_nvn_draw_indirect(...) (++separate_draw_writes, hos_nvn_draw_indirect(__VA_ARGS__))
+#define hos_nvn_draw_mesh(...) (++separate_draw_writes, hos_nvn_draw_mesh(__VA_ARGS__))
 #define NV(name) static void runtime_##name(Ctx *c __attribute__((unused)))
 #include "cut/nvn_data_calls.inc"
 
 /* Both writers resolve through the same stable texture identities, compared separately below. */
-static void watch_rt(Ctx *c, const uint64_t *ct, const uint64_t *cv, int n) {
+static void watch_rt(Ctx *c, const void *ct, const void *cv, int n) {
     (void)c; (void)ct; (void)cv; (void)n;
     if (reservations) abort();
     ++watched;
 }
-static void guest_chain(Ctx *c, char *out, size_t n) { (void)c; if (n) *out = 0; }
 #include "cut/nvn_texture_calls.inc"
+#undef hos_nvn_cmd_space
+#undef hos_nvn_record_vertices
+#undef hos_nvn_record_vertex_buffer
+#undef hos_nvn_record_buffer
+#undef hos_nvn_record_handle
+#undef hos_nvn_record_bind_state
+#undef hos_nvn_record_flags
+#undef hos_nvn_record_stencil
+#undef hos_nvn_bind_buffer
+#undef hos_nvn_bind_combined
+#undef hos_nvn_bind_separate
+#undef hos_nvn_bind_state
+#undef hos_nvn_flags
+#undef hos_nvn_stencil
+#undef hos_nvn_record_ranges
+#undef hos_nvn_record_array
+#undef hos_nvn_record_payload
+#undef hos_nvn_record_live_program
+#undef hos_nvn_record_program_snapshot
+#undef hos_nvn_record_raster
+#undef hos_nvn_record_vector
+#undef hos_nvn_record_rectangle
+#undef hos_nvn_record_color
+#undef hos_nvn_record_transfer
+#undef hos_nvn_record_stride
+#undef hos_nvn_record_image
+#undef hos_nvn_record_targets
+#undef hos_nvn_record_event
+#undef hos_nvn_record_draw
+#undef hos_nvn_record_indexed
+#undef hos_nvn_record_dispatch
+#undef hos_nvn_record_indirect
+#undef hos_nvn_record_mesh
+#undef hos_nvn_draw
+#undef hos_nvn_draw_indexed
+#undef hos_nvn_dispatch
+#undef hos_nvn_dispatch_indirect
+#undef hos_nvn_draw_indirect
+#undef hos_nvn_draw_mesh
+#undef cmd_alloc
+#undef cmd_space_rec
 #undef A64_RUNTIME
 #undef NV
 #define NV(name) static void ref_##name(Ctx *c)
@@ -262,7 +419,8 @@ static int record(Ctx *c, void (*call)(Ctx *)) {
     memset(&cmd, 0, sizeof cmd);
     recording.cur = bytes;
     retained = 0;
-    owner_lookups = reservations = watched = mesh_calls = logs = 0;
+    owner_lookups = reservations = separate_draw_writes = watched = mesh_calls = logs = 0;
+    separate_bind_writes = scalar_writes = 0;
     memset(&access_log, 0, sizeof access_log);
     if (setjmp(failed)) return -1;
     call(c);
@@ -289,7 +447,7 @@ static int compare(Ctx c, Call ref_call, Call runtime_call) {
     int got = record(&c, runtime_call);
     return ref != got || hw != cmd.hw_used || last != cmd.last_rec || watch != watched || mesh != mesh_calls ||
            logged != logs || serial != retained || reservations > 1 || memcmp(&access, &access_log, sizeof access) ||
-           memcmp(expected, bytes, sizeof bytes);
+           separate_bind_writes || memcmp(expected, bytes, sizeof bytes);
 }
 
 static int compare_object(Ctx args, Call ref_call, Call runtime_call) {
@@ -401,6 +559,7 @@ static int queues(void) {
 }
 
 static int descriptors(void) {
+    descriptor_reads = 0;
     const uint32_t ids[] = {0, 1, 4095, 4096, (1 << 20) - 1, 1 << 20, UINT32_MAX};
     for (unsigned i = 0; i < sizeof ids / sizeof *ids; ++i) {
         memset(&descriptor, 0x5a, sizeof descriptor);
@@ -436,11 +595,28 @@ static int descriptors(void) {
         POOL_CALL(SamplerPoolFinalize, 0);
 #undef POOL_CALL
     }
-    Ctx bad = {.x = {3, 0, 3}};
+    if (descriptor_reads != 56) return 1;  /* 7 cases x 2 paths x (2 textures, 1 view, 1 sampler). */
+    printf("paired descriptor translations: %u\n", descriptor_reads);
+    Ctx odd = {.x = {UINT64_MAX, 0xabcdef1200000007ull, 5, 15}};
+    for (unsigned i = 0; i < sizeof(nvn_view); ++i) guest[i + 1] = (uint8_t)(i * 13);
+    odd_view = guest + 1;
+    registration.calls = 0;
+    runtime_nvnTexturePoolRegisterImage(&odd);
+    odd_view = NULL;
+    if (!aligned_view || registration.calls != 1 || registration.id != 7 || registration.value != &texture) return 1;
+    Ctx none = {.x = {UINT64_MAX, UINT64_MAX, 0, 0}};
+    runtime_nvnTexturePoolRegisterTexture(&none);
+    if (registration.calls != 2 || registration.id != -1 || registration.value || registration.view) return 1;
+    registration.calls = 0;
+    Ctx bad = {.x = {3, 0, 3}}, short_view = {.x = {0, 0, 5, 3}}, unaligned = {.x = {0, 0, 6}};
     return record(&bad, runtime_nvnTexturePoolInitialize) != -1 ||
            record(&bad, runtime_nvnSamplerPoolInitialize) != -1 ||
            record(&bad, runtime_nvnTexturePoolRegisterTexture) != -1 ||
-           record(&bad, runtime_nvnSamplerPoolRegisterSampler) != -1;
+           record(&bad, runtime_nvnSamplerPoolRegisterSampler) != -1 ||
+           record(&short_view, runtime_nvnTexturePoolRegisterImage) != -1 ||
+           record(&unaligned, runtime_nvnTexturePoolRegisterTexture) != -1 ||
+           record(&none, runtime_nvnSamplerPoolRegisterSampler) != -1 ||
+           record(&unaligned, runtime_nvnSamplerPoolRegisterSampler) != -1 || registration.calls;
 }
 
 static int samplers(void) {
@@ -540,8 +716,28 @@ static int programs(void) {
         PROGRAM(InitializeFromBuilder, 13, 14);
         PROGRAM(BuilderSetShaders, 14, (uint64_t)n, 15);
         PROGRAM(InitializeFromBuilder, 13, 14);
+        PROGRAM(BuilderSetShaders, 14, (uint64_t)n, 0);
+        PROGRAM(InitializeFromBuilder, 13, 14);
+        if (!n) { PROGRAM(SetShaders, 13, 0, 0); }
 #undef PROGRAM
     }
+    /* Each stage reads the bytes just written by the preceding field. A
+       whole-array snapshot would instead preserve the old control words. */
+    memset(&shader, 0x5a, sizeof shader);
+    dumping = 1;
+    if (compare_program((Ctx){.x = {13, 6, 13}}, ref_nvnProgramSetShaders, runtime_nvnProgramSetShaders)) return 1;
+    uint64_t header;
+    memcpy(&header, &shader, sizeof header);
+    for (unsigned i = 0; i < 6; ++i)
+        if (shader.sd[i].data != header || shader.sd[i].control != header) return 1;
+    /* InitializeFromBuilder clears the destination before consuming the
+       builder. At the same address this clears its count and data pointer. */
+    memset(&trace, 0, sizeof trace);
+    memset(&shader, 0x5a, sizeof shader);
+    Ctx alias = {.x = {13, 13}};
+    if (record(&alias, runtime_nvnProgramInitializeFromBuilder) != 0 || alias.x[0] != 1 || trace.released ||
+        trace.created || shader.magic != NVN_MAGIC('P','R','O','G') || shader.nstage || shader.serial) return 1;
+    dumping = 0;
     Ctx short_array = {.x = {13, 1, 3}};
     memset(&trace, 0, sizeof trace);
     if (record(&short_array, runtime_nvnProgramSetShaders) != -1 ||
@@ -551,6 +747,17 @@ static int programs(void) {
     }
     short_array.x[2] = 0;
     if (record(&short_array, runtime_nvnProgramSetShaders) != -1 || trace.released) return 1;
+    /* A rejected count still probes one byte if the address is nonzero.
+       Builders must initialize first, even when that probe fails. */
+    Ctx rejected = {.x = {13, UINT64_MAX, 34}};
+    if (record(&rejected, runtime_nvnProgramSetShadersExt) != -1 || trace.released) return 1;
+    memset(&shader, 0x5a, sizeof shader);
+    builder.n = 7;
+    builder.data = 34;
+    Ctx from_builder = {.x = {13, 14}};
+    if (record(&from_builder, runtime_nvnProgramInitializeFromBuilder) != -1 ||
+        shader.magic != NVN_MAGIC('P','R','O','G') || shader.nstage || shader.serial ||
+        trace.released || trace.created) return 1;
     return 0;
 }
 
@@ -566,7 +773,8 @@ static int bindings(void) {
          {.x = {1, 3, 0, 3, 28}}, 32, 64},
     };
     for (unsigned i = 0; i < sizeof arrays / sizeof *arrays; ++i) {
-        if (compare(arrays[i].args, arrays[i].ref, arrays[i].runtime)) return 1;
+        if (compare(arrays[i].args, arrays[i].ref, arrays[i].runtime) || reservations != 1 || owner_lookups != 1)
+            return 1;
         uint64_t snapshot[6];
         const unsigned size = arrays[i].prefix + sizeof snapshot;
         memcpy(snapshot, bytes + arrays[i].prefix, sizeof snapshot);
@@ -587,7 +795,8 @@ static int bindings(void) {
     Ctx overlap = {.x = {1, 3, 0x7ffffffc, sizeof cmd / sizeof(NVNbufferRange), 1}};
     adopt_on_reserve = 1;
     if (compare(overlap, ref_nvnCommandBufferBindUniformBuffers, runtime_nvnCommandBufferBindUniformBuffers) ||
-        compare(overlap, ref_nvnCommandBufferBindStorageBuffers, runtime_nvnCommandBufferBindStorageBuffers)) {
+        compare(overlap, ref_nvnCommandBufferBindStorageBuffers, runtime_nvnCommandBufferBindStorageBuffers) ||
+        reservations != 1 || owner_lookups != 1) {
         fprintf(stderr, "bind array did not see per-record command counters\n");
         return 1;
     }
@@ -606,7 +815,7 @@ static int bindings(void) {
     if (compare(overlap, ref_nvnCommandBufferBindStorageBuffers, runtime_nvnCommandBufferBindStorageBuffers)) return 1;
     Ctx program = {.x = {1, 0, 0x80000013}};
     if (compare(program, ref_nvnCommandBufferBindProgram, runtime_nvnCommandBufferBindProgram) ||
-        cmd.cmd_used != 24 || retained) return 1;
+        cmd.cmd_used != 24 || retained || owner_lookups != 1 || reservations != 1) return 1;
     program.x[1] = 2;
     for (int live = 0; live <= 1; ++live) {
         uint64_t serial = live ? UINT64_MAX : 0;
@@ -615,13 +824,35 @@ static int bindings(void) {
             cmd.cmd_used != 136 || cmd.hw_used != 24 || retained != serial) return 1;
     }
     program.x[1] = 3;
-    if (record(&program, runtime_nvnCommandBufferBindProgram) != -1) return 1;
+    bad_address = bad_size = UINT64_MAX;
+    if (record(&program, runtime_nvnCommandBufferBindProgram) != -1 || owner_lookups != 1 || reservations != 1 ||
+        bad_address != 3 || bad_size != sizeof(nvn_prog) || retained || cmd.cmd_used || cmd.hw_used || cmd.last_rec ||
+        recording.cur != bytes + 136) return 1;
     /* Program serial aliases last_rec. Retain the physical size from the snapshot,
        after restoring the driver's charge and without resolving the slot twice. */
     program.x[1] = 29;
     if (compare(program, ref_nvnCommandBufferBindProgram, runtime_nvnCommandBufferBindProgram) ||
         retained != 136 || cmd.cmd_used != 136 || cmd.hw_used != 24 || cmd.last_rec != 24 || owner_lookups != 1) {
         fprintf(stderr, "program snapshot retained %llu with %d owner lookups\n", (unsigned long long)retained, owner_lookups);
+        return 1;
+    }
+    /* A reused guest object, including an odd address, must leave two different
+       snapshots and serials. Neither recording follows a later guest write. */
+    const nvn_prog versions[] = {{.magic = 0x1234, .serial = 71}, {.magic = 0x5678, .serial = 72}};
+    uint8_t saved_program[sizeof(nvn_prog)];
+    memcpy(saved_program, guest + 1, sizeof saved_program);
+    program.x[1] = 15;
+    memcpy(guest + 1, &versions[0], sizeof(nvn_prog));
+    if (record(&program, runtime_nvnCommandBufferBindProgram) != 136 || retained != versions[0].serial) return 1;
+    retained = 0;
+    memcpy(guest + 1, &versions[1], sizeof(nvn_prog));
+    runtime_nvnCommandBufferBindProgram(&program);
+    memcpy(guest + 1, saved_program, sizeof saved_program);
+    if (retained != versions[1].serial || reservations != 2 || owner_lookups != 2 ||
+        cmd.cmd_used != 272 || cmd.hw_used != 48 || recording.cur != bytes + 272 ||
+        memcmp(bytes + 24, &versions[0], sizeof(nvn_prog)) ||
+        memcmp(bytes + 136 + 24, &versions[1], sizeof(nvn_prog))) {
+        fprintf(stderr, "program snapshot followed a reused guest address\n");
         return 1;
     }
     /* No range, or a range that only fits one handle. Check the full span before reserving. */
@@ -635,6 +866,16 @@ static int bindings(void) {
             record(&c, runtime_nvnCommandBufferBindUniformBuffers) != 0 ||
             record(&c, runtime_nvnCommandBufferBindStorageBuffersDeferred) != 32) return 1;
     }
+    /* A rejected count must stop before any array lookup, slot adoption or watch. */
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint64_t bad = i ? INT32_MAX : (uint32_t)INT32_MIN;
+        Ctx invalid = {.x = {1, bad, bad, bad, UINT64_MAX}};
+        texture_watches = 0;
+        if (record(&invalid, runtime_nvnCommandBufferBindVertexBuffers) != -1 || owner_lookups || reservations ||
+            record(&invalid, runtime_nvnCommandBufferBindTexturesDeferred) != -1 || owner_lookups || reservations ||
+            record(&invalid, runtime_nvnCommandBufferBindStorageBuffersDeferred) != -1 || owner_lookups || reservations ||
+            texture_watches) return 1;
+    }
     const int counts[] = {-1, 0, 1, 2, 15, 16, 17, 31, 32, 33};
     for (size_t i = 0; i < sizeof counts / sizeof *counts; ++i) {
         const uint64_t n = (uint64_t)counts[i];
@@ -642,11 +883,14 @@ static int bindings(void) {
         struct { const char *name; Call ref, runtime; Ctx c; } cases[] = {
             BIND(VertexAttribState, n, 2), BIND(VertexStreamState, n, 2),
             BIND(VertexBuffer, n, 0x1234, 0x5678), BIND(VertexBuffers, 0, n, 2), BIND(VertexBuffers, 15, n, 2),
+            BIND(VertexBuffers, 0, n, 15), BIND(VertexAttribState, n, 15), BIND(VertexStreamState, n, 15),
             BIND(UniformBuffer, 3, 5, n, 9), BIND(StorageBuffer, 5, 3, 9, n),
             BIND(UniformBuffers, 3, 5, n, 2), BIND(StorageBuffers, 5, 3, n, 2),
+            BIND(UniformBuffers, 3, 5, n, 15), BIND(StorageBuffersDeferred, 5, 3, n, 15),
             BIND(UniformBuffersDeferred, 3, 5, n, 2), BIND(StorageBuffersDeferred, 5, 3, n, 2),
             BIND(Texture, 3, 5, n), BIND(Image, 3, 5, n), BIND(SeparateSampler, 3, 5, n), BIND(SeparateTexture, 3, 5, n),
             BIND(Textures, 3, 5, n, 2), BIND(Images, 3, 5, n, 2),
+            BIND(Textures, 3, 5, n, 15), BIND(TexturesDeferred, 3, 5, n, 15),   /* odd guest pointer */
             BIND(SeparateSamplers, 3, 5, n, 2), BIND(SeparateTextures, 3, 5, n, 2),
             BIND(TexturesDeferred, 3, 5, n, 2), BIND(ImagesDeferred, 3, 5, n, 2),
             BIND(SeparateSamplersDeferred, 3, 5, n, 2), BIND(SeparateTexturesDeferred, 3, 5, n, 2),
@@ -676,8 +920,13 @@ static int draws(void) {
         for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
             Ctx c = {.x = {1, 0x987654321ull, 0xaaaa5555fffffff1ull, 0x100000005ull, 0x567890abcdefull,
                       counts[i], 0x3333333380000011ull, counts[(i + 1) % 6]}};
-            if (compare(c, cases[j].ref, cases[j].runtime)) {
-                fprintf(stderr, "draw mismatch: %s case=%zu\n", cases[j].name, i);
+            const int skip = (cases[j].runtime == runtime_nvnCommandBufferDrawArraysInstanced && (int32_t)c.x[5] <= 0) ||
+                             (cases[j].runtime == runtime_nvnCommandBufferDrawElementsInstanced && (int32_t)c.x[7] <= 0);
+            if (skip) c.x[0] = 34; /* an ignored draw must not touch the command */
+            if (compare(c, cases[j].ref, cases[j].runtime) || reservations != !skip || owner_lookups != !skip ||
+                separate_draw_writes) {
+                fprintf(stderr, "draw mismatch: %s case=%zu owners=%d transitions=%d\n",
+                        cases[j].name, i, owner_lookups, reservations + separate_draw_writes);
                 return 1;
             }
         }
@@ -687,7 +936,7 @@ static int draws(void) {
     if (setjmp(failed)) return 1;
     cmd = (nvn_cmd){.cmd_used = UINT64_MAX - 31, .hw_used = UINT64_MAX - 47, .last_rec = 93};
     recording.cur = bytes;
-    reservations = 0;
+    reservations = separate_bind_writes = 0;
     runtime_nvnCommandBufferDrawElements(&c);
     if (cmd.cmd_used != 8 || cmd.hw_used || cmd.last_rec != 48) return 1;
     runtime_nvnCommandBufferBindUniformBuffer(&c);
@@ -706,7 +955,7 @@ static int draws(void) {
     runtime_nvnCommandBufferBindSeparateSampler(&c);
     runtime_nvnCommandBufferBindVertexBuffer(&c);
     if (cmd.cmd_used != 304 || cmd.hw_used != 200 || cmd.last_rec != 24 ||
-        recording.cur != bytes + 336 || reservations != 5 || texture_watches != 1) return 1;
+        recording.cur != bytes + 336 || reservations != 5 || texture_watches != 1 || separate_bind_writes) return 1;
     return 0;
 }
 
@@ -795,12 +1044,19 @@ static int packed_state(void) {
 #undef SET
     }
     printf("packed state lookups: C %u, Rust %u\n", before, after);
-    Ctx bad = {.x = {26, 1}};
+    void (*guards[])(Ctx *) = {ref_nvnBlendStateSetAdvancedMode, runtime_nvnBlendStateSetAdvancedMode};
+    for (unsigned i = 0; i < 2; ++i) {
+        const int modes[] = {0, 1, INT32_MIN};
+        for (unsigned j = 0; j < 3; ++j) {
+            Ctx mode = {.x = {UINT64_MAX, 0xabcdef1200000000ull | (uint32_t)modes[j], 42}}, saved = mode;
+            blend_rejected = blend_error = 0;
+            if (record(&mode, guards[i]) || memcmp(&mode, &saved, sizeof mode) ||
+                blend_rejected != (modes[j] != 0) || blend_error != modes[j]) return 1;
+        }
+    }
     Ctx short_span = {.x = {3}}, ignored = {.x = {0, 8}};
     return before - after != 3 * 256 || record(&short_span, runtime_nvnMultisampleStateSetDefaults) != -1 ||
-           record(&ignored, runtime_nvnChannelMaskStateSetChannelMask) != 0 ||
-           record(&bad, ref_nvnBlendStateSetAdvancedMode) != -1 ||
-           record(&bad, runtime_nvnBlendStateSetAdvancedMode) != -1;
+           record(&ignored, runtime_nvnChannelMaskStateSetChannelMask) != 0;
 }
 
 static int state(void) {
@@ -828,6 +1084,59 @@ static int state(void) {
         fprintf(stderr, "scissors used a short span\n");
         return 1;
     }
+    /* A nonzero scissor index still checks the full diagnostic span. The
+       same depth request ignores it. Neither may acquire a command slot. */
+    short_span.x[1] = 1;
+    if (record(&short_span, runtime_nvnCommandBufferSetScissors) != -1 || owner_lookups ||
+        record(&short_span, runtime_nvnCommandBufferSetDepthRanges) || owner_lookups) return 1;
+    short_span.x[3] = 34;
+    if (record(&short_span, runtime_nvnCommandBufferSetDepthRanges) != -1 || owner_lookups) return 1;
+    /* Input aliases cmd_used. The diagnostic precedes the charge, while
+       the copied element sees the charge and retains the original bits. */
+    const struct { Call ref, runtime; unsigned prefix, size; } arrays[] = {
+        {ref_nvnCommandBufferSetViewports, runtime_nvnCommandBufferSetViewports, 16, 272},
+        {ref_nvnCommandBufferSetScissors, runtime_nvnCommandBufferSetScissors, 8, 24},
+        {ref_nvnCommandBufferSetDepthRanges, runtime_nvnCommandBufferSetDepthRanges, 8, 16},
+    };
+    for (unsigned i = 0; i < sizeof arrays / sizeof *arrays; ++i) {
+        const Ctx alias = {.x = {1, 0, 2, 28}};
+        if (compare(alias, arrays[i].ref, arrays[i].runtime) || reservations != 1 || owner_lookups != 1) return 1;
+        uint64_t copied;
+        memcpy(&copied, bytes + arrays[i].prefix, sizeof copied);
+        if (copied != arrays[i].size || cmd.cmd_used != copied) return 1;
+    }
+    /* A packed state can start at an odd address or alias cmd_used. The
+       span check precedes adoption but the bytes are read after charging. */
+    Ctx state = {.x = {1, 34}};
+    if (record(&state, runtime_nvnCommandBufferBindBlendState) != -1 || owner_lookups || reservations) return 1;
+    state.x[1] = 15;
+    if (compare(state, ref_nvnCommandBufferBindBlendState, runtime_nvnCommandBufferBindBlendState) ||
+        reservations != 1 || owner_lookups != 1) return 1;
+    state.x[1] = 28;
+    if (compare(state, ref_nvnCommandBufferBindBlendState, runtime_nvnCommandBufferBindBlendState) ||
+        reservations != 1 || owner_lookups != 1 || bytes[12] != 40) return 1;
+    /* Each scalar command takes one slot, charges exactly once and stays
+       clear of the report/condition callbacks, even for a counter reset. */
+#define SCALAR(name) {ref_nvnCommandBuffer##name, runtime_nvnCommandBuffer##name}
+    const struct { Call ref, runtime; } scalars[] = {
+        SCALAR(ClearColor), SCALAR(SetBlendColor), SCALAR(ClearDepthStencil), SCALAR(SetDepthRange),
+        SCALAR(SetPolygonOffsetClamp), SCALAR(SetViewport), SCALAR(SetScissor), SCALAR(SetCopyRowStride),
+        SCALAR(ResetCounter), SCALAR(ClearBuffer), SCALAR(CopyBufferToBuffer),
+    };
+#undef SCALAR
+    for (unsigned i = 0; i < sizeof scalars / sizeof *scalars; ++i) {
+        Ctx c = {.x = {1, 28, 28, UINT64_MAX, 17}, .vreg = {{0xff00ff0080000000ull}, {0x7fc0abcd}, {0x80000000}}};
+        if (compare(c, scalars[i].ref, scalars[i].runtime) || reservations != 1 || owner_lookups != 1 ||
+            scalar_writes != 1 || access_log.reads || access_log.writes) return 1;
+        if (i == 0 && bytes[16] != 32) return 1;   /* ClearColor source aliases cmd_used. */
+        if (i == 1 && bytes[8] != 24) return 1;    /* SetBlendColor, same alias. */
+        if (i < 2) {
+            c.x[1] = c.x[2] = 15;   /* Odd color span. */
+            if (compare(c, scalars[i].ref, scalars[i].runtime) || scalar_writes != 1) return 1;
+            c.x[1] = c.x[2] = 3;    /* Only eight bytes available. */
+            if (record(&c, scalars[i].runtime) != -1 || reservations || owner_lookups) return 1;
+        }
+    }
     const uint32_t bits[] = {0, 1, 0x80000000, 0x7fc01234, 0xffffffff, 0x3f800000};
     for (size_t i = 0; i < sizeof bits / sizeof *bits; ++i) {
 #define STATE(name, ...) { #name, ref_nvnCommandBuffer##name, runtime_nvnCommandBuffer##name, \
@@ -838,6 +1147,8 @@ static int state(void) {
             STATE(SetViewport, v, 17, 0x80000001, 0x7fffffff), STATE(SetScissor, 2, v, 19, 20),
             STATE(SetViewports, 0, 16, 2), STATE(SetViewports, 15, 1, 2), STATE(SetViewports, 16, 0, 0),
             STATE(SetViewports, 15, 2, 2), STATE(SetViewports, 1, 0x7fffffff, 2),
+            STATE(SetViewports, 0x80000000, 0x7fffffff, 2), STATE(SetViewports, 0, 16, 15),
+            STATE(SetScissors, 1, 1, 3), STATE(SetDepthRanges, 0, 0x7fffffff, 3),
             STATE(SetScissors, 0, 0, 0), STATE(SetScissors, 0, 2, 2), STATE(SetScissors, 2, 3, 2),
             STATE(SetDepthRange, 0), STATE(SetDepthRanges, 0, 2, 2), STATE(SetDepthRanges, 1, 2, 2),
             STATE(SetDepthClamp, v), STATE(SetRenderEnable, v), STATE(SetRasterizerDiscard, v),
@@ -866,9 +1177,24 @@ static int effects(void) {
         return 1; \
     } \
 } while (0)
+    /* A copied event can be byte-aligned or name the recorder's own
+       counter. The diagnostic reads before charging and the record after. */
+    memcpy(guest + 419, &event, sizeof event);
     for (int i = 0; i < 42; ++i) {
-        EFFECT(SignalEvent, 4, i, 7, 9, UINT64_MAX - i);
-        EFFECT(WaitEvent, i % 2 ? 4 : 0, i, 0xdeadbeef, 9, 50);
+        const uint64_t address = i == 0 ? 37 : i == 1 ? 38 : 4;
+        EFFECT(SignalEvent, address, i, 7, 9, UINT64_MAX - i);
+        nvn_p_signal signal;
+        memcpy(&signal, bytes + 8, sizeof signal);
+        if (reservations != 1 || owner_lookups != 1 || signal.gpu != (i == 1 ? 24 : event.gpu) ||
+            signal.value != UINT32_MAX - (unsigned)i) return 1;
+        EFFECT(WaitEvent, i < 2 || i % 2 ? address : 0, i, 0xdeadbeef, 9, 50);
+        if (i < 2) {
+            nvn_p_wait_event wait;
+            memcpy(&wait, bytes + 8, sizeof wait);
+            if (reservations != 1 || owner_lookups != 1 || access_log.reads != 1 ||
+                access_log.addr[0] != (i ? 0 : event.gpu) || wait.gpu != (i ? 24 : event.gpu) ||
+                wait.value != 0xdeadbeef) return 1;
+        }
         EFFECT(WaitSync, 4);
         if (logs != (i < 40) || (logs && wait_serial != i + 1)) return 1;
     }
@@ -908,6 +1234,10 @@ static int effects(void) {
     }
 #undef EFFECT
     Ctx short_event = {.x = {1, 3}};
+    Ctx missing = {.x = {1, 0}};
+    if (record(&short_event, runtime_nvnCommandBufferSignalEvent) != -1 || owner_lookups || reservations ||
+        record(&missing, runtime_nvnCommandBufferSignalEvent) != -1 || owner_lookups || reservations ||
+        record(&missing, runtime_nvnCommandBufferWaitEvent) || owner_lookups || reservations) return 1;
     if (record(&short_event, runtime_nvnCommandBufferWaitEvent) != -1 || reservations) {
         fprintf(stderr, "wait read a truncated event\n");
         return 1;
@@ -977,6 +1307,78 @@ static int texture_commands(void) {
     TEX(SetRenderTargets, 9, 11, 12, 5, 7);
     TEX(SetRenderTargets, UINT64_MAX, 11, 12, 5, 7);
     TEX(SetRenderTargets, 2, 3, 12, 5, 7);
+    /* A rejected count precedes both optional spans. A zero-sized span
+       still checks a non-null address. No failure may reach the watch. */
+    const struct { uint64_t count, colors, views, address, size; } target_errors[] = {
+        {9, 39, 40, UINT64_MAX, UINT64_MAX}, {UINT32_MAX, 39, 40, UINT64_MAX, UINT64_MAX},
+        {0, 39, 40, 39, 0}, {8, 39, 40, 39, 64}, {2, 11, 40, 40, 16}, {1, 0, 40, 40, 8},
+    };
+    for (unsigned i = 0; i < sizeof target_errors / sizeof *target_errors; ++i) {
+        Ctx invalid = {.x = {1, target_errors[i].count, target_errors[i].colors, target_errors[i].views}};
+        const Call check[] = {ref_nvnCommandBufferSetRenderTargets, runtime_nvnCommandBufferSetRenderTargets};
+        for (unsigned j = 0; j < 2; ++j) {
+            bad_address = bad_size = UINT64_MAX;
+            if (record(&invalid, check[j]) != -1 || bad_address != target_errors[i].address ||
+                bad_size != target_errors[i].size || owner_lookups || reservations || watched || cmd.cmd_used) return 1;
+        }
+    }
+    /* Two odd arrays, an unaligned texture and an odd view. The watcher
+       inspects the same bytes and only reports a given chain once. */
+    memcpy(guest + 161, targets, sizeof targets);
+    memcpy(guest + 241, view_ids, sizeof view_ids);
+    memcpy(guest + 161, &(uint64_t){6}, 8);
+    memcpy(guest + 241, &(uint64_t){32}, 8);
+    memcpy(guest + 321, views, sizeof *views);
+    TEX(SetRenderTargets, 8, 30, 31, 6, 32);
+    Ctx watch = {0};
+    watch_rt_impl(&watch, guest + 161, guest + 241, 8);
+    watch_rt_impl(&watch, guest + 161, guest + 241, 8);
+    if (logs != 1) return 1;
+    /* Address 28 aliases cmd_used. It changes from 0 to the target record's
+       byte size during allocation, before either implementation reads it. */
+    TEX(SetRenderTargets, 1, 28, 12, 0, 0);
+    /* Odd view, region and clear-color inputs. The destination region
+       aliases command counters and must see the full copy charge. */
+    memcpy(guest + 353, &regions[1], sizeof *regions);
+    memset(guest + 385, 0xc3, 16);
+    TEX(ClearTextureui, 6, 32, 35, 36, 0xf);
+    TEX(CopyBufferToTexture, 1, 0, 0, 35, 0);
+    TEX(CopyTextureToTexture, 6, 32, 35, 5, 7, 28, 0xff00ff00);
+    if (reservations != 1 || owner_lookups != 1) return 1;
+    const int64_t recorded_offset = texture.off++;
+    memset(guest + 321, 0, sizeof *views);
+    memset(guest + 353, 0, sizeof *regions);
+    nvn_p_copy_tt saved;
+    memcpy(&saved, bytes + 8, sizeof saved);
+    uint64_t charged;
+    memcpy(&charged, &saved.dr, sizeof charged);
+    if (!saved.dst || saved.dst->off != recorded_offset || charged != sizeof saved + 8 ||
+        memcmp(&saved.sv, views, sizeof *views) || memcmp(&saved.sr, &regions[1], sizeof *regions)) return 1;
+    texture.off = recorded_offset;
+    /* Validate and pin each side in order. Never probe a bad destination
+       before a bad source region, or clear color before the image. */
+    const struct { Call call; Ctx args; uint64_t address, size, charge; } invalid_images[] = {
+        {runtime_nvnCommandBufferCopyTextureToTexture, {.x = {1, 5, 7, 3, 33, 4, 0}}, 3, sizeof *regions, 112},
+        {runtime_nvnCommandBufferCopyTextureToTexture, {.x = {1, 5, 7, 9, 33, 4, 0}}, 33, 0, 112},
+        {runtime_nvnCommandBufferCopyTextureToTexture, {.x = {1, 5, 7, 9, 6, 4, 0}}, 4, sizeof *views, 112},
+        {runtime_nvnCommandBufferCopyBufferToTexture, {.x = {1, 1, 5, 7, 0}}, 0, 0, 72},
+        {runtime_nvnCommandBufferClearTexture, {.x = {1, 5, 0, 9, 3}}, 3, 16, 80},
+        {runtime_nvnCommandBufferClearTextureui, {.x = {1, 5, 0, 9, 0}}, 0, 0, 80},
+    };
+    for (unsigned i = 0; i < sizeof invalid_images / sizeof *invalid_images; ++i) {
+        Ctx invalid = invalid_images[i].args;
+        bad_address = bad_size = UINT64_MAX;
+        if (record(&invalid, invalid_images[i].call) != -1 || bad_address != invalid_images[i].address ||
+            bad_size != invalid_images[i].size || cmd.cmd_used != invalid_images[i].charge ||
+            reservations != 1 || owner_lookups != 1) return 1;
+    }
+    const uint64_t errors[][4] = {{3, 4, 3, sizeof texture}, {33, 4, 33, 0}, {5, 4, 4, sizeof *views}};
+    for (unsigned i = 0; i < sizeof errors / sizeof *errors; ++i) {
+        Ctx invalid = {.x = {1, 0, 0, 0, errors[i][0], errors[i][1]}};
+        bad_address = bad_size = UINT64_MAX;
+        if (record(&invalid, runtime_nvnCommandBufferSetRenderTargets) != -1 ||
+            bad_address != errors[i][2] || bad_size != errors[i][3] || cmd.cmd_used != sizeof(nvn_p_set_rt) + 8) return 1;
+    }
     memset(views, 0, sizeof *views);
     TEX(SetRenderTargets, 1, 11, 0, 5, 7);
     TEX(CopyBufferToTexture, UINT64_MAX, 5, 7, 9, 0);
@@ -995,6 +1397,25 @@ static int texture_commands(void) {
 }
 
 int main(void) {
+    for (int push = 0; push <= 1; ++push) {
+        Call runtime = push ? runtime_nvnCommandBufferPushComputeConstants : runtime_nvnCommandBufferUpdateUniformBuffer;
+        Call ref = push ? ref_nvnCommandBufferPushComputeConstants : ref_nvnCommandBufferUpdateUniformBuffer;
+        /* The low word of the push size is 41. The same bytes include all
+           three charged counters for either payload before padding. */
+        Ctx c = {.x = {1, UINT64_MAX - 4, 1024, push ? 0x100000029ull : 8, push ? 28 : 41, 28}};
+        if (compare(c, ref, runtime) || reservations != 1 || owner_lookups != 1) return 1;
+        const uint64_t size = push ? 64 : 72;
+        uint64_t snapshot[5];
+        memcpy(snapshot, bytes + (push ? 16 : 24), sizeof snapshot);
+        if (snapshot[0] != size || snapshot[3] != size || snapshot[4] != size) return 1;
+        /* The first byte exists. Only the complete post-charge read fails. */
+        c.x[push ? 4 : 5] = 3;
+        bad_address = bad_size = 0;
+        if (record(&c, runtime) != -1 || reservations != 1 || cmd.cmd_used != size || cmd.hw_used != size ||
+            bad_address != 3 || bad_size != 41) return 1;
+    }
+    Ctx ignored = {.x = {1, 0, 0, 0, 34}};
+    if (record(&ignored, runtime_nvnCommandBufferPushComputeConstants) != -1 || reservations || owner_lookups) return 1;
     Ctx empty = {.x = {1}};
     if (record(&empty, runtime_nvnCommandBufferUpdateUniformBuffer) != 24 ||
         record(&empty, ref_nvnCommandBufferUpdateUniformBuffer) != 24) return 1;

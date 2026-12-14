@@ -1,4 +1,4 @@
-// Every array bind of the native NVN layer checks its count and its whole span before it reads the array (edge, zero,
+// Every array bind of the native NVN layer checks its count and its whole span before it reads the array (edge, odd, zero,
 // null, past, order, over, huge, negative, far), each entry and case a fresh process, the texture watch on and off.
 #include "self_run.h"
 
@@ -21,6 +21,7 @@ TEST_CASE("each array bind, each case") {
         if (e == "BindVertexBuffers") cases.push_back("far");
         if (e == "BindVertexBuffer") cases = {"edge", "over", "far", "negative"};
         const bool watched = e == "BindTextures" || e == "BindTexturesDeferred";   // (the watch reads the array first)
+        if (watched) cases.push_back("odd");
         for (const char* watch : {(const char*)nullptr, "beef"}) {
             if (watch && !watched) continue;
             ScopedEnv w("HOS_NVN_WATCH_TEX", watch);

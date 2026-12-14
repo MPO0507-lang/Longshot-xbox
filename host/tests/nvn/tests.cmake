@@ -69,7 +69,7 @@ if(TARGET ls_hos_nvn)
           LIBS ls_hos_nvn FLAGS -std=gnu11 -O2 WARN)
   ls_test(nvn_layout_parity SOURCES layout_parity.c "${REPO}/host/nvn_layout.c" NO_DOCTEST
           LIBS ls_hos_nvn DEFINES A64_RUNTIME FLAGS -std=gnu11 -O2 WARN MUTANTS "ignore packaged tiles")
-  ls_test(nvn_data_records SOURCES data_records.c NO_DOCTEST CUTS nvn_data_host nvn_data_calls nvn_texture_calls
+  ls_test(nvn_data_records SOURCES data_records.c NO_DOCTEST CUTS bs_types nvn_data_host nvn_data_calls nvn_texture_calls
           LIBS ls_hos_nvn FLAGS -std=gnu11 -O2 WARN
           MUTANTS "use the bytes after the caller changed them" "lose the indirect stride" "truncate barrier flags"
                   "clear the reserved tail of multisample state")
@@ -101,8 +101,12 @@ ls_test(watch_tex SOURCES watch_tex.cpp watch_tex.c NO_DOCTEST CUTS wt_watch wt_
 # (batch 33-34: EndRecording's log line with the lock and the core let go; a run each: core held or not, line or sweep)
 foreach(run "1;0" "0;0" "1;1" "0;1")
   string(REPLACE ";" "_" n "${run}")
-  ls_test(rec_log_handoff_${n} SOURCES rec_log_handoff.c NO_DOCTEST CUTS nvn_rec_publish ARGS ${run}
-          FLAGS -std=gnu11 -Wno-unused-function -Wno-unused-variable)
+  set(nvn_handoff SOURCES rec_log_handoff.c NO_DOCTEST CUTS nvn_rec_index nvn_rec_publish ARGS ${run}
+      FLAGS -std=gnu11 -Wno-unused-function -Wno-unused-variable)
+  ls_test(rec_log_handoff_${n} ${nvn_handoff})
+  if(TARGET ls_hos_nvn)
+    ls_test(rec_log_handoff_${n}_rust ${nvn_handoff} LIBS ls_hos_nvn DEFINES A64_RUNTIME)
+  endif()
 endforeach()
 # (batch 33-34: a ramped shadow map's slot, host/shadow_slot.h, and its wiring)
 ls_test(shadow_slot SOURCES shadow_slot.c NO_DOCTEST FLAGS -std=c11 -O2 WARN)

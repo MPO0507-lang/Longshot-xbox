@@ -33,6 +33,8 @@ void hos_nvn_guest_one(struct GuestContext *, void *);
 void hos_nvn_guest_image_handle(struct GuestContext *, void *);
 void hos_nvn_guest_sampler_handle(struct GuestContext *, void *);
 void hos_nvn_guest_texture_handle(struct GuestContext *, void *);
+/* The diagnostic callback must return normally or terminate the process. */
+void hos_nvn_default_mode(uint64_t x1, void (*reject)(int));
 uint64_t hos_nvn_current_ns(uint64_t);
 uint64_t hos_nvn_counter_ns(uint64_t);
 
@@ -42,6 +44,12 @@ void hos_nvn_descriptor_init(nvn_dpool *, const nvn_pool *, int64_t, int32_t);
 const nvn_pool *hos_nvn_descriptor_memory(const nvn_dpool *);
 int64_t hos_nvn_descriptor_offset(const nvn_dpool *);
 int32_t hos_nvn_descriptor_count(const nvn_dpool *);
+/* Validated guest spans, borrowed until the synchronous callback returns.
+   The optional view is 16 bytes and may begin at an odd guest address. */
+_Static_assert(_Alignof(nvn_view) == 2 && sizeof(nvn_view) == 16, "NVN registration view");
+void hos_nvn_register_texture(uint64_t id, const nvn_tex *, const void *view,
+                              void (*)(int, const nvn_tex *, const nvn_view *));
+void hos_nvn_register_sampler(uint64_t id, const nvn_samp *, void (*)(int, const nvn_samp_par *));
 
 typedef struct { const nvn_pool *pool; int64_t off; uint64_t size; } hos_nvn_storage;
 typedef struct { uint64_t address, size; } hos_nvn_range;
@@ -52,6 +60,16 @@ uint64_t hos_nvn_map_physical(const nvn_pool *, uint64_t, uint64_t);
 void hos_nvn_remap(const uint64_t *, uint64_t, uint64_t, uint64_t, uint64_t);
 int hos_nvn_mapped(const uint64_t *, uint64_t);
 typedef struct { uint64_t gpu, size; const uint64_t *page; } hos_nvn_map_view;
+/* One validated change at a time. Notify while the old mapping is visible,
+   then remap and bump its generation together under the host's write lock. */
+typedef struct { hos_nvn_request request; const nvn_pool *storage; uint64_t physical; } hos_nvn_map_change;
+_Static_assert(sizeof(hos_nvn_map_change) == 48 && offsetof(hos_nvn_map_change, physical) == 40, "hos-nvn map change");
+enum hos_nvn_map_result {
+    HOS_NVN_MAP_READY, HOS_NVN_MAP_NOTIFY, HOS_NVN_MAP_INVALID_REQUEST,
+    HOS_NVN_MAP_MISSING_POOL, HOS_NVN_MAP_UNALIGNED_POOL, HOS_NVN_MAP_INVALID_PHYSICAL
+};
+int hos_nvn_map_prepare(const hos_nvn_map_view *, const void *requests, unsigned index,
+                         void *(*guest)(uint64_t, uint64_t), hos_nvn_map_change *);
 uint64_t hos_nvn_map_create(uint64_t);
 hos_nvn_map_view hos_nvn_map_find(uint64_t);
 void hos_nvn_map_retire(uint64_t);
@@ -79,6 +97,20 @@ void hos_nvn_pool_defaults(nvn_pool_builder *);
 void hos_nvn_pool_device(nvn_pool_builder *, void *);
 void hos_nvn_pool_storage(nvn_pool_builder *, hos_nvn_range);
 void hos_nvn_pool_flags(nvn_pool_builder *, uint32_t);
+enum hos_nvn_pool_kind {
+    HOS_NVN_POOL_PHYSICAL, HOS_NVN_POOL_VIRTUAL, HOS_NVN_POOL_MISSING_STORAGE,
+    HOS_NVN_POOL_INVALID_VIRTUAL, HOS_NVN_POOL_TOO_LARGE, HOS_NVN_POOL_OUTSIDE_WINDOW
+};
+enum hos_nvn_pool_release {
+    HOS_NVN_POOL_STALE, HOS_NVN_POOL_FINISHED, HOS_NVN_POOL_RETIRE, HOS_NVN_POOL_NOTIFY
+};
+/* Physical pools publish inside init. A null host suppresses registration for
+   previews. Only RETIRE and NOTIFY return a view requiring host retirement. */
+int hos_nvn_pool_init(nvn_pool *, const nvn_pool_builder *, const hos_nvn_pool_host *,
+                      void *(*guest)(uint64_t, uint64_t), uint64_t *memory);
+int hos_nvn_pool_cpu(const nvn_pool *, uint64_t *address);
+hos_nvn_map_view hos_nvn_pool_view(const nvn_pool *);
+int hos_nvn_pool_release(nvn_pool *, const hos_nvn_pool_host *, hos_nvn_map_view *);
 uint64_t hos_nvn_pool_begin(nvn_pool *, const nvn_pool_builder *);
 void hos_nvn_pool_publish(nvn_pool *, uint64_t, const hos_nvn_pool_host *);
 int hos_nvn_pool_live(const nvn_pool *, int);
@@ -88,7 +120,7 @@ uint32_t hos_nvn_pool_get_flags(const nvn_pool *);
 uint64_t hos_nvn_pool_size(const nvn_pool *);
 uint64_t hos_nvn_pool_gpu(const nvn_pool *);
 _Static_assert(sizeof(nvn_pool) == 40 && offsetof(nvn_pool, gpu) == 24 &&
-               NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS == 1, "hos-nvn memory pool");
+               NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS == 1 && NVN_MEMORY_POOL_FLAGS_VIRTUAL == 0x200, "hos-nvn memory pool");
 _Static_assert(sizeof(nvn_buffer) == 32 && offsetof(nvn_buffer, pool) == 8 && offsetof(nvn_buffer, size) == 24 &&
                sizeof(nvn_buffer_builder) == 32 && offsetof(nvn_buffer_builder, pool) == 8 &&
                sizeof(hos_nvn_storage) == 24 && offsetof(hos_nvn_storage, size) == 16, "hos-nvn buffer");
@@ -105,6 +137,13 @@ const nvn_pool *hos_nvn_buffer_pool(const nvn_buffer *);
 int64_t hos_nvn_buffer_offset(const nvn_buffer *);
 uint64_t hos_nvn_buffer_size(const nvn_buffer *);
 uint64_t hos_nvn_buffer_address(const nvn_pool *, int64_t, int);
+/* Only an existing buffer with no pool may use the persistent scratch area.
+   The host validates both guest pointers and reports diagnostics on return. */
+enum hos_nvn_buffer_mapping {
+    HOS_NVN_BUFFER_READY, HOS_NVN_BUFFER_MISSING, HOS_NVN_BUFFER_NO_STORAGE, HOS_NVN_BUFFER_ALLOC_FAILED
+};
+int hos_nvn_buffer_map(const nvn_buffer *, const nvn_pool *, uint64_t lr,
+                       uint64_t (*allocate)(uint64_t, uint64_t), void (*note)(uint64_t, uint64_t), uint64_t *address);
 void hos_nvn_invalidate(const nvn_pool *, int64_t, uint64_t, uint64_t, void (*)(uint64_t, uint64_t));
 uint64_t hos_nvn_scratch_map(uint64_t, uint64_t, uint64_t (*)(uint64_t, uint64_t), void (*)(uint64_t, uint64_t));
 
@@ -169,7 +208,7 @@ _Static_assert(sizeof(nvn_prog_builder) == 24 && offsetof(nvn_prog_builder, n) =
                sizeof(nvn_stage_data) == 16, "hos-nvn program stages");
 _Static_assert(sizeof(nvn_op_hdr) == 8 && offsetof(nvn_op_hdr, size) == 4 && NOP_END == 0 && NOP_COUNT_ == 51,
                "hos-nvn command header");
-_Static_assert(NOP_BEGIN == 2 && sizeof(nvn_cmd) == 144 && offsetof(nvn_cmd, cmd_used) == 96 &&
+_Static_assert(NOP_BEGIN == 2 && sizeof(nvn_cmd) == 144 && offsetof(nvn_cmd, slot) == 8 && offsetof(nvn_cmd, cmd_used) == 96 &&
                offsetof(nvn_cmd, rec_start) == 112 && offsetof(nvn_cmd, hw_used) == 120 &&
                offsetof(nvn_cmd, last_rec) == 128 && offsetof(nvn_cmd, hw_start) == 136, "hos-nvn recording");
 _Static_assert(offsetof(nvn_cmd, recording) == 4 && offsetof(nvn_cmd, cb) == 48 && offsetof(nvn_cmd, cb_data) == 56 &&
@@ -280,9 +319,14 @@ typedef struct {
     void (*insert)(const nvn_tex *);
     void (*created)(const nvn_tex *);
     int (*scene_on)(void);
-    uint64_t (*layout)(nvn_tex *);
+    int (*pool_base)(const void *, uint64_t *);
     int (*write_package)(uint64_t, uint64_t, uint64_t);
 } hos_nvn_texture_host;
+_Static_assert(sizeof(hos_nvn_texture_host) == 64 && offsetof(hos_nvn_texture_host, pool_base) == 48,
+               "hos-nvn texture callbacks");
+/* Storage callbacks and texture_init return 1 for success, 0 for missing
+   storage or a failed write, or the diagnostic to raise after returning. */
+enum { HOS_NVN_TEX_POOL_RANGE = -1, HOS_NVN_TEX_POOL_ALIGN = -2, HOS_NVN_TEX_DATA_RANGE = -3 };
 void hos_nvn_tb_defaults(nvn_tex_builder *b);
 void hos_nvn_tb_device(nvn_tex_builder *b, void *device);
 void hos_nvn_tb_flags(nvn_tex_builder *b, int flags);
@@ -356,12 +400,15 @@ hos_nvn_selection hos_nvn_view_get_format(const nvn_view *v);
 hos_nvn_selection hos_nvn_view_get_target(const nvn_view *v);
 int hos_nvn_texture_init(nvn_tex *dst, nvn_tex_builder *src, int preview, const hos_nvn_texture_host *host);
 void hos_nvn_texture_finalize(nvn_tex *dst, const hos_nvn_texture_host *host);
+/* Pass NULL for the normal NVN2 display layout. A non-null layout callback
+   supplies the packed swizzle and layout before storage and publication. */
 int hos_nvn_image_texture(nvn_tex *dst, const nvn_native_image *image, const hos_nvn_texture_host *host,
                           void (*layout)(nvn_tex *));
 void hos_nvn_live_put(uint64_t gpu, const nvn_tex *texture);
 void hos_nvn_live_del(uint64_t gpu, uint64_t serial);
 int hos_nvn_live_at(uint64_t gpu, nvn_tex *out);
-_Static_assert(NOP_SET_RT == 8 && NOP_COPY_STRIDE == 32 && NOP_COPY_T2T == 36 && NOP_CLEAR_TEX == 38,
+_Static_assert(NOP_SET_RT == 8 && NOP_COPY_B2T == 31 && NOP_COPY_STRIDE == 32 && NOP_COPY_T2B == 34 &&
+               NOP_COPY_T2T == 36 && NOP_CLEAR_TEX == 38,
                "hos-nvn texture opcodes");
 _Static_assert(sizeof(nvn_view) == 16 && sizeof(NVNcopyRegion) == 24 && sizeof(nvn_p_set_rt) == 240 &&
                offsetof(nvn_p_set_rt, depth) == 208 && sizeof(nvn_p_copy_stride) == 8, "hos-nvn targets");
@@ -370,10 +417,11 @@ _Static_assert(sizeof(nvn_p_copy_bt) == 64 && offsetof(nvn_p_copy_bt, r) == 36 &
                offsetof(nvn_p_clear_tex, c) == 56, "hos-nvn texture transfers");
 
 size_t hos_nvn_segment_capacity(size_t used, size_t need);
-/* On success the old segment is consumed. Only discard may be returned to the heap. */
-typedef struct { uint8_t *base; size_t capacity; uint8_t *discard; } nvn_segment_growth;
-nvn_segment_growth hos_nvn_segment_grow(uint8_t *previous, size_t old, size_t used, size_t need,
-                                       int pool_off, void *(*allocate)(size_t, const char *));
+/* The recorder owns the slot. Zero capacity leaves it unchanged. Only discard goes back to the heap. */
+typedef struct { size_t previous, capacity; uint8_t *discard; } nvn_segment_growth;
+nvn_segment_growth hos_nvn_segment_grow(void *slot, size_t need, int pool_off, void *(*allocate)(size_t, const char *));
+/* The recorder owns the slot. Pass NULL for cmd when the writer supplies the charge. */
+uint8_t *hos_nvn_cmd_space(void *slot, size_t size, nvn_cmd *cmd, void (*grow)(void *, size_t));
 void hos_nvn_queue_defaults(nvn_queue_builder *builder);
 void hos_nvn_queue_device(nvn_queue_builder *builder, void *device);
 void hos_nvn_queue_flags(nvn_queue_builder *builder, uint32_t flags);
@@ -389,6 +437,14 @@ uint64_t hos_nvn_queue_error(NVNqueueErrorInfo *info);
 typedef struct { uint64_t submits, sequence; } nvn_submission;
 nvn_submission hos_nvn_submit_start(uint64_t *dst, const void *src, size_t count,
                                     uint64_t *submits, volatile int64_t *tokens);
+/* Translator returns NULL on failure. Only READY publishes the snapshot
+   and advances the counters, including for a valid empty submission. */
+enum hos_nvn_admission {
+    HOS_NVN_SUBMIT_READY, HOS_NVN_SUBMIT_COUNT, HOS_NVN_SUBMIT_NULL, HOS_NVN_SUBMIT_RANGE
+};
+int hos_nvn_submit_batch(uint64_t dst[64], uint64_t address, int count,
+                         uint64_t *submits, volatile int64_t *tokens,
+                         void *(*guest)(uint64_t, uint64_t), nvn_submission *batch);
 _Static_assert(sizeof(nvn_event_builder) == 16 && offsetof(nvn_event_builder, off) == 8 &&
                sizeof(nvn_event) == 16 && offsetof(nvn_event, gpu) == 8 &&
                NVN_EVENT_SIGNAL_MODE_ADD == 1, "hos-nvn events");
@@ -429,12 +485,15 @@ typedef struct {
     void (*flush)(void);
     int (*away)(void);
     void (*back)(void);
-    const nvn_tex *(*texture)(const nvn_win *, int, uint64_t *);
+    /* A null slot means a bad physical index. The checked slot is borrowed
+       only for this call. Store the generation on success or, for a null
+       result, the rejected address (zero for a missing slot). */
+    const nvn_tex *(*texture)(const nvn_win *, const uint64_t *, uint64_t *);
     void (*present)(const nvn_tex *, const int *);
     void (*trial)(const nvn_tex *, const int *, uint64_t);
     void (*completed)(const int64_t *);
 } hos_nvn_present_host;
-void hos_nvn_present(nvn_win *win, int index, int trace, const hos_nvn_present_host *host);
+int hos_nvn_present(nvn_win *win, int index, int trace, const hos_nvn_present_host *host, uint64_t *rejected);
 uint32_t hos_nvn_event_value(uint64_t gpu, int (*read)(uint64_t, void *, uint64_t));
 void hos_nvn_event_signal(const nvn_event *event, uint32_t mode, uint32_t value,
                           int (*read)(uint64_t, void *, uint64_t), int (*write)(uint64_t, const void *, uint64_t),
@@ -473,6 +532,8 @@ int hos_nvn_pool_put(void *block, unsigned cls);
 void hos_nvn_handles_rehash(const uint64_t *old, size_t old_cap, uint64_t *slots);
 int hos_nvn_handles_add(uint64_t *slots, size_t cap, uint64_t handle);
 int hos_nvn_handles_has(const uint64_t *slots, size_t cap, uint64_t handle);
+/* Retry a miss under the shared lock. Neither failed probe dereferences the handle. */
+int hos_nvn_check_handle(const uint64_t *slots, size_t cap, uint64_t handle, int (*retry)(uint64_t));
 int hos_nvn_handles_remove(uint64_t *slots, size_t cap, uint64_t handle);
 uint64_t hos_nvn_mark_position(uint64_t mark, const volatile uint64_t *generation, const volatile uint64_t *flushes);
 enum hos_nvn_claim_result {
@@ -482,15 +543,14 @@ int hos_nvn_claim(void *prefix, uint64_t token, uint64_t done, const volatile ui
                   const volatile uint64_t *flushes, void *(*guest)(uint64_t, uint64_t), nvn_op_hdr *bad, uint64_t *queued);
 /* At most 64 handles. Publish each claim once and return the mask of owned copies. */
 uint64_t hos_nvn_publish_marks(const uint64_t *own, const int *made, size_t count, uint64_t token, uint64_t to);
-/* Under held_lock after flushing a full queue. Publish the count last for fence readers. */
-void hos_nvn_hold(void *batches, volatile int32_t *pending, uint64_t generation, const uint64_t *handles,
-                  const uint64_t *own, const int *made, size_t count, uint64_t token);
+/* Under held_lock. Return zero on a full queue without claiming any mark.
+   Flush and retry under that lock. Success publishes the count last. */
+int hos_nvn_hold(void *batches, volatile int32_t *pending, uint64_t generation, const uint64_t *handles,
+                 const uint64_t *own, const int *made, size_t count, uint64_t token);
 /* held_lock excludes changes to the batches until the last callback returns. */
 void hos_nvn_flush(const void *batches, volatile int32_t *count, volatile uint64_t *generation, volatile uint64_t *flushes,
                    void (*push)(const uint64_t *, int), uint64_t (*pushed)(void),
                    void (*retire)(const uint64_t *, uint64_t, int, uint64_t));
-/* Under copy_lock. Reserve one dead_copy for each set bit, in submission order. */
-void hos_nvn_add_copies(void *dead, const uint64_t *handles, uint64_t copies, uint64_t after);
 /* Under copy_lock. Keep serials in swap-removal order for the post-unlock
    countdown. The host drains the eligible suffix from the end. */
 typedef struct {
@@ -502,28 +562,54 @@ typedef struct {
 _Static_assert(sizeof(nvn_retirement) == 40 && offsetof(nvn_retirement, grow) == 32, "hos-nvn retirement");
 size_t hos_nvn_retire(void *dead, size_t n, uint64_t done, int own_only, const volatile uint64_t *generation,
                       const volatile uint64_t *flushes, uint64_t *first, uint64_t *first_owned, nvn_retirement *out);
+/* Nonempty list under copy_lock. settle unlocks then consumes its private span.
+   The caller frees the returned allocation, if any. */
+uint64_t *hos_nvn_drain_retired(uint64_t **serials, size_t *len, size_t *capacity,
+                                void (*settle)(const uint64_t *, size_t));
 /* Pass only the eligible suffix from hos_nvn_retire. If the result is k,
    free the last k pointers in reverse order. The pool owns all others. */
 size_t hos_nvn_recycle_copies(void *eligible, size_t count);
 /* The host owns the prog_ref allocation and holds prog_lock across each batch, including any growth. */
 size_t hos_nvn_prog_find(const void *table, size_t cap, uint64_t serial);
+/* Atomically read the transfer counter and history. live releases its native locks before returning. */
+int hos_nvn_program_bound(uint64_t serial, const int64_t *moves, const uint64_t history[65536],
+                          int (*live)(uint64_t serial));
 void hos_nvn_prog_rehash(const void *old, size_t old_cap, void *table);
 size_t hos_nvn_prog_adjust(void *table, size_t cap, size_t *used, const uint64_t *serials, size_t n, int32_t delta);
 int hos_nvn_prog_listed(const uint64_t *serials, uint32_t count, uint64_t serial);
-void hos_nvn_prog_clear(uint64_t filter[64], uint64_t only_serial);
+/* Shared cmd_lock pins the chunks. listed rechecks a candidate under its native list lock. */
+int hos_nvn_cmd_pending(const void *chunks, size_t stride, uint32_t next, uint64_t serial,
+                        int (*listed)(void *slot, uint64_t serial));
+/* Only the writer clears the filter, while the list still has a nonzero count. */
+void hos_nvn_prog_clear(const void *slot);
 /* Single recording writer. Publish a new list only on growth. Zero leaves the old list intact. */
 int hos_nvn_prog_record(void *slot, uint64_t serial, uint64_t *seen,
                         void *(*allocate)(void *, size_t, const char *), void (*publish)(void *, uint64_t *, uint32_t));
 void hos_nvn_program_init(nvn_prog *program);
+/* Probe the reported bytes before interpreting the result. A builder
+   initializes the program before either field is read. */
+typedef struct { uint64_t address; uint32_t bytes, count; } hos_nvn_stage_span;
+_Static_assert(sizeof(hos_nvn_stage_span) == 16, "hos-nvn program stage span");
+enum hos_nvn_stage_action {
+    HOS_NVN_STAGE_APPLY, HOS_NVN_STAGE_INITIALIZED, HOS_NVN_STAGE_INVALID_COUNT, HOS_NVN_STAGE_MISSING
+};
+int hos_nvn_program_request(nvn_prog *program, const nvn_prog_builder *builder,
+                            int count, uint64_t address, unsigned stride, hos_nvn_stage_span *span);
 void hos_nvn_program_finalize(nvn_prog *program);
 void hos_nvn_program_stages(nvn_prog *program, const uint8_t *src, unsigned count, unsigned stride,
                             void (*dump)(uint64_t, uint64_t), void (*reserved)(int, uint64_t));
 void hos_nvn_builder_init(nvn_prog_builder *builder);
 void hos_nvn_builder_device(nvn_prog_builder *builder, void *device);
 void hos_nvn_builder_shaders(nvn_prog_builder *builder, int count, uint64_t data);
-/* Under exclusive cmd_lock. Zero means no slot. The host owns the chunks and trailing locks. */
-uint32_t hos_nvn_cmd_claim(void *chunks, size_t stride, uint32_t *next, uint32_t *available,
-                           uint64_t owner, void *(*allocate)(size_t, size_t, const char *));
+/* The host owns permanent chunks and native locks. No recovery on release. */
+typedef struct { void *chunks; size_t stride; } nvn_cmd_slots;
+void *hos_nvn_cmd_lookup(const nvn_cmd_slots *slots, nvn_cmd *cmd, uint64_t owner, void *(*recover)(nvn_cmd *));
+/* Under exclusive cmd_lock. NULL leaves the index and table untouched. */
+void *hos_nvn_cmd_claim(const nvn_cmd_slots *slots, uint32_t *next, uint32_t *available, uint64_t owner,
+                        void *(*allocate)(size_t, size_t, const char *), uint32_t *index);
+/* Free only the two returned pointers. The slot is then ready for recycle under cmd_lock. */
+typedef struct { uint64_t *programs; uint8_t *discard; size_t capacity; } nvn_cmd_retired;
+nvn_cmd_retired hos_nvn_cmd_retire(void *slot, int pool_off, void (*unpublish)(void *));
 void hos_nvn_cmd_recycle(void *slot, uint32_t index, uint32_t *available);
 void hos_nvn_cmd_initialize(nvn_cmd *cmd);
 void hos_nvn_cmd_finalize(nvn_cmd *cmd);
@@ -539,36 +625,110 @@ uint64_t hos_nvn_cmd_control_free(const nvn_cmd *cmd);
 uint64_t hos_nvn_cmd_memory_size(const nvn_cmd *cmd);
 uint64_t hos_nvn_cmd_memory_used(const nvn_cmd *cmd);
 uint64_t hos_nvn_cmd_memory_free(const nvn_cmd *cmd);
-void hos_nvn_boundary(uint8_t *dst, nvn_cmd *cmd, uint32_t op);
+/* Begin abandons a pending list. End leaves it visible until the copy takes its counts. */
+void hos_nvn_cmd_begin(void *slot, nvn_cmd *cmd, void (*grow)(void *, size_t), void (*unpublish)(void *));
+void hos_nvn_cmd_end(void *slot, nvn_cmd *cmd, void (*grow)(void *, size_t));
 unsigned hos_nvn_watch_calls(const uint64_t *handles, unsigned count, uint64_t handle);
 void hos_nvn_flatten(uint8_t *dst, const uint8_t *src, size_t n, const uint64_t *progs, uint32_t count, unsigned cls);
 uint8_t *hos_nvn_copy_recording(const uint8_t *src, size_t n, const uint64_t *progs, size_t count,
                                 int pool_off, void *(*allocate)(size_t, const char *));
+/* Finish before copy_lock. A failed copy leaves the list published. A failed
+   node leaves the caller owning the copy. A NULL guest range leaves both
+   private, with node->marked == HOS_NVN_MARK_RANGE. Never publish that node. */
+enum { HOS_NVN_MARK_RANGE = -1 };
+typedef struct {
+    void (*grow)(void *, size_t);
+    void *(*allocate)(size_t, const char *);
+    void (*adjust)(const uint64_t *, size_t, int32_t);
+    void (*unpublish)(void *);
+    void *(*guest)(uint64_t, uint64_t);
+} nvn_end_host;
+typedef struct { uint8_t *copy; struct rec_node *node; } nvn_finished;
+_Static_assert(sizeof(nvn_end_host) == 40 && offsetof(nvn_end_host, guest) == 32 && sizeof(nvn_finished) == 16,
+               "hos-nvn recording completion");
+nvn_finished hos_nvn_end_recording(void *slot, nvn_cmd *cmd, int pool_off, const nvn_end_host *host,
+                                    volatile int64_t *copy_bytes);
+/* Under resolve_lock. Negative for a corrupt stream. The caller owns any non-null copy. */
+int hos_nvn_submit_copy(const void *prefix, int pool_off, void *(*allocate)(size_t, const char *),
+                        void (*adjust)(const uint64_t *, size_t, int32_t), volatile int64_t *copy_bytes,
+                        void *(*guest)(uint64_t, uint64_t), nvn_op_hdr *bad, uint8_t **copy);
 struct rec_node *hos_nvn_record_node(nvn_cmd *cmd, uint8_t *copy, void *(*allocate)(size_t, const char *));
-/* Under exclusive copy_lock. Append in traversal order. grow preserves all
-   entries and updates capacity. Only standalone nodes return for free(). */
+/* Under exclusive copy_lock. Link the node, then publish the handle. Returns one for a new handle. */
+int hos_nvn_publish_recording(struct rec_node **buckets, unsigned shift, struct rec_node *node,
+                              uint64_t *slots, size_t cap);
+/* Sweep under the publication lock. Defer reporting until after unlock. */
+typedef struct { uint64_t number; int32_t inserted; uint16_t sweep, report; } nvn_publication;
+_Static_assert(sizeof(nvn_publication) == 16 && offsetof(nvn_publication, sweep) == 12, "hos-nvn publication");
+nvn_publication hos_nvn_publish_command(struct rec_node **buckets, unsigned shift, struct rec_node *node,
+                                        uint64_t *slots, size_t cap, uint64_t previous);
+/* Under exclusive copy_lock. Append in traversal order. Growth can replace
+   entries, so publish the returned pointer and capacity before unlocking.
+   SIZE_MAX len is fatal. Only standalone nodes return for free(). */
 typedef struct {
     void *entries;
     size_t len, capacity;
     uint64_t after;
-    void *(*grow)(size_t *capacity);
+    void *(*grow)(void *, size_t, const char *);
+    size_t originals;
+    uint64_t first, first_owned;
 } nvn_releases;
-_Static_assert(sizeof(nvn_releases) == 40 && offsetof(nvn_releases, grow) == 32, "hos-nvn release list");
+_Static_assert(sizeof(nvn_releases) == 64 && offsetof(nvn_releases, grow) == 32 &&
+               offsetof(nvn_releases, originals) == 40 && offsetof(nvn_releases, first_owned) == 56,
+               "hos-nvn release list");
+void hos_nvn_add_copies(nvn_releases *out, const uint64_t *handles, uint64_t copies);
 struct rec_node *hos_nvn_release_range(struct rec_node **buckets, unsigned shift, uint64_t lo, uint64_t hi,
                                        uint64_t *slots, size_t cap, size_t *live, nvn_releases *out);
 struct rec_node *hos_nvn_sweep(struct rec_node **buckets, unsigned from, const uint8_t *base, uint64_t end,
                                uint64_t *slots, size_t cap, size_t *live, nvn_releases *out);
+/* Pushes with zero bytes are skipped. Uniform updates accept zero, -1 means
+   oversized and -2 means missing storage. Only submit accepted plans. */
+typedef struct { uint64_t target; int32_t bytes; uint32_t op; } hos_nvn_payload;
+_Static_assert(sizeof(hos_nvn_payload) == 16 && offsetof(hos_nvn_payload, bytes) == 8, "hos-nvn payload");
+hos_nvn_payload hos_nvn_push_payload(const uint64_t x[4]);
+hos_nvn_payload hos_nvn_update_payload(const uint64_t x[6]);
+int hos_nvn_record_payload(void *slot, nvn_cmd *cmd, const hos_nvn_payload *payload, uint64_t address,
+                           void *(*guest)(uint64_t, uint64_t), void (*grow)(void *, size_t));
 void hos_nvn_push_const(uint8_t *dst, const void *src, uint32_t n, uint32_t offset);
 void hos_nvn_update_ub(uint8_t *dst, const void *src, uint32_t n, uint64_t address);
 nvn_p_update_ub hos_nvn_replay_update(const uint8_t *payload, uint32_t bytes);
 void hos_nvn_emit_program(uint8_t *dst, nvn_cmd *cmd, const void *program, int stages, int snapshot);
+/* The serial belongs to this copy, even if charging changed the guest program. */
+uint64_t hos_nvn_emit_program_snapshot(uint8_t *dst, nvn_cmd *cmd, const void *program, int stages);
+/* Live program validation precedes slot adoption. Snapshots reserve first,
+   then validate. Only on success does the returned serial belong to the caller. */
+void hos_nvn_record_live_program(void *slot, nvn_cmd *cmd, const void *live, int stages, void (*grow)(void *, size_t));
+int hos_nvn_record_program_snapshot(void *slot, nvn_cmd *cmd, const uint64_t x[3], void *(*guest)(uint64_t, uint64_t),
+                                    void (*grow)(void *, size_t), uint64_t *serial);
 void hos_nvn_emit_vertices(uint8_t *dst, nvn_cmd *cmd, const void *src, uint32_t op, int first, int n);
 void hos_nvn_bind_ranges(uint8_t *dst, nvn_cmd *cmd, const void *src, const uint64_t x[3], uint32_t op, unsigned n,
                          const NVNbufferRange *first_if_overlapping);
 void hos_nvn_emit_array(uint8_t *dst, nvn_cmd *cmd, const void *src, uint32_t op, int stage, int first, int n,
                         uint64_t guest, int ssbo_or_separate);
+/* Validate before guest reads. Record into an owned slot only after mapping the full span.
+   Immediate ranges have no slot limit. If capture reports overlap, pass its first range
+   to record_ranges after cmd_host has had the opportunity to adopt a slot. */
+int hos_nvn_array_count(uint32_t op, int first, int n);
+void hos_nvn_record_vertex_buffer(void *slot, nvn_cmd *cmd, const uint64_t x[4], void (*grow)(void *, size_t));
+void hos_nvn_record_buffer(void *slot, nvn_cmd *cmd, const uint64_t x[5], uint32_t op, void (*grow)(void *, size_t));
+void hos_nvn_record_handle(void *slot, nvn_cmd *cmd, const uint64_t x[4], uint32_t op, int separate,
+                           void (*grow)(void *, size_t));
+void hos_nvn_record_vertices(void *slot, nvn_cmd *cmd, const void *src, uint32_t op, int first, int n,
+                             void (*grow)(void *, size_t));
+void hos_nvn_record_array(void *slot, nvn_cmd *cmd, const void *src, uint32_t op, int stage, int first, int n,
+                          uint64_t guest, int ssbo_or_separate, void (*grow)(void *, size_t));
+int hos_nvn_capture_ranges(const nvn_cmd *cmd, const void *src, unsigned n, NVNbufferRange *first);
+void hos_nvn_record_ranges(void *slot, nvn_cmd *cmd, const void *src, const uint64_t x[3], uint32_t op, unsigned n,
+                           const NVNbufferRange *first_if_overlapping, void (*grow)(void *, size_t));
 /* Draw writers take the first eight initialized registers and an aligned, disjoint reservation. */
 void hos_nvn_draw(uint8_t *dst, const uint64_t x[8], int instanced);
+/* Record from an owned slot in one call. The host checks skipped instances
+   before touching the command and runs the indexed draw watch first. */
+void hos_nvn_record_draw(void *slot, nvn_cmd *cmd, const uint64_t x[8], int instanced, void (*grow)(void *, size_t));
+void hos_nvn_record_indexed(void *slot, nvn_cmd *cmd, const uint64_t x[8], unsigned argc, void (*grow)(void *, size_t));
+void hos_nvn_record_dispatch(void *slot, nvn_cmd *cmd, const uint64_t x[8], int indirect, void (*grow)(void *, size_t));
+void hos_nvn_record_indirect(void *slot, nvn_cmd *cmd, const uint64_t x[8], int indexed, int multi,
+                             void (*grow)(void *, size_t));
+void hos_nvn_record_mesh(void *slot, nvn_cmd *cmd, const uint64_t x[8], int kind, void (*grow)(void *, size_t));
 /* These writers account for a fresh cmd_space reservation and the driver's command size. */
 void hos_nvn_draw_indexed(uint8_t *dst, nvn_cmd *cmd, const uint64_t x[8], unsigned argc);
 void hos_nvn_bind_buffer(uint8_t *dst, nvn_cmd *cmd, const uint64_t x[5], uint32_t op);
@@ -581,6 +741,22 @@ void hos_nvn_dispatch(uint8_t *dst, const uint64_t x[8]);
 void hos_nvn_dispatch_indirect(uint8_t *dst, uint64_t addr);
 void hos_nvn_clear_color(uint8_t *dst, const void *rgba, int index, int mask);
 void hos_nvn_clear_ds(uint8_t *dst, const uint64_t x[8], uint32_t depth);
+/* Color bytes can alias the command. Validate the span before acquiring
+   the slot and leave the actual read to the recording writer. */
+void hos_nvn_record_color(void *slot, nvn_cmd *cmd, uint32_t op, const void *color, const uint64_t x[8],
+                          void (*grow)(void *, size_t));
+void hos_nvn_record_vector(void *slot, nvn_cmd *cmd, uint32_t op, const uint64_t x[8], const uint64_t v[3][2],
+                           void (*grow)(void *, size_t));
+void hos_nvn_record_rectangle(void *slot, nvn_cmd *cmd, uint32_t op, const uint64_t x[5], void (*grow)(void *, size_t));
+/* Negative read rejects a viewport range. Non-emitting scissor arrays can
+   still require a full read for the diagnostic before looking up a slot. */
+typedef struct { int32_t read, emit; } hos_nvn_raster;
+_Static_assert(sizeof(hos_nvn_raster) == 8, "hos-nvn raster array");
+hos_nvn_raster hos_nvn_raster_array(uint32_t op, int first, int count);
+void hos_nvn_record_raster(void *slot, nvn_cmd *cmd, const void *src, uint32_t op, int first, int count,
+                           void (*grow)(void *, size_t));
+void hos_nvn_viewport(uint8_t *dst, const uint64_t x[5]);
+void hos_nvn_scissor(uint8_t *dst, const uint64_t x[5]);
 void hos_nvn_viewports(uint8_t *dst, const void *src, int first, int count);
 void hos_nvn_state4(uint8_t *dst, uint32_t op, const void *src);
 int hos_nvn_line_warning(float width);
@@ -589,6 +765,11 @@ int hos_nvn_stride_warning(uint64_t stride);
 int hos_nvn_scissor_warning(const uint8_t *src, int count);
 void hos_nvn_depth_range(uint8_t *dst, const void *src);
 void hos_nvn_bind_state(uint8_t *dst, const void *src, int kind, size_t len);
+/* The validated packed state can overlap cmd. Copy only after charging it. */
+void hos_nvn_record_bind_state(void *slot, nvn_cmd *cmd, const void *src, int kind, size_t len,
+                               void (*grow)(void *, size_t));
+void hos_nvn_record_flags(void *slot, nvn_cmd *cmd, uint32_t op, const uint64_t x[8], void (*grow)(void *, size_t));
+void hos_nvn_record_stencil(void *slot, nvn_cmd *cmd, const uint64_t x[8], int which, void (*grow)(void *, size_t));
 void hos_nvn_replay_inputs(void *dst, uint32_t op, const uint8_t *payload, uint32_t bytes);
 void hos_nvn_replay_raster(void *dst, uint32_t op, const uint8_t *payload, uint32_t bytes);
 nvn_program_update hos_nvn_replay_program(nvn_prog *dst, uint64_t *generation, uint32_t was_bound,
@@ -603,6 +784,9 @@ void hos_nvn_stencil(uint8_t *dst, const uint64_t x[8], int which);
 void hos_nvn_polygon_offset(uint8_t *dst, const uint64_t v[3][2]);
 void hos_nvn_set_pool(uint8_t *dst, uint32_t op, const void *pool);
 void hos_nvn_event(uint8_t *dst, uint32_t op, uint64_t gpu, uint32_t mode, uint32_t value);
+_Static_assert(NOP_SIGNAL_EVENT == 4 && NOP_WAIT_EVENT == 48, "hos-nvn event opcodes");
+void hos_nvn_record_event(void *slot, nvn_cmd *cmd, uint32_t op, const void *event,
+                          const uint64_t x[6], void (*grow)(void *, size_t));
 uint32_t hos_nvn_replay_signal(const nvn_p_signal *cmd, uint32_t *queued, uint32_t first,
                                int (*read)(uint64_t, void *, uint64_t));
 int hos_nvn_capture_submit(const uint64_t *handles, int n, void *list, nvn_append_reports append);
@@ -650,7 +834,50 @@ nvn_control_layout_fn hos_nvn_replay_control_layout;
 nvn_bank_word_fn hos_nvn_replay_bank_word;
 nvn_sampler_store_fn hos_nvn_replay_sampler_store;
 nvn_texture_store_fn hos_nvn_replay_texture_store;
+nvn_registry *hos_nvn_registry_create(void);
+void hos_nvn_registry_destroy(nvn_registry *);
+nvn_texture_slot *hos_nvn_registry_texture(nvn_registry *, int, const uint64_t *);
+nvn_sampler_slot *hos_nvn_registry_sampler(nvn_registry *, int, int);
+int hos_nvn_registry_release(nvn_registry *, uint64_t, void (*)(int));
+nvn_lifecycle *hos_nvn_lifecycle_create(void);
+void hos_nvn_lifecycle_destroy(nvn_lifecycle *);
+void hos_nvn_lifecycle_select(nvn_lifecycle *, uint64_t *, uint64_t *, uint64_t [8], uint64_t [8], uint64_t [8]);
+void hos_nvn_lifecycle_release(nvn_lifecycle *, uint64_t);
+int hos_nvn_lifecycle_contains(const nvn_lifecycle *, uint64_t);
+nvn_ub_append_fn hos_nvn_lifecycle_ub_append;
+nvn_ub_trim_fn hos_nvn_lifecycle_ub_trim;
+nvn_ub_entry_fn hos_nvn_lifecycle_ub_entry;
+nvn_ub_search_fn hos_nvn_lifecycle_ub_search;
+nvn_ub_apply_fn hos_nvn_lifecycle_ub_apply;
+nvn_fence_create_fn hos_nvn_fence_create;
+nvn_fence_destroy_fn hos_nvn_fence_destroy;
+nvn_fence_submit_fn hos_nvn_fence_submit;
+nvn_fence_lookup_fn hos_nvn_fence_lookup;
+nvn_signals_create_fn hos_nvn_signals_create;
+nvn_signals_destroy_fn hos_nvn_signals_destroy;
+nvn_signals_enqueue_fn hos_nvn_signals_enqueue;
+nvn_signals_pending_fn hos_nvn_signals_pending;
+nvn_signals_ack_fn hos_nvn_signals_ack;
+nvn_signals_uncaptured_fn hos_nvn_signals_uncaptured;
+nvn_events_create_fn hos_nvn_events_create;
+nvn_events_destroy_fn hos_nvn_events_destroy;
+nvn_events_apply_fn hos_nvn_events_apply;
+nvn_events_status_fn hos_nvn_events_status;
+nvn_events_signal_fn hos_nvn_events_signal;
 nvn_texture_answer_fn hos_nvn_replay_texture_answer;
+extern const nvn_dispatch_masks hos_nvn_dispatch_v1;
+extern const nvn_memo_maps hos_nvn_memo_maps;
+extern const nvn_view_defaults hos_nvn_replay_view_defaults;
+nvn_counter_report_fn hos_nvn_counter_report;
+nvn_wait_command_fn hos_nvn_wait_command;
+extern const nvn_answer_maps hos_nvn_answer_maps;
+nvn_desc_plan_fn hos_nvn_desc_plan;
+nvn_desc_stages_fn hos_nvn_desc_stages;
+nvn_image_shape_fn hos_nvn_image_shape;
+nvn_image_storage_fn hos_nvn_image_storage;
+nvn_report_walk_fn hos_nvn_report_walk;
+nvn_mesh_registers_fn hos_nvn_mesh_registers;
+nvn_portable_answers_fn hos_nvn_portable_answers;
 nvn_handle_table_fn hos_nvn_replay_handle_table;
 nvn_bank_range_fn hos_nvn_replay_bank_range;
 nvn_pick_key_fn hos_nvn_replay_pick_key;
@@ -697,22 +924,49 @@ int hos_nvn_replay_clear(void *dst, uint32_t op, const uint8_t *payload, uint32_
 _Static_assert(sizeof(nvn_counter_clock) == 32 && offsetof(nvn_counter_clock, global) == 24, "counter clock");
 nvn_counter_fn hos_nvn_replay_counter;
 void hos_nvn_transfer(uint8_t *dst, uint32_t op, const uint64_t x[8]);
+void hos_nvn_record_transfer(void *slot, nvn_cmd *cmd, uint32_t op, const uint64_t x[8], void (*grow)(void *, size_t));
 void hos_nvn_condition(uint8_t *dst, const uint64_t x[8], int timeline, int (*read_word)(uint64_t, void *, uint64_t));
 void hos_nvn_counter(uint8_t *dst, uint32_t op, const uint64_t x[8], int timeline,
                      int (*write_word)(uint64_t, const void *, uint64_t));
 size_t hos_nvn_inline(uint8_t *dst, const uint8_t *src, size_t len);
-/* Only for the host producer's complete records, excluding BEGIN and END. */
-size_t hos_nvn_inline_recording(uint8_t *dst, const uint8_t *src, size_t len);
-/* The same source followed by an 8-byte END and count serials. SIZE_MAX on list overflow. */
-size_t hos_nvn_inline_programs(uint8_t *dst, const uint8_t *src, size_t len, uint32_t count, void *slot,
-                              uint64_t seen[65536], void *(*allocate)(void *, size_t, const char *),
-                              void (*publish)(void *, uint64_t *, uint32_t));
+/* Borrowed for one verified copy. History and moves are shared atomically. */
+typedef struct {
+    uint64_t *history;
+    int64_t *moves;
+    void *(*allocate)(void *, size_t, const char *);
+    void (*publish)(void *, uint64_t *, uint32_t);
+    void (*grow)(void *, size_t);
+} hos_nvn_inline_host;
+_Static_assert(sizeof(hos_nvn_inline_host) == 40 && offsetof(hos_nvn_inline_host, grow) == 32, "hos-nvn inline host");
+/* Negative for an impossible size, zero on list overflow, one on success. */
+int hos_nvn_inline_copy(nvn_cmd *cmd, void *slot, const void *prefix, const hos_nvn_inline_host *host);
+/* Reserve len bytes of complete records excluding BEGIN and END.
+   Both calls advance the cursor and charge the command only on success. */
+void hos_nvn_inline_recording(nvn_cmd *cmd, void *slot, const uint8_t *src, size_t len, void (*grow)(void *, size_t));
+/* The same source followed by an 8-byte END and count > 0 serials. Zero on list overflow. */
+int hos_nvn_inline_programs(nvn_cmd *cmd, void *slot, const uint8_t *src, size_t len, uint32_t count,
+                           uint64_t seen[65536], int64_t *moves, void *(*allocate)(void *, size_t, const char *),
+                           void (*publish)(void *, uint64_t *, uint32_t), void (*grow)(void *, size_t));
 int hos_nvn_resolve_deferred(uint8_t *p, size_t len, int write, void *(*guest)(uint64_t, uint64_t), nvn_op_hdr *bad);
 /* The returned copy is immutable and lives until process exit. count is also read atomically by the recording log. */
 const nvn_tex *hos_nvn_pin_texture(const nvn_tex *source, size_t *count);
 
 /* A null view is distinct from a present, all-zero view. Only texture pointers survive the call. */
 typedef struct { nvn_attachment attachment; const void *region; } nvn_record_image;
+/* The slot owns dst, consumed immediately by the optional copy diagnostic.
+   If bad.size is nonzero with address zero, a required span was null. */
+typedef struct { uint8_t *dst; hos_nvn_range bad; } hos_nvn_recorded_image;
+_Static_assert(sizeof(hos_nvn_recorded_image) == 24, "hos-nvn recorded image");
+hos_nvn_recorded_image hos_nvn_record_image(void *slot, nvn_cmd *cmd, uint32_t op, const uint64_t x[8],
+                                            int is_uint, size_t *pins, void *(*guest)(uint64_t, uint64_t),
+                                            void (*grow)(void *, size_t));
+/* Validate both optional arrays before the watch. A negative span rejects
+   the count. The range callback returns NULL on failure. A nonzero result
+   address names the failed range, or an uninitialized texture for size zero. */
+int hos_nvn_target_span(int count);
+hos_nvn_range hos_nvn_record_targets(void *slot, nvn_cmd *cmd, int count, const void *colors, const void *views,
+                                     const uint64_t depth[2], size_t *pins, void *(*guest)(uint64_t, uint64_t),
+                                     void (*grow)(void *, size_t));
 void hos_nvn_targets(uint8_t *dst, int count, const nvn_attachment slots[9]);
 void hos_nvn_replay_targets(nvn_p_set_rt *dst, uint64_t *serial, const uint8_t *payload, uint32_t bytes);
 uint32_t hos_nvn_replay_condition(nvn_p_render_cond *out, const uint8_t *payload, uint32_t bytes,
@@ -721,3 +975,4 @@ void hos_nvn_copy_buffer_image(uint8_t *dst, uint32_t op, const nvn_record_image
 void hos_nvn_copy_image(uint8_t *dst, const nvn_record_image *src, const nvn_record_image *to, int flags);
 void hos_nvn_clear_image(uint8_t *dst, const nvn_record_image *image, const void *color, int mask, int is_uint);
 void hos_nvn_copy_stride(uint8_t *dst, int64_t stride);
+void hos_nvn_record_stride(void *slot, nvn_cmd *cmd, int64_t stride, void (*grow)(void *, size_t));

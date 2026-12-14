@@ -9,7 +9,8 @@ parts = [{block = "bool is_bc(VkFormat f)"}, {block = "bool is_astc(VkFormat f)"
 
 [tex_lookup]
 source = "gpu/vk/vk_texture.cpp"
-parts = [{block = "static nvn_storage_format texture_key_cpp("}, {block = "static nvn_storage_format texture_key("},
+parts = [{block = "static nvn_image_shape image_shape("},
+         {block = "static nvn_storage_format texture_key_cpp("}, {block = "static nvn_storage_format texture_key("},
          {block = "Texture* texture_get(const nvn_tex* t,"}]
 
 [tex_storage_blocks]
@@ -227,7 +228,9 @@ parts = [{block = "VkFormat widened("}, {block = "VkFormat storage_view_format("
          {block = "VkImageView astc_level_view("}, {block = "unsigned view_level("}, {block = "unsigned image_level("},
          {block = "unsigned view_layer("}, {block = "nvn_swizzle sampled_swizzle_cpp("},
          {block = "nvn_swizzle sampled_swizzle("}, {block = "static int view_range_cpp("},
-         {block = "static int texture_view_range("}, {block = "VkImageView texture_view("}]
+         {block = "static int texture_view_range("}, {block = "static VkFormat texture_view_format("},
+         {block = "VkImageView texture_view("},
+         {block = "static bool block_attachment_slice("}]
 
 [view_retry_unswizzle]
 source = "gpu/vk/vk_texture.cpp"

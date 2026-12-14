@@ -1,7 +1,10 @@
 //! State updates shared by Vulkan replay and its part planner. The renderer
 //! lends only the affected fields and their generation counters for each call.
 
+mod fences;
+mod lifecycle;
 mod shader;
+mod signals;
 
 use super::{
     BIND_BUFS, BIND_IMG, BIND_SAMP, BIND_SSBO, BIND_TEX, BIND_UBO, BIND_VATTR, BIND_VBUF, BIND_VSTREAM, Bind, Buffer,
@@ -10,6 +13,132 @@ use super::{
 use core::mem::{MaybeUninit, offset_of};
 
 type Byte = MaybeUninit<u8>;
+const REPORT_COUNTER: u32 = 5;
+
+// Shared by the CPU delivery queue and the replay event stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub(super) struct CpuSignal {
+    pub(super) gpu: u64,
+    pub(super) value: u32,
+    pub(super) reserved: u32,
+}
+
+const _: () = assert!(size_of::<CpuSignal>() == 16);
+
+#[repr(C)]
+struct DispatchMasks {
+    fallback_state: u64,
+    work: u64,
+}
+
+// One bit per rx_nvn.h opcode. An unset bit is conservative for an unknown
+// command. It ends a fallback batch and does not advance the part's work count.
+const fn opcode_mask(ops: &[u32]) -> u64 {
+    let mut mask = 0;
+    let mut i = 0;
+    while i < ops.len() {
+        assert!(ops[i] < super::OP_COUNT);
+        mask |= 1_u64 << ops[i];
+        i += 1;
+    }
+    mask
+}
+
+// A waiting mesh draw already has its own state. The CPU handles reports,
+// resets and conditions in order. Mesh draws themselves still need a payload
+// check for indirect/count addresses and a check for room in the batch.
+#[allow(unsafe_code)]
+#[unsafe(export_name = "hos_nvn_dispatch_v1")]
+static DISPATCH_MASKS: DispatchMasks = {
+    let fallback_state = opcode_mask(&[
+        1, // jump
+        2, // begin
+        3, // call
+        REPORT_COUNTER,
+        37, // reset counter
+        42, // render condition
+        state::VIEWPORTS,
+        state::SCISSOR,
+        state::DEPTH_RANGE,
+        super::BIND_PROGRAM,
+        state::BIND_STATE,
+        BIND_VATTR,
+        BIND_VSTREAM,
+        BIND_VBUF,
+        BIND_BUFS,
+        BIND_UBO,
+        BIND_SSBO,
+        BIND_TEX,
+        BIND_SAMP,
+        BIND_IMG,
+        state::STENCIL,
+        state::POLY_OFFSET,
+        state::BLEND_COLOR,
+        state::PRIMITIVE_RESTART,
+        state::DEPTH_CLAMP,
+        state::RASTER_DISCARD,
+        state::RENDER_ENABLE,
+        textures::COPY_STRIDE,
+        super::PUSH_CONST,
+    ]);
+    // Draw, indexed draw, dispatch, indirect draw, indirect dispatch, mesh draw.
+    let work = opcode_mask(&[25, 26, 27, 45, 46, 47]);
+    assert!(size_of::<DispatchMasks>() == 16 && offset_of!(DispatchMasks, work) == 8);
+    assert!(super::OP_COUNT <= 64 && fallback_state & work == 0);
+    assert!(fallback_state.count_ones() == 29 && work.count_ones() == 6);
+    DispatchMasks { fallback_state, work }
+};
+
+/// Walk the suffix held back by a stopped queue if its submit has no index.
+/// A stop belongs to the first handle only. Each following handle starts at
+/// its first header, including after a skipped null handle.
+///
+/// # Safety
+/// For positive n, handles names n readable words. Each nonzero handle and
+/// the optional stop point into stable, complete END-terminated recordings.
+/// Header and counter fields are initialized. The synchronous visitor accepts
+/// ctx, cannot unwind, and leaves all recordings and handles unchanged.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_report_walk(
+    handles: *const u64,
+    n: i32,
+    first: i32,
+    stop: *const u8,
+    ctx: *mut core::ffi::c_void,
+    report: extern "C" fn(*mut core::ffi::c_void, u64),
+) {
+    const SAMPLES_PASSED: u64 = 1;
+    if first < 0 {
+        return;
+    }
+    for cb in first..n {
+        // SAFETY: cb is within the borrowed handle array.
+        let base = unsafe { handles.add(cb as usize).read_unaligned() } as *const u8;
+        if base.is_null() {
+            continue;
+        }
+        let mut op = if cb == first && !stop.is_null() { stop } else { base };
+        loop {
+            // SAFETY: each current header is readable through END.
+            let h = unsafe { op.cast::<Header>().read_unaligned() };
+            if h.op == super::END || (h.size as usize) < size_of::<Header>() {
+                break;
+            }
+            if h.op == REPORT_COUNTER {
+                // SAFETY: read only the declared prefix of the two integer words.
+                let [kind, addr] = unsafe { read_payload::<[u64; 2]>(op.add(8), h.size - 8) };
+                // Compare all 64 bits. A report already written by the host has a high flag.
+                if kind == SAMPLES_PASSED {
+                    report(ctx, addr);
+                }
+            }
+            // SAFETY: every complete non-END record is followed by another header.
+            op = unsafe { op.add(h.size as usize) };
+        }
+    }
+}
 
 // Only fragment ordering plus texture, descriptor or ZCULL invalidation may
 // overlap geometry. Unknown bits always use the full barrier path.

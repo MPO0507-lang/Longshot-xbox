@@ -2,6 +2,7 @@
    (ca58d6c, not address 0) large enough, kept over repeated maps and growth; a pooled map its pointer; a pool with no
    storage and no buffer answer 0, each logged as a warning naming it, at most 4 times. "zero-size": a fresh process. */
 #include "../../nvn_records.h"
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +16,11 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define U64(i) c->x[i]
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define RETP(p) RET((uint64_t)(uintptr_t)(p))
-#define POOL(p) ((const nvn_pool *)(p))
+#define A64_MEM window_base
+static uintptr_t window_base, window_size = UINTPTR_MAX;
+static void *hos_guest_range(uint64_t a, uint64_t n) {
+    return a < window_size && n <= window_size - a ? GP(A64_MEM + a) : NULL;
+}
 #define NV(name) static void n_##name(Ctx *c, void *u_)
 
 /* Single-threaded fixture: the host lock and allocator are stand-ins, not tested implementations. */
@@ -62,7 +67,13 @@ void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     invalidated_at = gpu;
     invalidated_size = size;
 }
-static void die(const char *fmt, ...) { fprintf(stderr, "%s\n", fmt); exit(2); }
+static jmp_buf bad_map;
+static const char *expected_error;
+static void die(const char *fmt, ...) {
+    if (expected_error && !strcmp(fmt, expected_error)) longjmp(bad_map, 1);
+    fprintf(stderr, "%s\n", fmt);
+    exit(2);
+}
 #include "cut/nvn_buffer_map.inc"
 
 static void require(int ok, const char *message) {
@@ -74,6 +85,14 @@ static uint8_t *map(nvn_buffer *buffer) {
     c.x[30] = 0x1234;
     n_nvnBufferMap(&c, NULL);
     return (uint8_t *)(uintptr_t)c.x[0];
+}
+static void rejected(nvn_buffer *buffer, const char *message) {
+    expected_error = message;
+    if (!setjmp(bad_map)) {
+        (void)map(buffer);
+        require(0, "invalid mapping accepted");
+    }
+    expected_error = NULL;
 }
 static uint8_t *fresh_scratch(nvn_buffer *buffer, uint64_t required) {
     uint8_t *p = map(buffer);
@@ -134,6 +153,12 @@ static void ranges(void) {
         require(invalidations == (i == 30), "readback eligibility");
         if (invalidations) require(invalidated_at == 4 && invalidated_size == len, "readback range");
     }
+    /* A skipped readback must not translate a malformed pool reference. */
+    o.pool = (nvn_pool *)(uintptr_t)1;
+    invalidations = 0;
+    CALL(InvalidateMappedRange, obj, 0, 0);
+    CALL(InvalidateMappedRange, obj, UINT64_MAX, 1);
+    require(!invalidations, "skipped readback touched the pool");
 #undef CALL
 }
 int main(int argc, char **argv) {
@@ -157,7 +182,30 @@ int main(int argc, char **argv) {
         buffer.pool = &pool;
         buffer.off = 7;
         buffer.size = 8;
+        /* Use the real in_window check for the user-supplied pool. The
+           complete pool may end exactly at the exclusive upper bound. */
+        window_base = (uintptr_t)&pool;
+        window_size = sizeof pool;
         require(map(&buffer) == memory + 7, "a pooled map changed its pointer or offset");
+        const char *outside = "object pointer %p is outside the guest window";
+        --window_size;
+        rejected(&buffer, outside);
+        window_base += 8;
+        window_size = sizeof pool;
+        rejected(&buffer, outside);
+        window_base = 0;
+        window_size = UINTPTR_MAX;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        buffer.pool = (nvn_pool *)((uintptr_t)&pool + 1);
+        rejected(&buffer, "unaligned buffer pool");
+        buffer.pool = NULL;
+        buffer.size = UINT64_MAX;
+        rejected(&buffer, "invalid scratch allocation size");
+        buffer.size = 8;
+        buffer.pool = &pool;
+#endif
+        pool.mem = UINT64_MAX - 6;
+        require(map(&buffer) == NULL, "wrapped pooled address did not stay zero");
         require(warn_lines == 0, "a map that answered memory was logged as a 0");
         pool.mem = 0;
         buffer.magic = 0x42554600u;   /* (what the line must carry: the caller, the buffer, the pool and its state) */
@@ -183,8 +231,8 @@ int main(int argc, char **argv) {
         require(warn_lines == 4, "the 0 answers were logged more than 4 times");
         require(allocation_count == before, "pooled or null inputs allocated scratch");
         printf("buffer map: %u C lock calls, %u warning increments, %u allocations\n", locks, increments, allocation_count);
-#ifdef A64_RUNTIME
-        require(increments <= 4, "warning counter still written after last warning");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        require(increments == 0, "host warning counter still updated");
 #endif
     }
     for (unsigned i = 0; i < allocation_count; i++) free(allocations[i]);

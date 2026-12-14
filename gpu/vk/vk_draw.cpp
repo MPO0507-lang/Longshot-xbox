@@ -138,24 +138,8 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 namespace mkwvk {
 static bool route_scene_format(VkFormat f);   // (the FPS counter footer's, below upscale_stub)
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
-static nvn_bank_range stage_storage_range(const NvnState& s, const Stage& st, uint32_t index, uint32_t off) {
-    if (index == 0) return shader_bank_range(s, st.nvn_stage, off);
-    // c1 is program-local. c3+ must see each submitted word, including inline updates.
-    if (index == 1) {
-        if (const auto decode = transfer_inline_range()) return decode(st.c1.data(), st.c1.size(), off);
-    } else if (index >= 3 && index < 19 && unsigned(st.nvn_stage) < kNvnStages) {
-        if (const auto decode = transfer_user_words()) {
-            const auto& u = s.ubo[st.nvn_stage][index - 3];
-            const auto mask = decode(u.addr, u.size, off);
-            uint32_t words[3]{};
-            for (uint32_t i = 0; i < 3; ++i)
-                if (mask & (1u << i)) ub_read(u.addr + (off + 4u * i), &words[i], 4);
-            return {words[0] | uint64_t{words[1]} << 32, words[2]};
-        }
-    }
-    const uint64_t addr = stage_cbuf_word(s, st, index, off) | uint64_t{stage_cbuf_word(s, st, index, off + 4)} << 32;
-    return {addr, stage_cbuf_word(s, st, index, off + 8)};
-}
+uint64_t stage_storage_address(const NvnState& s, const Stage& st, uint32_t index, uint32_t off);
+nvn_bank_range stage_storage_range(const NvnState& s, const Stage& st, uint32_t index, uint32_t off);
 uint64_t sampler_registrations_generation();   // (vk_bank.cpp: sampler_for's cache)
 namespace {
 // ---- (longshot) this file's per-thread objects that need a constructor or a destructor ----
@@ -3384,7 +3368,8 @@ void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrim
     StateRec2 r{};
     std::memcpy(r.code, p.codes, sizeof r.code);   // (kept with the program: the stages' lock is not taken on the draw's path)
     if (!r.code[0] || p.compute) return;
-    r.variant = portable_variant(p);
+    const bool pack_answers = p.answers.size() <= std::size(r.answers) && p.questions.size() <= std::size(r.questions);
+    r.variant = portable_variant_words(p, pack_answers ? r.answers : nullptr);
     r.mesh = p.mesh || p.fallback ? 1 : 0;
     r.topo = r.mesh ? (uint32_t)kMeshDrawTopology : (uint32_t)topo, r.n = (uint32_t)at.n, r.samples = (uint32_t)at.samples;
     for (int i = 0; i < at.n && i < 8; i++)
@@ -3396,13 +3381,8 @@ void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrim
     for (int i = 0; i < 8; i++) std::memcpy(&r.blend[i], &s.blend[i], 8);
     r.blend_en = (uint32_t)s.color.blend_en, r.chmask = s.chmask.mask, r.poly_mode = (uint32_t)s.poly.mode;
     r.depth_clamp = s.depth_clamp ? 1 : 0, r.a2c = s.ms.a2c ? 1 : 0;
-    if (p.answers.size() <= 24 && p.questions.size() <= 32) {
-        const std::vector<Program::Answer> answers = answers_portable(p);
-        r.nanswers = (uint32_t)answers.size(), r.nquestions = (uint32_t)p.questions.size();
-        for (size_t i = 0; i < answers.size(); i++) {
-            const Program::Answer& a = answers[i];
-            r.answers[i] = (uint32_t)(a.stage & 0xF) << 28 | (uint32_t)(a.desc & 0xFFFF) << 12 | (a.image ? 1u : 0u) << 8 | a.type;
-        }
+    if (pack_answers) {
+        r.nanswers = (uint32_t)p.answers.size(), r.nquestions = (uint32_t)p.questions.size();
         std::memcpy(r.questions, p.questions.data(), p.questions.size());
     }
     const uint64_t h = state_hash(r);
@@ -4856,7 +4836,12 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     return sm;
 }
 
-VkImageViewType view_type(Shader::TextureType t) {
+VkImageViewType view_type(Shader::TextureType t, const nvn_answer_maps* maps) {
+    using T = Shader::TextureType;
+    static_assert(unsigned(T::Color1D) == 0 && unsigned(T::ColorArray1D) == 1 && unsigned(T::Color2D) == 2 &&
+                  unsigned(T::ColorArray2D) == 3 && unsigned(T::Color3D) == 4 && unsigned(T::ColorCube) == 5 &&
+                  unsigned(T::ColorArrayCube) == 6 && unsigned(T::Buffer) == 7 && unsigned(T::Color2DRect) == 8);
+    if (maps && unsigned(t) < std::size(maps->view_type)) return VkImageViewType(maps->view_type[unsigned(t)]);
     switch (t) {
     case Shader::TextureType::Color1D: return VK_IMAGE_VIEW_TYPE_1D;
     case Shader::TextureType::ColorArray1D: return VK_IMAGE_VIEW_TYPE_1D_ARRAY;
@@ -4867,7 +4852,8 @@ VkImageViewType view_type(Shader::TextureType t) {
     default: return VK_IMAGE_VIEW_TYPE_2D;
     }
 }
-VkFormat image_format(Shader::ImageFormat f) {
+VkFormat image_format(Shader::ImageFormat f, const nvn_answer_maps* maps = nullptr) {
+    if (maps && unsigned(f) < std::size(maps->image_format)) return VkFormat(maps->image_format[unsigned(f)]);
     switch (f) {
     case Shader::ImageFormat::R8_UINT: return VK_FORMAT_R8_UINT;
     case Shader::ImageFormat::R8_SINT: return VK_FORMAT_R8_SINT;
@@ -4941,21 +4927,30 @@ uint32_t handle_of(const NvnState& s, const Stage& st, const D& d, uint32_t k) {
     return h;
 }
 
+struct HandleSuppression { bool direct, memo; };
 /// (Fritchii d603d98bb, HandleIsStoragePointer) The handle word of texture k is where a storage buffer of the same program
 /// keeps its 8-byte address (and the handle is not computed per draw). (Lichii 282a585a) Or the translation saw the word
 /// reach the handle only as a load's address (TextureDescriptor::handle_is_pointer_word), storage buffer or not
-bool handle_is_storage_pointer(const Shader::Info& info, const Shader::TextureDescriptor& d, uint32_t k) {
-    if (d.handle_program != ~0U) return false;
-    if (d.handle_is_pointer_word) return true;
+HandleSuppression storage_pointer_suppression(const Shader::Info& info, const Shader::TextureDescriptor& d, uint32_t k,
+                                              bool fragment) {
+    if (!fragment) return {};
+    // The direct path gives a handle program priority. The memo path still
+    // honors an explicit pointer flag. Keep both answers in check mode.
+    if (d.handle_program != ~0U) return {false, d.handle_is_pointer_word};
+    if (d.handle_is_pointer_word) return {true, true};
+    if (info.storage_buffers_descriptors.empty()) return {};
     const uint32_t at = d.cbuf_offset + (k << d.size_shift);
     for (const auto& sb : info.storage_buffers_descriptors) {
         if (sb.cbuf_index != d.cbuf_index) continue;
-        for (uint32_t j = 0; j < sb.count; j++) {
-            const uint32_t a = sb.cbuf_offset + j * 16;
-            if (at >= a && at < a + 8) return true;
-        }
+        // A 16-byte record can only match in its first eight bytes. The
+        // unsigned difference gives the first possible record even across
+        // a wrap. Keep the original bounds check when a + 8 itself wraps.
+        const uint32_t j = (at - sb.cbuf_offset) >> 4;
+        if (j >= sb.count) continue;
+        const uint32_t a = sb.cbuf_offset + j * 16;
+        if (at >= a && at < a + 8) return {true, true};
     }
-    return false;
+    return {};
 }
 
 /// The view a texture handle samples (null: nothing resolves)
@@ -5056,8 +5051,11 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     const bool known = texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view);
     if (known) {
         tex = texture_get(&t, use == ViewUse::Sample || use == ViewUse::Storage);
-        if (tex) view = texture_view(tex, &t, has_view ? &v : nullptr, want, use, &last_view_format, storage_as);
-        if (tex) level = image_level(tex, has_view ? view_level(&v) : 0);
+        if (tex) {
+            view = texture_view(tex, &t, has_view ? &v : nullptr, want, use, &last_view_format, storage_as, &level);
+            // A rejected view still caches the requested mip with its texture.
+            if (!view) level = image_level(tex, has_view ? view_level(&v) : 0);
+        }
     }
     if (!view) {   // (what a shader reads as the dummy instead: once per texture slot)
         static std::unordered_map<uint32_t, int> told;
@@ -5862,6 +5860,59 @@ bool program_ubo_delta_safe(const Program& p) {
     return true;
 }
 
+// Counts and uniform-only eligibility depend on the same immutable stage
+// lists. Keep them together on the Program, never on a key shared by variants.
+bool descriptor_counts(const Program& p, size_t& nbuf, size_t& nimg, size_t& nview) {
+    const uint64_t kept = p.desc_counts.load(std::memory_order_relaxed);
+    if (kept != ~0ull) {
+        desc_counts_unpack(kept, &nbuf, &nimg, &nview);
+        return (kept >> 63) != 0;
+    }
+
+    const bool ready = p.ready.load(std::memory_order_acquire);
+    nvn_desc_facts f{};
+    f.stages = p.stages.size();
+    auto texture = [&](const auto& d) {
+        f.max_bank = std::max(f.max_bank, d.cbuf_index);
+        f.computed_handle |= d.handle_program != ~0U;
+        if constexpr (requires { d.has_secondary; })
+            if (d.has_secondary) f.max_bank = std::max(f.max_bank, d.secondary_cbuf_index);
+        return d.count;
+    };
+    for (const Stage& st : p.stages) {
+        const auto& info = st.info;
+        // Bit 31 also represents invalid stage numbers, including negatives.
+        f.stage_mask |= 1u << std::min(unsigned(st.nvn_stage), 31u);
+        f.global_bounds |= info.native_global_bounds;
+        for (const auto& d : info.constant_buffer_descriptors) f.buffers += d.count;
+        for (const auto& d : info.storage_buffers_descriptors) {
+            f.buffers += d.count;
+            f.max_bank = std::max(f.max_bank, d.cbuf_index);
+            f.writes |= d.is_written;
+            f.miss_log |= d.cbuf_index == 0 && d.cbuf_offset == 0xff0;
+            f.sim_turf |= Shader::IsSimTurfStorage(d);
+        }
+        for (const auto& d : info.texture_buffer_descriptors) f.views += texture(d);
+        for (const auto& d : info.image_buffer_descriptors) f.views += texture(d);
+        for (const auto& d : info.texture_descriptors) f.images += texture(d);
+        f.storage_image |= !info.image_descriptors.empty();
+        for (const auto& d : info.image_descriptors) f.images += d.count;
+    }
+    nbuf = f.buffers;
+    nimg = f.images;
+    nview = f.views;
+    uint64_t packed;
+    bool safe;
+    if (auto* plan = transfer_desc_plan()) {
+        safe = plan(&f, &packed) != 0;
+    } else {
+        safe = program_ubo_delta_safe(p);
+        packed = desc_counts_pack(nbuf, nimg, nview) | (uint64_t(safe) << 63);
+    }
+    if (ready && packed != ~0ull) p.desc_counts.store(packed, std::memory_order_relaxed);
+    return safe;
+}
+
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
@@ -5874,7 +5925,6 @@ void build_descriptors(const NvnState& s, const Program& p) {
     out.prog = &p;
     static thread_local uint64_t build_seq = 0;
     out.build_id = ++build_seq;
-    out.ubo_delta_safe = program_ubo_delta_safe(p);
     desc_fp().clear(), desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
     if (draw_overhead_lean_mode != 0 && desc_fp().capacity() < 32) desc_fp().reserve(32);
     desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
@@ -5883,28 +5933,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
     draw_sampled().clear();
     dump_written().clear();
     dump_inputs().clear();
-    // (longshot) how many of each the program has: its own, the same at every build. Counted once and kept with the program
-    // (desc_counts): every build walked six lists a stage only for these three numbers
-    size_t nbuf = 0, nimg = 0, nview = 0;
-    const uint64_t kept = p.desc_counts.load(std::memory_order_relaxed);
-    if (kept != ~0ull) {
-        desc_counts_unpack(kept, &nbuf, &nimg, &nview);
-    } else {
-        for (const Stage& st : p.stages) {
-            for (const auto& d : st.info.constant_buffer_descriptors) nbuf += d.count;
-            for (const auto& d : st.info.storage_buffers_descriptors) nbuf += d.count;
-            for (const auto& d : st.info.texture_buffer_descriptors) nview += d.count;
-            for (const auto& d : st.info.image_buffer_descriptors) nview += d.count;
-            for (const auto& d : st.info.texture_descriptors) nimg += d.count;
-            for (const auto& d : st.info.image_descriptors) nimg += d.count;
-        }
-        // (kept only once the program is whole: its stages are filled in by a worker before `ready`)
-        if (p.ready.load(std::memory_order_acquire)) {
-            const uint64_t packed = desc_counts_pack(nbuf, nimg, nview);
-            if (packed != ~0ull) p.desc_counts.store(packed, std::memory_order_relaxed);
-        }
-    }
+    size_t nbuf, nimg, nview;
+    out.ubo_delta_safe = descriptor_counts(p, nbuf, nimg, nview);
     out.bufs.reserve(nbuf), out.imgs.reserve(nimg), out.views.reserve(nview);   // (stable pointers below)
+    const auto* answer_maps = nimg ? transfer_answer_maps() : nullptr;
     FINE_N(FC_DESCS, (int64_t)(nbuf + nimg + nview));
     uint32_t binding = 0;
     auto write = [&](VkDescriptorType type, uint32_t count) {
@@ -5917,6 +5949,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     const uint64_t salign = storage_binding_align();   // (the translator's: vk_internal.h)
     const uint64_t bd_ub_gen = out.ubo_delta_safe ? ub_generation() : 0;
     const uint64_t bd_cap_view = out.ubo_delta_safe ? memory_capture_view() : 0;
+    tex_desc_memo::BankMaps memo_maps;
     for (size_t si = 0; si < p.stages.size(); si++) {
         const Stage& st = p.stages[si];
         const Shader::Info& info = st.info;
@@ -5945,6 +5978,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                 ? tex_desc_memo_mode
                                 : 0;
         tex_desc_memo::State* sm_st = sm_mode != 0 ? &tex_desc_memo_tls() : nullptr;
+        const auto* sm_maps = memo_maps.for_stage(sm_mode);
         uint64_t sm_stamp = sm_mode != 0 ? lean_bind_stamp() : 0;
         const VkDescriptorBufferInfo sm_null =
             dev.null_descriptor ? VkDescriptorBufferInfo{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
@@ -5967,9 +6001,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 bool have_cached_addr_size = false;
                 if (sm_mode == 1 && sm_eligible) {
                     uint64_t addr = 0, size = 0;
-                    if (tex_desc_memo::c0_ssbo_can_read(ns, d.cbuf_index, off)) {
-                        tex_desc_memo::c0_ssbo_read(s, ns, off, &addr, &size);
-                    } else {
+                    if (!tex_desc_memo::c0_ssbo_read(s, ns, d.cbuf_index, off, addr, size, sm_maps)) {
                         const auto range = stage_storage_range(s, st, d.cbuf_index, off);
                         addr = range.addr;
                         size = range.size;
@@ -5994,7 +6026,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     have_cached_addr_size = true;
                 }
                 if (Shader::IsSimTurfStorage(d)) {   // adaptive simulated-turf records (sim_turf_private_binding)
-                    const uint64_t a = stage_cbuf_word(s, st, 0, off) | (uint64_t)stage_cbuf_word(s, st, 0, off + 4) << 32;
+                    const uint64_t a = stage_storage_address(s, st, 0, off);
                     const VkDescriptorBufferInfo g = sim_turf_private_binding(a, d.cbuf_offset, salign);
                     {
                         static std::mutex lm;
@@ -6237,9 +6269,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (sm_mode != 0 && !d.is_written && !Shader::IsSimTurfStorage(d) &&
                     !(d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) && !bare && !wide_n) {
                     if (sm_mode == 2) {
-                        if (tex_desc_memo::c0_ssbo_can_read(ns, d.cbuf_index, off)) {
-                            uint64_t ca = 0, cs = 0;
-                            tex_desc_memo::c0_ssbo_read(s, ns, off, &ca, &cs);
+                        uint64_t ca = 0, cs = 0;
+                        if (tex_desc_memo::c0_ssbo_read(s, ns, d.cbuf_index, off, ca, cs, sm_maps)) {
                             tex_desc_checks++;
                             if (ca != addr || cs != size) {
                                 tex_desc_mismatches++;
@@ -6327,13 +6358,13 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                 ? tex_desc_memo_mode
                                 : 0;
         tex_desc_memo::State* tm_st = nullptr;
+        const auto* tm_maps = memo_maps.for_stage(tm_mode);
         uint64_t tm_reg = 0, tm_dgen = 0, tm_sgen = 0;
         uint32_t tm_epoch = 0;
         std::vector<uint64_t>* tm_fp = nullptr;
         std::vector<const Texture*>* tm_sampled = nullptr;
         const bool tm_defer = st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT;
-        const bool tm_frag_has_sb =
-            (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) && !info.storage_buffers_descriptors.empty();
+        const bool fragment = st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT;
         if (tm_mode != 0) {
             tm_st = &tex_desc_memo_tls();
             tm_reg = registrations_generation();
@@ -6351,7 +6382,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             FINE_SCOPE(FT_TEX);
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, d.count);
             const size_t first = out.imgs.size();
-            const VkImageViewType vt = view_type(d.type);
+            const VkImageViewType vt = view_type(d.type, answer_maps);
             const VkImageView dummy_view = d.is_depth ? dummies.depth_view[(int)vt] : dummies.view[(int)vt];
             // (Lichii bd0171f7) A handle table's array: the shader indexes it per pixel with an index it read itself (the game's
             // clustered lights: a light index from the pixel's list), and element k is table entry k's texture (that light's
@@ -6360,15 +6391,12 @@ void build_descriptors(const NvnState& s, const Program& p) {
             static thread_local std::vector<uint32_t> table;
             const bool is_table = d.handle_program != ~0U && d.count > 1;
             if (is_table) table.resize(d.count), stage_handles(s, st, d.handle_program, d.count, table.data(), p.key);
+            const bool memo_c2 = tm_mode && !is_table && tex_desc_memo::c2_can_read(ns, d);
             if (tm_mode == 1 && !is_table) {
                 for (uint32_t k = 0; k < d.count; k++) {
-                    const bool is_ptr =
-                        (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) &&
-                        (d.handle_is_pointer_word || (tm_frag_has_sb && handle_is_storage_pointer(info, d, k)));
-                    const uint32_t handle = is_ptr ? 0u
-                                                   : (tex_desc_memo::c2_can_read(ns, d)
-                                                          ? tex_desc_memo::c2_handle_of(s, ns, d, k)
-                                                          : handle_of(s, st, d, k));
+                    const bool is_ptr = storage_pointer_suppression(info, d, k, fragment).memo;
+                    const uint32_t handle = is_ptr ? 0u : memo_c2 ? tex_desc_memo::c2_handle_of(s, ns, d, k, tm_maps)
+                                                                  : handle_of(s, st, d, k);
                     tex_desc_memo::HitResult hr;
                     if (tex_desc_memo::lookup(*tm_st, handle, vt, d.is_depth, tm_defer, tm_epoch, tm_dgen,
                                               tex_desc_exact_stale, dummy_view, hr, texture_still_resolved,
@@ -6433,15 +6461,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // the foliage was culled whenever Link swung his sword)
                 // (Handle tables now give those samples their own textures: this is for what the translation still cannot
                 // compute per draw)
-                const uint32_t handle = is_table ? table[k]
-                                        : (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k))
-                                            ? 0u : handle_of(s, st, d, k);
-                const bool check_ptr = st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT &&
-                    (d.handle_is_pointer_word || (tm_frag_has_sb && handle_is_storage_pointer(info, d, k)));
+                const auto suppress = storage_pointer_suppression(info, d, k, fragment && !is_table);
+                const uint32_t handle = is_table ? table[k] : suppress.direct ? 0u : handle_of(s, st, d, k);
                 const uint32_t fast_handle = tm_mode == 2 && !is_table
-                    ? (check_ptr ? 0u : (tex_desc_memo::c2_can_read(ns, d)
-                                             ? tex_desc_memo::c2_handle_of(s, ns, d, k)
-                                             : handle_of(s, st, d, k)))
+                    ? (suppress.memo ? 0u : memo_c2 ? tex_desc_memo::c2_handle_of(s, ns, d, k, tm_maps)
+                                                    : handle_of(s, st, d, k))
                     : handle;
                 const tex_desc_memo::PeekResult peek_res =
                     (tm_mode == 2 && !is_table)
@@ -6570,13 +6594,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
         for (const auto& d : info.image_descriptors) {
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, d.count);
             const size_t first = out.imgs.size();
-            const VkImageViewType vt = view_type(d.type);
+            const VkImageViewType vt = view_type(d.type, answer_maps);
+            const VkFormat storage_format = image_format(d.format, answer_maps);
             for (uint32_t k = 0; k < d.count; k++) {
                 const uint32_t handle = handle_of(s, st, d, k);
                 desc_fp_note(handle);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 uint32_t level = 0;
-                VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
+                VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, storage_format, &tex, &level)
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
                 if (view && tex) draw_sampled().push_back(tex);
@@ -6585,14 +6610,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (told++ < 16)
                         logf("vk: img prog %016llx image %u: handle %#x, shader integer %d format %d (view as %d), "
                              "view format %d, texture format %d", (unsigned long long)p.key, k, handle,
-                             (int)d.is_integer, (int)d.format, (int)image_format(d.format),
+                             (int)d.is_integer, (int)d.format, (int)storage_format,
                              (int)last_view_format, tex ? (int)tex->format : -1);
                 }
                 if (tex && tex->sparse && d.is_written) {
                     static int logged;
                     if (logged++ < 20)
                         logf("vk: program %016llx stores into sparse texture %#llx (handle %#x, view format %d, %s)",
-                             (unsigned long long)p.key, (unsigned long long)tex->gpu, handle, (int)image_format(d.format),
+                             (unsigned long long)p.key, (unsigned long long)tex->gpu, handle, (int)storage_format,
                              view ? "view made" : "NO view");
                 }
                 if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
@@ -7532,12 +7557,12 @@ Targets targets(NvnState& s) {
         if (tex && !(tex->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) tex = nullptr;
         if (!tex) continue;
         const nvn_view* v = s.rt.has_cview[i] ? &s.rt.cview[i] : nullptr;
-        const auto [view, f, blocks] = texture_attachment(tex, t, v);
+        uint32_t level = 0;
+        const auto [view, f, blocks] = texture_attachment(tex, t, v, &level);
         if (!view) continue;
         at.color[i] = tex, at.color_view[i] = view, at.color_format[i] = f, at.color_view_nvn[i] = view_nvn_format(t, v);
         at.block_image[i] = blocks;
         at.has_block_images |= blocks != VK_NULL_HANDLE;
-        const uint32_t level = image_level(tex, view_level(v));
         at.color_level[i] = level, at.color_layer[i] = v ? view_layer(v) : 0;
         uint32_t w = std::max(1u, tex->width >> level), h = std::max(1u, tex->height >> level);
         // (a raw view of a compressed target is one texel a block: its extent in blocks. The texels' 64 x 64 over the 16 x 16
@@ -7562,10 +7587,11 @@ Targets targets(NvnState& s) {
         if (tex && (tex->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
             const nvn_view* v = s.rt.has_dview ? &s.rt.dview : nullptr;
             VkFormat f = VK_FORMAT_UNDEFINED;
-            const VkImageView view = texture_view(tex, s.rt.depth, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment, &f);
+            uint32_t level = 0;
+            const VkImageView view = texture_view(tex, s.rt.depth, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment,
+                                                  &f, VK_FORMAT_UNDEFINED, &level);
             if (view) {
                 at.depth = tex, at.depth_view = view, at.depth_format = tex->format;
-                const uint32_t level = image_level(tex, view_level(v));
                 at.depth_level = level, at.depth_layer = v ? view_layer(v) : 0;
                 const uint32_t w = std::max(1u, tex->width >> level), h = std::max(1u, tex->height >> level);
                 at.width = at.width ? std::min(at.width, w) : w;
@@ -7917,17 +7943,30 @@ void desc_record_build(DescBound& k, const NvnState& s, const Program& p, bool u
         k.ssbo_gen[i] = s.ssbo_gen[i];
     }
 }
-bool desc_stages_match(const DescBound& k, const NvnState& s, const Program& p, bool allow_ubo_diff) {
-    (void)p;
-    const uint64_t* ug = allow_ubo_diff ? nullptr : state_ubo_gen(s);
-    if (!allow_ubo_diff && !ug) return false;
-    for (int ns = 0; ns < 8; ns++) {
+enum class DescReuse : uint32_t { Rebuild = 0, Uniforms = 1, Keep = 2 };
+// A uniform mismatch still needs the remaining texture and storage checks.
+// Classify both kinds of reuse in one pass through the active stages.
+DescReuse desc_stages_match(const DescBound& k, const NvnState& s, const uint64_t* ug) {
+    static_assert(kNvnStages == 8);
+    if (auto* compare = transfer_desc_stages())
+        return static_cast<DescReuse>(compare(k.stage_mask, k.tex_gen, k.ssbo_gen, k.ubo_gen, s.tex_gen, s.ssbo_gen, ug));
+    for (int ns = 0; ns < kNvnStages; ns++) {
         if (!(k.stage_mask & (1u << ns))) continue;
-        if (ns == 5) return false;
-        if (k.tex_gen[ns] != s.tex_gen[ns] || k.ssbo_gen[ns] != s.ssbo_gen[ns]) return false;
-        if (!allow_ubo_diff && k.ubo_gen[ns] != ug[ns]) return false;
+        if (ns == 5 || k.tex_gen[ns] != s.tex_gen[ns] || k.ssbo_gen[ns] != s.ssbo_gen[ns]) return DescReuse::Rebuild;
+        if (ug && k.ubo_gen[ns] != ug[ns]) ug = nullptr;
     }
-    return true;
+    return ug ? DescReuse::Keep : DescReuse::Uniforms;
+}
+DescReuse desc_reuse(const DescBound& k, const NvnState& s, uint64_t ub_gen, uint64_t reg_gen, bool slotgen) {
+    auto reuse = DescReuse::Keep;
+    if (k.bind != s.bind_gen || k.ub != ub_gen) {
+        if (!desc_delta_on()) return DescReuse::Rebuild;
+        // A global uniform write requires refreshing uniforms even if their bindings match.
+        reuse = desc_stages_match(k, s, k.ub == ub_gen ? state_ubo_gen(s) : nullptr);
+        if (reuse == DescReuse::Rebuild) return reuse;
+    }
+    if (slotgen ? !k.fp_on || !desc_slots_kept(k, reg_gen) : k.reg != reg_gen) return DescReuse::Rebuild;
+    return reuse;
 }
 // Keep the byte representation of the bit fields on the C++ side, including
 // every byte the original dyn_same compared. Never interpret padding in Rust.
@@ -9327,7 +9366,7 @@ void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Progra
         for (const Shader::StorageBufferDescriptor& d : st.info.storage_buffers_descriptors) {
             if (!Shader::IsSimTurfStorage(d) || !(d.cbuf_offset & Shader::kSimTurfStorageCreator)) continue;
             const uint32_t off = Shader::SimTurfStorageOrig(d);
-            const uint64_t addr = stage_cbuf_word(s, st, 0, off) | (uint64_t)stage_cbuf_word(s, st, 0, off + 4) << 32;
+            const uint64_t addr = stage_storage_address(s, st, 0, off);
             if (!addr) continue;
             const bool pool = (d.cbuf_offset & Shader::kSimTurfStoragePool) != 0;
             const uint64_t base = addr & ~(salign - 1), prefix = addr - base;
@@ -9474,7 +9513,7 @@ const TurfPopulationPipeline& turf_population_pipeline() {
 }
 
 uint64_t turf_list_address(const NvnState& s, const Stage& st, uint32_t offset) {
-    return stage_cbuf_word(s, st, 0, offset) | (uint64_t)stage_cbuf_word(s, st, 0, offset + 4) << 32;
+    return stage_storage_address(s, st, 0, offset);
 }
 
 // Choose one blade producer at the start of the update. An indirect pool dispatch can be submitted separately
@@ -11717,21 +11756,27 @@ bool u8_in_pools(uint64_t gpu, uint64_t n) {
 struct U8Widened { BufferRef ib, args, cnt; uint32_t records = 0; bool gpu_count = false; };
 constexpr uint64_t kU8MaxIndices = 1u << 24;          // (as the quads': the game's count once sized vectors of up to 16 GB)
 constexpr uint64_t kU8MaxRecordBytes = 16ull << 20;   // (a draw's records copied: 800K of them at the least stride)
-// (longshot) A thread's scratch for the widening: guest memory is read into it and the stream only written from it, never
-// read back (write-combined, or the card's memory over PCIe where it is host-visible VRAM, each read uncached). Grown as a
-// draw needs, kept up to 1 MB between draws (u8_indices_widened lets a bigger one go after its draw), never cleared
+// Widening and quad expansion each snapshot indices before reserving the stream.
+// The two paths are exclusive and finish consuming the snapshot in this draw.
+// Only write the stream (write-combined, or host-visible VRAM over PCIe).
 TLS_OBJECT(u8_scratch, std::vector<uint8_t>)
-uint8_t* u8_scratch_for(uint64_t n) {
-    std::vector<uint8_t>& s = u8_scratch();
-    if (s.size() < n) s.resize(n);
-    return s.data();
-}
+struct IndexScratch {
+    std::vector<uint8_t>* bytes = nullptr;
+    uint8_t* grow(uint64_t n) {
+        if (!bytes) bytes = &u8_scratch();
+        if (bytes->size() < n) bytes->resize(n);
+        return bytes->data();
+    }
+    ~IndexScratch() {
+        if (bytes && bytes->size() > (1u << 20)) std::vector<uint8_t>().swap(*bytes);
+    }
+};
 
 /// (longshot) An indirect draw's records read for its widening, into the thread's scratch (its first bytes of them: the
 /// stream gets them only once the draw's indices are read too, u8_indices_widened), with U8Widened's records and gpu_count:
 /// the indices they reach (first index + count of each that draws), or 0: none, past 16M, records outside the game's pools
 /// or written by the GPU before the draw (u8_gpu_written)
-uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
+uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read, IndexScratch& snapshot) {
     if (d.max < 0 || d.stride < 0) return 0;
     const uint64_t stride = (uint64_t)std::max(d.stride, 20);
     uint32_t records = (uint32_t)std::max(d.max, 1);
@@ -11748,7 +11793,7 @@ uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
         u8_gpu_written_left_out("indirect records");
         return 0;
     }
-    uint8_t* const copy = u8_scratch_for(bytes);
+    uint8_t* const copy = snapshot.grow(bytes);
     if (!memory_u8_read(d.indirect, copy, bytes)) return 0;
     uint64_t end = 0;
     if (const auto extent = transfer_u8_extent()) {
@@ -11787,15 +11832,13 @@ uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
 /// Indices or records outside the game's pools, or that the GPU writes before the draw, are not read: the draw is left out,
 /// as before (u8_in_pools, u8_gpu_written), with nothing put in the stream. An indirect draw's records: u8_records
 U8Widened u8_indices_widened(const DrawArgs& d, bool restart) {
-    struct Trim {   // (a scratch past 1 MB let go once the draw is widened: a 16M-index draw's is not kept for good)
-        ~Trim() { if (u8_scratch().size() > (1u << 20)) std::vector<uint8_t>().swap(u8_scratch()); }
-    } trim;
+    IndexScratch snapshot;
     static std::atomic<bool> told{false};
     if (!told.exchange(true)) logf("vk: 8-bit indices are widened to 16 bits on the CPU (this card has no 8-bit index buffers)");
     U8Widened w;
     uint64_t n = 0, record_bytes = 0;   // (an indirect draw's records, at the scratch's start: u8_records)
     if (d.indirect) {
-        n = u8_records(d, w, record_bytes);
+        n = u8_records(d, w, record_bytes, snapshot);
     } else if (d.count >= 0) {
         n = (uint64_t)std::max(d.count, 1);
         if (n > kU8MaxIndices) n = 0;
@@ -11805,7 +11848,7 @@ U8Widened u8_indices_widened(const DrawArgs& d, bool restart) {
         u8_gpu_written_left_out("indices");
         return {};
     }
-    uint8_t* const scratch = u8_scratch_for(record_bytes + n);   // (grown keeping the records read)
+    uint8_t* const scratch = snapshot.grow(record_bytes + n);   // (grown keeping the records read)
     const uint8_t* const src = scratch + record_bytes;
     if (!memory_u8_read(d.ibuf, scratch + record_bytes, n)) return {};
     // (the very records scanned, the copy the GPU runs, then the indices: one piece of the stream, so a draw without room for
@@ -12902,19 +12945,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool may_depth_fb = depth_w && at.depth &&
                               std::find(gfx_depth_sampled().begin(), gfx_depth_sampled().end(), at.depth) !=
                                   gfx_depth_sampled().end();
-    const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
-                           cb.desc.valid && cb.desc.prog == &p &&
-                           (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
-                           cb.desc.ub == ub_gen && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
-                           (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
+    const bool can_reuse = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
+                           cb.desc.valid && cb.desc.prog == &p && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (!p.fallback || dw().prog == &p);
-    const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
-                           !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
-                           cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
-                           (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
-                           dw().prog == &p && dw().build_id == cb.desc.build_id &&
-                           dw().ubo_delta_safe && !dw().ubo_entries.empty() &&
-                           desc_stages_match(cb.desc, s, p, true) && !dump_on() && !watched(p.key);
+    const auto reuse = can_reuse ? desc_reuse(cb.desc, s, ub_gen, reg_gen, slotgen) : DescReuse::Rebuild;
+    const bool same_desc = reuse == DescReuse::Keep;
+    const bool ubo_delta = reuse == DescReuse::Uniforms && dw().prog == &p && dw().build_id == cb.desc.build_id &&
+                           dw().ubo_delta_safe && !dw().ubo_entries.empty() && !dump_on() && !watched(p.key);
     if (p.fallback && !same_desc && dw().prog != &p && cb.desc.valid && cb.desc.prog == &p) {
         static std::atomic<int> told{0};
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
@@ -13434,18 +13471,20 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         const uint32_t quads = (uint32_t)d.count / 4, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
         // Take the submitted snapshot before reserving stream space. Expand
         // directly into the stream without a second, widened index buffer.
-        std::vector<uint8_t> raw(d.indexed ? (size_t)quads * 4 * unit : 0);
-        if (d.indexed && !memory_read_as_submitted(d.ibuf, raw.data(), raw.size())) SKIP_HERE();
+        IndexScratch snapshot;
+        const uint64_t bytes = (uint64_t)quads * 4 * unit;
+        uint8_t* const raw = d.indexed ? snapshot.grow(bytes) : nullptr;
+        if (d.indexed && !memory_read_as_submitted(d.ibuf, raw, bytes)) SKIP_HERE();
         const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
         if (at6 == UINT64_MAX) SKIP_HERE();
         uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at6);
         if (const auto expand = transfer_quad_indices()) {
-            expand(out, d.indexed ? raw.data() : nullptr, quads, unit, (uint32_t)d.first);
+            expand(out, raw, quads, unit, (uint32_t)d.first);
         } else {
             for (uint32_t q = 0; q < quads; q++) {
                 uint32_t v[4]{};
                 for (uint32_t i = 0; i < 4; ++i) {
-                    if (d.indexed) std::memcpy(&v[i], raw.data() + (q * 4 + i) * unit, unit);
+                    if (d.indexed) std::memcpy(&v[i], raw + (q * 4 + i) * unit, unit);
                     else v[i] = (uint32_t)d.first + q * 4 + i;
                 }
                 const uint32_t tri[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
@@ -16729,8 +16768,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             const auto& sd = p.stages[0].info.storage_buffers_descriptors;
             for (size_t i = 0; i < sd.size() && n < 1700; i++) {
                 const uint32_t off = sd[i].cbuf_offset;
-                const uint64_t a = stage_cbuf_word(s, p.stages[0], sd[i].cbuf_index, off) |
-                                   (uint64_t)stage_cbuf_word(s, p.stages[0], sd[i].cbuf_index, off + 4) << 32;
+                const uint64_t a = stage_storage_address(s, p.stages[0], sd[i].cbuf_index, off);
                 n += snprintf(line + n, sizeof line - n, " ssbo%zu=c%u+%#x%s%s->%#llx", i, sd[i].cbuf_index, off,
                               sd[i].is_written ? "w" : "", sd[i].count > 1 ? "[t]" : "", (unsigned long long)a);
             }

@@ -1018,10 +1018,41 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
     };
     nvn_install_replay_fn install = (nvn_install_replay_fn)(void *)GetProcAddress(m, "mkwvk_nvn_replay_v2");
     if (install) install(&ops, sizeof ops);
+    static const nvn_registry_ops registry = {
+        hos_nvn_registry_create, hos_nvn_registry_destroy,
+        hos_nvn_registry_texture, hos_nvn_registry_sampler, hos_nvn_registry_release,
+    };
+    nvn_install_registry_fn install_registry =
+        (nvn_install_registry_fn)(void *)GetProcAddress(m, "mkwvk_nvn_registry_v1");
+    const int installed_registry = install && install_registry && install_registry(&registry, sizeof registry);
+    static const nvn_dispatch_ops dispatch = {
+        &hos_nvn_dispatch_v1, hos_nvn_desc_stages, hos_nvn_image_shape, hos_nvn_report_walk,
+        hos_nvn_mesh_registers, hos_nvn_portable_answers, hos_nvn_image_storage, &hos_nvn_memo_maps,
+        &hos_nvn_replay_view_defaults, hos_nvn_counter_report, hos_nvn_wait_command, &hos_nvn_answer_maps,
+        hos_nvn_desc_plan
+    };
+    nvn_install_dispatch_fn install_dispatch =
+        (nvn_install_dispatch_fn)(void *)GetProcAddress(m, "mkwvk_nvn_dispatch_v1");
+    const int installed_dispatch = install && install_dispatch && install_dispatch(&dispatch, sizeof dispatch);
+    static const nvn_lifecycle_ops lifecycle = {
+        hos_nvn_lifecycle_create, hos_nvn_lifecycle_destroy, hos_nvn_lifecycle_select,
+        hos_nvn_lifecycle_release, hos_nvn_lifecycle_contains, hos_nvn_lifecycle_ub_append,
+        hos_nvn_lifecycle_ub_trim, hos_nvn_lifecycle_ub_entry, hos_nvn_lifecycle_ub_search,
+        hos_nvn_lifecycle_ub_apply, hos_nvn_fence_create, hos_nvn_fence_destroy,
+        hos_nvn_fence_submit, hos_nvn_fence_lookup, hos_nvn_signals_create, hos_nvn_signals_destroy,
+        hos_nvn_signals_enqueue, hos_nvn_signals_pending, hos_nvn_signals_ack, hos_nvn_signals_uncaptured,
+        hos_nvn_events_create, hos_nvn_events_destroy, hos_nvn_events_apply, hos_nvn_events_status, hos_nvn_events_signal
+    };
+    nvn_install_lifecycle_fn install_lifecycle =
+        (nvn_install_lifecycle_fn)(void *)GetProcAddress(m, "mkwvk_nvn_lifecycle_v1");
+    const int installed_lifecycle = install && install_lifecycle && install_lifecycle(&lifecycle, sizeof lifecycle);
 #endif
     if (env_on("RX_VK_NVN_ROUTES")) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
         hos_log("nvn-route host=rust replay=%s", install ? "requested" : "missing-export");
+        hos_log("nvn-route registry=%s", installed_registry ? "rust" : !install_registry ? "missing-export" : "declined");
+        hos_log("nvn-route dispatch=%s", installed_dispatch ? "rust" : !install_dispatch ? "missing-export" : "declined");
+        hos_log("nvn-route lifecycle=%s", installed_lifecycle ? "rust" : !install_lifecycle ? "missing-export" : "declined");
 #else
         hos_log("nvn-route host=c replay=cpp-control");
 #endif

@@ -1,7 +1,7 @@
 //! Fixed raster state. The host lends an aligned record and checks guest spans first.
 //! Preserve the bits of float inputs, including signed zeros and NaN payloads.
 
-use super::{ArrayHeader, Header, Record};
+use super::{ArrayHeader, Header, Record, pool, record, recording};
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -107,6 +107,58 @@ const _: () = {
     assert!(size_of::<Record<[i32; 6]>>() == 32);
 };
 
+/// # Safety
+/// The caller checks all 16 bytes of color before acquiring the slot and
+/// lends eight registers. The color may overlap the command counters.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_color(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    op: u32,
+    color: *const [u8; 16],
+    x: &[u64; 8],
+    grow: pool::Grow,
+) {
+    // SAFETY: each closure reads its checked, byte-aligned source after
+    // charging the command. No source aliases the recording or registers.
+    unsafe {
+        if op == CLEAR_COLOR {
+            record(slot, cmd, grow, |dst| hos_nvn_clear_color(dst, &*color, x[1] as i32, x[3] as i32));
+        } else {
+            record(slot, cmd, grow, |dst| hos_nvn_state4(dst, op, &*color));
+        }
+    }
+}
+
+/// # Safety
+/// The caller owns the slot and command counters and lends the register
+/// arrays. Growth makes room or terminates. Float payloads keep all bits.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_vector(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    op: u32,
+    x: &[u64; 8],
+    v: &[[u64; 2]; 3],
+    grow: pool::Grow,
+) {
+    // SAFETY: the register arrays do not alias command storage.
+    unsafe {
+        match op {
+            CLEAR_DS => record(slot, cmd, grow, |dst| hos_nvn_clear_ds(dst, x, v[0][0] as u32)),
+            DEPTH_RANGE => {
+                let values = [v[0][0] as u32, v[1][0] as u32];
+                record(slot, cmd, grow, |dst| {
+                    dst.write(Record::new(op, values));
+                });
+            }
+            _ => record(slot, cmd, grow, |dst| hos_nvn_polygon_offset(dst, v)),
+        }
+    }
+}
+
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn hos_nvn_clear_color(dst: &mut MaybeUninit<Record<ClearColor>>, rgba: &[u8; 16], index: i32, mask: i32) {
@@ -119,14 +171,129 @@ extern "C" fn hos_nvn_clear_ds(dst: &mut MaybeUninit<Record<[u32; 4]>>, x: &[u64
     dst.write(Record::new(CLEAR_DS, [depth, x[1] as u8 as u32, x[2] as u32, x[3] as u32]));
 }
 
+#[repr(C)]
+struct RasterArray {
+    read: i32,
+    emit: i32,
+}
+
+// Scissors are compared even when the update omits slot zero. Depth only
+// consumes the first pair. An empty viewport update still emits a record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_raster_array(op: u32, first: i32, count: i32) -> RasterArray {
+    let zero = first == 0 && count > 0;
+    match op {
+        VIEWPORTS if (0..=16).contains(&first) && (0..=16 - first).contains(&count) => {
+            RasterArray { read: count, emit: 1 }
+        }
+        SCISSOR => RasterArray { read: if count > 1 || zero { count } else { 0 }, emit: i32::from(zero) },
+        DEPTH_RANGE => RasterArray { read: i32::from(zero), emit: i32::from(zero) },
+        _ => RasterArray { read: -1, emit: 0 },
+    }
+}
+
+#[test]
+fn raster_arrays_distinguish_checked_spans_from_recorded_slots() {
+    let plan = |op, first, n| {
+        let p = hos_nvn_raster_array(op, first, n);
+        (p.read, p.emit)
+    };
+    assert_eq!(plan(VIEWPORTS, 16, 0), (0, 1));
+    assert_eq!(plan(VIEWPORTS, i32::MIN, i32::MAX), (-1, 0));
+    assert_eq!(plan(VIEWPORTS, 15, 2), (-1, 0));
+    assert_eq!(plan(SCISSOR, 1, 1), (0, 0));
+    assert_eq!(plan(SCISSOR, 1, 2), (2, 0));
+    assert_eq!(plan(SCISSOR, 0, -1), (0, 0));
+    assert_eq!(plan(DEPTH_RANGE, 0, i32::MAX), (1, 1));
+    assert_eq!(plan(DEPTH_RANGE, 1, 2), (0, 0));
+}
+
+const VIEWPORT_BYTES: usize = size_of::<ArrayHeader>() + 16 * 16;
+
+/// # Safety
+/// The host owns the recording slot and command counters. The matching
+/// array plan allows emission and its checked source is disjoint from the
+/// recording but may overlap the command. Growth makes room or terminates.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_raster(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    src: *const u8,
+    op: u32,
+    first: i32,
+    count: i32,
+    grow: pool::Grow,
+) {
+    let size = match op {
+        VIEWPORTS => VIEWPORT_BYTES,
+        SCISSOR => size_of::<Record<[u8; 16]>>(),
+        _ => size_of::<Record<[u8; 8]>>(),
+    };
+    // SAFETY: charge before borrowing any guest field. The slot is aligned,
+    // and both fixed inputs use byte arrays without an alignment requirement.
+    unsafe {
+        let dst = recording::hos_nvn_cmd_space(slot, size, cmd, grow);
+        match op {
+            VIEWPORTS => hos_nvn_viewports(dst, src, first, count),
+            SCISSOR => hos_nvn_state4(&mut *dst.cast(), op, &*src.cast()),
+            _ => hos_nvn_depth_range(&mut *dst.cast(), &*src.cast()),
+        }
+    }
+}
+
+/// # Safety
+/// The caller owns the slot and counters and lends five registers.
+/// Growth leaves room for a viewport or scissor record or terminates.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_rectangle(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    op: u32,
+    x: &[u64; 5],
+    grow: pool::Grow,
+) {
+    // SAFETY: reserve all 16 viewport slots even for one rectangle.
+    unsafe {
+        if op == VIEWPORTS {
+            let dst = recording::hos_nvn_cmd_space(slot, VIEWPORT_BYTES, cmd, grow);
+            hos_nvn_viewport(dst, x);
+        } else {
+            record(slot, cmd, grow, |dst| hos_nvn_scissor(dst, x));
+        }
+    }
+}
+
+fn rectangle(x: &[u64; 5]) -> [i32; 4] {
+    [x[1] as i32, x[2] as i32, x[3] as i32, x[4] as i32]
+}
+
+/// # Safety
+/// The caller checks the five registers and reserves a full viewport record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_viewport(dst: *mut u8, x: &[u64; 5]) {
+    let viewport = rectangle(x).map(|v| v as f32);
+    // SAFETY: the four floats stay live until the writer has copied them.
+    unsafe { hos_nvn_viewports(dst, viewport.as_ptr().cast(), 0, 1) };
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_scissor(dst: &mut MaybeUninit<Record<[i32; 4]>>, x: &[u64; 5]) {
+    dst.write(Record::new(SCISSOR, rectangle(x)));
+}
+
 /// # Safety
 /// The host reserves the full 16 slots and checks 0 <= count <= 16. The disjoint source
 /// contains count four-float viewports and may be null for an empty update.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn hos_nvn_viewports(dst: *mut u8, src: *const u8, first: i32, count: i32) {
-    const SLOTS: usize = 16 * 16;
-    let size = (size_of::<ArrayHeader>() + SLOTS) as u32;
+    const SLOTS: usize = VIEWPORT_BYTES - size_of::<ArrayHeader>();
+    let size = VIEWPORT_BYTES as u32;
     let prefix = ArrayHeader { header: Header { op: VIEWPORTS, size }, first, count };
     let bytes = count as usize * 16;
     // SAFETY: the two disjoint spans cover exactly the reserved array. Only unused slots need clearing.
@@ -154,6 +321,26 @@ extern "C" fn hos_nvn_depth_range(dst: &mut MaybeUninit<Record<[u8; 8]>>, src: &
 }
 
 /// # Safety
+/// The caller owns the slot and counters and checks the packed state
+/// span of at most 24 bytes. Growth makes room or terminates.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_bind_state(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    src: *const u8,
+    kind: i32,
+    len: usize,
+    grow: pool::Grow,
+) {
+    // SAFETY: charge the full 40-byte record before reading the guest
+    // state, which may overlap the command counters but never the recording.
+    unsafe {
+        record::<[u8; 32]>(slot, cmd, grow, |dst| hos_nvn_bind_state(dst.as_mut_ptr().cast(), src, kind, len));
+    }
+}
+
+/// # Safety
 /// The caller checks the disjoint state object (at most 24 bytes) and reserves 40 bytes.
 /// The source is opaque. Never interpret padding or depend on the C compiler's bitfields.
 #[allow(unsafe_code)]
@@ -177,6 +364,38 @@ unsafe extern "C" fn hos_nvn_bind_state(dst: *mut u8, src: *const u8, kind: i32,
             _ => copy(len),
         }
     }
+}
+
+/// # Safety
+/// The caller owns the slot and counters and lends eight registers.
+/// Growth leaves room for the record or terminates.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_flags(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    op: u32,
+    x: &[u64; 8],
+    grow: pool::Grow,
+) {
+    // SAFETY: the writer fills one disjoint flags or restart record.
+    unsafe { record(slot, cmd, grow, |dst| hos_nvn_flags(dst, op, x)) };
+}
+
+/// # Safety
+/// The caller owns the slot and counters and lends eight registers.
+/// Growth leaves room for the record or terminates.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_record_stencil(
+    slot: *mut pool::Slot,
+    cmd: *mut recording::Command,
+    x: &[u64; 8],
+    which: i32,
+    grow: pool::Grow,
+) {
+    // SAFETY: the writer fills all six payload words of the stencil record.
+    unsafe { record(slot, cmd, grow, |dst| hos_nvn_stencil(dst, x, which)) };
 }
 
 #[allow(unsafe_code)]

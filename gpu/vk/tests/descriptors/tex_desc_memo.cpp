@@ -3,6 +3,7 @@
 // flips, exact-stale, generations, touches, the SSBO stamp, and a 3,000-step trace against a slow oracle.
 #include "check.h"
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
 #include "vk_state.h"
 #include "vk_internal.h"
 #include "vk_shader.h"
@@ -33,7 +34,20 @@ uint32_t stage_c2_pair(const NvnState& s, const Stage& st, uint32_t a, uint32_t 
 }
 #include "cut/hb_handle_of.inc"
 } // namespace mkwvk
+static unsigned range_probes, map_reads, table_requests;
+#ifdef LS_NVN_PARITY
+extern "C" const nvn_memo_maps hos_nvn_memo_maps;
+static const nvn_memo_maps* const installed_maps = &hos_nvn_memo_maps;
+#else
+static const nvn_memo_maps* const installed_maps = nullptr;
+#endif
 #include "cut/tdm_memo.inc"
+namespace mkwvk {
+const nvn_memo_maps* transfer_memo_maps() {
+    ++table_requests;
+    return installed_maps;
+}
+}
 namespace mkwvk {
 static uint64_t g_reg_gen = 1;
 static uint64_t g_destroy_gen = 1;
@@ -117,6 +131,60 @@ static uint32_t xorshift(uint32_t& rng) {
 }
 } // namespace mkwvk
 
+TEST_CASE("the memo covers every c2 offset and keeps live bindings") {
+    using namespace mkwvk;
+    using namespace tex_desc_memo;
+    NvnState s{};
+    BankMaps bindings;
+    table_requests = 0;
+    CHECK(bindings.for_stage(0) == nullptr);
+    CHECK(table_requests == 0);
+    unsigned control_probes = 0, selected_probes = 0, selected_reads = 0;
+    for (int ns = 0; ns < kNvnStages; ++ns) {
+        Stage st{ns};
+        const auto* selected = bindings.for_stage(1);
+        CHECK(bindings.for_stage(2) == selected);
+        CHECK(selected == installed_maps);
+        for (int i = 0; i < 128; ++i) {
+            s.tex[ns][i] = 0x1234000000000000ull | (0x1000 * ns + 0x100 + i);
+            s.samp[ns][i] = 0xff00000000000000ull | (0x1000 * ns + 0x200 + i);
+        }
+        for (int i = 0; i < 32; ++i) s.img[ns][i] = 0x1000 * ns + 0x300 + i;
+        const auto check = [&](uint32_t off) {
+            const auto ref = driver_bank_word(s, 2, ns, off);
+            range_probes = map_reads = 0;
+            CHECK(c2_read_word(s, ns, off, nullptr) == ref);
+            control_probes += range_probes;
+            CHECK(map_reads == 0);
+            range_probes = map_reads = 0;
+            CHECK(c2_read_word(s, ns, off, selected) == ref);
+            selected_probes += range_probes;
+            selected_reads += map_reads;
+        };
+        for (uint32_t off = 0; off <= 0xa00; ++off) check(off);
+        for (uint32_t i = 0; i < 16; ++i) check(UINT32_MAX - i);
+        // Both words wrap through zero before reaching their slots.
+        Shader::TextureDescriptor d{~0U, 2, 0xfffff168, 3, true, 2, 0xfffff568, 0, 20, false, 1};
+        CHECK(c2_handle_of(s, ns, d, 512, installed_maps) == handle_of(s, st, d, 512));
+        s.tex[ns][0] = 21;
+        s.samp[ns][0] = 17;
+        CHECK(c2_handle_of(s, ns, d, 512, installed_maps) == (21u | (17u << 20)));
+    }
+    CHECK(c2_read_word(s, -1, 0x20, installed_maps) == 0);
+    CHECK(c2_read_word(s, kNvnStages, 0x20, installed_maps) == 0);
+    CHECK(table_requests == 1);
+    std::printf("c2 range probes %u -> %u, source map reads 0 -> %u, provider requests %u\n",
+                control_probes, selected_probes, selected_reads, table_requests);
+    CHECK(control_probes == unsigned(kNvnStages) * (128 + 2 * 128 + 3 * 9 + 4 * (320 - 128 - 128 - 9)));
+#ifdef LS_NVN_PARITY
+    CHECK(selected_probes == 0);
+    CHECK(selected_reads == unsigned(kNvnStages) * 320);
+#else
+    CHECK(selected_probes == control_probes);
+    CHECK(selected_reads == 0);
+#endif
+}
+
 TEST_CASE("the memo answers as the real resolution does") {
     using namespace mkwvk;
     auto memo = std::make_unique<tex_desc_memo::State>();
@@ -139,7 +207,7 @@ TEST_CASE("the memo answers as the real resolution does") {
         for (int i = 0; i < 32; i++) s.img[st][i] = 0x200 + i;
         for (int i = 0; i < 16; i++) {
             s.ssbo[st][i].addr = 0x8000000000ull + ((uint64_t)st << 24) + (uint64_t)i * 0x1000u;
-            s.ssbo[st][i].size = 0x400u + (uint64_t)i * 64u;
+            s.ssbo[st][i].size = 0xffff000000000400ull + (uint64_t)i * 64u;
         }
     }
     Shader::TextureDescriptor d_single{~0U, 2, 0x20, 3, false, 2, 0, 0, 0, false, 4};
@@ -149,23 +217,26 @@ TEST_CASE("the memo answers as the real resolution does") {
         CHECK(tex_desc_memo::c2_can_read(ns, d_single));
         CHECK(tex_desc_memo::c2_can_read(ns, d_sec));
         for (uint32_t k = 0; k < 4; k++) {
-            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_single, k) == handle_of(s, st, d_single, k));
-            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_sec, k) == handle_of(s, st, d_sec, k));
+            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_single, k, installed_maps) == handle_of(s, st, d_single, k));
+            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_sec, k, installed_maps) == handle_of(s, st, d_sec, k));
             // (one word the program shifts itself; a tracker's guessed shift of one word is not applied)
             Shader::TextureDescriptor d_shift = d_single;
             d_shift.shift_left = 1 + (uint32_t)(k % 4);
-            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_shift, k) == handle_of(s, st, d_shift, k));
+            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_shift, k, installed_maps) == handle_of(s, st, d_shift, k));
             d_shift.shift_single_word = true;
-            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_shift, k) == handle_of(s, st, d_shift, k));
+            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_shift, k, installed_maps) == handle_of(s, st, d_shift, k));
             CHECK(tex_desc_memo::c2_can_read(ns, d_shift));
             d_shift.shift_left = 32;   // (no shift C++ defines: left to handle_of)
             CHECK(!tex_desc_memo::c2_can_read(ns, d_shift));
         }
-        CHECK(!tex_desc_memo::c0_ssbo_can_read(ns, 0, UINT32_MAX - 15));
-        for (uint32_t off = 0; off <= 0xA00; off += 4) {
-            if (tex_desc_memo::c0_ssbo_can_read(ns, 0, off)) {
-                uint64_t addr = 0, size = 0;
-                tex_desc_memo::c0_ssbo_read(s, ns, off, &addr, &size);
+        uint64_t addr = 0, size = 0;
+        CHECK(!tex_desc_memo::c0_ssbo_read(s, ns, 0, UINT32_MAX - 15, addr, size, installed_maps));
+        CHECK(!tex_desc_memo::c0_ssbo_read(s, ns, 2, 0x110, addr, size, installed_maps));
+        for (uint32_t off = 0; off <= 0xA00; ++off) {
+            const bool read = tex_desc_memo::c0_ssbo_read(s, ns, 0, off, addr, size, installed_maps);
+            const auto base = tex_desc_memo::kSsboTable[ns];
+            CHECK(read == bool(base && off - base < 256 && !(off & 15)));
+            if (read) {
                 const uint32_t lo = driver_bank_word(s, 0, ns, off);
                 const uint32_t hi = driver_bank_word(s, 0, ns, off + 4);
                 const uint32_t sz = driver_bank_word(s, 0, ns, off + 8);
