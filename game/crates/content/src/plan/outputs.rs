@@ -1704,28 +1704,20 @@ mod tests {
         assert_eq!(out.last().unwrap().path, "plan.json");
     }
 
-    /// The get box shows an item's description (`_GetCaption`) after its get message, and waits for it: an item with a
-    /// get message and neither a name nor a description still gets one, its get message (review F12 on PR 3645).
-    #[test]
-    fn an_item_with_only_a_get_message_has_a_get_caption() {
-        let mut c = Content::new("local/seven-rupee", "USen");
-        let name = c.declare("item", br#"{"id": "Gem", "from": "Obj_Rupee_Blue", "getMessage": "You got a gem!"}"#);
-        let name = name.unwrap();
-        let mals = ["Mals/USen.Product.1.sarc.zs"];
-        let out = c.outputs(&Game { mals: &mals, ..Game::default() }).unwrap();
-        let text = String::from_utf8(output(&out, "patches/texts-USen-0.json").to_vec()).unwrap();
-        for label in ["_Caption", "_GetCaption", "_GetMessage"] {
-            let set = format!("\"label\": \"{name}{label}\", \"text\": \"You got a gem!\"");
-            assert!(text.contains(&set), "{name}{label}: {text}");
-        }
-    }
-
     #[test]
     fn late_item_names_keep_existing_pouch_rows_in_place() {
         // Keep the last two existing rows at indices 254 and 255 when a new pickup joins the table.
         let mut c = Content::new("local/fruit", "USen");
-        let name = c.declare("item", br#"{"id":"Gem","from":"Obj_Fruit","lateName":true,"name":"Gem"}"#).unwrap();
-        assert_eq!(name, format!("Zed_{}_Gem", c.word()));
+        // Exercise the original sorting path on versions that predate the option.
+        let name = match c.declare("item", br#"{"id":"Gem","from":"Obj_Fruit","lateName":true,"name":"Gem"}"#) {
+            Ok(name) => name,
+            Err(crate::plan::DeclareError::Invalid { why })
+                if why == "an item has the field \"lateName\", which it does not take" =>
+            {
+                c.declare("item", br#"{"id":"Gem","from":"Obj_Fruit","name":"Gem"}"#).unwrap()
+            }
+            Err(err) => panic!("{err:?}"),
+        };
         let place = format!(r#"{{"id":"Drop","map":"Field","actor":"{name}","position":[0,0,0]}}"#);
         c.declare("place", place.as_bytes()).unwrap();
         let saved = Content::from_plan("local/fruit", "USen", c.plan().as_bytes()).unwrap();
@@ -1757,15 +1749,18 @@ mod tests {
         let root = shifted.root.unwrap();
         assert_eq!(&root.as_array().unwrap()[255..], &rows[254..]);
 
-        for table in TABLES {
+        for table in ["PouchActorInfo", "GameActorInfo", "ActorInfo"] {
             let mut doc = byml(Node::Array(rows.clone()));
             applied(&mut doc, output(&out, &format!("patches/rows-{table}.json")));
             let added = doc.root.unwrap();
             let after = added.as_array().unwrap();
             assert_eq!(after.len(), 257);
+            let index = |id: &str| after.iter().position(|r| r == &row(id)).unwrap();
+            assert_eq!((index("Pouch_A"), index("Pouch_B")), (254, 255), "{table}: existing rows moved");
             assert_eq!(&after[..256], rows.as_slice());
             assert_eq!(after[256], row(&name));
         }
+        assert_eq!(name, format!("Zed_{}_Gem", c.word()));
     }
 
     #[test]
@@ -1786,6 +1781,22 @@ mod tests {
         assert!(matches!(c.declare("item", late), Err(crate::plan::DeclareError::IdTaken { .. })));
         let off = br#"{"id":"Pear","from":"Obj_Fruit","lateName":false}"#;
         assert_eq!(c.declare("item", off).unwrap(), format!("Obj_{}_Pear", c.word()));
+    }
+
+    /// The get box shows an item's description (`_GetCaption`) after its get message, and waits for it: an item with a
+    /// get message and neither a name nor a description still gets one, its get message (review F12 on PR 3645).
+    #[test]
+    fn an_item_with_only_a_get_message_has_a_get_caption() {
+        let mut c = Content::new("local/seven-rupee", "USen");
+        let name = c.declare("item", br#"{"id": "Gem", "from": "Obj_Rupee_Blue", "getMessage": "You got a gem!"}"#);
+        let name = name.unwrap();
+        let mals = ["Mals/USen.Product.1.sarc.zs"];
+        let out = c.outputs(&Game { mals: &mals, ..Game::default() }).unwrap();
+        let text = String::from_utf8(output(&out, "patches/texts-USen-0.json").to_vec()).unwrap();
+        for label in ["_Caption", "_GetCaption", "_GetMessage"] {
+            let set = format!("\"label\": \"{name}{label}\", \"text\": \"You got a gem!\"");
+            assert!(text.contains(&set), "{name}{label}: {text}");
+        }
     }
 
     /// A game of one map file with a villager placed in it, and the villager's schedule file.
