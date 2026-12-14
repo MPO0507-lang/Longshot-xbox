@@ -1,6 +1,7 @@
 /* host/pad_sdl.c pads_state_take (hos_sdl_pads): the last poll's buttons, sticks, pad count and R2's pull, read as one under
    its lock and one verdict of freshness. The builder's pads, stalled past 100 ms, give none of them; SDL's own keep their
-   last read, all of it. The pull is never fresher or staler than the buttons it is read with (review F15). */
+   last read, but for a touchpad's press, which lets go with any stale poll as it did on main (review F17). The pull is
+   never fresher or staler than the buttons it is read with (review F15). */
 #include <stdint.h>
 #include <string.h>
 #include "c_check.h"
@@ -34,12 +35,13 @@ int main(void) {
         state_sample_ns = clock_now - 4 * ms;   /* (fresh: all of it) */
         CHECK(take(&b, &r2) == 1 && b == 1u << 9 && r2 == 700 && touch == 2 && deck == 1 && stick[2] == 20000);
         state_sample_ns = clock_now - 100 * ms;   /* (100 ms is not yet stale) */
-        CHECK(take(&b, &r2) == 1 && b == 1u << 9 && r2 == 700);
-        state_sample_ns = clock_now - 101 * ms;   /* (stale: the builder's none of it, SDL's own all of it as last read) */
+        CHECK(take(&b, &r2) == 1 && b == 1u << 9 && r2 == 700 && touch == 2);
+        state_sample_ns = clock_now - 101 * ms;   /* (stale: the builder's none of it, SDL's own all of it as last read, but
+                                                     a touchpad's press, which lets go with any stale poll, as on main) */
         CHECK(take(&b, &r2) == (remote ? 0 : 1) && b == (remote ? 0 : 1u << 9) && r2 == (remote ? 0 : 700));
-        CHECK(touch == (remote ? 0 : 2) && deck == (remote ? 0 : 1) && stick[2] == (remote ? 0 : 20000));
-        state_sample_ns = 0;   /* (never polled) */
-        CHECK(take(&b, &r2) == (remote ? 0 : 1) && r2 == (remote ? 0 : 700));
+        CHECK(touch == 0 && deck == (remote ? 0 : 1) && stick[2] == (remote ? 0 : 20000));
+        state_sample_ns = 0;   /* (never polled: the builder's none of it, touch press too; SDL's own as they are) */
+        CHECK(take(&b, &r2) == (remote ? 0 : 1) && r2 == (remote ? 0 : 700) && touch == (remote ? 0 : 2));
     }
     /* (no pull asked: the rest as ever) */
     remote = 0, state_sample_ns = clock_now;

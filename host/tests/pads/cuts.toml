@@ -85,7 +85,15 @@ replace = [["    if (fresh) *buttons |= state_buttons;", "    *buttons |= state_
 
 [[pad_state.mutant]]
 name = "the touchpad's press read apart from the buttons' freshness"
-replace = [["    if (touch_presses) *touch_presses = fresh ? state_touch : 0;", "    if (touch_presses) *touch_presses = state_touch;"]]
+replace = [["    if (touch_presses) *touch_presses = fresh && !stale ? state_touch : 0;", "    if (touch_presses) *touch_presses = !stale ? state_touch : 0;"]]
+
+[[pad_state.mutant]]
+name = "an SDL pad's touchpad press held on through a stalled poll (a033cdc3c)"
+replace = [["    if (touch_presses) *touch_presses = fresh && !stale ? state_touch : 0;", "    if (touch_presses) *touch_presses = fresh ? state_touch : 0;"]]
+
+[[pad_state.mutant]]
+name = "the touchpad's stall past 200 ms"
+replace = [["    const int stale = state_sample_ns && hos_now_ns() - state_sample_ns > 100000000LL;", "    const int stale = state_sample_ns && hos_now_ns() - state_sample_ns > 200000000LL;"]]
 
 [[pad_state.mutant]]
 name = "the pull not given"

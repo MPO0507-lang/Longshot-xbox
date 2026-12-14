@@ -1285,13 +1285,16 @@ void hos_sdl_pads_pump(void) {
 }
 #endif
 
-/* The last poll's state as one (hos_sdl_pads): under its lock and one verdict of freshness (the builder's pads, stalled,
-   give nothing), the buttons ORed in, the larger sticks kept, the Deck's built-in input and (longshot) R2's pull (0 to 1000,
-   the Hookshot's) and the touchpad's Map and Pause press (1 Minus, 2 Plus) when asked; how many controllers are open */
+/* The last poll's state as one (hos_sdl_pads): under its lock, by its own time, the buttons ORed in, the larger sticks
+   kept, the Deck's built-in input and (longshot) R2's pull (0 to 1000, the Hookshot's) and the touchpad's Map and Pause
+   press (1 Minus, 2 Plus) when asked; how many controllers are open. The builder's pads, stalled, give nothing; SDL's own
+   their last read, but for the touchpad's press, which lets go with any poll stale past 100 ms */
 static int pads_state_take(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses) {
     AcquireSRWLockShared(&state_lock);
+    /* (the poll's age, from this snapshot's own time: stale past 100 ms) */
+    const int stale = state_sample_ns && hos_now_ns() - state_sample_ns > 100000000LL;
     int fresh = 1;
-    if (game_builder_pads_remote()) fresh = state_sample_ns && hos_now_ns() - state_sample_ns <= 100000000LL;
+    if (game_builder_pads_remote()) fresh = state_sample_ns && !stale;
     const int n = fresh ? state_count : 0;
     if (fresh) *buttons |= state_buttons;
     for (int k = 0; k < 4; k++)
@@ -1299,7 +1302,9 @@ static int pads_state_take(uint64_t *buttons, int32_t stick[4], int *deck_builti
             stick[k] = state_stick[k];
     if (deck_builtin_input) *deck_builtin_input = fresh && state_deck_builtin;
     if (r2_pull) *r2_pull = fresh ? state_r2 : 0;
-    if (touch_presses) *touch_presses = fresh ? state_touch : 0;
+    /* (a touchpad's press lets go with a stale poll, SDL's own pads' too, as it always has: a click held through a stall is
+       not held on) */
+    if (touch_presses) *touch_presses = fresh && !stale ? state_touch : 0;
     ReleaseSRWLockShared(&state_lock);
     return n;
 }

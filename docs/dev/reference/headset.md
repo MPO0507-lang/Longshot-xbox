@@ -82,7 +82,8 @@ VR controller's pull and hands come with its buttons. The pads' background count
 past a late headset frame (`hos_headset_live`), though their input goes stale at 200 ms. A VR controller's aim
 readings are handed out while the headset still has their hand as the Aim hand, there with its aim tracked, and their
 pose no older than 100 ms by the headset's own clock (`hos_headset_aim_live`), whatever the pads' poll is doing; a pad's
-go with its own poll. A touchpad's Map and Pause press comes with the pads' buttons in the same reading too. A replay's frames go by the assist, which starts again after; a recording's don't.
+go with its own poll. A touchpad's Map and Pause press comes with the pads' buttons in the same reading too, and lets go after 100 ms
+without a poll, as it always has. A replay's frames go by the assist, which starts again after; a recording's don't.
 
 **Aim hand** (Controls > Motion, key `headset_aim_hand`: Off, Left, Right) makes that controller's aim a pad's motion sensors
 (`host/pad_sdl.c motion_poll`, `host/headset_pad.h`): the turn between two of its poses as the gyroscope, the room's up in its
