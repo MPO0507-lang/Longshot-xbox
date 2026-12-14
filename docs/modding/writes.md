@@ -266,7 +266,10 @@ These need a run in the game before the writes leave preview:
   also sets his life component at his next update. The second run found the game's copy comes before that update, so
   the flag read his old life for one frame after the write; for a few frames after one the host now sets the flag to
   his component's value at the start of the frame, before any mod reads, and logs what each frame found
-  (`Link's life written ...`). That it holds is the next run's to confirm;
+  (`Link's life written ...`). His heart containers are a second: one frame after a write `PlayerStatus.MaxLife` still
+  read the old value (PR 3656's game run, 2026-12-14), so they are held the same way (`Link's heart containers
+  written ...`). In the run after it, every write of either read correctly from the first frame after it, with no
+  frame of his life above his hearts;
 - a rupee count above the wallet the player has: whether the game clamps it;
 - `world.travel` and `player.setAge` from a mod (the Debug tab's and the tests' runner's are the same path): the map
   loads, the Promise settles `done` with it, a second travel asked before the first is taken settles the first

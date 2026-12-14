@@ -18,13 +18,17 @@
 //! `player.set` checks every field before it queues any: all are written or none.
 //!
 //! Link's life: the game copies his life component into `PlayerStatus.Life` before his update, where his component's
-//! write is made, so for [`LIFE_HOLD_FRAMES`] frames after a write of his life the flag is set to his component's value
-//! when that is the value written and the flag is not (the game's own copy came first).
+//! write is made, so for [`LIFE_HOLD_FRAMES`] frames after a write of his life (or an undo of it) the flag is set to
+//! his component's value when that is the value written and the flag is not (the game's own copy came first).
 //!
 //! Link's heart containers: `PlayerStatus.MaxLife` is a mirror too, of his life component's most life, which the game
 //! copies into the flag each frame (a write of the flag alone was put back: the first game run, 2026-12-09). A write of
 //! the flag also writes that ([`heart_pair_write`]), and an undo does the same. Lowering it below his life lowers his life
-//! to it, a write of the life's own made then with the hearts; an undo restores both.
+//! to it, a write of the life's own made then with the hearts; an undo restores both. The game puts the flag back to
+//! the value before a write once, in the frame of the write (the game run of 2026-12-14: one frame later the flag
+//! still read it, his component the new one), so it is held as his life is, for [`LIFE_HOLD_FRAMES`] frames after a
+//! write or an undo of either: without it a call raising and filling his hearts was read for a frame with his life
+//! above them.
 //!
 //! Link's magic: `PlayerStatus.MP` is a mirror. The game keeps his magic in a record among his components, keyed by the
 //! flags' hashes (`PlayerStatus.MP`, `PlayerStatus.MPMax`, one more word, then the value: [`magic_key_at`]), and sets
@@ -149,7 +153,9 @@ pub(crate) struct Writes {
     queue: Vec<Pending>,
     trace: VecDeque<WriteAttempt>,
     taken: std::collections::BTreeMap<ModId, u64>,
-    life: LifeHold,
+    pub(super) life: LifeHold,
+    /// Link's heart containers held to a write of them, as his life is: the game puts the flag back a frame after one.
+    pub(super) hearts: LifeHold,
     /// The calls' count, the next one's batch.
     batches: u32,
     /// Whether a write of Link's magic record was logged this session (later ones are not; a miss always is).
@@ -162,13 +168,49 @@ pub(crate) struct Writes {
 /// Counters by hash, each as this frame's writes and undos queued it.
 pub(crate) type Counters = std::collections::HashMap<u32, i64>;
 
+/// One of Link's life flags held to a write of it for a few frames ([`LIFE_HOLD_FRAMES`]): set to his life component's
+/// value at each frame's start when that is the value written and the flag is not (the game's own copy came first).
 #[derive(Default)]
-struct LifeHold {
+pub(crate) struct LifeHold {
     frames: u32,
     step: u32,
     told: bool,
     writes: u32,
     value: i64,
+}
+
+impl LifeHold {
+    /// Held to `value` from the next frame's start (the first few holds logged at info, the rest at debug).
+    fn start(&mut self, value: i64) {
+        self.value = value;
+        self.frames = LIFE_HOLD_FRAMES;
+        self.step = 0;
+        self.told = self.writes < LIFE_HOLD_TOLD;
+        self.writes += 1;
+    }
+
+    /// One frame's hold of `flag` to his component's value (`home`, read by `now`), and its log line.
+    fn step(&mut self, what: &str, flag: &str, home: &str, now: fn(u64) -> Option<i32>) {
+        if self.frames == 0 {
+            return;
+        }
+        self.frames -= 1;
+        self.step += 1;
+        let hash = flag_hash(flag);
+        let was = flag_now(hash, FlagKind::Int);
+        let comp = game_core::player::actor().and_then(now);
+        let set = matches!((was, comp), (Some(f), Some(c)) if i64::from(c) == self.value && f != i64::from(c))
+            && flag_write(hash, FlagKind::Int, i64::from(comp.unwrap_or(0)));
+        let line = format!(
+            "mod runtime: Link's {what} written {}, frame +{}: {flag} {}, {home} {}{}",
+            self.value,
+            self.step,
+            was.map_or("unread".into(), |f| f.to_string()),
+            comp.map_or("unread".into(), |c| c.to_string()),
+            if set { " (the game's copy came first: the flag set to his component's)" } else { "" }
+        );
+        if self.told { host_sys::log::info(&line) } else { host_sys::log::debug(&line) }
+    }
 }
 
 impl Writes {
@@ -518,34 +560,18 @@ impl Services {
         self.writes.borrow().trace.iter().cloned().collect()
     }
 
-    /// At the start of the acquire phase, before any script runs: Link's life held to a write of it.
+    /// At the start of the acquire phase, before any script runs: Link's life and heart containers held to a write of
+    /// them.
     pub(crate) fn writes_frame_step(&mut self, _main: &MainThread) {
         let running = !self.running.get_mut().is_empty();
         let w = self.writes.get_mut();
-        if w.life.frames == 0 {
-            return;
-        }
-        w.life.frames -= 1;
-        w.life.step += 1;
         if !running {
             // (every mod gone: nothing of theirs is kept up)
-            w.life.frames = 0;
+            (w.life.frames, w.hearts.frames) = (0, 0);
             return;
         }
-        let hash = flag_hash(LIFE_FLAG);
-        let flag = flag_now(hash, FlagKind::Int);
-        let life = game_core::player::actor().and_then(game_core::actors::life_now);
-        let set = matches!((flag, life), (Some(f), Some(l)) if i64::from(l) == w.life.value && f != i64::from(l))
-            && flag_write(hash, FlagKind::Int, i64::from(life.unwrap_or(0)));
-        let line = format!(
-            "mod runtime: Link's life written {}, frame +{}: PlayerStatus.Life {}, his life component {}{}",
-            w.life.value,
-            w.life.step,
-            flag.map_or("unread".into(), |f| f.to_string()),
-            life.map_or("unread".into(), |l| l.to_string()),
-            if set { " (the game's copy came first: the flag set to his component's)" } else { "" }
-        );
-        if w.life.told { host_sys::log::info(&line) } else { host_sys::log::debug(&line) }
+        w.hearts.step("heart containers", MAX_LIFE_FLAG, "his life component's most", game_core::actors::max_life_now);
+        w.life.step("life", LIFE_FLAG, "his life component", game_core::actors::life_now);
     }
 
     /// After the frame's `update` listeners: the queued writes made, in the order asked, each journaled. Link's heart
@@ -735,12 +761,10 @@ impl Services {
                     p.attempt.value
                 ));
             }
-            let l = &mut self.writes.get_mut().life;
-            l.value = p.attempt.value;
-            l.frames = LIFE_HOLD_FRAMES;
-            l.step = 0;
-            l.told = l.writes < LIFE_HOLD_TOLD;
-            l.writes += 1;
+            self.writes.get_mut().life.start(p.attempt.value);
+        }
+        if p.hash == flag_hash(MAX_LIFE_FLAG) {
+            self.writes.get_mut().hearts.start(p.attempt.value);
         }
         let line = format!(
             "mod runtime: {id}: {}{} {} {} -> {}",
@@ -782,6 +806,10 @@ pub(crate) struct GameUndo<'a> {
     pub main: &'a MainThread,
     /// The frame's counters as its writes queued them, which its undos read and add to.
     pub counters: &'a mut Counters,
+    /// Link's life and heart containers held to what an undo put back, as to a write.
+    pub life: &'a mut LifeHold,
+    /// See `life`.
+    pub hearts: &'a mut LifeHold,
 }
 
 impl UndoGame for GameUndo<'_> {
@@ -816,8 +844,12 @@ impl UndoGame for GameUndo<'_> {
                 host_sys::log::warn(&format!("mod runtime: Link's life {l} could not be taken down to {value} hearts"));
                 return false;
             }
+            if life.is_some() {
+                self.life.start(value);
+            }
             let made = heart_pair_write(hash, kind, value, game_core::actors::set_max_life, self.counters);
             if made {
+                self.hearts.start(value);
                 hud_hearts_refresh();
             }
             return made;
@@ -826,7 +858,11 @@ impl UndoGame for GameUndo<'_> {
             // (his life component's too: the game copies it into the flag, so a flag alone is put back; never above the
             // hearts he has now, which another write may have lowered since)
             let most = game_core::player::actor().and_then(game_core::actors::max_life_now).map_or(value, i64::from);
-            return heart_pair_write(hash, kind, value.min(most), game_core::actors::set_life, self.counters);
+            let made = heart_pair_write(hash, kind, value.min(most), game_core::actors::set_life, self.counters);
+            if made {
+                self.life.start(value.min(most));
+            }
+            return made;
         }
         flag_write_in(hash, kind, value, self.counters)
     }
@@ -1116,7 +1152,8 @@ mod tests {
         let added = fake_counter(3);
         let main = MainThread::for_tests();
         let mut counters = Counters::from([(COUNTER, 5)]);
-        let mut undo = GameUndo { main: &main, counters: &mut counters };
+        let (mut life, mut hearts) = (LifeHold::default(), LifeHold::default());
+        let mut undo = GameUndo { main: &main, counters: &mut counters, life: &mut life, hearts: &mut hearts };
         assert_eq!(undo.flag_value(COUNTER, FlagKind::Int), Some(5));
         assert!(UndoGame::flag_write(&mut undo, COUNTER, FlagKind::Int, 1));
         assert_eq!(added.take(), [-4], "5 -> 1");
