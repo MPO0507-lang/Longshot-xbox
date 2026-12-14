@@ -52,10 +52,14 @@ static inline int hs_r2_pull(const MkwVkHeadsetPad *p) {
     return !(t > 0) ? 0 : t >= 1 ? 1000 : (int)lrintf(t * 1000.0f);
 }
 
-/* Where the game's input comes from at a read (nn_hid.c npad_states, the Hookshot's assist) */
-enum { HS_SOURCE_NONE, HS_SOURCE_FRONT, HS_SOURCE_BEHIND, HS_SOURCE_EXCLUSIVE };
-/* What could hold the game's ZR at a read: zr, the game's ZR in the word; source, where the input came from (in front: the
-   pads and the keys; behind other windows: the pads alone, as they count there; an exclusive source's word alone; none);
+/* Where the game's input comes from at a read, as nn_hid.c read_input records it (input_source; the Hookshot's assist in
+   npad_states): none (none of the player's devices: behind other windows with the pads not counting there, a replayed
+   frame), in front (the player's pads and keys, and
+   a script's or the bridge's presses added to them), behind (the pads alone, as they count there), the control bridge's
+   exclusive input alone, HOS_INPUT_EXCLUSIVE's script alone. Each its own value, so a hand-over between any two is a
+   change of source */
+enum { HS_SOURCE_NONE, HS_SOURCE_FRONT, HS_SOURCE_BEHIND, HS_SOURCE_BRIDGE, HS_SOURCE_SCRIPT };
+/* What could hold the game's ZR at a read: zr, the game's ZR in the word; source, where the input came from (HS_SOURCE_*);
    hands, the VR controllers' hands there (bit 0 left, 1 right) */
 typedef struct {
     int zr, source;

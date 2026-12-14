@@ -69,10 +69,12 @@ pad's R2 for the Hookshot's Squeeze to fire and Let go to cancel (`hos_headset_h
 pads', taken from the same reading as its buttons, where the player's pads reach the game (`read_input` read them: not
 with an exclusive source's word, nor behind other windows with them not counting). ZR falling as what could hold it
 changed is no let-go (`headset_pad.h hs_zr_fell_with_source`): the input's source (the window going behind, where
-the keys stop counting and the pads count only as they do there; an exclusive source beginning or ending), or a VR hand
-gone. With ZR still held (a pad's trigger past its press point, `host/pad_trigger.h`, a key, a Toggle), or let go with
+the keys stop counting and the pads count only as they do there; an exclusive source beginning, ending, or handing over
+to the other: the control bridge's and `HOS_INPUT_EXCLUSIVE`'s script are two sources, `headset_pad.h HS_SOURCE_*`), or a
+VR hand gone. With ZR still held (a pad's trigger past its press point, `host/pad_trigger.h`, a key, a Toggle), or let go with
 the same source and every hand there, the Hookshot is the player's as before; a release in the very read a hand goes is
-taken for that hand's. A replay's frames go by the assist, which starts again after; a recording's don't.
+taken for that hand's, and an exclusive bridge press's end, which ends its exclusive input at the same read
+(`host/control.c`), is never a let-go. A replay's frames go by the assist, which starts again after; a recording's don't.
 
 **Aim hand** (Controls > Motion, key `headset_aim_hand`: Off, Left, Right) makes that controller's aim a pad's motion sensors
 (`host/pad_sdl.c motion_poll`, `host/headset_pad.h`): the turn between two of its poses as the gyroscope, the room's up in its

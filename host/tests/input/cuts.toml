@@ -28,6 +28,11 @@ between = ["enum { SPRINT_BLOCKED", "\n"]
 source = "host/nn_hid.c"
 parts = [{between = ["static uint64_t flight_input;", "\n\n"]}, {block = "static int pad_sprint_down("}]
 
+# (headset_pad.h's input sources alone: read_input records one, input_background checks which)
+[hs_source]
+source = "host/headset_pad.h"
+block = "enum { HS_SOURCE_NONE"
+
 [input_hid_read]
 source = "host/nn_hid.c"
 parts = [{block = "static int keyboard_counts("}, {block = "static int key("},
@@ -43,6 +48,26 @@ parts = [{block = "static int keyboard_counts("}, {block = "static int key("},
          {block = "static int bound_down("}, {block = "static uint64_t hud_pad_mask("}, {block = "static void hud_shortcut("},
          {block = "static void oc_notes("}, {block = "static uint64_t oc_pad_word("}, {block = "static int flight_jump_shortcut("},
          {block = "static void read_input("}]
+
+[[input_hid_read.mutant]]
+name = "the exclusive script's input recorded as the bridge's"
+replace = [["        input_source = HS_SOURCE_SCRIPT;", "        input_source = HS_SOURCE_BRIDGE;"]]
+
+[[input_hid_read.mutant]]
+name = "the bridge's exclusive input recorded as the script's"
+replace = [["        input_source = HS_SOURCE_BRIDGE;", "        input_source = HS_SOURCE_SCRIPT;"]]
+
+[[input_hid_read.mutant]]
+name = "the read's source left from the read before"
+replace = [["    input_in_front = 0;\n    input_source = HS_SOURCE_NONE;", "    input_in_front = 0;"]]
+
+[[input_hid_read.mutant]]
+name = "in front not recorded"
+replace = [["    input_source = HS_SOURCE_FRONT;", "   "]]
+
+[[input_hid_read.mutant]]
+name = "the pads behind recorded as in front"
+replace = [["            input_source = HS_SOURCE_BEHIND;", "            input_source = HS_SOURCE_FRONT;"]]
 
 [[input_hid_read.mutant]]
 name = "Ctrl+Space also fires the normal Space binding"

@@ -105,8 +105,10 @@ int main(void) {
         CHECK(read_pads() == 1 && hos_headset_hookshot(0, HS_SOURCE_FRONT, 0, &fell) == 900 && fell == 0);
         /* the pads not read for the game (behind with them not counting, an exclusive source's word): none of their pull */
         CHECK(hos_headset_hookshot(500, HS_SOURCE_NONE, 0, &fell) == 0 && fell == 0);
-        CHECK(hos_headset_hookshot(500, HS_SOURCE_EXCLUSIVE, 0, &fell) == 0 && fell == 0);
+        CHECK(hos_headset_hookshot(500, HS_SOURCE_BRIDGE, 0, &fell) == 0 && fell == 0);
+        CHECK(hos_headset_hookshot(500, HS_SOURCE_SCRIPT, 0, &fell) == 0 && fell == 0);
         CHECK(hos_headset_hookshot(500, HS_SOURCE_BEHIND, 0, &fell) == 900 && fell == 0);   /* (behind, as they count) */
+        CHECK(hos_headset_hookshot(-1, HS_SOURCE_FRONT, 0, &fell) == -1);   /* (a pad's poll stale: stale, VR or not) */
         CHECK(hos_headset_hookshot(-1, HS_SOURCE_NONE, 0, &fell) == -1 && fell == 0);   /* (a stale pad: still none) */
         pad.hand[1].trigger = 0.6f;
         read_pads();

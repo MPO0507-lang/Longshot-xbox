@@ -168,7 +168,7 @@ int main(void) {
     }
     /* ---- ZR falling as what could hold it changed is no let-go; with the same source and hands, a let-go ---- */
     {
-        enum { F = HS_SOURCE_FRONT, B = HS_SOURCE_BEHIND, X = HS_SOURCE_EXCLUSIVE, N = HS_SOURCE_NONE };
+        enum { F = HS_SOURCE_FRONT, B = HS_SOURCE_BEHIND, X = HS_SOURCE_BRIDGE, S = HS_SOURCE_SCRIPT, N = HS_SOURCE_NONE };
         HsZrSeen w = {0, 0, 0};
         CHECK(hs_zr_fell_with_source(&w, 1, F, 3) == 0);
         CHECK(hs_zr_fell_with_source(&w, 0, F, 3) == 0);   /* (let go with everything there: the player's release) */
@@ -186,6 +186,14 @@ int main(void) {
         CHECK(hs_zr_fell_with_source(&w, 0, F, 0) == 1);   /* (an exclusive source's ZR, the source over) */
         CHECK(hs_zr_fell_with_source(&w, 1, F, 0) == 0);
         CHECK(hs_zr_fell_with_source(&w, 0, X, 0) == 1);   /* (an exclusive source beginning) */
+        /* (review F14) the exclusive script and the exclusive bridge handing over to each other directly, ZR held by the
+           one before and clear in the other's: another source, so no let-go, either way */
+        CHECK(hs_zr_fell_with_source(&w, 1, S, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, X, 0) == 1);
+        CHECK(hs_zr_fell_with_source(&w, 1, X, 0) == 0);
+        CHECK(hs_zr_fell_with_source(&w, 0, S, 0) == 1);
+        CHECK(hs_zr_fell_with_source(&w, 1, S, 0) == 0);   /* (the script letting go itself: a let-go) */
+        CHECK(hs_zr_fell_with_source(&w, 0, S, 0) == 0);
         CHECK(hs_zr_fell_with_source(&w, 0, F, 3) == 0);   /* (nothing held: a source going or coming is nothing) */
         CHECK(hs_zr_fell_with_source(&w, 0, F, 0) == 0);
         CHECK(hs_zr_fell_with_source(&w, 1, F, 0) == 0);

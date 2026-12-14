@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "gpu/vk/vk_api.h"
+#include "host/headset_pad.h"   /* (HS_SOURCE_*: read_input's record of where the input came from) */
 #include "host/hold_toggle.h"
 typedef long LONG;
 typedef unsigned long DWORD;

@@ -60,7 +60,8 @@ int hos_headset_hookshot(int pad, int source, int zr_held, int *fell) {
     static HsZrSeen was;
     const int counted = source == HS_SOURCE_FRONT || source == HS_SOURCE_BEHIND;
     *fell = hs_zr_fell_with_source(&was, zr_held, source, counted ? hands_seen : 0);
-    if (!counted) return pad < 0 ? -1 : 0;
+    if (pad < 0) return -1;   /* (a pad's poll stale: its ZR gone then is no let-go, whatever the VR controller pulls) */
+    if (!counted) return 0;
     return r2_seen > pad ? r2_seen : pad;
 }
 

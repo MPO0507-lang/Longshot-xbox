@@ -8,6 +8,8 @@
 #include <stdarg.h>
 #include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+#include "cut/hs_source.inc"   /* (headset_pad.h HS_SOURCE_*: read_input's record of where the input came from) */
+;
 #include "cut/input_hid_head.inc"
 #include "cut/input_attr.inc"
 #include "cut/input_api_sw_bind.inc"
@@ -72,7 +74,7 @@ static void AcquireSRWLockExclusive(SRWLOCK *p) { (void)p; locks_held++; }
 static void ReleaseSRWLockExclusive(SRWLOCK *p) { (void)p; locks_held--; }
 static int pad_bind[HOS_KEY_N][2] = { [HOS_KEY_TOGGLE_HUD] = {-1, -1}, [HOS_KEY_SPRINT] = {-1, -1} };
 static LONG hud_bind_generation;
-static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active, pads_counted;
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active, input_source;
 static int sampled_key(int i, int k) { CHECK(input_snapshot_active); return key_bind[i][k]; }   /* (a read keeps the copy it began with) */
 static int sampled_pad(int i, int k) { CHECK(input_snapshot_active); return pad_bind[i][k]; }
 static uint64_t pad_after_menu, pad_raw_game;   /* (pad_raw_now stays 0 here: no pad input waits after the menu) */
@@ -254,7 +256,8 @@ void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggl
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 int hos_pad_touch_presses(void) { return 0; }
 int hos_pad_r2_pull(void) { return 0; }
-int hos_headset_hookshot(int pad, int source, int zr_held, int *fell) { (void)source, (void)zr_held, *fell = 0; return pad; }
+static int hook_source = -1;   /* (the source npad_states gave the Hookshot's assist at the last read) */
+int hos_headset_hookshot(int pad, int source, int zr_held, int *fell) { hook_source = source, (void)zr_held, *fell = 0; return pad; }
 static int32_t pad_aim[2];
 static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);
 static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }
@@ -916,15 +919,30 @@ static void background_stick_exclusive_case(void) {
     front = 0;
     /* (the script's press holds the right stick's X for its first 200 ms: the early read is the script's alone) */
     packet(0, 0, 0, 32767); CHECK(native_stick == 1);   /* scripted exclusive, the stick tilted */
+    CHECK(hook_source == HS_SOURCE_SCRIPT);            /* (the Hookshot's source: the script's alone) */
     now_ns += 1000000000LL;   /* (1 s: the press over, the run still exclusive for 5 s more) */
     packet(0, 0, 0, 0); CHECK(native_stick == 0);      /* scripted exclusive, centred */
     /* (the control bridge's exclusive input, the script's press over) */
     bridge_active = 1;
     bridge_stick[2] = tilt;
     packet(0, 0, 0, tilt); CHECK(native_stick == 1);   /* the bridge's exclusive stick turns it */
+    CHECK(hook_source == HS_SOURCE_BRIDGE);            /* (handed over from the script: another source, not the same) */
     memset(bridge_stick, 0, sizeof bridge_stick);
     packet(0, 0, 0, 0); CHECK(native_stick == 0);      /* the bridge's exclusive input, centred */
     bridge_active = 0;
+    packet(0, 0, 0, 0);
+    CHECK(hook_source == HS_SOURCE_SCRIPT);            /* (and back to the script, still exclusive) */
+    /* (the script's run over: the player's again, behind with the pads counting, behind with them not, in front) */
+    now_ns += 6000000000LL;
+    packet(0, 0, 0, 0);
+    CHECK(hook_source == HS_SOURCE_BEHIND);
+    menu_background = 0;
+    packet(0, 0, 0, 0);
+    CHECK(hook_source == HS_SOURCE_NONE);
+    front = 1;
+    packet(0, 0, 0, 0);
+    CHECK(hook_source == HS_SOURCE_FRONT);
+    front = 0, menu_background = 1;
 }
 
 /* Walk reads its raw key before the Npad button latch. Neither toggle drives the other. */

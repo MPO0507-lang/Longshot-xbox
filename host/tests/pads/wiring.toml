@@ -35,13 +35,16 @@ file = "host/nn_hid.c"
 has = ["controlled += hos_headset_pads(&raw, s);", "return env ? !env_value_off(env) : menu != 0 || hos_headset_live();",
        "hos_headset_rumble_side(dev, fmaxf(vibration_amp[dev][0], vibration_amp[dev][1]));",
        "hos_headset_rumble_side(0, 0), hos_headset_rumble_side(1, 0);",
-       "const int hook_source = sprint_excluded ? HK_EXCLUSIVE : input_in_front ? HK_FRONT : pads_counted ? HK_BEHIND : HK_NONE;",
-       "enum { HK_NONE, HK_FRONT, HK_BEHIND, HK_EXCLUSIVE };",
-       "const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), hook_source, (int)(buttons >> B_ZR & 1), &fell);",
+       "const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), input_source, (int)(buttons >> B_ZR & 1), &fell);",
        "HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0 || fell);",
        "        if (played == MOVIE_PLAY_PAD) {",
-       "    input_in_front = 0;\n    pads_counted = 0;",
-       "pads_read(&pb, ps, NULL);\n            pads_counted = 1;", "pads_counted = 1;   /* (longshot) the pads read for the game, just below (the Hookshot's source) */"]
+       "    input_in_front = 0;\n    input_source = HS_SOURCE_NONE;",
+       "const int source = menu_open ? HS_SOURCE_NONE : input_source;",
+       "(void)hos_headset_hookshot(-1, HS_SOURCE_NONE, 0, &fell);",
+       "        sprint_excluded = 1;\n        input_source = HS_SOURCE_BRIDGE;",
+       "        sprint_excluded = 1;\n        input_source = HS_SOURCE_SCRIPT;",
+       "pads_read(&pb, ps, NULL);\n            input_source = HS_SOURCE_BEHIND;",
+       "input_source = HS_SOURCE_FRONT;   /* (longshot) in front: the pads read for the game just below, and the keys */"]
 why = "the controllers are one more pad before the player's mapping, play the game's vibration and its stop, and their right trigger's pull is the Hookshot's squeeze where their ZR reaches the game"
 
 [[rule]]
@@ -62,8 +65,3 @@ has = ["        headset_rumble(now, &v);\n        motion_poll(now, 0);",
        "        if (env_on(\"HOS_NO_SDL\")) {\n            headset_without_sdl();",
        "only XInput controllers (Xbox pads) work\");\n            headset_without_sdl();"]
 why = "with no SDL controllers (HOS_NO_SDL, none found, or not starting) the VR controllers' Aim hand and vibration are still polled"
-
-[[rule]]
-file = "host/headset_pad.h"
-has = ["enum { HS_SOURCE_NONE, HS_SOURCE_FRONT, HS_SOURCE_BEHIND, HS_SOURCE_EXCLUSIVE };"]
-why = "nn_hid.c npad_states names the Hookshot's input sources in this order (HK_NONE, HK_FRONT, HK_BEHIND, HK_EXCLUSIVE)"

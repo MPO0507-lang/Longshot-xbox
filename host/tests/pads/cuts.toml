@@ -105,6 +105,10 @@ name = "ZR let go with every source there taken for no let-go"
 replace = [["    return fell && lost;", "    return fell;"]]
 
 [[headset_pad.mutant]]
+name = "the exclusive bridge and script one source"
+replace = [["HS_SOURCE_BRIDGE, HS_SOURCE_SCRIPT };", "HS_SOURCE_BRIDGE, HS_SOURCE_SCRIPT = HS_SOURCE_BRIDGE };"]]
+
+[[headset_pad.mutant]]
 name = "a hand coming taken for one going"
 replace = [["(was->hands & ~hands) != 0", "was->hands != hands"]]
 
@@ -163,7 +167,11 @@ replace = [["counted ? hands_seen : 0);", "hands_seen);"]]
 
 [[headset_pad_glue.mutant]]
 name = "a pad's pull given where the pads aren't read"
-replace = [["    if (!counted) return pad < 0 ? -1 : 0;\n", ""]]
+replace = [["    if (!counted) return 0;\n", ""]]
+
+[[headset_pad_glue.mutant]]
+name = "a stale pad's poll hidden by the VR controller's pull"
+replace = [["    if (pad < 0) return -1;", ""]]
 
 [[headset_pad_glue.mutant]]
 name = "the pull not taken with the controllers' buttons"

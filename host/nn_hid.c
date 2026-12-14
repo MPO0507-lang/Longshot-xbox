@@ -39,6 +39,7 @@
 #include <windows.h>
 #include <xinput.h>
 #include "../gpu/vk/vk_api.h"   /* (the controls' names: HOS_SW_*, HOS_PAD_*) */
+#include "headset_pad.h"   /* (HS_SOURCE_*: read_input's record of where the input came from) */
 #include "hos_motion.h"
 #include "hold_toggle.h"
 #include "stick_filter.h"   /* (stick_max, hos_filter_stick) */
@@ -681,9 +682,8 @@ _Static_assert(sizeof((GameBinds *)0)->pad / sizeof(((GameBinds *)0)->pad[0]) ==
 static volatile LONG toggle_reset, hud_bind_generation;
 static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
-/* (pads_counted, longshot: the player's pads read for the game at this read_input, in front or behind as they count there;
-   the Hookshot's) */
-static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, pads_counted;
+/* (input_source, longshot: where this read_input took the game's input from, headset_pad.h HS_SOURCE_*: the Hookshot's) */
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_source;
 static _Thread_local GameBinds binds;   /* (each reading thread's copy) */
 static _Thread_local uint32_t binds_taken;
 static _Thread_local int input_snapshot_active;
@@ -1508,7 +1508,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
     sprint_now = 0;
     sprint_excluded = 0;
     input_in_front = 0;
-    pads_counted = 0;
+    input_source = HS_SOURCE_NONE;
     pad_aim[0] = pad_aim[1] = 0;
     scripted_input(buttons, taps, stick);
     input_snapshot_active = 0;
@@ -1522,6 +1522,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
     const int control_exclusive = hos_control_input(buttons, stick);
     if (control_exclusive) {
         sprint_excluded = 1;
+        input_source = HS_SOURCE_BRIDGE;
         hud_shortcut(0, 0);
         memset(mouse_counts, 0, sizeof mouse_counts);   /* (the player's mouse is not read in this one: no press counts, and the click that brings it back is nobody's) */
         memset(mouse_armed, 0, sizeof mouse_armed);
@@ -1539,6 +1540,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
     if (exclusive < 0) exclusive = env_on("HOS_INPUT_EXCLUSIVE");
     if (exclusive && npresses > 0 && script_elapsed_ms(hos_now_ns()) < script_end_ms + 5000) {
         sprint_excluded = 1;
+        input_source = HS_SOURCE_SCRIPT;
         hud_shortcut(0, 0);
         memset(mouse_counts, 0, sizeof mouse_counts);
         memset(mouse_armed, 0, sizeof mouse_armed);
@@ -1574,7 +1576,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
             uint64_t pb = 0;
             int32_t ps[4] = {0};
             pads_read(&pb, ps, NULL);
-            pads_counted = 1;
+            input_source = HS_SOURCE_BEHIND;
             *buttons |= pb;
             pads_stick_in(stick, ps);   /* (as in front: a scripted or bridge tilt already in stick stays as it is) */
             sprint_now = pad_sprint_down();
@@ -1597,7 +1599,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
     }
     int deck_builtin_input = 0;   /* (longshot) the Deck's built-in controls give gameplay input: its mouse must not */
     uint64_t down = 0;   /* (the pads' buttons and the bound keys down at this read) */
-    pads_counted = 1;   /* (longshot) the pads read for the game, just below (the Hookshot's source) */
+    input_source = HS_SOURCE_FRONT;   /* (longshot) in front: the pads read for the game just below, and the keys */
     {   /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()), and after it
            closed each input it had waits until it is let go (the press that closed it never reaches the game); the
            others and the sticks count again at once, so one input that stays down (a worn trigger, a second pad)
@@ -1795,7 +1797,7 @@ static void npad_states(Ctx *c) {
         if (played == MOVIE_PLAY_PAD) {
             int hos_headset_hookshot(int pad, int source, int zr_held, int *fell);   /* (headset_pad.c) */
             int fell;
-            (void)hos_headset_hookshot(-1, 0, 0, &fell);
+            (void)hos_headset_hookshot(-1, HS_SOURCE_NONE, 0, &fell);
             (void)game_hookshot_input(0, -1, 0, 0, 1);
         }
     }
@@ -1817,7 +1819,7 @@ static void npad_states(Ctx *c) {
         /* Pause/map must release shield/aim before the game's menu reads input. */
         const uint64_t pause = buttons & ~toggles.previous & ((1ULL << B_PLUS) | (1ULL << B_MINUS));
         /* A change of source cancels a pending Down even when background pads are enabled and the keyboard drops. */
-        const int source = menu_open ? 0 : sprint_excluded ? 3 : input_in_front ? 1 : pads_behind ? 2 : 0;
+        const int source = menu_open ? HS_SOURCE_NONE : input_source;   /* (read_input's record: each source its own) */
         buttons = game_minimap_input(buttons, minimap, HOS_SETTING(minimap, 0), source);
         buttons = hold_toggle_apply(&toggles, buttons, enabled, reset || pause) | taps;
         /* (the item carousel's presses, by the L and R the game is given: a Toggle's second press closes the row in this
@@ -1873,11 +1875,9 @@ static void npad_states(Ctx *c) {
         /* (longshot) the pull: the deeper of a pad's R2 and the right VR controller's, where the player's pads reach the
            game (read_input read them: none of theirs with an exclusive source's word, or behind with them not counting);
            ZR falling as what could hold it changed (the input's source, a VR hand gone) is no let-go. The source as this
-           read took it: read_input's own record, not the background rows asked again */
-        enum { HK_NONE, HK_FRONT, HK_BEHIND, HK_EXCLUSIVE };   /* (headset_pad.h HS_SOURCE_*, in its order) */
-        const int hook_source = sprint_excluded ? HK_EXCLUSIVE : input_in_front ? HK_FRONT : pads_counted ? HK_BEHIND : HK_NONE;
+           read took it: read_input's own record (input_source), not the background rows asked again */
         int fell;
-        const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), hook_source, (int)(buttons >> B_ZR & 1), &fell);
+        const int r2 = hos_headset_hookshot(hos_pad_r2_pull(), input_source, (int)(buttons >> B_ZR & 1), &fell);
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
                                       HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0 || fell);
     }
