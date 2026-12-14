@@ -378,15 +378,21 @@ mod tests {
         sysmod_widescreen::set_picture(None);
     }
 
+    /// The start's picture is the Insert menu's at a rounding tie: 1080 at a 3440 x 1440 monitor's shape is 2580
+    /// exactly, half way between two multiples of 8, so 2584 (half up) for both, as the menu's Output resolution says
+    /// (`api` services/output.rs `monitor_size`). The start took the monitor's shape as hos_main.c passed it, a 32-bit
+    /// float a hair under 3440/1440, and drew 2576.
     #[test]
-    fn only_a_headset_has_a_picture_narrower_than_5_4() {
+    fn the_starts_picture_is_the_menus_at_a_rounding_tie() {
         let mut p = GameWidePicture::default();
+        // (the monitor's shape as host/hos_main.c hands it over)
+        let want = f64::from(3440.0f32 / 1440.0f32);
         // SAFETY: test: a local.
-        assert_eq!(unsafe { game_wide_picture(0.9, 2560, 1440, 1, &raw mut p) }, 1);
-        assert_eq!((p.out_w, p.out_h), (1296, 1440), "an eye's 0.9, at the output's height");
-        // SAFETY: test: a local.
-        assert_eq!(unsafe { game_wide_picture(0.9, 2560, 1440, 0, &raw mut p) }, 0, "a screen: the game's own");
+        assert_eq!(unsafe { game_wide_picture(want, 1920, 1080, &raw mut p) }, 1);
         sysmod_widescreen::set_picture(None);
+        let menu = api::services::output::monitor_size((1920, 1080), 3440.0 / 1440.0);
+        assert_eq!(menu, Some((2584, 1080)), "the menu's");
+        assert_eq!((p.out_w, p.out_h), (2584, 1080), "the start's picture, the menu's");
     }
 
     /// An output effect's `when: world` / `noWorld` follows the scene mod while the widescreen mod is off.
