@@ -3910,7 +3910,7 @@ import settings, { changed } from "longshot/settings";
 changed.on(() => {
   if (settings.get("go") === "rule")
     rewards.add({ where: { gives: "Item_Bomb" }, give: { item: "Item_Dungeon_SmallKey_ForestTemple", count: 2 } });
-  else void grant("Item_Bomb", { key: "gift" });
+  else void grant("Item_Bomb", { key: "gift", show: true });
 });"#,
     );
     s.write(
@@ -3929,6 +3929,8 @@ changed.on(() => {
     await game.frames(5);
     assert.deepEqual(game.grants.map((g) => [g.item, g.count, g.state]), [["Item_Bomb", 1, "given"]]);
     assert.deepEqual([game.flag(held), game.flag(total)], [4, 6], "two keys added");
+    await game.frames(195);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), [], "a dungeon item has no pickup window");
     await game.turnOff();
     await game.frames(5);
     assert.deepEqual([game.flag(held), game.flag(total)], [2, 4], "only the gift taken back");
