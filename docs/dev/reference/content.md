@@ -266,8 +266,8 @@ the list were on.
   the paths the size table has no room for. When it holds any (or fails) and modules were staged anew, none of their
   stage is published (`Inputs::edit`, `Rebuild::Staged`): the content stage as the reload found it (`hot::Staged`:
   each staged module's `content_out`, and the whole `content_kept`; the runtime's services get declarations only
-  once published) is put back, the layers are built again with the outputs from before and the other changed files
-  as for any held path, and the modules wait in `Loader::content_waits`: the restart is offered (`Loader::changed`),
+  once published) is put back, nothing of the rebuild is published, no file either (a file that fits may be one a
+  module below read), and the modules wait in `Loader::content_waits`: the restart is offered (`Loader::changed`),
   and the next reload stages them again from the first of them. Which module read or made what is not traced: any
   held path holds all of it, so the declarations always agree with what is served. A mod switched on or off while the game runs is checked
   against the read sets of the modules below it (`Loader::read_below`: each read's hash over the game with that mod's

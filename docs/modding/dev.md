@@ -183,14 +183,16 @@ What it does not do while the game runs, each said in the log and on the Mods ta
   it once): one that grew past what the game sized it for, or a new file. It keeps its old bytes until the next start,
   which makes the table again. Changing a value without growing the file (a number, a name of the same length) applies
   on next load; adding keys, rows or text does not until the restart. When the reload ran content modules again,
-  none of what they staged is used: every content module keeps what it declared before, and its outputs, the other
-  files changed are served as above, and the tab offers **Restart now**. The log says which file:
+  nothing of it is used, no file either (one that fits may be what a module below read): every content module keeps
+  what it declared before, and its outputs, the files served stay as they were, and the tab offers **Restart now**.
+  The log says which file:
 
   ```text
-  mods: hot reload: local/tougher-octoroks: RSDB/ActorInfo.Product.100.rstbl.byml.zs needs more room than the game has for it: the content modules' changes of this reload wait for the next start
+  mods: hot reload: local/tougher-octoroks: RSDB/ActorInfo.Product.100.rstbl.byml.zs needs more room than the game has for it: this reload, its content modules' changes and its files, waits for the next start
   ```
 
-  Those modules run again at the next reload, and what they make is used once a reload holds no file back.
+  Those modules run again at the next reload, and the files and what they make are used once a reload holds no file
+  back.
 - **A move in the Mods tab since the start**, or a switch that waits for a start: the layers are the start's, so changes
   wait for the next start until the list is as it was.
 - A packed mod (`.lsmod`) changed in place and a mod's `mod.toml` are as at the start.

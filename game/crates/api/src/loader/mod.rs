@@ -571,6 +571,9 @@ pub struct Loader {
     start_waiting: Vec<String>,
     /// The resource size table the start served (`None` inside: the game's own), what a rebuild holds files to.
     start_sizes: Option<Option<Vec<u8>>>,
+    /// (tests) The changed paths a rebuild holds back, by their path under the RomFS, in place of the size table's.
+    #[cfg(test)]
+    hold_only: Option<Vec<String>>,
     /// A tool's reading of the start, without the game ([`Loader::offline`]): the API features are not checked.
     offline: bool,
     /// The entries of the mods folders left out by name (`-` or `_` first), each its path under the folder and why
@@ -1231,6 +1234,8 @@ impl Loader {
             start_failures: Vec::new(),
             start_waiting: Vec::new(),
             start_sizes: None,
+            #[cfg(test)]
+            hold_only: None,
             offline: false,
             skipped: Vec::new(),
             resolved: Resolved::default(),

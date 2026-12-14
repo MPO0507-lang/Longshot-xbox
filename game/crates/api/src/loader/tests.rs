@@ -3978,7 +3978,7 @@ fn hot_reload_that_holds_a_path_publishes_none_of_its_content_stage() {
         "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}\nitem {\"id\": \"more\", \"from\": \"Item_Boots_Iron\"}",
     );
     let roots = [PathBuf::from("/p/mods/above"), PathBuf::from("/p/mods/mooki/boots")];
-    assert_eq!(l.hot_layers(&mut services, &roots), Some(0), "held");
+    assert_eq!(l.hot_layers(&mut services, &roots), None, "held: the reload waits");
     assert_eq!(served(&LAYERS, &disk, ACTOR_INFO), table, "the old copy is served");
     assert_eq!(services.content_resolve(&other, "me/reader:size1"), Some(size1), "the failed reader's declarations");
     assert_eq!(services.content_resolve(&other, "mooki/boots:boots"), Some(boots.clone()));
@@ -3991,6 +3991,61 @@ fn hot_reload_that_holds_a_path_publishes_none_of_its_content_stage() {
     assert_eq!(plans(&l), kept, "the stage's declarations from before");
     assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{boots}.pack.zs")).is_some(), "the boots' pack still served");
     assert_ne!(l.changed(), 0, "the restart is offered");
+}
+
+/// Hot reload that holds a path while a content module is staged anew publishes no file either: a change above a reader
+/// that fits (its patch on the actor table) waits with the unrelated file that does not, so the reader's declarations
+/// stay those of the table served (review F20). Once nothing is held, both are published together.
+#[test]
+fn hot_reload_that_holds_one_path_publishes_no_file_a_reader_read() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "above");
+    disk.put("/p/mods/above/patches/size.json", size_patch("Enemy_Octorok", 5));
+    content_mod(&disk, "me/reader", "named {\"from\": \"Enemy_Octorok\"}", "\"content.read\", \"content.add\"");
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"local/above\",\"on\":true},{\"id\":\"me/reader\",\"granted\":[\"content.read\",\
+         \"content.add\"]}]}",
+    );
+    let rom = boots_game(&disk);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+    l.publish_layers(&LAYERS, Some(&rom), None);
+    l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom: boots_game(&disk) }));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    let other = ModId::new("x/y");
+    let size = |services: &Services| {
+        (services.content_resolve(&other, "me/reader:size5"), services.content_resolve(&other, "me/reader:size7"))
+    };
+    let five = size(&services).0.expect("the reader's item of the table served");
+    let table = || served(&LAYERS, &disk, ACTOR_INFO).expect("the actor table");
+    assert_eq!(size_in(&table(), "Enemy_Octorok"), Some(5));
+    assert_eq!(l.changed(), 0);
+    // (the patch above changed, which fits, and a file of its own added, which is held)
+    l.hold_only = Some(vec!["UI/big.bin".to_owned()]);
+    disk.put("/p/mods/above/patches/size.json", size_patch("Enemy_Octorok", 7));
+    disk.put("/p/mods/above/romfs/UI/big.bin", "big");
+    let above = [PathBuf::from("/p/mods/above")];
+    assert_eq!(l.hot_layers(&mut services, &above), None, "nothing rebuilt: the reload waits");
+    assert_eq!(size_in(&table(), "Enemy_Octorok"), Some(5), "the table the reader's declarations were made of");
+    assert!(served(&LAYERS, &disk, "UI/big.bin").is_none(), "the held file is not served");
+    assert_eq!(size(&services), (Some(five), None), "the reader's declarations from before");
+    assert_ne!(l.changed(), 0, "the restart is offered");
+    // (nothing held: the next reload publishes both, the reader staged again)
+    l.hold_only = None;
+    disk.put("/p/mods/above/romfs/UI/new.bin", "new");
+    assert!(l.hot_layers(&mut services, &above).is_some_and(|n| n > 0));
+    assert_eq!(size_in(&table(), "Enemy_Octorok"), Some(7));
+    assert_eq!(served(&LAYERS, &disk, "UI/big.bin").as_deref(), Some(&b"big"[..]));
+    let (gone, seven) = size(&services);
+    assert!(gone.is_none() && seven.is_some(), "the reader's declarations of the table served now");
+    assert_eq!(l.changed(), 0, "nothing waits");
 }
 
 /// Hot reload whose rebuild holds nothing publishes its content stage live, and stages again the modules a reload that
@@ -4028,7 +4083,7 @@ fn hot_reload_that_holds_nothing_publishes_its_content_stage_live() {
     // (a third while every changed file is held: it waits, offered)
     l.start_sizes = Some(None);
     disk.put("/p/mods/mooki/boots/content.js", format!("{}\n{}\n{}", item("boots"), item("more"), item("third")));
-    assert_eq!(l.hot_layers(&mut services, &boots), Some(0), "held");
+    assert_eq!(l.hot_layers(&mut services, &boots), None, "held: the reload waits");
     assert_eq!(services.content_resolve(&other, "mooki/boots:third"), None);
     assert_ne!(l.changed(), 0, "the restart is offered");
     // (the table no longer checked: a change of the mod above, nothing held, stages the waiting module again)

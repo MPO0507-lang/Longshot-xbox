@@ -11,11 +11,12 @@
 //! 3. each path whose served file differs ([`content::layers::Builder::changes`]) is served anew from its next load,
 //!    unless it needs a larger entry in the resource size table than the table the game read at the start (it reads it
 //!    once): that path keeps its old file until the next start ([`content::layers::Builder::keep`]);
-//! 4. when content modules were staged anew and the rebuild holds any path back (or fails), none of what they staged is
-//!    published: the content stage is put back whole to what it was before the reload ([`Staged`]: each module's
-//!    outputs and declarations), and the layers are built again with their outputs from before, the other files
-//!    changed as in step 3. Their new content waits for the next start, which is offered, and they are staged again at
-//!    the next reload (`Loader::content_waits`). A reload that holds nothing publishes all of it;
+//! 4. when content modules were staged anew and the rebuild holds any path back (or fails), nothing of the reload is
+//!    published, no file either: a file that fits may be one a module below read, whose declarations would then be of
+//!    the file as it was. The content stage is put back whole to what it was before the reload ([`Staged`]: each
+//!    module's outputs and declarations) and the layers stay as they are. The reload waits for the next start, which is
+//!    offered, and its modules are staged again at the next reload (`Loader::content_waits`). A reload that holds
+//!    nothing publishes all of it;
 //! 5. the new table is published, and when a path served anew was opened by the game since it started, the change is
 //!    noted as one that may need a restart to show ([`crate::services::restart_note`]).
 //!
@@ -95,8 +96,8 @@ pub(super) struct Held {
 enum Rebuild {
     /// A mod's files edited: the path keeps its old file.
     Edit,
-    /// A mod's files edited, with content modules staged anew: nothing is published when a path would be held (the
-    /// modules' outputs from before are built instead, `Inputs::edit`).
+    /// A mod's files edited, with content modules staged anew: nothing is published when a path would be held
+    /// (`Inputs::edit`).
     Staged,
     /// Mods added: nothing is published when a path would be held that was not, or another file of it.
     Whole,
@@ -131,6 +132,9 @@ struct Inputs {
     cache_dir: PathBuf,
     sources: Vec<LayerSource>,
     start_sizes: Option<Option<Vec<u8>>>,
+    /// (tests) The changed paths held back, by their path under the RomFS, in place of the size table's check.
+    #[cfg(test)]
+    hold_only: Option<Vec<String>>,
 }
 
 /// What the layers serve, which a rebuild starts from and leaves changed.
@@ -146,12 +150,8 @@ struct Serving {
 /// What a job is for.
 enum What {
     /// Mods' files edited: the changed content modules' declarations, the session's once the new layers are published,
-    /// and the modules staged anew with their outputs' folders from before.
-    Edit {
-        names: String,
-        declared: Vec<(ModId, Option<content::plan::Content>)>,
-        before: Vec<(String, Option<PathBuf>)>,
-    },
+    /// and whether content modules were staged anew (then the reload is all or nothing).
+    Edit { names: String, declared: Vec<(ModId, Option<content::plan::Content>)>, staged: bool },
     /// The switched mods whose files are to be served are `want`, no longer what the layers serve.
     Switched { want: Vec<String> },
 }
@@ -204,8 +204,8 @@ impl Job {
         let Job { inputs, mut serving, what } = self;
         let mut done = Done::default();
         match what {
-            What::Edit { names, declared, before } => {
-                let (edit, waits) = inputs.edit(&mut serving, &mut done, &names, &before);
+            What::Edit { names, declared, staged } => {
+                let (edit, waits) = inputs.edit(&mut serving, &mut done, &names, staged);
                 done.edit = edit;
                 done.staged_waits = waits;
                 if !waits {
@@ -257,30 +257,15 @@ impl Inputs {
         }
     }
 
-    /// An edit's rebuild. With content modules staged anew (`before`: each one's outputs' folder from before), all or
-    /// nothing for them: when a path would be held, the layers are built with their outputs from before instead, and
-    /// they wait for the next start. Its paths served anew, and whether the modules staged anew wait.
-    fn edit(
-        &self,
-        serving: &mut Serving,
-        done: &mut Done,
-        names: &str,
-        before: &[(String, Option<PathBuf>)],
-    ) -> (Option<usize>, bool) {
-        if before.is_empty() {
+    /// An edit's rebuild. With content modules staged anew (`staged`), all or nothing: when a path would be held,
+    /// nothing is published, no file either (one that fits may be what a module below read), and the modules wait for
+    /// the next start. Its paths served anew, and whether the modules staged anew wait.
+    fn edit(&self, serving: &mut Serving, done: &mut Done, names: &str, staged: bool) -> (Option<usize>, bool) {
+        if !staged {
             return (self.rebuild(serving, done, names, Rebuild::Edit, &self.sources).ok(), false);
         }
         match self.rebuild(serving, done, names, Rebuild::Staged, &self.sources) {
             Ok(served) => (Some(served), false),
-            Err(Wait::NoRoom) => {
-                let mut sources = self.sources.clone();
-                for s in &mut sources {
-                    if let Some((_, out)) = before.iter().find(|(id, _)| *id == s.id) {
-                        s.content.clone_from(out);
-                    }
-                }
-                (self.rebuild(serving, done, names, Rebuild::Edit, &sources).ok(), true)
-            }
             Err(_) => (None, true),
         }
     }
@@ -325,8 +310,8 @@ impl Inputs {
         {
             let rel = changes.iter().find(|c| c.key == h.key).map_or(h.key.as_str(), |c| c.rel.as_str());
             log(&format!(
-                "mods: hot reload: {names}: {rel} needs more room than the game has for it: the content modules' \
-                 changes of this reload wait for the next start"
+                "mods: hot reload: {names}: {rel} needs more room than the game has for it: this reload, its content \
+                 modules' changes and its files, waits for the next start"
             ));
             return Err(Wait::NoRoom);
         }
@@ -409,6 +394,10 @@ impl Inputs {
     /// be read or fitted, every changed file (said in the log): the check fails closed.
     fn held_back(&self, b: &content::layers::Builder<'_>, changes: &[content::layers::Change]) -> Vec<String> {
         let files = || changes.iter().filter(|c| c.now.is_some() && !c.is_dir);
+        #[cfg(test)]
+        if let Some(only) = &self.hold_only {
+            return files().filter(|c| only.contains(&c.rel)).map(|c| c.key.clone()).collect();
+        }
         let Some(start) = &self.start_sizes else { return Vec::new() };
         let all = |why: &str| {
             log(&format!(
@@ -513,9 +502,9 @@ impl Loader {
             }
         }
         self.view_pass = None;
-        let outs = before.outs.clone();
+        let staged = !before.outs.is_empty();
         self.staged_before = Some(before);
-        self.run_job(services, host, What::Edit { names, declared, before: outs }, Vec::new(), t0)
+        self.run_job(services, host, What::Edit { names, declared, staged }, Vec::new(), t0)
     }
 
     /// The frame's look, after anything changed: what waited for the layers to be free tried again, the layers built
@@ -701,6 +690,8 @@ impl Loader {
                 cache_dir: self.cfg.cache_dir.clone(),
                 sources: self.layer_sources(),
                 start_sizes: self.start_sizes.clone(),
+                #[cfg(test)]
+                hold_only: self.hold_only.clone(),
             },
             serving: Serving {
                 from: self.files_from.clone(),
