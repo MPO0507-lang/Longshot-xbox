@@ -43,6 +43,10 @@ between = ["    case WM_KEYDOWN:\n    case WM_SYSKEYDOWN: {", "    case WM_SYSCH
 source = "host/posix/display_sdl.c"
 parts = [{between = ["enum { POP_MAX = ", "\n"]}, {block = "typedef struct PopTop {"}]
 
+[popout_sdl_size]
+source = "host/posix/display_sdl.c"
+between = ["/* (pop_lock) a pop-out window's size, window units", "/* the least the player resizes a pop-out window to"]
+
 [popout_sdl_pop]
 source = "host/posix/display_sdl.c"
 block = "typedef struct Pop {"
@@ -62,6 +66,10 @@ between = ["static void event_text(", "int hos_sdl_wait_event("]
 [popout_sdl_event]
 source = "host/posix/display_sdl.c"
 block = "static int popout_event(const HosSdlEvent *e) {"
+
+[[popout_sdl_event.mutant]]
+name = "a pop-out's resize never reaches its size"
+replace = [["            pop_size_now(&p->sz, uw, uh,", "            if (0) pop_size_now(&p->sz, uw, uh,"]]
 
 [popout_ui]
 source = "gpu/vk/vk_ui.cpp"
