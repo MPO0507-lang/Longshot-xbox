@@ -346,11 +346,7 @@ TEST_CASE("every compile of a game compute program takes its turn at the gate fi
     }
     std::sort(held.begin(), held.end());
     std::vector<std::string> want_held = {"return create_cached(guarded_compute_held, ci, pl);", "return guarded_compute_held(cache, ci, out);",
-                                          // (the port: the compiler service's watched create, and prepare_run through the worker caches)
-                                          "if (compiles_watched()) return create_watched(guarded_compute_held, ci, pl);   // (longshot: compiler_service, RX_VK_SLOW_COMPILE_S)",
-                                          "const VkResult r = caches && compiles_watched() ? create_watched(guarded_compute_held, &ci, &pl)",
-                                          ": caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);",   // (two calls, the line twice)
-                                          ": caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);",
+                                          "if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {",
                                           // (cached_compute's ask of the caches before its turn: compiles nothing)
                                           "if (!asking.busy && create_cached(guarded_compute_held, &ask, &hit) == VK_SUCCESS) return *pl = hit, VK_SUCCESS;"};
     std::sort(want_held.begin(), want_held.end());
