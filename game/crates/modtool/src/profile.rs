@@ -966,7 +966,8 @@ impl Trust {
         &self,
         open: impl FnMut(&Path, bool) -> std::io::Result<F>,
     ) -> Result<()> {
-        let data = self.text.as_deref().unwrap_or_default();
+        // (no file and nothing set: none written, never an empty one, which the loader warns is no list)
+        let Some(data) = self.text.as_deref() else { return Ok(()) };
         launcher_profile::write_file_in_place_by(&self.path, data, open).map_err(|e| ProfileError::io(&self.path, e))
     }
 }

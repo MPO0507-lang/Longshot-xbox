@@ -98,6 +98,9 @@ pub enum Op {
     /// The profile's mods from GameBanana whose mod has newer files there, or no longer offers theirs (not from the
     /// game).
     GamebananaUpdates(GamebananaUpdates),
+    /// A mod the profile has recorded as from a file of a mod on GameBanana, once that file is found to hold it, its
+    /// files the same (not from the game).
+    GamebananaAdopt(GamebananaAdopt),
 }
 
 /// `save_progress`' arguments.
@@ -358,6 +361,19 @@ pub struct GamebananaInstall {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GamebananaUpdates {}
+
+/// `gamebanana_adopt`'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamebananaAdopt {
+    /// The profile's mod (a mod of its own `mods/`).
+    pub id: String,
+    /// The mod's id on GameBanana.
+    #[serde(rename = "mod")]
+    pub mod_id: u64,
+    /// The file's id on GameBanana (archived or not).
+    pub file: u64,
+}
 
 /// A release picked from a configured source: what `install` and `update` take.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

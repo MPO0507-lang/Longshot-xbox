@@ -204,6 +204,10 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
             not_game("look for GameBanana's updates")?;
             gamebanana::updates(env)
         }
+        Op::GamebananaAdopt(a) => {
+            not_game("record where a mod came from")?;
+            gamebanana::adopt(&a, env)
+        }
         Op::SetMods(_) | Op::RequestTrust(_) | Op::Resolve(_) => {
             Err(OpError::new("mod_tooling_missing", "the profile layer's op"))
         }
@@ -1979,7 +1983,8 @@ fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             return Err(OpError::new("bad_args", format!("{n:?} is not a mod's name")));
         }
         let zip_name = |d: &Path| (unpacked.is_some() && d == root).then(|| stem.clone()).flatten();
-        import_found(env, &found, |d| a.name.clone().or_else(|| zip_name(d)))
+        let name_of = |d: &Path| a.name.clone().or_else(|| zip_name(d));
+        if a.plan { plan_found(env, &found, name_of) } else { import_found(env, &found, name_of, a.replace) }
     });
     if let Some(u) = &unpacked {
         let _ = std::fs::remove_dir_all(u.parent().unwrap_or(u));
@@ -1998,14 +2003,8 @@ fn switched_off(dir: &Path, src: &Path) -> Result<bool, OpError> {
     Ok(Profile::read(dir)?.entry(&id).is_some_and(|e| !e.on() && !e.copied()))
 }
 
-fn import_found(
-    env: &Env<'_, '_>,
-    found: &[PathBuf],
-    name_of: impl Fn(&Path) -> Option<String>,
-) -> Result<Value, OpError> {
-    let dir = env.profile_dir()?;
-    let mods = dir.join("mods");
-    // (every id before anything is written: two mods of one id would leave the last alone, both reported imported)
+/// The ids the emulator mods `found` would be imported as, refused when two would be one (nothing imported then).
+fn import_ids(found: &[PathBuf], name_of: &impl Fn(&Path) -> Option<String>) -> Result<Vec<String>, OpError> {
     let ids: Vec<String> = found.iter().map(|src| crate::import::id_of(src, name_of(src).as_deref())).collect();
     for (k, id) in ids.iter().enumerate() {
         if let Some(j) = ids[..k].iter().position(|o| o == id) {
@@ -2016,6 +2015,68 @@ fn import_found(
                 found[k].display()
             )));
         }
+    }
+    Ok(ids)
+}
+
+/// The profile's mod `id` that an import from `src` would replace: its content hash as [`present_hash`] says it, or
+/// `None` when there is none to replace. One only written down as copied in is none, as for `add_file`; nor is the
+/// folder `src` itself (a folder of the profile's own `mods/` converted in its place).
+fn import_replaces(env: &Env<'_, '_>, dir: &Path, id: &str, src: &Path) -> Option<Option<String>> {
+    let p = Profile::read(dir).ok()?;
+    let e = p.entry(id)?;
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    let itself = matches!(e.pin(), Some(Pin::Manual { ref path }) if canon(&dir.join(path)).is_some_and(|p| Some(p) == canon(src)));
+    if e.copied() || itself {
+        return None;
+    }
+    present_hash(env, dir, id)
+}
+
+/// What importing the emulator mods `found` would do, nothing written: for each, `{id, kind: "import", sha256,
+/// replaces, same_content, code, permissions, left_out}` (`sha256`: the content hash the import gives it).
+fn plan_found(
+    env: &Env<'_, '_>,
+    found: &[PathBuf],
+    name_of: impl Fn(&Path) -> Option<String>,
+) -> Result<Value, OpError> {
+    let dir = env.profile_dir()?;
+    import_ids(found, &name_of)?;
+    let mut out = Vec::new();
+    for src in found {
+        env.check()?;
+        let mut made = crate::import::convert(src, name_of(src).as_deref())?;
+        made.left_out.retain(|l| !found.iter().any(|f| f != src && f.starts_with(src) && src.join(l).starts_with(f)));
+        let sha256 = made.hash()?;
+        let present = import_replaces(env, &dir, &made.id, src);
+        let same = present.as_ref().is_some_and(|h| h.as_deref() == Some(sha256.as_str()));
+        let permissions: &[&str] = if made.exefs { &["exefs"] } else { &[] };
+        out.push(json!({"id": made.id, "kind": "import", "sha256": sha256, "replaces": present.is_some(),
+                        "same_content": same, "code": made.exefs, "permissions": permissions,
+                        "left_out": made.left_out}));
+    }
+    Ok(Value::Array(out))
+}
+
+/// The emulator mods `found` imported into the profile's own `mods/`: refused, nothing written, when one would replace
+/// a mod of the profile ([`import_replaces`]) and `replace` is not given.
+fn import_found(
+    env: &Env<'_, '_>,
+    found: &[PathBuf],
+    name_of: impl Fn(&Path) -> Option<String>,
+    replace: bool,
+) -> Result<Value, OpError> {
+    let dir = env.profile_dir()?;
+    let mods = dir.join("mods");
+    // (every id before anything is written: two mods of one id would leave the last alone, both reported imported)
+    let ids = import_ids(found, &name_of)?;
+    if !replace
+        && let Some(id) =
+            ids.iter().zip(found).find(|(id, src)| import_replaces(env, &dir, id, src).is_some()).map(|p| p.0)
+    {
+        return Err(OpError::refused(format!(
+            "{id} is in the profile already: import it with --replace (its grants go unless its files are the same)"
+        )));
     }
     let mut out = Vec::new();
     let mut code = false;

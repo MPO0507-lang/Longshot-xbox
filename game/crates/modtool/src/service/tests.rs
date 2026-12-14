@@ -1220,6 +1220,35 @@ fn import_names_one_mod_as_asked() {
     assert_eq!(e.unwrap_err().code, "bad_args", "one name, two mods");
 }
 
+/// `import`'s plan: each mod's id, content hash (the import's), code and permissions, whether it replaces one,
+/// nothing written. A second import of the same id is refused without `replace`, and no empty trust file is left.
+#[test]
+fn import_plans_and_replaces_only_when_asked() {
+    let w = World::new("import-plan");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("import-plan-src");
+    src.write("Grass/romfs/a.bin", "a");
+    src.write("Grass/exefs/main.ips", "PATCH");
+    let path = src.path().join("Grass").to_string_lossy().into_owned();
+    let plan = w.cli(Op::Import(PathArgs { path: path.clone(), plan: true, ..PathArgs::default() }));
+    assert_eq!(plan[0]["id"], "local/grass", "{plan}");
+    assert_eq!(
+        (&plan[0]["kind"], &plan[0]["replaces"], &plan[0]["code"]),
+        (&json!("import"), &json!(false), &json!(true))
+    );
+    assert_eq!(plan[0]["permissions"], json!(["exefs"]));
+    assert!(!dir.join("mods/local~grass").exists(), "a plan writes nothing");
+    let r = w.cli(Op::Import(PathArgs { path: path.clone(), ..PathArgs::default() }));
+    assert_eq!(r[0]["sha256"], plan[0]["sha256"], "the plan's hash is the import's");
+    assert!(!dir.join(crate::profile::TRUST_FILE).exists(), "no empty trust file");
+    let again = w.cli(Op::Import(PathArgs { path: path.clone(), plan: true, ..PathArgs::default() }));
+    assert_eq!((&again[0]["replaces"], &again[0]["same_content"]), (&json!(true), &json!(true)), "{again}");
+    let e = w.op(Caller::Cli, Op::Import(PathArgs { path: path.clone(), ..PathArgs::default() })).unwrap_err();
+    assert_eq!(e.code, "refused", "{}", e.text);
+    let r = w.cli(Op::Import(PathArgs { path, replace: true, ..PathArgs::default() }));
+    assert_eq!(r[0]["replaced"], true);
+}
+
 /// A pack with a mod at its root (`romfs/`) and an Atmosphere patch set in it: both are imported, the set as a mod of
 /// its own with its patches in `exefs/`, whether the pack or the folder holding it is given. The root mod's left-out
 /// files do not name the set's.
@@ -1280,8 +1309,13 @@ fn two_sets_of_one_name_are_refused_before_anything_is_written() {
     assert_eq!((b[0]["id"].as_str(), b[0]["replaced"].as_bool()), (Some("local/fps-b"), Some(false)));
     assert_eq!(std::fs::read(dir.join("mods/local~fps/exefs/e0.ips")).unwrap(), b"PATCH-A");
     assert_eq!(std::fs::read(dir.join("mods/local~fps-b/exefs/e0.ips")).unwrap(), b"PATCH-B");
-    // (the same id again: the profile's mod of that id is replaced, and the result says so)
-    let again = one("B/atmosphere/exefs_patches/FPS", None);
+    // (the same id again: refused without replace; with it the profile's mod of that id is replaced, and the result
+    // says so)
+    let b_path = path(&src.path().join("B/atmosphere/exefs_patches/FPS"));
+    let e = w.op(Caller::Cli, Op::Import(PathArgs { path: b_path.clone(), ..PathArgs::default() })).unwrap_err();
+    assert_eq!(e.code, "refused", "{}", e.text);
+    assert_eq!(std::fs::read(dir.join("mods/local~fps/exefs/e0.ips")).unwrap(), b"PATCH-A");
+    let again = w.cli(Op::Import(PathArgs { path: b_path, replace: true, ..PathArgs::default() }));
     assert_eq!((again[0]["id"].as_str(), again[0]["replaced"].as_bool()), (Some("local/fps"), Some(true)));
     assert_eq!(std::fs::read(dir.join("mods/local~fps/exefs/e0.ips")).unwrap(), b"PATCH-B");
 }

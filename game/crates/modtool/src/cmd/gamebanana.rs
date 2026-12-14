@@ -9,11 +9,12 @@ use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
 use crate::gamebanana::Sort;
-use crate::ops::{GamebananaInstall, GamebananaMod, GamebananaSearch, GamebananaSwitch, GamebananaUpdates, Op};
+use crate::ops::{
+    GamebananaAdopt, GamebananaInstall, GamebananaMod, GamebananaSearch, GamebananaSwitch, GamebananaUpdates, Op,
+};
 use crate::out::Out;
 
-const USAGE: &str =
-    "mod gamebanana on | off | status | search [words] | details <mod> | install <mod> <file> | updates";
+const USAGE: &str = "mod gamebanana on | off | status | search [words] | details <mod> | install <mod> <file> | updates | adopt <id> <mod> <file>";
 
 fn id(text: &str, what: &str) -> Result<u64> {
     text.parse().map_err(|_| Error::Usage(format!("mod gamebanana: {what} {text:?} is not GameBanana's number of one")))
@@ -126,6 +127,24 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
                 let gone = if u["gone"] == true { " (its file is gone from GameBanana)" } else { "" };
                 out.line(format!("{}: {newest}{gone}", s(u, "id")));
             }
+            out.result(r);
+        }
+        "adopt" => {
+            let a = Args::parse(&cmd, rest, &[], &[])?;
+            let [i, m, f] = a.at_most(&cmd, 3)? else {
+                return Err(Error::Usage("mod gamebanana adopt <id> <mod> <file>".into()));
+            };
+            let r = perform(Op::GamebananaAdopt(GamebananaAdopt {
+                id: i.clone(),
+                mod_id: id(m, "mod")?,
+                file: id(f, "file")?,
+            }))?;
+            out.line(format!(
+                "{} is from GameBanana: {} (file {})",
+                s(&r, "id"),
+                r["gamebanana"]["name"].as_str().unwrap_or_default(),
+                f
+            ));
             out.result(r);
         }
         other => return Err(Error::Usage(format!("mod gamebanana {other}: {USAGE}"))),

@@ -54,7 +54,12 @@ impl World {
     /// The GameBanana mod `id` offering `files` (each `(id, name, bytes)`), all current.
     fn offer(&self, id: u64, name: &str, files: &[(u64, &str, Vec<u8>)]) {
         let listed: Vec<(u64, &str, bool)> = files.iter().map(|(f, n, _)| (*f, *n, false)).collect();
-        serve_page(&self.net, &profile_page(id, name, &listed));
+        let mut page = profile_page(id, name, &listed);
+        // (each file's size as GameBanana lists it: a plan's download is kept by it)
+        for (k, (_, _, bytes)) in files.iter().enumerate() {
+            page["_aFiles"][k]["_nFilesize"] = json!(bytes.len());
+        }
+        serve_page(&self.net, &page);
         for (f, _, bytes) in files {
             self.net.serve(&format!("https://gamebanana.com/dl/{f}"), bytes.clone());
         }
@@ -152,9 +157,14 @@ fn a_7z_of_an_emulator_mod_is_named_after_its_gamebanana_mod() {
     let w = World::new("gb-7z");
     let archive = sevenz(&[("romfs/UI/a.bin", b"data"), ("romfs/UI/.hidden", b"x"), ("cheats/c.txt", b"c")], |_| {});
     w.offer(9, "Better Sprint", &[(11, "sprint.7z", archive)]);
+    let before = w.net.downloads.lock().unwrap().len();
     let plan = w.install(9, 11, None, true, false).expect("a plan");
     assert!(w.profile().entry("local/better-sprint").is_none(), "a plan installs nothing");
+    let kept = w.b.cache.path().join("mods/gamebanana-downloads");
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1, "the plan's download kept");
     let r = w.install(9, 11, None, false, false).expect("imported");
+    assert_eq!(w.net.downloads.lock().unwrap().len(), before + 1, "the install takes the plan's download");
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 0, "and removes it");
     assert_eq!(r["mods"][0]["id"], "local/better-sprint", "{r}");
     assert_eq!(r["mods"][0]["kind"], "import");
     // (the plan says the content hash the import gives: a pack pins the mod without installing it)
@@ -250,4 +260,48 @@ fn a_pins_files_are_kept_only_with_their_content_hash() {
         super::pinned_files(&env, "mooki/hud", &hash, (5, 7, None)).expect("kept");
     });
     assert_eq!(w.net.downloads.lock().unwrap().len(), before);
+}
+
+#[test]
+fn adopt_records_an_origin_only_for_a_file_that_holds_the_mod_as_it_is() {
+    let w = World::new("gb-adopt");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = crate::testing::Scratch::new("gb-adopt-src");
+    // (a Longshot mod added from disk, and an emulator mod imported from a 7z under the name its file had)
+    let m = manifest("mooki/hud", "1.0.0");
+    let hud = zip(&[("Hud/mod.toml", &m)]);
+    std::fs::write(src.path().join("hud.zip"), &hud).unwrap();
+    w.cli(Op::AddFile(PathArgs {
+        path: src.path().join("hud.zip").to_string_lossy().into_owned(),
+        ..PathArgs::default()
+    }));
+    let sprint = sevenz(&[("romfs/UI/a.bin", b"data")], |_| {});
+    std::fs::write(src.path().join("Sprint Plus.7z"), &sprint).unwrap();
+    let r = w.cli(Op::Import(PathArgs {
+        path: src.path().join("Sprint Plus.7z").to_string_lossy().into_owned(),
+        ..PathArgs::default()
+    }));
+    assert_eq!(r[0]["id"], "local/sprint-plus", "{r}");
+    w.offer(
+        5,
+        "Hud",
+        &[(7, "hud.zip", hud.clone()), (8, "other.zip", zip(&[("mod.toml", &manifest("o/x", "1.0.0"))]))],
+    );
+    w.offer(9, "Better Sprint", &[(11, "sprint.7z", sprint)]);
+    let adopt = |id: &str, m: u64, file: u64| {
+        w.op(Caller::Cli, Op::GamebananaAdopt(crate::ops::GamebananaAdopt { id: id.into(), mod_id: m, file }))
+    };
+    assert_eq!(adopt("mooki/hud", 5, 8).map_err(|e| e.code), Err("not_found".into()), "a file without it");
+    assert_eq!(adopt("mooki/hud", 5, 99).map_err(|e| e.code), Err("not_found".into()), "no such file");
+    assert_eq!(adopt("nobody/here", 5, 7).map_err(|e| e.code), Err("not_found".into()), "no such mod");
+    let r = adopt("mooki/hud", 5, 7).expect("adopted");
+    assert_eq!((&r["gamebanana"]["mod"], &r["gamebanana"]["file"]), (&json!(5), &json!(7)), "{r}");
+    let e = w.profile().entry("mooki/hud").cloned().unwrap();
+    assert_eq!(crate::gamebanana::Origin::of_entry(&e).unwrap().file_name, "hud.zip");
+    // (the emulator mod: found at the file's root under its installed name)
+    let r = adopt("local/sprint-plus", 9, 11).expect("adopted");
+    assert_eq!(r["gamebanana"]["named"], "Sprint Plus", "{r}");
+    // (the profile's copy changed: its files are not the file's)
+    std::fs::write(dir.join("mods/mooki~hud/extra.txt"), "x").unwrap();
+    assert_eq!(adopt("mooki/hud", 5, 7).map_err(|e| e.code), Err("hash_mismatch".into()));
 }

@@ -18,11 +18,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Env, ScratchDir, add_file, import_found, present_hash};
+use super::{Env, ScratchDir, add_file, import_found, plan_found, present_hash};
 use crate::download::DOWNLOAD_MAX;
 use crate::gamebanana::{self as gb, Details, Origin, Switch};
 use crate::net::Watch;
-use crate::ops::{GamebananaInstall, GamebananaMod, GamebananaSearch, GamebananaSwitch, OpError, PathArgs};
+use crate::ops::{
+    GamebananaAdopt, GamebananaInstall, GamebananaMod, GamebananaSearch, GamebananaSwitch, OpError, PathArgs,
+};
 use crate::profile::{self, Profile};
 use crate::sources;
 
@@ -196,7 +198,61 @@ fn items(found: Vec<Found>, scratch: &Path, cancelled: &dyn Fn() -> bool) -> Res
     Ok(out)
 }
 
+/// How long a download a plan made is kept for the install that follows it (or the next adopt of another mod of
+/// the same file).
+const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+/// Where downloads are kept between a plan and its install: `<cache>/mods/gamebanana-downloads/<file>-<size>`.
+fn kept_dir(env: &Env<'_, '_>) -> PathBuf {
+    env.cx.cache_dir.join("mods").join("gamebanana-downloads")
+}
+
+/// The file kept for GameBanana's file `file` (by its id and the size GameBanana lists: none when it lists none).
+fn kept_path(env: &Env<'_, '_>, file: &gb::File) -> Option<PathBuf> {
+    (file.size > 0).then(|| kept_dir(env).join(format!("{}-{}", file.id, file.size)))
+}
+
+/// The kept downloads older than [`KEPT_FOR`] removed.
+fn sweep_kept(env: &Env<'_, '_>) {
+    let Ok(read) = std::fs::read_dir(kept_dir(env)) else { return };
+    for e in read.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_none_or(|age| age > KEPT_FOR);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// A file downloaded: for this op alone (removed when dropped), or kept for the next ([`kept_path`]).
+enum Got {
+    Fresh(crate::download::Downloaded),
+    Kept(PathBuf),
+}
+
+impl Got {
+    fn path(&self) -> &Path {
+        match self {
+            Got::Fresh(d) => &d.path,
+            Got::Kept(p) => p,
+        }
+    }
+
+    /// A kept download removed: the install it was kept for done.
+    fn done(self) {
+        if let Got::Kept(p) = self {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// The file `file` of the GameBanana mod `d` downloaded into `scratch` and its mods found (only `only` when given).
+/// A download kept by an earlier op is used when it has the size GameBanana lists (a file's id names one upload, never
+/// changed); with `keep`, a new one is kept for the next op ([`KEPT_FOR`]).
 fn fetch(
     env: &Env<'_, '_>,
     d: &Details,
@@ -204,15 +260,31 @@ fn fetch(
     root_name: &str,
     scratch: &Path,
     only: Option<&str>,
-) -> Result<(Vec<Item>, crate::download::Downloaded), OpError> {
+    keep: bool,
+) -> Result<(Vec<Item>, Got), OpError> {
     if !file.installable() {
         return Err(OpError::refused(format!("{}: not a ZIP, RAR, 7z or .lsmod: no mod Longshot reads", file.name)));
     }
-    let got = env.with_fetcher_in(&format!("downloading {}", file.name), scratch.join("download"), |f| {
-        f.net.download(&gb::download_url(file.id), DOWNLOAD_MAX, &f.scratch, f.watch).map_err(sources::net_error)
-    })?;
+    sweep_kept(env);
+    let kept = kept_path(env, file);
+    let got = match kept.as_ref().filter(|k| std::fs::metadata(k).is_ok_and(|m| m.is_file() && m.len() == file.size)) {
+        Some(k) => Got::Kept(k.clone()),
+        None => {
+            let got = env.with_fetcher_in(&format!("downloading {}", file.name), scratch.join("download"), |f| {
+                f.net
+                    .download(&gb::download_url(file.id), DOWNLOAD_MAX, &f.scratch, f.watch)
+                    .map_err(sources::net_error)
+            })?;
+            match kept.filter(|_| keep && got.size == file.size) {
+                Some(k) if std::fs::create_dir_all(kept_dir(env)).is_ok() && std::fs::rename(&got.path, &k).is_ok() => {
+                    Got::Kept(k)
+                }
+                _ => Got::Fresh(got),
+            }
+        }
+    };
     env.check()?;
-    let found = contents(&got.path, &file.name, root_name, scratch, env.cancelled)?;
+    let found = contents(got.path(), &file.name, root_name, scratch, env.cancelled)?;
     let mut all = items(found, scratch, env.cancelled)?;
     if let Some(id) = only {
         let ids: Vec<String> = all.iter().map(|i| i.id.clone()).collect();
@@ -242,7 +314,8 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
     let d = page(env, a.mod_id)?;
     let file = d.file(a.file)?.clone();
     let scratch = ScratchDir::new(env.place().scratch())?;
-    let (items, _download) = fetch(env, &d, &file, &d.name, scratch.path(), a.id.as_deref())?;
+    // (a plan's download kept for the install that follows it, which takes it and then removes it)
+    let (items, got) = fetch(env, &d, &file, &d.name, scratch.path(), a.id.as_deref(), a.plan)?;
     let dir = env.profile_dir()?;
     let mut out = Vec::new();
     for it in &items {
@@ -255,22 +328,14 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
                 add_file(&PathArgs { path, plan: a.plan, replace: a.replace, name: None }, env)?
             }
             Found::Emulator(p, name) => {
-                let present = present_hash(env, &dir, &it.id).is_some();
-                if a.plan {
-                    // (the content hash it would have: a mod pack pins it without installing it)
-                    let made = crate::import::convert(p, name.as_deref())?;
-                    json!({"id": it.id, "replaces": present, "code": made.exefs, "sha256": made.hash()?})
+                // (a plan's row has the content hash the import gives: a mod pack pins it without installing it)
+                let one = std::slice::from_ref(p);
+                let mut done = if a.plan {
+                    plan_found(env, one, |_| name.clone())?
                 } else {
-                    if present && !a.replace {
-                        return Err(OpError::refused(format!(
-                            "{} is in the profile already: install it with --replace (its grants go unless its files \
-                             are the same)",
-                            it.id
-                        )));
-                    }
-                    let mut done = import_found(env, std::slice::from_ref(p), |_| name.clone())?;
-                    done.as_array_mut().and_then(|a| a.pop()).unwrap_or(Value::Null)
-                }
+                    import_found(env, one, |_| name.clone(), a.replace)?
+                };
+                done.as_array_mut().and_then(|a| a.pop()).unwrap_or(Value::Null)
             }
         };
         r["kind"] = json!(it.found.kind());
@@ -299,6 +364,9 @@ pub(crate) fn install(a: &GamebananaInstall, env: &Env<'_, '_>) -> Result<Value,
             r["gamebanana"] = v;
         }
         out.push(r);
+    }
+    if !a.plan {
+        got.done();
     }
     drop(scratch);
     Ok(json!({"mod": d.id, "name": d.name, "file": file.json(), "plan": a.plan, "mods": out}))
@@ -359,7 +427,7 @@ pub(crate) fn pinned_files(
     let d = page(env, mod_id)?;
     let file = d.file(file_id)?.clone();
     let scratch = ScratchDir::new(env.place().scratch())?;
-    let (mut items, _download) = fetch(env, &d, &file, named.unwrap_or(&d.name), scratch.path(), Some(id))?;
+    let (mut items, _download) = fetch(env, &d, &file, named.unwrap_or(&d.name), scratch.path(), Some(id), false)?;
     let it = items.remove(0);
     let mismatch = |got: &str| {
         OpError::new(
@@ -401,3 +469,100 @@ pub(crate) fn pinned_files(
 #[cfg(test)]
 #[path = "gamebanana_tests.rs"]
 mod tests;
+
+/// `gamebanana_adopt`: the profile's mod `id` (one of its own `mods/`) recorded as from the file `file` of the
+/// GameBanana mod `mod` ([`Origin`]), once that file is downloaded and found to hold it with the same content hash:
+/// a Longshot mod by its id, a mod in the emulators' layout converted as an install would (the one at the file's root
+/// under the installed mod's name, or the GameBanana mod's). `not_found` when the file is not the mod's or holds no
+/// such mod, `hash_mismatch` when it holds other files. The download is kept a while ([`KEPT_FOR`]): adopting the
+/// file's other mods reads it again.
+pub(crate) fn adopt(a: &GamebananaAdopt, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    switch_of(env).require()?;
+    let dir = env.profile_dir()?;
+    let entry = Profile::read(&dir)?
+        .entry(&a.id)
+        .cloned()
+        .ok_or_else(|| OpError::new("not_found", format!("{}: no mod of that id in the profile", a.id)))?;
+    if !matches!(entry.pin(), Some(profile::Pin::Manual { .. })) {
+        return Err(OpError::refused(format!(
+            "{}: not a mod of the profile's own mods/ (only those come from files)",
+            a.id
+        )));
+    }
+    let have = present_hash(env, &dir, &a.id)
+        .flatten()
+        .ok_or_else(|| OpError::new("failed", format!("{}: its files can't be read", a.id)))?;
+    let installed_name =
+        profile::files_of(env.cx, &dir, &entry).and_then(|f| profile::manifest_of(&f)).ok().map(|m| m.name);
+    let d = page(env, a.mod_id)?;
+    let file = d.files.iter().find(|f| f.id == a.file).cloned().ok_or_else(|| {
+        OpError::new("not_found", format!("{}: GameBanana lists no file {} of {}", d.name, a.file, d.id))
+    })?;
+    let scratch = ScratchDir::new(env.place().scratch())?;
+    let (items, _got) = fetch(env, &d, &file, &d.name, scratch.path(), None, true)?;
+    let mut seen = false;
+    let mut named = None;
+    let mut matched = false;
+    'items: for it in &items {
+        env.check()?;
+        match (&it.found, &it.bundle) {
+            (Found::Emulator(p, root), _) => {
+                let names: Vec<Option<String>> = if root.is_some() {
+                    let mut n = vec![installed_name.clone(), Some(d.name.clone())];
+                    n.dedup();
+                    n
+                } else {
+                    vec![None]
+                };
+                for name in names {
+                    let made = crate::import::convert(p, name.as_deref())?;
+                    if made.id != a.id {
+                        continue;
+                    }
+                    seen = true;
+                    if made.hash()? == have {
+                        (matched, named) = (true, name.filter(|_| root.is_some()));
+                        break 'items;
+                    }
+                }
+            }
+            (_, Some(b)) if b.id == a.id => {
+                seen = true;
+                if b.sha256 == have {
+                    matched = true;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !matched {
+        return Err(if seen {
+            OpError::new(
+                "hash_mismatch",
+                format!(
+                    "{} (file {} of {}) holds {} with other files than the profile's",
+                    file.name, file.id, d.id, a.id
+                ),
+            )
+        } else {
+            OpError::new("not_found", format!("{} (file {} of {}) holds no mod {}", file.name, file.id, d.id, a.id))
+        });
+    }
+    let origin = Origin {
+        mod_id: d.id,
+        file: file.id,
+        file_name: file.name.clone(),
+        version: file.version.clone(),
+        name: d.name.clone(),
+        named,
+    };
+    let v = serde_json::to_value(&origin).unwrap_or(Value::Null);
+    profile::edit(&dir, |p| {
+        if let Some(e) = p.entry_mut(&a.id) {
+            e.set_value(gb::KEY, Some(&v));
+        }
+        Ok(())
+    })?;
+    Ok(json!({"id": a.id, "gamebanana": v}))
+}
