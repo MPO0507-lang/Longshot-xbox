@@ -366,7 +366,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
       live = false;
     };
   }, [chosen]);
-  const [, setMarks] = useState(0);
   const grouped = useMemo(() => states ? groups(c, states, chosen, kept.show, off) : [], [states, chosen, kept, off]);
   // (every other line shaded down the whole list, the kinds' headings left out of the count)
   const rows = useMemo(() => {
@@ -394,8 +393,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const sel = atRow >= 0 ? atRow : Math.max(0, Math.min(at.i, rows.length - 1));
   const pickRow = rows.findIndex((r, i) => i >= sel && "line" in r);
   const area = list.find((x) => x.key === chosen);
-  const markIn = (line: number) => markOf(c, states, chosen, placed?.key === chosen ? placed.places : null, line,
-    () => setMarks((n) => n + 1));
+  const markIn = (line: number) => markOf(c, states, chosen, placed?.key === chosen ? placed.places : null, line);
   const pickedLine = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;
   return (
     <>
@@ -621,7 +619,6 @@ function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPi
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   // (0: the whole dungeon; i: its floor i - 1)
   const [shownFloor, setShownFloor] = useState({ key: "", i: 0 });
-  const [, setMarks] = useState(0);
   useEffect(() => {
     let live = true;
     const now = known();
@@ -656,8 +653,7 @@ function MapTab({ c, states, chosen, adult, rows, pickRow, arrive, arrived, onPi
     const l = c.lines[p.line];
     return floorOf(floors, l.placements, placeIn(l, here.places, maps)?.room) === floor - 1;
   }) : points;
-  const mark = picked ? markOf(c, states, chosen, here?.places ?? null, picked.line, () => setMarks((n) => n + 1))
-    : null;
+  const mark = picked ? markOf(c, states, chosen, here?.places ?? null, picked.line) : null;
   if (!here || !frame)
     return (
       <Box style={s.mapBox}>
@@ -798,20 +794,17 @@ function drawLink(d: Draw, angle: number | null): void {
 }
 
 /** The mark on the spot of `line`, the same in the List and on the map: at its place among `places` (the area's, read by
- *  areaPlaces) in the maps of `chosen` for Link's age and the map he is in, the place its point shows; `changed` once
- *  it is set or taken away. None for a line done or placed nowhere, unless it is marked (A then takes it away) */
+ *  areaPlaces) in the maps of `chosen` for Link's age and the map he is in, the place its point shows (the window
+ *  draws again once it is set or taken away: Atlas's onMarks). None for a line done or placed nowhere, unless it is marked (A then takes it away) */
 function markOf(c: Catalogue, states: State[], chosen: string, places: ReadonlyMap<string, readonly Place[]> | null,
-  line: number, changed: () => void): { on: boolean; press: () => void } | null {
+  line: number): { on: boolean; press: () => void } | null {
   const l = c.lines[line], on = isMarked(l.id), g = gameState();
   const p = places ? placeIn(l, places, areaMaps(mapAreaOf(chosen), g.age === "adult", g.map ?? null)) : undefined;
   if (!on && (states[line] === "done" || !p))
     return null;
   return {
     on,
-    press: () => {
-      toggleMark(l.id, p ?? null, fullName(c, textsNow(), l, named));
-      changed();
-    },
+    press: () => toggleMark(l.id, p ?? null, fullName(c, textsNow(), l, named)),
   };
 }
 
