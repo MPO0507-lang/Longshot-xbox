@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 17u
+#define MKW_UI_VERSION 18u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -194,7 +194,8 @@ typedef struct MkwUiFrame {
     uint64_t pause_display;   /* (version 17) visit owning the pause body and footer, zero if absent or stale */
 } MkwUiFrame;
 
-/* One present's input (144 bytes on 64-bit). (version 14: a pop-out's navigation repeats are separate) */
+/* One present's input (160 bytes on 64-bit). (version 14: a pop-out's navigation repeats are separate; version 18: a
+   pop-out's size as the player resized it, MkwUiPopoutIn.size) */
 typedef struct MkwUiInput {
     uint32_t version;         /* MKW_UI_VERSION */
     uint32_t flags;           /* MKW_UI_IN_* */
@@ -225,11 +226,14 @@ typedef struct MkwUiInput {
     uint64_t serial;          /* (version 16) this present's number, rising: MkwUiOutput.seen says the last one ticked */
 } MkwUiInput;
 
-/* A window the host shows popped out (16 bytes) */
+/* A window the host shows popped out (24 bytes; 16 before version 18) */
 typedef struct MkwUiPopoutIn {
     uint64_t key;             /* its root's (MkwUiRoot.key, MkwUiPopoutAsk.key) */
     float scale;              /* its system window's pixels per virtual px (its monitor's scale; 1 at 96 dpi) */
     uint32_t close;           /* 1: the player closed the system window (it goes back in the picture) */
+    float size[2];            /* (version 18) the system window's size as the player last resized it (the desktop's edge
+                                 or Alt+drag), virtual px; 0, 0 while the player has not: the UI lays the window out at it
+                                 and asks it back (MkwUiPopoutAsk.size), so the host keeps that size */
 } MkwUiPopoutIn;
 
 /* A window the player popped out, as the UI wants it shown, every present while it is (48 bytes) */
@@ -291,7 +295,7 @@ MKW_UI_ASSERT(sizeof(MkwUiInput) == 160 && offsetof(MkwUiInput, repeat_keys) == 
                offsetof(MkwUiInput, compose_caret) == 84 && offsetof(MkwUiInput, taken) == 88 && offsetof(MkwUiInput, now_ns) == 96 &&
                offsetof(MkwUiInput, popouts) == 104 && offsetof(MkwUiInput, pointer_in) == 120 && offsetof(MkwUiInput, focus_in) == 128 &&
                offsetof(MkwUiInput, nrepeat_keys) == 116 && offsetof(MkwUiInput, repeat_keys) == 136 &&
-               sizeof(MkwUiPopoutIn) == 16 && sizeof(MkwUiPopoutAsk) == 48 && offsetof(MkwUiPopoutAsk, title) == 32 &&
+               sizeof(MkwUiPopoutIn) == 24 && offsetof(MkwUiPopoutIn, size) == 16 && sizeof(MkwUiPopoutAsk) == 48 && offsetof(MkwUiPopoutAsk, title) == 32 &&
                offsetof(MkwUiPopoutAsk, flags) == 44,
                "MkwUiInput: input.rs's InputC");
 MKW_UI_ASSERT(sizeof(MkwUiOutput) == 104 && offsetof(MkwUiOutput, seen) == 96 && offsetof(MkwUiOutput, popouts) == 72 && offsetof(MkwUiOutput, hits) == 88 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&

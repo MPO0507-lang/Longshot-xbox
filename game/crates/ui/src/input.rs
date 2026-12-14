@@ -66,6 +66,10 @@ pub struct Popout {
     pub scale: f32,
     /// The player closed the system window: the window goes back in the game's picture.
     pub close: bool,
+    /// The system window's size as the player last resized it (the desktop's edges, Alt+drag), virtual px; none while
+    /// the player has not. The UI lays the window out at it and asks it back ([`PopoutAsk::size`]), so the host keeps
+    /// it; the host says it again every present, and a new one is the player's new size.
+    pub size: Option<[f32; 2]>,
 }
 
 /// A window the player popped out, as the UI wants it shown (every present while it is, in its own pixels' terms).
@@ -248,6 +252,8 @@ pub struct PopoutC {
     pub scale: f32,
     /// 1: the player closed the system window.
     pub close: u32,
+    /// (version 18) The system window's size as the player last resized it, virtual px; 0, 0 none.
+    pub size: [f32; 2],
 }
 
 /// `MkwUiPopoutAsk`: a window the UI wants popped out ([`PopoutAsk`]); its title lives until the next present.

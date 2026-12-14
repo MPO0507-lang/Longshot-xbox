@@ -23,7 +23,7 @@ overlays' own. A coverage page is an R8 texture seen as white with its coverage 
 RGBA8 one (sRGB for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas
 below may replace the tessellation later, against the same frames.
 
-`MKW_UI_VERSION` is 17. Version 17 adds four pause groups, a `pause_display` visit identifier and horizontal fades for MASK and IMAGE quads.
+`MKW_UI_VERSION` is 18. Version 18 adds the input's pop-out `size`, the size the player gave its system window. Version 17 adds four pause groups, a `pause_display` visit identifier and horizontal fades for MASK and IMAGE quads.
 The visit follows the visible body through its exit animation, even when input has already moved to another page.
 A zero visit suppresses stale body and footer groups. Replay samples only surfaces from the visit recorded by the native draw.
 
@@ -339,7 +339,14 @@ it changes; the host's window thread sets it while the cursor shows over the win
 `popouts` (`npopouts`, version 12) are the windows popped out that are mounted, every present while they are
 (`MkwUiPopoutAsk`, 48 bytes: `key`, `size` and `drag` in virtual px, `title`, `flags`); the renderer hands them to
 `MkwVkHost.popouts`, which opens a system window for a new key, closes one no longer asked and sizes and titles each as
-asked. `flags` (version 15) holds `MKW_UI_POPOUT_ON_TOP` while the window's mod gives it `popOutOnTop`: the host asks
+asked. The player can resize that system window too (its edges, the desktop's Alt+drag; on Linux, `SDL_WINDOW_RESIZABLE`
+and SDL's hit test; Windows' frameless layered pop-outs are the picture's size and are not resized): the host gives the
+size the player left it at in the input's `MkwUiPopoutIn.size` (version 18, virtual px; 0, 0 until the player resizes it;
+`MkwVkPopout.size`, `MkwVkHost` version 108), every present while it is open. The UI lays the window out at a new one
+(no smaller than its title bar's two boxes; the host keeps the system window no smaller than those and a row, or the window's own size when that is smaller) and asks it back, and tells the mod's `onResize` once it has stayed
+still a moment; the mod's `width` or `height` given again wins. The host sizes the window to an ask only when the ask
+changes and is no size the player gave it that the UI is still catching up with, so the player's resize is never
+undone by an ask a present behind it. `flags` (version 15) holds `MKW_UI_POPOUT_ON_TOP` while the window's mod gives it `popOutOnTop`: the host asks
 for that system window to stay above ordinary windows (Windows: `WS_EX_TOPMOST`, then `HWND_TOPMOST` or `HWND_NOTOPMOST`,
 recorded once `SetWindowPos` took it, a refusal tried again; SDL: `SDL_SetWindowAlwaysOnTop`, not asked on native
 Wayland or an SDL without it), and asks the one open again when it changes. It is a request: how it stacks with a

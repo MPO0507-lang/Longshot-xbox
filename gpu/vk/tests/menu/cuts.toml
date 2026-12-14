@@ -259,6 +259,19 @@ parts = [{between = ["enum { POP_MAX = ", "\n"]}, {between = ["typedef struct Po
 name = "an older ask's refusal counts against the newer one"
 replace = [["return t->gen == gen ? ++t->tries : 0;", "return ++t->tries;"]]
 
+# (ui_renderer: display_sdl.c's pop-out sizes, the player's resize kept, and its edges)
+[ui_pop_size]
+source = "host/posix/display_sdl.c"
+between = ["/* (pop_lock) a pop-out window's size, window units", "/* the least the player resizes a pop-out window to"]
+
+[[ui_pop_size.mutant]]
+name = "an ask behind the player's resize sizes the window back"
+replace = [["    for (int i = s->nlag - 1; i >= 0; i--)\n", "    for (int i = s->nlag - 1; i >= s->nlag - 1; i--)\n"]]
+
+[[ui_pop_size.mutant]]
+name = "the host's own ask come back taken as the player's"
+replace = [["if (s->sizing && w == s->asked_w && h == s->asked_h) {", "if (0) {"]]
+
 [ui_round_fill]
 source = "gpu/vk/vk_ui.cpp"
 parts = [{between = ["struct Pt {", "Pt lerp("]}, {block = "int arc_segments("}, {block = "void round_rect("},

@@ -975,6 +975,9 @@ A window stays in the game's picture unless its mod opts in with `popOut`: then,
 system window of its own (a desktop), the title bar has a pop-out box left of the close box: the player moves the
 window out of the game's picture, and the same box (or its close box, Esc or B) puts it back. Give it to a window the
 player may want beside the game (a tracker, a log, a tool); a window taking `popOut` away again while out comes back.
+Out, the player can resize its system window by its edges (or the desktop's own ways, such as Alt+drag) on Linux: the
+window is laid out at that size, whether or not it is `resizable`, and `onResize` tells the mod once the player lets go;
+a `width` or `height` the mod gives after that wins again. Back in the game's picture it has its own size.
 A popped-out window is a window like any: when the player clicks the game, the game's window covers it, so with the game
 in full screen on one monitor it is out of view until the player switches to it (Alt+Tab). `popOutOnTop` asks the system
 to keep it above ordinary windows instead, other programs' too while it is out (Windows: a topmost window; Linux under
