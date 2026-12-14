@@ -52,7 +52,9 @@ int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage pre
                    float max_luminance, uint64_t sequence);
 /// Releases the FSR 4 Frame Generation context after frame generation turns off or switches away
 void fsr4_fg_idle();
-/// Shutdown cleanup (vk_main.cpp close): waits idle and destroys any live FSR 4 Frame Generation context
+/// Replay-thread per-present retirement hook during shutdown (called after command buffer submission)
+void fsr4_fg_let_go();
+/// Shutdown cleanup (vk_main.cpp close): marks closed and waits for replay-thread retirement and GPU completion
 void fsr4_fg_close();
 
 }  // namespace mkwvk

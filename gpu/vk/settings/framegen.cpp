@@ -46,7 +46,7 @@ bool framegen_by_fixed() { return dlss_fg_forced() || fsr4_fg_forced(); }
 /// Why frame_generation_multiplier cannot change here now (a reason code), nullptr when it can
 static const char* lock_frame_generation_multiplier() {
     if (fgr::fixed_top(framegen_most()) > 2) return nullptr;
-    return "framegen_2x";   // (reason code)
+    return fsr4_fg_wanted() ? "framegen_2x_fsr4" : "framegen_2x";   // (reason code)
 }
 
 // (the Visual FPS target as Auto frame generation reads it, vk_framegen.cpp: the game's, any thread)

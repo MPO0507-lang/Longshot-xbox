@@ -5,6 +5,7 @@
 #include "vk_rt.h"   // (rt::scene_supported: whether the Ray tracing rows are offered)
 #include "rt_offered.h"
 #include "vk_reflex.h"   // (reflex_fg_holds_on: the NVIDIA Reflex row's hint)
+#include "vk_fsr4_fg.h"   // (fsr4_fg_forced: RX_VK_FSR4_FG=1)
 
 namespace mkwvk {
 
@@ -80,7 +81,7 @@ int fill_capabilities(LsCapabilities* out) {
     out->auto_preset_off = env_int("RX_VK_AUTO_PRESET", 1) ? 0 : 1;
     // (#2434: what the rows knew alone: the lists, the reasons, Frame generation's ends)
     out->dlss_fg_most = (uint8_t)std::clamp(framegen_most(), 0, 255);
-    out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;
+    out->framegen_by_fixed = dlss_fg_forced() ? 1 : fsr4_fg_forced() ? 2 : 0;
     caps_reshade(out);
     out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)
     for (int i = 0; i < i18n::lang_count() && out->n_menu_langs < LS_CAPS_LANGS; i++)

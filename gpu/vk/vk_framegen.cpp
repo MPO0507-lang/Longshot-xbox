@@ -1983,10 +1983,10 @@ bool hud_source(VkCommandBuffer cmd, VkImageView frame, VkFormat frame_format, u
     // through NGX or Streamline, which needs no more than the mask pass made; in Native HDR that encoded as the game's
     // frame is, hudless_pq)
     const bool ngx = dlss_fg_takes_hud(), dlss = ngx || dlssg_takes_hud(), uir = !pq && ngx && dlss_fg_uir();
-    hud.layered = ((hudless_wanted(pq) && fsr3fi::frames_wanted()) || uir) &&
+    hud.layered = ((hudless_wanted(pq) && (fsr3fi::frames_wanted() || fsr4_fg_wanted())) || uir) &&
                   hud_layer(cmd, x0, y0, w, h, pq || dev.hdr || opts.hdr != 0);
     hud.ui_ready = uir && hud_ui(cmd, frame, w, h, hud.layered);
-    hud.pq_made = pq && dlss && hudless_pq(cmd, x0, y0, w, h);
+    hud.pq_made = pq && (dlss || fsr4_fg_wanted()) && hudless_pq(cmd, x0, y0, w, h);
     // (a fit uses the preceding pair only if its layer ran; a Native HDR capture must not feed the next sRGB fit)
     hud.prev = hud.layered;
     hud.k ^= 1;
@@ -2371,10 +2371,16 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
             if (have_prefetched) {
                 const bool hudless = hudless_wanted(native_pq);
                 const bool layered = hud.ready && hudless && hud.layered;
-                const VkImage present_src = layered ? hud.hudless.image : fg.frames[cur_ring].image;
-                const VkImage hudless_src = (!layered && hud.ready && hudless) ? hud.hudless.image : VK_NULL_HANDLE;
+                const bool pq_composite = native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
+                                          hud.pq_made && ensure_hud_fsr4_pq();
+                const VkImage present_src = (layered || pq_composite) ? hud.hudless.image : fg.frames[cur_ring].image;
+                const VkImage hudless_src =
+                    (!layered && !pq_composite && hud.ready && (hudless || (native_pq && hud.pq_made))) ? hud.hudless.image
+                                                                                                         : VK_NULL_HANDLE;
                 const float max_lum = native_pq ? (float)std::clamp(settings_now().hdr_peak_brightness, 400, 10000) : 1.0f;
-                const int ask = blend ? made_n : 0;
+                // (FSR 4 MLFI 4.0.2 generates a single midpoint frame at t=0.5; only use it when Auto's single slot is near midpoint)
+                const bool midpoint_slot = blend && made_n == 1 && std::fabs(made_t[0] - 0.5f) <= 0.15f;
+                const int ask = midpoint_slot ? 1 : 0;
                 const VkImage out_img = ask == 1 ? set->frame[made_slot[0]].image : VK_NULL_HANDLE;
                 fsr4_given = true;
                 const int made = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, color_format, ask, out_img,
@@ -2389,8 +2395,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                               {fg.frames[cur_ring].view, fg.nearest},
                               {hud.layer.view, fg.nearest}},
                              uw, uh, pc, sizeof pc);
-                    } else if (native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
-                               ensure_hud_fsr4_pq()) {
+                    } else if (pq_composite) {
                         full_barrier(cmd);
                         const int32_t pc[2] = {(int32_t)uw, (int32_t)uh};
                         pass(cmd, fg.hud_fsr4_pq,
@@ -2479,8 +2484,12 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         if (have_prefetched) {
             const bool hudless = hudless_wanted(native_pq);
             const bool layered = hud.ready && hudless && hud.layered;
-            const VkImage present_src = layered ? hud.hudless.image : fg.frames[cur_ring].image;
-            const VkImage hudless_src = (!layered && hud.ready && hudless) ? hud.hudless.image : VK_NULL_HANDLE;
+            const bool pq_composite = native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
+                                      hud.pq_made && ensure_hud_fsr4_pq();
+            const VkImage present_src = (layered || pq_composite) ? hud.hudless.image : fg.frames[cur_ring].image;
+            const VkImage hudless_src =
+                (!layered && !pq_composite && hud.ready && (hudless || (native_pq && hud.pq_made))) ? hud.hudless.image
+                                                                                                     : VK_NULL_HANDLE;
             const float max_lum = native_pq ? (float)std::clamp(settings_now().hdr_peak_brightness, 400, 10000) : 1.0f;
             fsr4_given = true;
             const int n = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, color_format, blend ? m - 1 : 0,
@@ -2493,8 +2502,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                     pass(cmd, over,
                          {{set->frame[0].view, VK_NULL_HANDLE}, {fg.frames[cur_ring].view, fg.nearest}, {hud.layer.view, fg.nearest}},
                          uw, uh, pc, sizeof pc);
-                } else if (native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
-                           ensure_hud_fsr4_pq()) {
+                } else if (pq_composite) {
                     // (Native HDR: copy crisp 10-bit PQ HUD pixels onto the generated frame wherever hud_source marked HUD)
                     full_barrier(cmd);
                     const int32_t pc[2] = {(int32_t)uw, (int32_t)uh};

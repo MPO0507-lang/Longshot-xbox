@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #ifndef _WIN32
 #include <dlfcn.h>
@@ -136,14 +137,26 @@ struct DeadContext {
     std::shared_ptr<Context> ctx;
 };
 
+struct FailedConfig {
+    bool valid = false;
+    uint32_t width = 0, height = 0;
+    bool depth_infinite = false;
+    bool hdr = false;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    bool matches(uint32_t w, uint32_t h, bool di, bool is_hdr, VkFormat fmt) const {
+        return valid && width == w && height == h && depth_infinite == di && hdr == is_hdr && format == fmt;
+    }
+};
+
 struct State {
     std::mutex mu;
     std::shared_ptr<Context> context;
     std::vector<DeadContext> dead;
+    FailedConfig failed_cfg{};
     uint64_t frame_id = 0;
     uint64_t last_sequence = 0;
     bool have_frame = false;
-    bool closed = false;
+    std::atomic<bool> closed{false};
     bool refused = false;
     int consecutive_failures = 0;
     uint64_t dispatches = 0;
@@ -458,20 +471,21 @@ int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage pre
 
     State& s = st();
     std::lock_guard lk(s.mu);
-    if (s.closed || s.refused) return skip(FSR4_FG_SKIP_REFUSED);
+    if (s.closed.load(std::memory_order_acquire) || s.refused) return skip(FSR4_FG_SKIP_REFUSED);
     free_dead(s);
 
     const bool depth_infinite = !std::isfinite(f.camera.far_plane) || f.camera.far_plane >= FLT_MAX * 0.5f;
+    if (s.failed_cfg.matches(w, h, depth_infinite, native_pq, color_format)) return skip(FSR4_FG_SKIP_REFUSED);
     bool recreated = false;
     if (!s.context || s.context->width != w || s.context->height != h || s.context->depth_infinite != depth_infinite ||
         s.context->hdr != native_pq || s.context->format != color_format) {
         retire_context(s);
         s.context = make_context(w, h, depth_infinite, native_pq, color_format);
         if (!s.context) {
-            s.refused = true;
-            g_why.store(FSR4_FG_SKIP_REFUSED, std::memory_order_release);
+            s.failed_cfg = FailedConfig{true, w, h, depth_infinite, native_pq, color_format};
             return skip(FSR4_FG_SKIP_REFUSED);
         }
+        s.failed_cfg.valid = false;
         recreated = true;
     }
 
@@ -604,7 +618,9 @@ int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage pre
 
     s.consecutive_failures = 0;
     s.last_sequence = sequence;
-    s.have_frame = true;
+    // (Only mark color history valid when FrameGeneration actually received presentColor; Auto intervals with count==0
+    // skip FrameGeneration, so the next generated frame resets cleanly rather than interpolating against a stale color frame)
+    s.have_frame = generate;
     g_skip.store(FSR4_FG_SKIP_NONE, std::memory_order_relaxed);
     if (generate && (s.dispatches++ == 0 || (reset && s.told_resets < 20))) {
         if (reset) s.told_resets++;
@@ -621,24 +637,40 @@ void fsr4_fg_idle() {
     retire_context(s);
 }
 
+void fsr4_fg_let_go() {
+    State& s = st();
+    if (!s.closed.load(std::memory_order_acquire)) return;
+    std::lock_guard lk(s.mu);
+    if (s.context) retire_context(s);
+    free_dead(s);
+}
+
 void fsr4_fg_close() {
     State& s = st();
-    std::shared_ptr<Context> ctx;
-    std::vector<DeadContext> dead;
-    {
-        std::lock_guard lk(s.mu);
-        s.closed = true;
-        ctx = std::move(s.context);
-        dead = std::move(s.dead);
-    }
-    if (ctx || !dead.empty()) {
-        if (dev.device) {
-            std::lock_guard qk(dev.present_mu);
-            device_wait_idle_locked();
+    if (s.closed.exchange(true, std::memory_order_acq_rel)) return;
+    const auto settled = [&s] {
+        std::unique_lock lk(s.mu, std::try_to_lock);
+        if (!lk.owns_lock()) return false;
+        free_dead(s);
+        return !s.context && s.dead.empty();
+    };
+    if (settled()) return;
+    const auto started = std::chrono::steady_clock::now();
+    auto last_progress = started;
+    uint64_t last_done = vk_timeline_completed();
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (settled()) return;
+        const auto now = std::chrono::steady_clock::now();
+        const uint64_t done = vk_timeline_completed();
+        if (done != last_done) {
+            last_done = done;
+            last_progress = now;
         }
-        ctx.reset();
-        dead.clear();
+        if (now - last_progress >= std::chrono::milliseconds(500)) break;
+        if (now - started >= std::chrono::seconds(2)) break;
     }
+    logf("vk: AMD FSR 4 FG: context still in flight at exit; leaving cleanup to process teardown");
 }
 
 #else
@@ -655,6 +687,7 @@ int fsr4_fg_frames(VkCommandBuffer, const fsr3_inputs::Frame&, VkImage, VkImage,
     return 0;
 }
 void fsr4_fg_idle() {}
+void fsr4_fg_let_go() {}
 void fsr4_fg_close() {}
 
 #endif

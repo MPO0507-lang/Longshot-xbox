@@ -200,10 +200,24 @@ def check_sources():
                   "VK_FORMAT_A2B10G10R10_UNORM_PACK32"):
         if token not in fg_src:
             raise SystemExit("FAIL: vk_framegen.cpp missing 10-bit PQ FSR 4 FG token: " + token)
-    # Verify vk_replay.cpp idles FSR 4 FG only at Off (framegen_now() < 1), not Auto (swapchain_framegen() is 0 for Auto too)
+    # Verify F1 (safe shutdown retirement via fsr4_fg_let_go), F3 (s.have_frame = generate), F4 (FailedConfig)
+    for token in ("void fsr4_fg_let_go()", "s.have_frame = generate;", "struct FailedConfig", "s.failed_cfg.matches("):
+        if token not in src:
+            raise SystemExit("FAIL: vk_fsr4_fg.cpp missing required token: " + token)
+    # Verify F2 (Auto midpoint check) and F5 (Native HDR HUD-less via hud.pq_made)
+    for token in ("std::fabs(made_t[0] - 0.5f) <= 0.15f", "hud.pq_made && ensure_hud_fsr4_pq()"):
+        if token not in fg_src:
+            raise SystemExit("FAIL: vk_framegen.cpp missing required token: " + token)
+    # Verify F6 (AMD multiplier lock reason code) and F7 (forced RX_VK_FSR4_FG=1 in mod.toml)
+    if '"framegen_2x_fsr4"' not in menu_fg:
+        raise SystemExit('FAIL: gpu/vk/settings/framegen.cpp missing "framegen_2x_fsr4"')
+    if 'framegen.fsr4Forced == 1' not in mod_toml:
+        raise SystemExit('FAIL: game/mods/graphics/mod.toml missing framegen.fsr4Forced == 1')
+    # Verify vk_replay.cpp idles FSR 4 FG only at Off (framegen_now() < 1) and calls fsr4_fg_let_go()
     replay_src = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
-    if "if (framegen_now() < 1) fsr4_fg_idle();" not in replay_src or "swapchain_framegen() < 1" in replay_src:
-        raise SystemExit("FAIL: vk_replay.cpp must use framegen_now() < 1 (not swapchain_framegen() < 1) for fsr4_fg_idle()")
+    if "if (framegen_now() < 1) fsr4_fg_idle();" not in replay_src or "fsr4_fg_let_go();" not in replay_src or \
+            "swapchain_framegen() < 1" in replay_src:
+        raise SystemExit("FAIL: vk_replay.cpp must use framegen_now() < 1 for fsr4_fg_idle() and call fsr4_fg_let_go()")
 
 
 def main():

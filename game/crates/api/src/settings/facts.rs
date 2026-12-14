@@ -51,8 +51,11 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // (Frame generation as it runs: while a change of it waits for a restart (the replay's queue's priority follows
     // it), the start's; else the row's)
     ("fg.running", &["status.fgBits", "status.fgRunning", "frame_generation"]),
-    // (Frame generation by as it runs: default 0 resolves to FSR 4 FG (3) when DLSS FG is unavailable and FSR 4 FG runs)
+    // (Frame generation by as it runs: default 0 resolves to FSR 4 FG (3) when DLSS FG is unavailable and FSR 4 FG runs;
+    // RX_VK_FSR4_FG=1 forces 3 regardless of saved value)
     ("framegen.by", &["value", "caps.dlssFg", "caps.fsr4Fg", "status.fgUnavailable"]),
+    // (1 when RX_VK_FSR4_FG=1 forces FSR 4 FG over Frame generation by: LsCapabilities.framegen_by_fixed == 2)
+    ("framegen.fsr4Forced", &["caps.fsr4Fg"]),
     // (RX_VK_DLSS_PRESET's letter, a string)
     ("dlss.envPresetLetter", &["status.dlssEnvPreset"]),
     // (the Aspect ratio's listed shape against 16:9: 1 the monitor's own, 2 wider, 3 narrower, 4 16:9, 0 none)
@@ -310,9 +313,11 @@ impl Ctx<'_> {
             "rayTracing.preset" => Val::Int(ray_tracing::preset_of(&ray_tracing::values(get))),
             "framegen.by" => {
                 let forced_dlss = self.status.is_some_and(|s| s.fg_unavailable & 0x80 != 0);
-                let v = if self.value == 0
-                    && !forced_dlss
-                    && self.caps.is_some_and(|c| !c.has("dlssFg") && c.has("fsr4Fg"))
+                let forced_fsr4 = self.caps.is_some_and(|c| c.framegen_by_fixed == 2);
+                let v = if forced_fsr4
+                    || (self.value == 0
+                        && !forced_dlss
+                        && self.caps.is_some_and(|c| !c.has("dlssFg") && c.has("fsr4Fg")))
                 {
                     3
                 } else {
@@ -320,6 +325,7 @@ impl Ctx<'_> {
                 };
                 Val::Int(v)
             }
+            "framegen.fsr4Forced" => Val::Int(i64::from(self.caps.is_some_and(|c| c.framegen_by_fixed == 2))),
             "render.w" | "render.h" => {
                 let axis = usize::from(name == "render.h");
                 // (slot 0 is the picture's whole size, not Auto's: Auto has none)

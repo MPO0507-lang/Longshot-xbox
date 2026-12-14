@@ -180,7 +180,11 @@ textWhen = [
   { when = "status.fgUnavailable % 128 == 0 && (value == 0 || bit(status.fgUnavailable, 128)) && bit(status.fgBits, 1)", text = "DLSS FG (Streamline)" },
   { when = "value == 3 && !bit(status.fgUnavailable, 128)", text = "FSR 4 FG" },
 ]
+lockedWhen = [
+  { when = "framegen.fsr4Forced == 1", text = "%s is set: it chooses for this run.", vars = ["'RX_VK_FSR4_FG=1'"] },
+]
 hintWhen = [
+  { when = "framegen.fsr4Forced == 1", text = "%s is set: it chooses for this run.", vars = ["'RX_VK_FSR4_FG=1'"] },
   { when = "bit(status.fgBits, 2) && bit(status.fgBits, 1)", text = "NVIDIA Streamline runs until the game restarts, and no other maker can run beside it: until then no frames are made. This choice applies after a restart." },
   { when = "bit(status.fgBits, 2)", text = "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times. Until then, NVIDIA's NGX makes them." },
   { when = "value == 1 && !bit(status.fgUnavailable, 128)" },

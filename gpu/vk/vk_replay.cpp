@@ -7145,6 +7145,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         // in Auto too, so idle only at Off: swapchain_framegen() is 0 for Auto as well)
         if (swapchain_framegen() < 2 && !framegen_auto_dlss_keeps()) dlss_fg_idle();
         if (framegen_now() < 1) fsr4_fg_idle();
+        fsr4_fg_let_go();
         if (interpolated) {   // (NVIDIA Reflex: the game frame's rendering is submitted; the display thread presents it later)
             reflex_game_submitted();
             framegen_queue(value, present_pause_display);

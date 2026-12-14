@@ -403,6 +403,16 @@ fn frame_generation_by_default_zero_resolves_to_fsr4_fg_on_amd() {
     assert_eq!(a.ctx(1, |c| c.get("framegen.by")), Some(Val::Int(1)));
     assert_eq!(a.ctx(2, |c| c.get("framegen.by")), Some(Val::Int(2)));
 
+    // Forced FSR 4 FG (RX_VK_FSR4_FG=1, framegen_by_fixed == 2) forces value 3, label "FSR 4 FG", and locked hint.
+    a.caps.as_mut().unwrap().framegen_by_fixed = 2;
+    assert_eq!(a.ctx(1, |c| c.get("framegen.by")), Some(Val::Int(3)));
+    assert_eq!(a.text(&d, "frame_generation_by", 3), Some(t("FSR 4 FG")));
+    assert_eq!(
+        a.hint(&d, "frame_generation_by", 3),
+        Some(with("%s is set: it chooses for this run.", vec![json!("RX_VK_FSR4_FG=1")]))
+    );
+    a.caps.as_mut().unwrap().framegen_by_fixed = 0;
+
     // Forced DLSS FG (RX_VK_DLSS_FG=1) keeps value 0.
     a.s.fg_unavailable = 0x80;
     assert_eq!(a.ctx(0, |c| c.get("framegen.by")), Some(Val::Int(0)));

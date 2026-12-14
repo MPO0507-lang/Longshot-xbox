@@ -51,6 +51,7 @@ static uint64_t chain_memory() { return 0; }
 namespace independent {
 static uint64_t frame = 10;
 static bool fsr3_wanted() { return false; }
+static bool fsr4_fg_wanted() { return false; }
 static uint64_t texture_frame_no() { return frame; }
 static uint64_t texture_destroy_generation() { return 1; }
 static bool memory_read_as_submitted(uint64_t, float* c, size_t n) {
