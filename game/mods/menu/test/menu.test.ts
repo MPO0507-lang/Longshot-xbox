@@ -3451,10 +3451,44 @@ export default {
         assert.equal(built.index, built.choices.length - 1, `${c.name}: Native mode selects Native choice`);
     }
 
-    // Unsupported saved value snaps selection to the actual renderer scale (e.g. Game's own with saved 83% (10) -> 75% (9), 58% (7) -> 67% (8)).
+    // Unsupported saved value snaps selection to the actual renderer scale (e.g. Game's own with saved 83% (10) -> 75% (9), 58% (7) -> 50% (6) by percent distance).
     assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 10).index, 2, "Game's own snaps saved 83% (10) to 75% (index 2)");
-    assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 7).index, 1, "Game's own snaps saved 58% (7) to 67% (index 1, larger on tie)");
+    assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 7).index, 0, "Game's own snaps saved 58% (7) to 50% (index 0, matching main)");
     assert.equal(resolutionChoices(resDecl, UPSCALER.DLSS, 12).index, 6, "DLSS snaps saved 100% (12) to 92% (index 6)");
+
+    // Strictly ascending numerical resolution order across EVERY upscaler (Render resolution) and Dynamic res. min.
+    for (const [name, upscaler] of [
+      ["Game's own", UPSCALER.GAME],
+      ["DLSS", UPSCALER.DLSS],
+      ["DLAA", UPSCALER.DLAA],
+      ["FSR 3.1", UPSCALER.FSR3],
+      ["FSR 4", UPSCALER.FSR4],
+      ["FSR 4 Native AA", UPSCALER.FSR4_AA],
+      ["Off", UPSCALER.OFF],
+      ["XeSS", UPSCALER.XESS],
+      ["XeSS Native AA", UPSCALER.XESS_AA],
+      ["GSR 2", UPSCALER.SGSR2],
+      ["MAKO", UPSCALER.MAKO],
+    ] as const) {
+      const built = resolutionChoices(resDecl, upscaler, 8);
+      for (let i = 1; i < built.choices.length; i++) {
+        assert.ok(
+          built.choices[i]!.percent > built.choices[i - 1]!.percent,
+          `${name}: Render resolution choices must be strictly ascending: ${built.choices.map((x) => x.label).join(", ")}`,
+        );
+      }
+    }
+    const drsMinDecl = (game.menu.systemSettings() as Decl[]).find((x) => x.key === "drs_min_scale")!;
+    const drsChoices = drsMinDecl.choices as readonly string[];
+    assert.deepEqual(
+      drsChoices,
+      ["33%", "42%", "50% (default)", "58%", "67%", "75%"],
+      "Dynamic res. min. options must be strictly ascending 33%..75%",
+    );
+    const drsPercents = drsChoices.map((label) => Number.parseInt(label, 10));
+    for (let i = 1; i < drsPercents.length; i++) {
+      assert.ok(drsPercents[i]! > drsPercents[i - 1]!, `Dynamic res. min. percentages strictly ascending: ${drsPercents}`);
+    }
     assert.deepEqual(valuesOf(resDecl, 64, 6, UPSCALER.GAME), [6, 8, 9, 12], "valuesOf(GAME) returns supported fixed stops");
     assert.deepEqual(valuesOf(resDecl, 64, 6, UPSCALER.FSR3), [4, 6, 7, 8, 9, 10, 11, 12], "valuesOf(FSR3) returns supported stops");
 

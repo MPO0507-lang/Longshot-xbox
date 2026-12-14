@@ -22,7 +22,7 @@ mode_naming = "none"
 supports_neural_rendering = false
 supports_streamline_fg = false
 legacy_ini_id = 0
-legacy_toml_name = "games-own"
+legacy_toml_name = "game-s-own"
 
 [[upscaler]]
 id = "dlss"

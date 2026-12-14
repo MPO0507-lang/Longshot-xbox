@@ -315,3 +315,104 @@ fn no_stop_array_is_kept_by_hand() {
     }
     bad.assert_none("hand-kept stop arrays");
 }
+
+#[test]
+fn snap_twelfth_matches_main_percent_distance_and_toml_names_match_labels() {
+    let spec = toml_of("game/upscalers.toml");
+    let all = spec["upscaler"].as_array().expect("[[upscaler]] entries");
+    let rs = read("game/crates/host-sys/src/upscaler_spec.rs");
+    let h = read("gpu/vk/upscaler_spec.h");
+    let ts = read("game/mods/menu/src/upscaler_spec.ts");
+
+    assert!(h.contains("scale_twelfth::percent_of_twelfth(twelfth)"), "upscaler_spec.h must snap by percent distance");
+    assert!(rs.contains("percent_of_twelfth(twelfth)"), "upscaler_spec.rs must snap by percent distance");
+    assert!(ts.contains("percentOfTwelfth(twelfth)"), "upscaler_spec.ts must snap by percent distance");
+
+    let pct = |t: i64| -> i64 { (t * 100 + 6) / 12 };
+    let snap = |stops: &[i64], twelfth: i64| -> i64 {
+        if stops.contains(&twelfth) {
+            return twelfth;
+        }
+        let target = pct(twelfth);
+        let mut best = 0;
+        let mut best_d = i64::MAX;
+        for &t in stops {
+            let d = (pct(t) - target).abs();
+            if d < best_d || (d == best_d && t > best) {
+                best = t;
+                best_d = d;
+            }
+        }
+        best
+    };
+
+    // Pin main's exact rounded-percent snapping across every twelfth 4..=12 for all 8 engines.
+    for u in all {
+        let id = u["id"].as_str().unwrap();
+        let manual = ints_of(&u["manual_twelfths"]);
+        let want: [i64; 9] = match id {
+            // Game's own manual stops [6, 8, 9, 12]: 7 (58%) -> 6 (50%, dist 8 vs 9), matching main.
+            "game" => [6, 6, 6, 6, 8, 9, 9, 12, 12],
+            // DLSS / FSR 4 / XeSS manual stops [4, 6, 7, 8, 9, 10, 11]: 5 (42%) -> 6 (50%), 12 (100%) -> 11 (92%).
+            "dlss" | "fsr4" | "xess" => [4, 6, 6, 7, 8, 9, 10, 11, 11],
+            // FSR 3.1 / GSR 2 / MAKO / Off manual stops [4, 6, 7, 8, 9, 10, 11, 12]: 5 (42%) -> 6 (50%).
+            "fsr3" | "sgsr2" | "mako" | "off" => [4, 6, 6, 7, 8, 9, 10, 11, 12],
+            other => panic!("unexpected upscaler id {other}"),
+        };
+        for (idx, t) in (4..=12).enumerate() {
+            assert_eq!(snap(&manual, t), want[idx], "{id}: snap({t}) must match main");
+        }
+
+        // Verify legacy_toml_name matches choice_name(label) (decl.rs:634) for every engine.
+        let label = u["label"].as_str().unwrap();
+        let mut slug = String::new();
+        for c in label.chars() {
+            if c.is_alphanumeric() {
+                slug.extend(c.to_lowercase());
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        let expected_slug = slug.trim_end_matches('-');
+        assert_eq!(
+            u["legacy_toml_name"].as_str().unwrap(),
+            expected_slug,
+            "{id}: legacy_toml_name must match choice_name({label:?})"
+        );
+    }
+}
+
+#[test]
+fn all_resolution_lists_are_strictly_ascending_numerically() {
+    let spec = toml_of("game/upscalers.toml");
+    for u in spec["upscaler"].as_array().expect("[[upscaler]] entries") {
+        let id = u["id"].as_str().unwrap();
+        for field in ["supported_twelfths", "manual_twelfths", "auto_tune_twelfths"] {
+            let vals = ints_of(&u[field]);
+            assert!(!vals.is_empty(), "{id}.{field} must not be empty");
+            for pair in vals.windows(2) {
+                assert!(pair[0] < pair[1], "{id}.{field} must be strictly ascending: {vals:?}");
+            }
+        }
+    }
+
+    let graphics = toml_of("game/mods/graphics/mod.toml");
+    let settings = graphics["settings"].as_array().expect("[[settings]]");
+
+    let res = settings.iter().find(|s| s["id"].as_str() == Some("resolution")).expect("resolution");
+    let res_opts: Vec<&str> = res["options"].as_array().unwrap().iter().map(|o| o.as_str().unwrap()).collect();
+    assert_eq!(res_opts, ["33%", "42%", "50%", "58%", "67%", "75%", "83%", "92%", "100%"]);
+    let res_pcts: Vec<u32> = res_opts.iter().map(|s| s.trim_end_matches('%').parse().unwrap()).collect();
+    for pair in res_pcts.windows(2) {
+        assert!(pair[0] < pair[1], "Render resolution options must be strictly ascending: {res_opts:?}");
+    }
+
+    let drs_min = settings.iter().find(|s| s["id"].as_str() == Some("drs_min_scale")).expect("drs_min_scale");
+    let drs_opts: Vec<&str> =
+        drs_min["options"].as_array().unwrap().iter().map(|o| o["label"].as_str().unwrap()).collect();
+    assert_eq!(drs_opts, ["33%", "42%", "50% (default)", "58%", "67%", "75%"]);
+    let drs_pcts: Vec<u32> = drs_opts.iter().map(|s| s.split('%').next().unwrap().parse().unwrap()).collect();
+    for pair in drs_pcts.windows(2) {
+        assert!(pair[0] < pair[1], "Dynamic res. min. options must be strictly ascending: {drs_opts:?}");
+    }
+}

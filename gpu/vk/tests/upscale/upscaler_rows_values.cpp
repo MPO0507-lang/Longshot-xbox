@@ -46,10 +46,10 @@ int main() {
     CHECK("game from 33%", ur::step(GAME, 4, 1) == 0 && ur::step(GAME, 4, -1) == 6);
     CHECK("DLAA does not step", ur::step(DLAA, 8, 1) == 8 && ur::step(DLAA, 0, -1) == 0);
 
-    // another upscaler: the nearest twelfth (the larger on a tie), Auto stays Auto
+    // another upscaler: the nearest rounded display percent (the larger twelfth on an exact tie), Auto stays Auto
     CHECK("snap_render to DLSS", ur::snap_render(DLSS, 0) == 0 && ur::snap_render(DLSS, 12) == 11 && ur::snap_render(DLSS, 9) == 9 &&
                                      ur::snap_render(DLSS, 8) == 8 && ur::snap_render(DLSS, 6) == 6 && ur::snap_render(DLSS, 5) == 6);
-    CHECK("snap_render to the game's", ur::snap_render(GAME, 7) == 8 && ur::snap_render(GAME, 4) == 6 && ur::snap_render(GAME, 8) == 8 &&
+    CHECK("snap_render to the game's", ur::snap_render(GAME, 7) == 6 && ur::snap_render(GAME, 4) == 6 && ur::snap_render(GAME, 8) == 8 &&
                                            ur::snap_render(GAME, 12) == 12);
     CHECK("a value past the row snaps to Auto", ur::snap_render(GAME, 13) == 0 && ur::snap_render(DLSS, -3) == 0);
 
@@ -224,7 +224,7 @@ int main() {
         CHECK("snap_render keeps a stop", ur::snap_render(DLSS, 10) == 10 && ur::snap_render(DLAA, 7) == 7 &&
                                               ur::snap_render(FSR4, 9) == 9 && ur::snap_render(DLSS, 0) == 0);
         CHECK("snap_render: 100% to 92%, a saved 42% to 50%", ur::snap_render(DLSS, 12) == 11 && ur::snap_render(DLSS, 5) == 6);
-        CHECK("snap_render: engines without a Native match manual_twelfths", ur::snap_render(GAME, 7) == 8 &&
+        CHECK("snap_render: engines without a Native match manual_twelfths", ur::snap_render(GAME, 7) == 6 &&
                                                                                ur::snap_render(ur::FSR3, 9) == 9);
         CHECK("render row never fixed", !ur::render_fixed(DLAA) && !ur::render_fixed(FSR4_AA) && !ur::render_fixed(DLSS) &&
                                             !ur::render_fixed(GAME) && !ur::render_fixed(FSR3));

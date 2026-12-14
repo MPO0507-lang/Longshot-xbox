@@ -542,11 +542,13 @@ pub fn cpp(table: &UpscalerTable) -> String {
          constexpr int snap_twelfth(uint16_t mask, int twelfth) {\n\
          \x20   if (!scale_twelfth::is_fixed_twelfth(twelfth)) return 0;\n\
          \x20   if (has_twelfth(mask, twelfth)) return twelfth;\n\
+         \x20   const int target_pct = scale_twelfth::percent_of_twelfth(twelfth);\n\
          \x20   int best = 0;\n\
          \x20   int best_d = 1000;\n\
          \x20   for (int t = scale_twelfth::kMinTwelfth; t <= scale_twelfth::kMaxTwelfth; ++t) {\n\
          \x20       if (!has_twelfth(mask, t)) continue;\n\
-         \x20       const int d = t > twelfth ? t - twelfth : twelfth - t;\n\
+         \x20       const int p = scale_twelfth::percent_of_twelfth(t);\n\
+         \x20       const int d = p > target_pct ? p - target_pct : target_pct - p;\n\
          \x20       if (d < best_d || (d == best_d && t > best)) {\n\
          \x20           best = t;\n\
          \x20           best_d = d;\n\
@@ -588,7 +590,7 @@ pub fn cpp(table: &UpscalerTable) -> String {
 pub fn rust(table: &UpscalerTable) -> String {
     let mut s = header_comment(&table.hash);
     s.push_str("//! Declarative upscaler table generated from `game/upscalers.toml`.\n\n");
-    s.push_str("use crate::scale_twelfth::{MAX_TWELFTH, MIN_TWELFTH, is_fixed_twelfth};\n\n");
+    s.push_str("use crate::scale_twelfth::{MAX_TWELFTH, MIN_TWELFTH, is_fixed_twelfth, percent_of_twelfth};\n\n");
 
     s.push_str("/// Upscaling engine identifier in `game/upscalers.toml` order.\n");
     s.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\n");
@@ -753,7 +755,7 @@ pub fn rust(table: &UpscalerTable) -> String {
          \x20   }\n\
          \x20   false\n\
          }\n\n\
-         /// Nearest twelfth in `mask` (larger on a tie); returns `0` for Auto or out-of-range input.\n\
+         /// Nearest twelfth in `mask` by rounded display percent (larger twelfth on an exact tie); returns `0` for Auto or out-of-range input.\n\
          #[must_use]\n\
          pub const fn snap_twelfth(mask: u16, twelfth: i64) -> u8 {\n\
          \x20   if !is_fixed_twelfth(twelfth) {\n\
@@ -762,12 +764,13 @@ pub fn rust(table: &UpscalerTable) -> String {
          \x20   if has_twelfth(mask, twelfth) {\n\
          \x20       return twelfth as u8;\n\
          \x20   }\n\
+         \x20   let target_pct = percent_of_twelfth(twelfth);\n\
          \x20   let mut best: u8 = 0;\n\
          \x20   let mut best_d: i64 = 1000;\n\
          \x20   let mut t = MIN_TWELFTH;\n\
          \x20   while t <= MAX_TWELFTH {\n\
          \x20       if has_twelfth(mask, t as i64) {\n\
-         \x20           let d = (t as i64 - twelfth).abs();\n\
+         \x20           let d = (percent_of_twelfth(t as i64) - target_pct).abs();\n\
          \x20           if d < best_d || (d == best_d && t > best) {\n\
          \x20               best = t;\n\
          \x20               best_d = d;\n\
@@ -911,14 +914,18 @@ pub fn typescript(table: &UpscalerTable) -> String {
          \x20 }\n\
          \x20 return UPSCALER_SPECS[0]!;\n\
          }\n\n\
+         export function percentOfTwelfth(twelfth: number): number {\n\
+         \x20 return twelfth >= 4 && twelfth <= 12 ? Math.floor((twelfth * 100 + 6) / 12) : 0;\n\
+         }\n\n\
          export function snapTwelfth(mask: number, twelfth: number): number {\n\
          \x20 if (twelfth < 4 || twelfth > 12) return 0;\n\
          \x20 if (hasTwelfth(mask, twelfth)) return twelfth;\n\
+         \x20 const targetPct = percentOfTwelfth(twelfth);\n\
          \x20 let best = 0;\n\
          \x20 let bestD = 1000;\n\
          \x20 for (let t = 4; t <= 12; t++) {\n\
          \x20   if (!hasTwelfth(mask, t)) continue;\n\
-         \x20   const d = Math.abs(t - twelfth);\n\
+         \x20   const d = Math.abs(percentOfTwelfth(t) - targetPct);\n\
          \x20   if (d < bestD || (d === bestD && t > best)) {\n\
          \x20     best = t;\n\
          \x20     bestD = d;\n\
@@ -961,7 +968,7 @@ mode_naming = "none"
 supports_neural_rendering = false
 supports_streamline_fg = false
 legacy_ini_id = 0
-legacy_toml_name = "games-own"
+legacy_toml_name = "game-s-own"
 
 [[upscaler]]
 id = "dlss"
@@ -1021,5 +1028,22 @@ native_aa_label = "DLAA"
         let bad = base_toml().replace("auto_tune_max_twelfth = 12", "auto_tune_max_twelfth = 10");
         let err = parse_and_validate(&bad, SAMPLE_CAPS, "game/upscalers.toml").unwrap_err();
         assert!(err.to_string().contains("auto_tune_max_twelfth"), "{err}");
+    }
+
+    #[test]
+    fn rejects_non_ascending_twelfth_lists() {
+        for (before, after, field) in [
+            (
+                "supported_twelfths = [6, 7, 8, 9, 10, 11, 12]",
+                "supported_twelfths = [6, 8, 7, 9, 10, 11, 12]",
+                "supported_twelfths",
+            ),
+            ("manual_twelfths = [6, 8, 9, 12]", "manual_twelfths = [6, 9, 8, 12]", "manual_twelfths"),
+            ("auto_tune_twelfths = [6, 8, 9, 12]", "auto_tune_twelfths = [6, 8, 8, 12]", "auto_tune_twelfths"),
+        ] {
+            let bad = base_toml().replace(before, after);
+            let err = parse_and_validate(&bad, SAMPLE_CAPS, "game/upscalers.toml").unwrap_err();
+            assert!(err.to_string().contains("strictly ascending") && err.to_string().contains(field), "{err}");
+        }
     }
 }

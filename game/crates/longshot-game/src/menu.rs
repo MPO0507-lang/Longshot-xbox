@@ -32,6 +32,22 @@ pub const GAME_SETTING_KEYBIND: i32 = 5;
 /// A heading.
 pub const GAME_SETTING_HEADING: i32 = 6;
 
+/// Legacy resolution choice labels in legacy ID order (`0..=9`, matching
+/// `upscaler_legacy_codec::LEGACY_RESOLUTION_TO_TWELFTH`), exposed at the control bridge, `game_setting_*`, input
+/// movie, and bug-report boundaries for `main` compatibility.
+const LEGACY_RESOLUTION_CHOICES: [&str; host_sys::upscaler_legacy_codec::LEGACY_RES_COUNT] = [
+    "Auto (dynamic)", // 0 -> twelfth 0
+    "100%",           // 1 -> twelfth 12
+    "75%",            // 2 -> twelfth 9
+    "67%",            // 3 -> twelfth 8
+    "50%",            // 4 -> twelfth 6
+    "58%",            // 5 -> twelfth 7
+    "33%",            // 6 -> twelfth 4
+    "42%",            // 7 -> twelfth 5
+    "83%",            // 8 -> twelfth 10
+    "92%",            // 9 -> twelfth 11
+];
+
 /// `GameSettingRow` of `game.h`.
 #[repr(C)]
 #[derive(Debug)]
@@ -114,6 +130,11 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
                 } else {
                     None
                 };
+                let value = if d.native.codec == api::settings::Codec::Resolution {
+                    stored.unwrap_or(SettingValue::Int(0))
+                } else {
+                    stored.unwrap_or_else(|| d.default.clone())
+                };
                 rows.push(MenuRow {
                     mod_id: man.id.to_string(),
                     key: d.key.to_string(),
@@ -123,7 +144,7 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
                     section: d.section.clone(),
                     restart: d.restart,
                     preset_exempt: d.preset_exempt,
-                    value: stored.unwrap_or_else(|| d.default.clone()),
+                    value,
                     text: String::new(),
                     format: d.format.clone(),
                     default: d.default.clone(),
@@ -197,8 +218,15 @@ fn build(from: Arc<Vec<MenuRow>>, every: bool) -> Arc<Built> {
     // (without `every`, the area mods' settings are left out: the renderer asks this list only for other mods'
     // settings by key, game_setting_value)
     for r in from.iter().filter(|r| every || !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
+        let is_resolution = r.native.codec == api::settings::Codec::Resolution;
         let (k, lo, mut hi, step) = kind_of(&r.kind);
         let (choice_ptrs, n) = match &r.kind {
+            SettingKind::Choice { .. } if is_resolution => {
+                let v: Vec<*const c_char> = LEGACY_RESOLUTION_CHOICES.iter().map(|s| text(s)).collect();
+                hi = c_int::try_from(v.len()).unwrap_or(c_int::MAX).saturating_sub(1).max(0);
+                let n = c_int::try_from(v.len()).unwrap_or(0);
+                (v, n)
+            }
             SettingKind::Choice { choices: c, .. } => {
                 // (its own choices, then its list's from the renderer's capabilities (`choicesFrom`: the Output
                 // resolution's sizes), as the menu shows them: the bridge names and sets them by these)
@@ -233,7 +261,7 @@ fn build(from: Arc<Vec<MenuRow>>, every: bool) -> Arc<Built> {
             preset_exempt: c_int::from(r.preset_exempt),
             shown: c_int::from(r.shown),
             mod_id: text(&r.mod_id),
-            default_value: int_of(&r.default),
+            default_value: if is_resolution { 0 } else { int_of(&r.default) },
             unit: match &r.kind {
                 SettingKind::Slider { .. } if r.format.default_text.is_none() => text(&r.format.unit),
                 _ => core::ptr::null(),
@@ -310,12 +338,36 @@ pub fn value_of(k: &SettingKind, v: i32) -> Option<SettingValue> {
     }
 }
 
+/// Current legacy resolution ID (`0..=9`) for a `Codec::Resolution` row.
+fn resolution_legacy_value(r: &MenuRow) -> i32 {
+    let twelfth = api::settings::service::resolution_twelfth_now(&r.key).unwrap_or_else(|| i64::from(int_of(&r.value)));
+    i32::try_from(host_sys::upscaler_legacy_codec::legacy_resolution_from_twelfth(twelfth)).unwrap_or(0)
+}
+
+/// A row's value as the C/control-bridge int reads it, translating `Codec::Resolution` to legacy `0..=9`.
+fn row_int(r: &MenuRow) -> i32 {
+    if r.native.codec == api::settings::Codec::Resolution { resolution_legacy_value(r) } else { int_of(&r.value) }
+}
+
 /// Sets the game's setting `key` from the C's int (the menu, an input movie): `false` for no such row, or a kind an
 /// int cannot set. Made at the next acquire phase.
 pub fn set(key: &str, v: i32) -> bool {
     let Some(h) = HANDLE.get() else { return false };
     let snap = h.rows();
     let Some(r) = row_of(&snap, key) else { return false };
+    if r.native.codec == api::settings::Codec::Resolution {
+        if !(0..i32::try_from(LEGACY_RESOLUTION_CHOICES.len()).unwrap_or(0)).contains(&v) {
+            return false;
+        }
+        let twelfth = i64::from(host_sys::upscaler_legacy_codec::twelfth_from_legacy_resolution(i64::from(v)));
+        if twelfth == 0 {
+            h.reset(&r.mod_id, key);
+            return true;
+        }
+        let Some(idx) = twelfth.checked_sub(r.native.first) else { return false };
+        h.set(&r.mod_id, key, SettingValue::Int(idx));
+        return true;
+    }
     let Some(value) = value_of(&r.kind, v) else { return false };
     h.set(&r.mod_id, key, value);
     true
@@ -324,7 +376,7 @@ pub fn set(key: &str, v: i32) -> bool {
 /// The game's setting `key` as the C's int ([`int_of`]), `None` for no such row. Any thread.
 #[must_use]
 pub fn get(key: &str) -> Option<i32> {
-    row_of(&snapshot(), key).map(|r| int_of(&r.value))
+    row_of(&snapshot(), key).map(row_int)
 }
 
 /// How many rows.
@@ -364,7 +416,7 @@ pub extern "C" fn game_setting_row(i: c_int) -> *const GameSettingRow {
 pub unsafe extern "C" fn game_setting_get(key: *const c_char) -> c_int {
     // SAFETY: the caller's contract.
     let Some(key) = (unsafe { c_str(key) }) else { return 0 };
-    row_of(&snapshot(), key).map_or(0, |r| int_of(&r.value))
+    row_of(&snapshot(), key).map_or(0, row_int)
 }
 
 /// Sets a row as the player does (the menu's thread); made at the next acquire phase.
@@ -385,6 +437,9 @@ pub unsafe extern "C" fn game_setting_set(key: *const c_char, value: c_int) {
 fn text_of(r: &MenuRow, value: i32) -> String {
     match &r.kind {
         SettingKind::Toggle => if value != 0 { "On" } else { "Off" }.to_owned(),
+        SettingKind::Choice { .. } if r.native.codec == api::settings::Codec::Resolution => {
+            usize::try_from(value).ok().and_then(|i| LEGACY_RESOLUTION_CHOICES.get(i)).copied().unwrap_or("").to_owned()
+        }
         SettingKind::Choice { choices, .. } => {
             let Ok(i) = usize::try_from(value) else { return String::new() };
             if let Some(c) = choices.get(i) {
@@ -427,6 +482,14 @@ pub fn changed_text(rows: &[MenuRow]) -> String {
             r.kind,
             SettingKind::Toggle | SettingKind::Choice { .. } | SettingKind::Slider { .. } | SettingKind::Number { .. }
         );
+        if r.native.codec == Codec::Resolution {
+            let now_id = resolution_legacy_value(r);
+            if now_id == 0 {
+                continue;
+            }
+            out += &format!("{}: {} (default: {})\n", r.label, text_of(r, now_id), text_of(r, 0));
+            continue;
+        }
         if !numeric || r.value == r.default {
             continue;
         }
@@ -609,5 +672,59 @@ mod tests {
         assert_eq!(second.to_str().unwrap(), "B");
         // SAFETY: as above.
         assert_eq!(unsafe { core::ffi::CStr::from_ptr(b.rows[0].key) }.to_str().unwrap(), "sprint");
+    }
+
+    #[test]
+    fn resolution_bridge_row_exposes_legacy_choices_and_bug_report_defaults() {
+        use api::settings::OptionsFile;
+        let res_choices: &'static [&'static str] = &["33%", "42%", "50%", "58%", "67%", "75%", "83%", "92%", "100%"];
+        let mut r = row(
+            "resolution",
+            SettingKind::Choice { choices: res_choices.into(), hints: (&[] as &[&str]).into() },
+            SettingValue::Int(4),
+        );
+        r.label = "Render resolution".into();
+        r.default = SettingValue::Int(4);
+        r.native.codec = api::settings::Codec::Resolution;
+        r.native.first = 4;
+
+        let b = build(Arc::new(vec![r.clone()]), true);
+        assert_eq!(b.rows.len(), 1);
+        assert_eq!((b.rows[0].lo, b.rows[0].hi, b.rows[0].nchoices, b.rows[0].default_value), (0, 9, 10, 0));
+        let label = |i: usize| {
+            // SAFETY: test: `b` owns the built choice C strings.
+            unsafe { core::ffi::CStr::from_ptr(*b.rows[0].choices.add(i)) }.to_str().unwrap().to_owned()
+        };
+        assert_eq!(label(0), "Auto (dynamic)");
+        assert_eq!(label(1), "100%");
+        assert_eq!(label(3), "67%");
+        assert_eq!(label(5), "58%");
+        assert_eq!(label(6), "33%");
+        assert_eq!(label(9), "92%");
+
+        assert_eq!(text_of(&r, 0), "Auto (dynamic)");
+        assert_eq!(text_of(&r, 5), "58%");
+        assert_eq!(text_of(&r, 10), "");
+
+        // With live options set via Settings::new, row_int and changed_text reflect Dynamic (0) vs fixed scales.
+        let opts = Arc::new(api::settings::options::MemOptions::default());
+        let _svc = api::settings::Settings::new(
+            Arc::clone(&opts) as Arc<dyn api::settings::OptionsFile>,
+            Box::new(|_, _| None),
+        );
+        assert_eq!(row_int(&r), 0, "unset resolution reads as legacy 0 (Auto)");
+        assert_eq!(changed_text(&[r.clone()]), "", "Dynamic default omitted from bug report");
+
+        opts.set_line("resolution", "0");
+        assert_eq!(row_int(&r), 0, "explicit Dynamic reads as legacy 0");
+        assert_eq!(changed_text(&[r.clone()]), "");
+
+        opts.set_line("resolution", "7");
+        assert_eq!(row_int(&r), 5, "58% (7/12) reads as legacy 5");
+        assert_eq!(changed_text(&[r.clone()]), "Render resolution: 58% (default: Auto (dynamic))\n");
+
+        opts.set_line("resolution", "8");
+        assert_eq!(row_int(&r), 3, "67% (8/12) reads as legacy 3");
+        assert_eq!(changed_text(&[r]), "Render resolution: 67% (default: Auto (dynamic))\n");
     }
 }

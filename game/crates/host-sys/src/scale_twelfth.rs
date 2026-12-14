@@ -82,4 +82,49 @@ mod tests {
         assert_eq!(drs_min_twelfth_from_option(-1), 6);
         assert_eq!(drs_min_twelfth_from_option(6), 6);
     }
+
+    #[test]
+    fn snap_twelfth_matches_main_rounded_percent_for_every_upscaler_and_twelfth() {
+        use crate::upscaler_spec::{UPSCALER_SPECS, has_twelfth, snap_twelfth};
+
+        // Main's exact rounded-percent snapping rule: nearest rounded display percent, larger twelfth on exact tie.
+        let main_snap = |mask: u16, twelfth: i64| -> u8 {
+            if !is_fixed_twelfth(twelfth) {
+                return 0;
+            }
+            if has_twelfth(mask, twelfth) {
+                return twelfth as u8;
+            }
+            let target = percent_of_twelfth(twelfth);
+            let mut best = 0u8;
+            let mut best_d = i64::MAX;
+            for t in MIN_TWELFTH..=MAX_TWELFTH {
+                if !has_twelfth(mask, i64::from(t)) {
+                    continue;
+                }
+                let d = (percent_of_twelfth(i64::from(t)) - target).abs();
+                if d < best_d || (d == best_d && t > best) {
+                    best = t;
+                    best_d = d;
+                }
+            }
+            best
+        };
+
+        for spec in UPSCALER_SPECS {
+            assert_eq!(snap_twelfth(spec.manual_twelfths, 0), 0, "{} Auto stays 0", spec.id);
+            for t in MIN_TWELFTH..=MAX_TWELFTH {
+                assert_eq!(
+                    snap_twelfth(spec.manual_twelfths, i64::from(t)),
+                    main_snap(spec.manual_twelfths, i64::from(t)),
+                    "{} manual snap mismatch at twelfth {t}",
+                    spec.id
+                );
+            }
+        }
+        // Key regression: Game's own at 58% (7/12) snaps to 50% (6/12, |58-50|=8), not 67% (8/12, |58-67|=9).
+        let game = UPSCALER_SPECS.iter().find(|s| s.id == "game").unwrap();
+        assert_eq!(snap_twelfth(game.manual_twelfths, 7), 6);
+        assert_eq!(game.legacy_toml_name, "game-s-own");
+    }
 }
