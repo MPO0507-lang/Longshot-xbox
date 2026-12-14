@@ -74,6 +74,8 @@
 //! a float here where the C took it for a whole number (and then refused it as not fitting).
 
 mod apply;
+/// A placement's hash as the link applier reads it (a 64-bit or a 32-bit one), for the checks that ask the same.
+pub(crate) use apply::place_hash as placement_hash;
 mod parse;
 pub(crate) mod value;
 

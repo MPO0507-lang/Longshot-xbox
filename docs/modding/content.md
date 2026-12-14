@@ -1270,9 +1270,15 @@ not there is the stage's error (`error`); without it every name is the model `<n
 
 ## What the log says of your content
 
-Beside what is refused, the stage says at each start what would go wrong in the game, in the log's `content:` lines: a
-placement of an actor the game does not have, a character with no walk or no way of standing, a walker placed far from its
-path, and a home's door that is not in the map. None of them stops your content.
+Beside what is refused, the stage says at each start what would go wrong in the game, in the log's `content:` lines,
+worked out from the game's files as they are then: a placement of an actor the game does not have (named by its first
+placement, or its change's file and placement; a later `changeActor`-style `change` of the same placement that sets an
+actor is the one that counts), a character with no walk or no way of standing, a walker of your own placement far from
+the straight spans of a path it walks (measured from the line between its points, the closing one of a circuit
+included, so a curve may bend farther), and a home's door that the map the schedule walks in does not have: neither a
+placement of yours in that file (by the id it has there: one `place()` made for both ages has another in each file, and
+one in the dynamic layer is in another file) nor one in the game's own static file, which another patch may still add.
+A game file that cannot be read says nothing. None of them stops your content.
 
 ## What is not yet
 

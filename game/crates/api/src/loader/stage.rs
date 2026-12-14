@@ -50,7 +50,7 @@ use crate::services::host::AudioDecode;
 
 /// The stage's folder in `modcache/`.
 pub const CONTENT_DIR: &str = "content";
-/// What to say of a stage's outputs at each start, one line each, beside their `plan.json` (none: no file).
+/// What was said of a stage's outputs, one line each, kept beside their `plan.json` (none: no file); each start works the notes out again.
 const NOTES_FILE: &str = "notes.txt";
 /// Script files a plan's key reads, at most.
 const PLAN_FILES: usize = 512;
@@ -629,18 +629,17 @@ impl Loader {
             }
         }
         let dir = self.cfg.cache_dir.join(CONTENT_DIR).join(format!("{key:016x}"));
-        // (what to say of it: written as it is made, and said again at each start. A folder made before the notes were
-        // has another key: `content::plan::VERSION` is in it, so no plan.json is found with notes never made)
+        // (what to say of it: worked out at each start from the game's files as they are now, so a change of the checks,
+        // or of a map or an actor the game has, shows at once; and kept beside the outputs for whoever reads the folder)
         let notes_path = dir.join(NOTES_FILE);
         let say = |line: &str| warn(&format!("mods: {id}: content: {line}"));
-        if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {
-            let notes = disk.read(&notes_path, PLAN_MAX).unwrap_or_default();
-            String::from_utf8_lossy(&notes).lines().for_each(say);
-            return Some((dir, None));
-        }
         let notes = c.notes(&game);
         notes.iter().for_each(|line| say(line));
-        if !notes.is_empty() && !(disk.make_dirs(&dir) && disk.write_atomic(&notes_path, notes.join("\n").as_bytes())) {
+        if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {
+            return Some((dir, None));
+        }
+        if !notes.is_empty() && !(disk.make_dirs(&dir) && disk.write_atomic(&notes_path, notes.join("
+").as_bytes())) {
             warn(&format!("mods: {id}: content: {} cannot be written", notes_path.display()));
         }
         let mut written = 0;
