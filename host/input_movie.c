@@ -55,7 +55,7 @@
    A playback started at run time first puts Link at the recording's first mark and facing and the camera at its first
    view, and starts once he stands still (movie_pose_step); one from the switches starts in place, as from the save.
    A recording made for assets/routes/ (HOS_INPUT_ROUTE=1, or the bridge's record route): no guest words and no addresses,
-   so it can be committed: views with the yaw and pitch alone, no menu mouse lines (a route uses the controller), and the
+   so it can be committed: views with the yaw and pitch alone, only stock tab names for menu choices, and the
    save it starts from in its header (HOS_INPUT_SAVE).
 
    Verify is exact only where the game is: the 60 cap with the Per frame game speed (system/gameplay:game_speed=0), the
@@ -164,6 +164,8 @@ enum { MOVIE_WANT_DEFAULT, MOVIE_WANT_FOLLOW };   /* (S.want) */
 #define MOVIE_VIEW_MIN 0.05f    /* (degrees: Follow's camera left where it is under it) */
 #define MOVIE_FOLLOW_LAG 2.0    /* (updates: the actor's direct set shows that many on) */
 #define MOVIE_FOLLOW_APART 0.01f   /* (metres: Follow's Link counted as apart past it) */
+#define MOVIE_FOLLOW_FRAMES 4.0    /* (the engine's real-time cap: the most game frames one update's step ever covers) */
+#define MOVIE_FOLLOW_SLACK 0.02    /* (a capped step measures a hair past four: clock rounding, not a stall) */
 
 /* (a replay's settings so far, under movie_lock: movie_options_play) */
 static int32_t movie_opt_v[MOVIE_OPTIONS];
@@ -573,16 +575,18 @@ static uint32_t movie_play_next(uint32_t next, double clock) {
         hos_log("input: playback waits at frame %u for its load to end (the recording's anchor %u)", at, S.anchors);
         return at;
     }
+    /* A hitch across the end must still deliver a final capture cancellation. */
+    if (next >= S.tape.end && S.tape.end && movie_missed_cancel(&S.tape, S.pad_frame, next))
+        return S.tape.end - 1;
     return next;
 }
 
 /* ---- the controller (nn_hid.c npad_states) ---- */
 
-/* Before each read of controller No.1: 0 when the read is to be made (the merge runs, and recording, hos_input_movie_end
-   takes its pad as the frame's); 1 when *given is the read's pad: a replay's (the recording's for this frame), or
-   recording, the frame's pad taken at its first read. */
+/* MOVIE_MERGE runs the normal merge, offered to hos_input_movie_end. Otherwise *given is
+   the raw pad for a fresh playback frame or a repeat of this frame in either mode. */
 int hos_input_movie_begin(MoviePad *given) {
-    if (movie_mode_now() == MOVIE_OFF) return 0;   /* (a player's game: no lock, no guest read) */
+    if (movie_mode_now() == MOVIE_OFF) return MOVIE_MERGE;   /* (a player's game: no lock, no guest read) */
     AcquireSRWLockExclusive(&movie_lock);
     const double clock = movie_clock();
     const int clocked = clock >= 0, new_frame = !clocked || clock != S.last_clock;   /* (no clock: each read a frame) */
@@ -623,7 +627,7 @@ int hos_input_movie_begin(MoviePad *given) {
             }
         }
     }
-    int r = 0;
+    int r = MOVIE_MERGE;
     if (movie_on()) {
         if (movie_mode == MOVIE_PLAY && S.frame >= S.tape.end) {
             S.over = 1;   /* (this read is the player's again: the recording ended with the frame before) */
@@ -631,17 +635,24 @@ int hos_input_movie_begin(MoviePad *given) {
             else movie_summary("over");
             hos_log("input: the player's input from here");
         } else if (movie_mode == MOVIE_PLAY) {
-            if (S.pad_frame != S.frame) {
+            r = S.pad_frame == S.frame ? MOVIE_REPEAT_PAD : MOVIE_PLAY_PAD;
+            if (r == MOVIE_PLAY_PAD) {
+                const int missed = movie_missed_cancel(&S.tape, S.pad_frame, S.frame);
                 movie_tape_pad(&S.tape, S.frame, &S.frame_pad);
                 S.pad_frame = S.frame;
                 MovieRun ended;
-                char line[256];
+                char line[512];
+                /* Re-record the cancellation after the last pad actually delivered.
+                   Only the live handoff needs to distinguish before from after. */
+                if (S.rec && missed && movie_rec_cancel(&S.run, &ended))
+                    movie_write(line, movie_pad_line(line, sizeof line, ended.f, ended.frames, &ended.pad));
                 if (S.rec && movie_rec_step(&S.run, S.frame, &S.frame_pad, &ended))
                     movie_write(line, movie_pad_line(line, sizeof line, ended.f, ended.frames, &ended.pad));
+                if (missed) S.frame_pad.pause_cancel |= MOVIE_CANCEL_BEFORE;
             }
-            *given = S.frame_pad, r = 1;
+            *given = S.frame_pad;
         } else if (S.pad_frame == S.frame) {
-            *given = S.frame_pad, r = 1;   /* (recording: a later read of the frame gets its first read's pad) */
+            *given = S.frame_pad, r = MOVIE_REPEAT_PAD;
         }
         if (!S.over) S.reads++;
     }
@@ -659,9 +670,21 @@ void hos_input_movie_end(const MoviePad *p) {
     if (movie_on() && movie_mode == MOVIE_RECORD && S.pad_frame != S.frame) {
         S.frame_pad = *p, S.pad_frame = S.frame;
         MovieRun ended;
-        char line[256];
+        char line[512];
         if (movie_rec_step(&S.run, S.frame, p, &ended))
             movie_write(line, movie_pad_line(line, sizeof line, ended.f, ended.frames, &ended.pad));
+    }
+    ReleaseSRWLockExclusive(&movie_lock);
+}
+
+/* Only the logical cancel reaches a recording. No text, binding or synthetic game Back. */
+void hos_input_movie_pause_cancel(void) {
+    if (__atomic_load_n(&movie_mode, __ATOMIC_ACQUIRE) != MOVIE_RECORD) return;
+    AcquireSRWLockExclusive(&movie_lock);
+    MovieRun prefix;
+    if (movie_mode == MOVIE_RECORD && movie_on() && movie_rec_cancel(&S.run, &prefix)) {
+        char line[512];
+        movie_write(line, movie_pad_line(line, sizeof line, prefix.f, prefix.frames, &prefix.pad));
     }
     ReleaseSRWLockExclusive(&movie_lock);
 }
@@ -829,11 +852,14 @@ void hos_input_movie_cam_end(const MovieCam *c) {
 
 /* ---- the menu mouse (game-core's menus.rs) ---- */
 
-/* recording: a focus change (kind 1, the button) or an Items page choice (kind 2, the key) the mouse made on this screen */
+/* Recording: a focus change (kind 1, the button) or an Items choice or pause tab (kind 2, the key). */
 void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key) {
     if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;
     AcquireSRWLockExclusive(&movie_lock);
-    if (movie_on() && !S.route) {   /* (a route has no addresses: it uses the controller in the menus) */
+    /* A stock tab is a fixed name. No guest addresses, arbitrary keys or mod identities in a route. */
+    const int stock = kind == 2 && key && (!strcmp(key, "tab:collection") || !strcmp(key, "tab:equipment") ||
+                                          !strcmp(key, "tab:items") || !strcmp(key, "tab:system"));
+    if (movie_on() && (!S.route || stock)) {
         MovieMenu m;
         memset(&m, 0, sizeof m);
         m.f = movie_hook_frame(), m.kind = (uint8_t)kind, m.screen = screen, m.button = button;
@@ -846,10 +872,11 @@ void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char
 
 /* playing: the next of the recording's menu choices for this screen at this frame (1, *out filled), else 0. The caller
    says with hos_input_movie_menu_done whether the game took it: the file's button is checked against the screen first */
-int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) {
+int hos_input_movie_menu_take(uint64_t screen, int pause, MovieMenu *out) {
     if (!hos_input_movie_playing()) return 0;
     AcquireSRWLockExclusive(&movie_lock);
-    const MovieMenu *m = movie_on() && !S.held ? movie_tape_menu(&S.tape, movie_hook_frame(), screen, &S.menu_missed) : NULL;
+    const MovieMenu *m = movie_on() && !S.held ?
+        movie_tape_menu(&S.tape, movie_hook_frame(), screen, pause, &S.menu_missed) : NULL;
     if (m) *out = *m;
     ReleaseSRWLockExclusive(&movie_lock);
     return m != NULL;
@@ -1062,7 +1089,10 @@ static void movie_prep_step(void) {
    actor's own direct set (no sweep) shows two updates on, after his own move of the update between, so he is set where the
    recording has him MOVIE_FOLLOW_LAG updates of game time on, less one update of its velocity then, and his velocity is set
    to that (a velocity left to his controller ran away: in the air he fell faster at every update while set back). The
-   distance before each pin is what the end reports */
+   distance before each pin is what the end reports; the HOS_INPUT_SYNC_MAX limit on it is a distance at a one-game-frame
+   step, scaled by the game frames between the updates, never below one frame's and never past four's: a slow PC's own
+   move of those frames between pins is not a divergence, and a faster game keeps the plain limit (issue 3821: the
+   benchmark's route, given up on a Deck at ~25 fps) */
 static int movie_follow(const float pos[3], double now, double prev_update, uint32_t k, uint32_t fr, float to[3],
                         float *to_face, float to_vel[3]) {
     float want[3];
@@ -1071,6 +1101,18 @@ static int movie_follow(const float pos[3], double now, double prev_update, uint
     const float d = movie_dist(pos, want);
     /* (pinned at every S.sync-th update, as Verify corrects: the bridge's and the menu's interval; past the settle) */
     const int pin = S.checked < MOVIE_SETTLE || S.sync <= 1 || k % (uint32_t)S.sync == 0;
+    /* (the diverge limit scales with the update's game frames: Link's own move between pins covers as many metres as
+       the frames between updates, so a Deck at 22 fps is ~1 m past a mark where at 60 it is 0.35 - the same route, a
+       slower PC, and the one that most needs the measurement (issue 3821). It never tightens below the one-frame
+       limit: at a faster game's step his own move is smaller, but the pin's lag correction costs as much as it ever
+       did. The scaling runs from one frame to the engine's four-frame step cap, slack for clock rounding included;
+       a gap outside that range is no ordinary update - a pause, a resume, a stall between Link's updates - and the
+       plain one-frame limit stands there: a wide tolerance is for the machine playing the route, not for a clock
+       leaping over it) */
+    const double gap = prev_update >= 0 && now > prev_update ? now - prev_update : 1.0;
+    const double cap_step = gap < 1.0 ? 1.0 : (gap <= MOVIE_FOLLOW_FRAMES + MOVIE_FOLLOW_SLACK ?
+                          (gap > MOVIE_FOLLOW_FRAMES ? MOVIE_FOLLOW_FRAMES : gap) : 1.0);
+    const float apart_max = S.sync_max * (float)cap_step;
     if (++S.checked > MOVIE_SETTLE) {
         if (d > MOVIE_FOLLOW_APART) {
             if (!S.drifts)
@@ -1082,10 +1124,10 @@ static int movie_follow(const float pos[3], double now, double prev_update, uint
             S.syncs_link++, S.sync_total += d;
             if (d > S.sync_largest) S.sync_largest = d;
         }
-        if (d > S.sync_max) {
-            char why[96];
-            snprintf(why, sizeof why, "Link %.3f m from the recording, past HOS_INPUT_SYNC_MAX (%.2f m)", (double)d,
-                     (double)S.sync_max);
+        if (d > apart_max) {
+            char why[128];
+            snprintf(why, sizeof why, "Link %.3f m from the recording, past %.2f m (HOS_INPUT_SYNC_MAX %.2f m x step %.2f)",
+                     (double)d, (double)apart_max, (double)S.sync_max, cap_step);
             movie_diverge(fr, why);
             return 0;
         }
