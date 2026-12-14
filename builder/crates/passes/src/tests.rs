@@ -173,6 +173,38 @@ fn count(f: &Function, pred: impl Fn(&Op) -> bool) -> usize {
 }
 
 #[test]
+fn a_signed_condition_of_a_compare_in_its_block_is_the_operands_compared() {
+    const CMP_X0_X1: u32 = 0xeb01_001f; // cmp x0, x1
+    const CSET_X2_GE: u32 = 0x9a9f_b7e2; // cset x2, ge
+    const CCMP_X0_X1: u32 = 0xfa41_0000; // ccmp x0, x1, #0, eq
+    let mut f = lowered(&[Some(CMP_X0_X1), Some(CSET_X2_GE)]);
+    simplify(&mut f);
+    f.verify().unwrap();
+    let sge = |f: &Function| {
+        count(f, |op| match *op {
+            Op::Cmp(mir::Pred::Sge, a, b) => {
+                matches!(f.inst(a).op, Op::Get(mir::Loc::X(0))) && matches!(f.inst(b).op, Op::Get(mir::Loc::X(1)))
+            }
+            _ => false,
+        })
+    };
+    assert_eq!(sge(&f), 1, "{f}");
+    // (a CCMP's flags are chosen by its condition: its GE stays the flags' formula)
+    let mut f = lowered(&[Some(CMP_X0_X1), Some(CCMP_X0_X1), Some(CSET_X2_GE)]);
+    simplify(&mut f);
+    f.verify().unwrap();
+    assert_eq!(count(&f, |op| matches!(op, Op::Cmp(mir::Pred::Sge, ..))), 0, "{f}");
+    // (the identity itself, for every pair of 8-bit operands: N == V of a - b is a >= b, signed)
+    for a in i8::MIN..=i8::MAX {
+        for b in i8::MIN..=i8::MAX {
+            let r = a.wrapping_sub(b);
+            let (n, v) = (r < 0, (a ^ r) & (!b ^ r) < 0);
+            assert_eq!(n == v, a >= b, "{a} - {b}");
+        }
+    }
+}
+
+#[test]
 fn a_location_read_after_its_write_is_the_written_value() {
     let mut f = lowered(&[Some(ADD_X0_1), Some(ADD_X1_X0_1)]);
     assert_eq!(count(&f, |op| matches!(op, Op::Get(mir::Loc::X(0)))), 2);
