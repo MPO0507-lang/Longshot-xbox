@@ -25,10 +25,20 @@ static void authored(HosCrashContext *c, int reason) {
     c->guest_registers = guest;
 }
 
+/* (host/posix/windows.h's CONTEXT as the game's signal bridge fills it, win32_posix.c context_from: its head, rax to
+   r15 in Windows' order and rip as words, then EFlags) */
+static struct { uint64_t gpr[16], rip; uint32_t eflags, flags; } host_context;
+
 static void on_segv(int sig, siginfo_t *si, void *uctx) {
     const ucontext_t *uc = (const ucontext_t *)uctx;
+    static const int order[16] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+                                  REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+    for (int i = 0; i < 16; i++) host_context.gpr[i] = (uint64_t)uc->uc_mcontext.gregs[order[i]];
+    host_context.rip = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
+    host_context.eflags = (uint32_t)uc->uc_mcontext.gregs[REG_EFL];
     HosCrashContext c;
     authored(&c, HOS_CRASH_REASON_SIGNAL);
+    c.native_context = &host_context;   /* (as mkw_glue.c record_exception passes the bridge's on Linux) */
     c.signal_number = sig, c.signal_code = si->si_code;
     c.fault_address = (uintptr_t)si->si_addr;
     c.pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];

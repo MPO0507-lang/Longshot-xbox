@@ -15,6 +15,9 @@ TEST_CASE("the report, fatal errors and the start keep their order") {
     src_in_order(report, {"record_exception(info);", "const int log_report = hos_log_crash_begin();", "hos_log(",
                           "GetModuleHandleExA("});
     CHECK(report.rfind("hos_log(") < report.find("if (log_report) hos_log_crash_end();"));
+    // (the builder's record gets the fault's registers on both systems: on Linux the signal bridge's CONTEXT)
+    src_in_order(src_block(glue, "static void record_exception("),
+                 {"context.native_context = info->ContextRecord;", "#ifdef _WIN32"});
     src_has_all(report, {"CRASH: exception %#lx (%s %#llx, guest %#llx) at %s+%#llx", "CRASH: host backtrace:",
                          "CRASH: thread %s, sp %#llx", "CRASH: guest backtrace: lr %#llx",
                          "CRASH: [x%d+%#05x] %016llx %016llx %016llx %016llx"});
@@ -116,8 +119,19 @@ struct Run {
         return it->second[0];
     }
 };
+static std::string game_of(const TempDir& tmp, const std::string& mode, const std::string& copy) {
+    return tmp / (mode + "-" + copy);
+}
+// (the host's side of a crash the builder keeps beside the minidump's place: bug-reports/local-only/<record>.host.txt,
+// "" when there is none)
+static std::string host_side(const TempDir& tmp, const std::string& mode, const std::string& copy, const std::string& record) {
+    std::smatch m;
+    if (!std::regex_search(record, m, std::regex("^record: (\\S+)\\.txt"))) return "";
+    const std::string p = game_of(tmp, mode, copy) + "/bug-reports/local-only/" + m[1].str() + ".host.txt";
+    return std::filesystem::exists(p) ? read_file(p) : "";
+}
 static Run run(const TempDir& tmp, const std::string& mode, const std::string& copy = "") {
-    const std::string game = tmp / (mode + "-" + copy), err = game + ".err";
+    const std::string game = game_of(tmp, mode, copy), err = game + ".err";
     std::filesystem::create_directories(game + "/logs");
     Run r;
     const std::string out = run_out("USER=private-user \"" + example + "\" \"" + self_exe + "\" " + mode + " \"" + game + "\" " +
@@ -189,11 +203,22 @@ TEST_CASE("the builder reads the game's crash record") {
             REQUIRE(r.v["guest_backtrace"].size() >= 2);
             CHECK((r.v["guest_backtrace"][0] == "0x80005678" && r.v["guest_backtrace"][1] == "0x80001234"));
             CHECK(r.one("record_complete") == "yes");
+            const std::string host = host_side(tmp, mode, copy, r.record);
             if (std::string(mode) == "segv") {
                 CHECK((src_has(r.head, "exit: signal") && r.one("signal") == "11" && r.one("signal_code") == "1"));
                 CHECK((r.one("reason") == "fatal signal" && r.one("fault_address_class") == "other"));
                 CHECK(src_has(r.err, "CRASH: went on after the builder's read"));
+                // (the host's registers at the fault, kept local; the code around rip read by the builder from outside,
+                // none when only the game's own copies could be had)
+                CAPTURE(host);
+                CHECK(std::regex_search(host, std::regex("\nrax [0-9a-f]{16}  rcx [0-9a-f]{16}  rdx [0-9a-f]{16}  rbx [0-9a-f]{16}\n")));
+                CHECK(std::regex_search(host, std::regex("\nrip [0-9a-f]{16}  eflags [0-9a-f]{8}\n")));
+                CHECK(src_has(host, "guest registers at "));
+                if (*copy) CHECK((src_has(host, "code: not read") && !src_has(host, "code from rip")));
+                else CHECK(std::regex_search(host, std::regex("code from rip \\(\\d+ bytes at [0-9a-f]{16}\\):\n[0-9a-f]{2} ")));
+                CHECK(!src_has(r.record, "\nrax "));   // (the record, which a report quotes, holds none of it)
             } else {
+                CHECK(host.empty());   // (a fatal error has no fault's registers)
                 CHECK((src_has(r.head, "exit: 3") && r.one("reason") == "hos_fatal"));
                 CHECK(src_has(r.err, "FATAL: went on (1 0)"));   // (the first fault wins; the second writes nothing)
             }

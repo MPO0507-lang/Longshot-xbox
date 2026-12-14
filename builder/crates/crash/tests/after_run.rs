@@ -65,6 +65,111 @@ fn crashed(started: i64) -> End {
     End { head: Head::parse(&b), seen: Some(seen) }
 }
 
+/// A crash whose block also holds the host's registers at the fault (host/hos_crash_record.h `host`, `guest_file`,
+/// `HOS_CRASH_F_HOST`), rip 0x1400 in longshot-game, with the code around rip read: 1024 bytes before it and 256 from
+/// it, each byte its address' low byte.
+fn crashed_with_host(started: i64) -> End {
+    let mut end = crashed(started);
+    let seen = end.seen.as_mut().unwrap();
+    let b = &mut seen.block;
+    b[44..48].copy_from_slice(&8u32.to_le_bytes()); // (HOS_CRASH_F_HOST)
+    b[48..56].copy_from_slice(&0x1400u64.to_le_bytes());
+    let host: [u64; 18] = [
+        0x1111_1111_1111_1111,
+        0x2222_2222_2222_2222,
+        0x3333_3333_3333_3333,
+        0x4444_4444_4444_4444,
+        0x7ffc_1234_5670,
+        0x7ffc_1234_56a0,
+        0x8079_e138,
+        0x1000_0000_0000,
+        8,
+        9,
+        0xaa,
+        0xbb,
+        0xccd,
+        0xddd_dddd,
+        0x0eee_eeee_eeee_eeee,
+        0xffff_ffff_ffff_fff1,
+        0x1400,
+        0x10246,
+    ];
+    for (k, v) in host.iter().enumerate() {
+        b[576 + k * 8..584 + k * 8].copy_from_slice(&v.to_le_bytes());
+    }
+    b[720..728].copy_from_slice(&0x7f00_dead_b000u64.to_le_bytes());
+    seen.memory.push((0x1000, (0x1000u64..0x1500).map(|a| a as u8).collect()));
+    end.head = Head::parse(&seen.block);
+    end
+}
+
+#[test]
+fn the_host_side_of_a_crash_stays_in_a_local_file() {
+    let game = folder("crash-host-side");
+    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (write 0x8079e228) at longshot-game+0x400"]);
+    let paths = Paths::of_game(&game);
+    let started = store::now() - 60;
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 4250, started, exit: Exit { code: Some(139) }, oom: false, end: crashed_with_host(started) },
+    )
+    .expect("a crash");
+    let name = s.record_name.clone().expect("the builder's record");
+    let stem = name.strip_suffix(".txt").unwrap();
+    let host = std::fs::read_to_string(game.join("bug-reports/local-only").join(format!("{stem}.host.txt")))
+        .expect("the host's side, beside the minidump's place");
+    for want in [
+        "rax 1111111111111111  rcx 2222222222222222  rdx 3333333333333333  rbx 4444444444444444\n",
+        "rsp 00007ffc12345670  rbp 00007ffc123456a0  rsi 000000008079e138  rdi 0000100000000000\n",
+        "r8  0000000000000008  r9  0000000000000009  r10 00000000000000aa  r11 00000000000000bb\n",
+        "r12 0000000000000ccd  r13 000000000ddddddd  r14 0eeeeeeeeeeeeeee  r15 fffffffffffffff1\n",
+        "rip 0000000000001400  eflags 00010246\n",
+        "guest registers at 00007f00deadb000",
+        "code before rip (1024 bytes from 0000000000001000):\n00 01 02 03 04 05 06 07",
+        "code from rip (256 bytes at 0000000000001400):\n00 01 02 03 04 05 06 07",
+        &name,
+    ] {
+        assert!(host.contains(want), "{want:?} in:\n{host}");
+    }
+    // (nothing of it anywhere a report or an issue takes: the record, the report's lines)
+    let record = std::fs::read_to_string(game.join("bug-reports/pending").join(&name)).unwrap();
+    let (json, shown) = s.build_report().unwrap();
+    for text in [&record, &json, &shown] {
+        assert!(!text.contains("1111111111111111") && !text.contains("deadb000"), "{text}");
+    }
+}
+
+#[test]
+fn a_host_side_whose_code_could_not_be_read_keeps_its_registers() {
+    let game = folder("crash-host-side-no-code");
+    log(&game, &[]);
+    let paths = Paths::of_game(&game);
+    let started = store::now() - 60;
+    let mut end = crashed_with_host(started);
+    end.seen.as_mut().unwrap().memory.clear();
+    let s = crash::after_run(&paths, &Run { pid: 4251, started, exit: Exit { code: Some(139) }, oom: false, end })
+        .expect("a crash");
+    let name = s.record_name.clone().unwrap();
+    let host = std::fs::read_to_string(
+        game.join("bug-reports/local-only").join(format!("{}.host.txt", name.strip_suffix(".txt").unwrap())),
+    )
+    .unwrap();
+    assert!(host.contains("rip 0000000000001400  eflags 00010246") && host.contains("code: not read"), "{host}");
+    assert!(!host.contains("code from rip"), "{host}");
+}
+
+#[test]
+fn a_crash_without_the_host_side_writes_no_host_file() {
+    let game = folder("crash-no-host-side");
+    log(&game, &[]);
+    let paths = Paths::of_game(&game);
+    let started = store::now() - 60;
+    crash::after_run(&paths, &Run { pid: 4252, started, exit: Exit { code: Some(139) }, oom: false, end: crashed(started) })
+        .expect("a crash");
+    let local = game.join("bug-reports/local-only");
+    assert!(!local.exists() || std::fs::read_dir(&local).unwrap().next().is_none(), "nothing local-only");
+}
+
 /// A run whose block was mapped and left: no clean end (`quit`: the player had asked to quit).
 fn left(quit: bool) -> End {
     End {
