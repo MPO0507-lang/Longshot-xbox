@@ -4080,6 +4080,12 @@ void gpl_build_cold(const Program& p, const NvnState& s, const Targets& at, VkPr
     std::lock_guard lk(gpl_mu);
     gpl_libs[key] = made;
 }
+/// (FanKey, fan_key.h) The class a pipeline is keyed by (pipeline_key, the input hash, the fast-path table): topology_class,
+/// and on MoltenVK fans apart. MoltenVK converts a fan by its pipeline's static topology, not the one set per draw, so a key
+/// shared by fans and the class's other topologies drew one of them wrong. Every other driver: topology_class
+static int pipeline_class(VkPrimitiveTopology t) {
+    return fan_key::key_class(topology_class(t), dev.driver_id == VK_DRIVER_ID_MOLTENVK, t == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
+}
 /// cold: the keys of the pre-rasterization and fragment libraries this call found cold (0: not)
 VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, uint64_t cold[2]) {
 #ifdef TRACY_ENABLE
@@ -4087,7 +4093,7 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
 #endif
     if (at.n < 0 || at.n > 8) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
     const uint64_t program = mix(p.key, p.variant);
-    uint64_t input = (uint64_t)topology_class(topo) + 1;   // (FanKey: its input assembly's topology is the library's)
+    uint64_t input = (uint64_t)pipeline_class(topo) + 1;   // (FanKey: its input assembly's topology is the library's)
     if (!p.mesh && !p.fallback) {
         const Shader::Info& vs = p.stages[0].info;
         for (int i = 0; i < 16; i++)
@@ -4244,7 +4250,7 @@ const Shader::Info* vertex_info(const Program& p) {
 KeyInputs key_inputs(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
     KeyInputs k;
     k.prog = p.key, k.variant = p.variant;
-    k.topo_class = (uint64_t)topology_class(topo), k.samples = (uint64_t)at.samples;   // (FanKey: fans apart on MoltenVK)
+    k.topo_class = (uint64_t)pipeline_class(topo), k.samples = (uint64_t)at.samples;   // (FanKey: fans apart on MoltenVK)
     k.vertex_input = !p.mesh && !p.fallback;
     if (k.vertex_input) {
         const Shader::Info& vs = *vertex_info(p);
@@ -4342,7 +4348,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     // (longshot: and which variant: p.key is the same for all the variants of a program by its textures' types, and a draw of
     // one ran another's shaders under its own descriptors)
     const int mode = pipe_fast_mode;
-    const int topo_c = topology_class(topo);
+    const int topo_c = pipeline_class(topo);   // (FanKey: as pipeline_key)
     uint8_t eds_mask = 0;
     uint16_t vloads_mask = 0;
     uint32_t fs_write_mask = 0;
