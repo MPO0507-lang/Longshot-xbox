@@ -1238,7 +1238,7 @@ mod tests {
         assert!(nodes < 3 * COPIES, "the document stays within the bound: {nodes} nodes");
         // (a copy that would go deeper than a patch's containers may is refused)
         let mut deep = Node::Int(0);
-        for _ in 0..crate::patch::DEPTH - 2 {
+        for _ in 0..crate::patch::DEPTH - 1 {
             deep = Node::Array(vec![deep]);
         }
         let mut d = doc(dict(vec![("A", deep), ("B", Node::Array(vec![]))]));

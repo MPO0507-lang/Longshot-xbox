@@ -2786,7 +2786,7 @@ mod tests {
     fn state_alone() -> (Content, Village) {
         let mut c = Content::new("a/b", "");
         let def = r#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
-            "states": [{"flag": "Game_Flag", "holds": false, "actions": [{"go": [5, 0, 5], "holds": false}]}]}"#;
+            "states": [{"flag": "Game_Flag", "actions": [{"go": [5, 0, 5], "holds": false}]}]}"#;
         c.declare("schedule", def.as_bytes()).unwrap();
         (c, village())
     }
