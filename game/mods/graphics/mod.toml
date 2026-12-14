@@ -437,7 +437,7 @@ hintWhen = [
 ]
 type = "choice"
 options = [
-  { label = "2048x1152 (16:9, Game's reduced)", hint = "The game's own reduced size, 80% of its 2560x1440: lighter on the GPU." },
+  { label = "2048x1152 (16:9)", hint = "The game's own reduced size, 80% of its 2560x1440: lighter on the GPU." },
 ]
 choicesFrom = "outputSizes"
 codec = "size"

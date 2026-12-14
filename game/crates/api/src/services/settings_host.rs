@@ -357,24 +357,21 @@ fn name_json(name: &str) -> J {
 }
 
 /// An output size's choice: Custom for the player's own (Custom output size says which), else the picture it makes
-/// (the Aspect ratio's widening) and its shape, `Native` the monitor's own size, `Game's` the game's own 2560x1440,
-/// `Game's reduced` its reduced 2048x1152.
+/// (the Aspect ratio's widening) and its shape: `Native` the monitor's own size, the game's own 2560x1440 `Game's`
+/// alone.
 fn size_json(z: &host_sys::settings_link::LsSize) -> J {
     if z.custom != 0 {
         return text_json("Custom");
     }
     let (w, h) = if z.picture_w != 0 { (z.picture_w, z.picture_h) } else { (z.w, z.h) };
     let shape = super::output::shape((u32::from(w), u32::from(h)));
-    let key = if z.native != 0 {
-        "%ux%u (%s, Native)"
-    } else if z.reduced != 0 {
-        "%ux%u (%s, Game's reduced)"
+    if z.native != 0 {
+        json!({ "key": "%ux%u (%s, Native)", "vars": [w, h, shape] })
     } else if (w, h) == (2560, 1440) {
-        "%ux%u (%s, Game's)"
+        json!({ "key": "%ux%u (Game's)", "vars": [w, h] })
     } else {
-        "%ux%u (%s)"
-    };
-    json!({ "key": key, "vars": [w, h, shape] })
+        json!({ "key": "%ux%u (%s)", "vars": [w, h, shape] })
+    }
 }
 
 /// The choices a row's own go on with (`choicesFrom`), from this PC's capabilities; none for a list they do not carry.
@@ -2465,7 +2462,7 @@ mod tests {
         caps.sizes[1] = host_sys::settings_link::LsSize { w: 3840, h: 2160, native: 1, ..Default::default() };
         caps.locked[0].key[..10].copy_from_slice(b"output_res");
         caps.locked[0].why[..4].copy_from_slice(b"Busy");
-        let r = choice("output_res", &["2048x1152 (16:9, Game's reduced)"], Some("outputSizes"), 2);
+        let r = choice("output_res", &["2048x1152 (16:9)"], Some("outputSizes"), 2);
         let d = service_decl_json(&r, Some(&caps));
         assert_eq!((d["lo"].clone(), d["hi"].clone()), (json!(0), json!(2)), "its own, then the PC's two");
         assert_eq!(
@@ -2525,7 +2522,7 @@ mod tests {
         caps.sizes[1] = wide(5120, 2880);
         caps.sizes[2] = LsSize { native: 1, ..wide(5120, 2160) };
         caps.sizes[3] = LsSize { custom: 1, ..Default::default() };
-        let r = choice("output_res", &["2048x1152 (16:9, Game's reduced)"], Some("outputSizes"), 3);
+        let r = choice("output_res", &["2048x1152 (16:9)"], Some("outputSizes"), 3);
         let d = service_decl_json(&r, Some(&caps));
         assert_eq!(d["shownOrder"], json!([4, 3, 1, 2, 0]), "Custom, 5120x2160's three, the game's own");
         assert_eq!(d["notPickable"], json!([4]), "the empty Custom alone");
@@ -2999,7 +2996,7 @@ mod tests {
         let list = out.as_array().expect("array");
         assert_eq!(list[1], "1280x720 (16:9)");
         assert_eq!(list[2], "1920x1080 (16:9, Native)");
-        assert_eq!(list[3], "2560x1440 (16:9, Game's)");
+        assert_eq!(list[3], "2560x1440 (Game's)");
         assert!(asked_res <= 1, "expected <= 1 capabilities() call for 4 choicesFrom values, got {asked_res}");
 
         // decls() caches per (mod_id, generation, keys, pages) and invalidates when generation moves on.

@@ -400,7 +400,7 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   drawn, where the choice changes nothing: the Handheld profile draws the game's 16:9, an **Output resolution** of
   another shape than 16:9 (1024x768, 2560x1080) draws that shape, and on a 16:9 monitor the two are the same picture.
   **Output resolution** lists the sizes largest first, each with its picture's shape: your screen's own marked
-  "Native", the game's own 2560x1440 "Game's" and its reduced 2048x1152 "Game's reduced". Each entry is named by the
+  "Native" and the game's own 2560x1440 "Game's". Each entry is named by the
   picture it makes: with the Aspect ratio at your monitor's shape, a 16:9 size is drawn at that shape (1920x1080 makes
   2560x1080 on a 21:9 screen), and sizes that make the same picture are listed once. A size larger than your screen is drawn at that size and scaled down. For a size the menu doesn't offer, choose
   **Custom** at the top of the list and type it in **Custom output size** (`<width>x<height>`, each side a multiple of

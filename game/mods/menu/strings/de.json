@@ -1153,7 +1153,5 @@
  "The game's whole frame, HUD included, before it is scaled to the window, each size with its picture's shape. A size that is not 16:9 draws its own shape, whatever the Aspect ratio. Docked only. On supported Windows setups, 1024x576 can be previewed from 1280x720. Other changes apply after a restart.": "Das ganze Bild des Spiels samt HUD, bevor es auf das Fenster skaliert wird, jede Größe mit der Form ihres Bildes. Eine Größe, die nicht 16:9 ist, zeichnet ihre eigene Form, wie auch immer das Seitenverhältnis steht. Nur gedockt. Auf unterstützten Windows-Systemen lässt sich 1024x576 aus 1280x720 heraus vorschauen. Andere Änderungen gelten nach einem Neustart.",
  "%ux%u (%s)": "%ux%u (%s)",
  "%ux%u (%s, Native)": "%ux%u (%s, Nativ)",
- "%ux%u (%s, Game's)": "%ux%u (%s, des Spiels)",
- "%ux%u (%s, Game's reduced)": "%ux%u (%s, des Spiels, reduziert)",
- "2048x1152 (16:9, Game's reduced)": "2048x1152 (16:9, des Spiels, reduziert)"
+ "%ux%u (Game's)": "%ux%u (des Spiels)"
 }

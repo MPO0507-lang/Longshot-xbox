@@ -1162,7 +1162,5 @@
  "The game's whole frame, HUD included, before it is scaled to the window, each size with its picture's shape. A size that is not 16:9 draws its own shape, whatever the Aspect ratio. Docked only. On supported Windows setups, 1024x576 can be previewed from 1280x720. Other changes apply after a restart.": "游戏的完整画面（含HUD）在缩放到窗口之前的尺寸，每个尺寸都标出其画面的比例。不是16:9的尺寸会按自己的比例绘制，与宽高比设置无关。仅限TV模式。在受支持的 Windows 环境中，可从 1280x720 预览 1024x576。其他更改在重启后生效。",
  "%ux%u (%s)": "%ux%u (%s)",
  "%ux%u (%s, Native)": "%ux%u (%s，原生)",
- "%ux%u (%s, Game's)": "%ux%u (%s，游戏原生)",
- "%ux%u (%s, Game's reduced)": "%ux%u (%s，游戏原生缩小)",
- "2048x1152 (16:9, Game's reduced)": "2048x1152 (16:9，游戏原生缩小)"
+ "%ux%u (Game's)": "%ux%u (游戏原生)"
 }

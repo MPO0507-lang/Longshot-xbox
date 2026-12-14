@@ -5,8 +5,8 @@
 //! with, or one typed since), else empty (no size: the menu asks for one). Each with the picture it makes (a size of a
 //! shape of its own takes that shape, a 16:9 one the screen's where the Aspect ratio follows it) and whether that is
 //! the screen's own size. The shapes are those of the sizes, and of the sizes met while running (another monitor's, a
-//! size previewed); the Aspect ratio offers the main monitor's among them (the one the host widens to), its value 1
-//! (`ultrawide=1`), after the game's 16:9.
+//! size previewed); the Aspect ratio offers the one the host widened to among them (the saved fullscreen monitor's,
+//! else the main one's), its value 1 (`ultrawide=1`), after the game's 16:9.
 //!
 //! `HOS_DISPLAY_MODES=<w>x<h>,...` stands for the screen's modes for a run; `HOS_WIDE_MAX_PX` bounds a widened picture.
 //! The size arithmetic mirrors `host/hos_wide_size.h`, which the host starts the picture with.
@@ -262,6 +262,10 @@ pub struct Output {
     screens: Screens,
     /// The sizes were read once the game had a window: its monitor's, not the one guessed before there was one.
     windowed: bool,
+    /// The monitor the host widened the picture to at the start: the window's as first read, before there was a window
+    /// (the saved fullscreen monitor, else the main one: `hos_monitor_screen_size`, host/hos_main.c), kept while the
+    /// window moves.
+    widened: Option<Size>,
 }
 
 /// A screen's own size among the modes, and its shape at the most pixels a picture takes when the size itself is past
@@ -281,6 +285,7 @@ impl Output {
     #[must_use]
     pub fn new(start: Start, screens: Screens) -> Self {
         let mut o = Output { start, screens, ..Output::default() };
+        o.widened = o.screens.window.or(o.screens.main);
         let forced = o.start.forced_modes.as_deref().map(parse_list);
         let mut modes = forced.clone().unwrap_or_else(|| o.screens.modes.clone());
         if forced.is_none() {
@@ -338,6 +343,11 @@ impl Output {
         self.screens.main.or(self.screens.window)
     }
 
+    /// The monitor the host widened the picture to ([`Output::widened`]), else the main one.
+    fn widened_to(&self) -> Option<Size> {
+        self.widened.or_else(|| self.main())
+    }
+
     fn max_pixels(&self) -> f64 {
         f64::from(self.start.max_pixels.unwrap_or(5120 * 2160))
     }
@@ -390,6 +400,7 @@ impl Output {
             next.chose(size);
         }
         next.windowed = true;
+        next.widened = self.widened.or(next.widened);
         *self = next;
     }
 
@@ -418,9 +429,9 @@ impl Output {
         shapes.contains(&name).then_some(name)
     }
 
-    /// The main monitor's shape, the one the host widens the picture to, when it is one offered.
+    /// The shape of the monitor the host widened the picture to, when it is one offered.
     fn host_shape(&self, shapes: &[String]) -> Option<String> {
-        let name = shape(self.main()?);
+        let name = shape(self.widened_to()?);
         shapes.contains(&name).then_some(name)
     }
 
@@ -464,10 +475,8 @@ impl Output {
         let mut out = size;
         let own = own_shape(out);
         if !self.start.handheld && (own || follows) {
-            let want = if own { ratio(out) } else { self.main().map_or(0.0, ratio) };
-            // (narrowed from wider than square; for a headset, from any shape: host/hos_wide_size.h hos_wide_shown)
-            let narrowest = if self.start.headset { 0.0 } else { 1.0 };
-            if want > WIDE * 1.01 || (want > narrowest && want < WIDE * 0.99) {
+            let want = if own { ratio(out) } else { self.widened_to().map_or(0.0, ratio) };
+            if want > WIDE * 1.01 || (want > 1.0 && want < WIDE * 0.99) {
                 let chosen = self.start.max_pixels.is_some();
                 out = wide_picture(out, clamp_ratio(want, self.start.headset), self.max_pixels(), chosen);
             }
@@ -506,9 +515,9 @@ impl Output {
         }
         c.n_sizes = u16::try_from(n).unwrap_or(0);
 
-        // (the Aspect ratio's value past its own Game's 16:9: the main monitor's shape, `ultrawide=1`, the one other
-        // picture the host draws (it widens to that monitor, not the window's); "" where it is not known or not
-        // offered, Monitor's shape)
+        // (the Aspect ratio's value past its own Game's 16:9: the shape of the monitor the host widened to,
+        // `ultrawide=1`, the one other picture the host draws (the saved fullscreen monitor, else the main one, not
+        // the window's now); "" where it is not known or not offered, Monitor's shape)
         let monitor = self.host_shape(&shapes).unwrap_or_default();
         for field in &mut c.aspects {
             field.fill(0);

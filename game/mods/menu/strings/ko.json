@@ -1165,7 +1165,5 @@
  "The game's whole frame, HUD included, before it is scaled to the window, each size with its picture's shape. A size that is not 16:9 draws its own shape, whatever the Aspect ratio. Docked only. On supported Windows setups, 1024x576 can be previewed from 1280x720. Other changes apply after a restart.": "창에 맞춰 크기를 조정하기 전, HUD를 포함한 게임 전체 화면이며, 각 크기에 화면 비율을 함께 표시합니다. 16:9가 아닌 크기는 화면 비율 설정과 관계없이 그 비율로 그립니다. TV 모드 전용입니다. 지원되는 Windows 환경에서는 1280x720에서 1024x576을 미리 볼 수 있습니다. 다른 변경 사항은 재시작 후 적용됩니다.",
  "%ux%u (%s)": "%ux%u (%s)",
  "%ux%u (%s, Native)": "%ux%u (%s, 네이티브)",
- "%ux%u (%s, Game's)": "%ux%u (%s, 게임 기본)",
- "%ux%u (%s, Game's reduced)": "%ux%u (%s, 게임 기본 축소)",
- "2048x1152 (16:9, Game's reduced)": "2048x1152 (16:9, 게임 기본 축소)"
+ "%ux%u (Game's)": "%ux%u (게임 기본)"
 }

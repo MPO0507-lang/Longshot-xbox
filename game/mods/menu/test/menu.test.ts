@@ -2758,7 +2758,7 @@ export default {
   "the Output resolution's keep-changes countdown is the game's own, over everything, its seconds counting down": async (
     game: Game, assert: Assert) => {
     await started(game, [{ page: "display", kind: "choice", key: "output_res", label: "Output resolution", opens: "",
-      choices: ["2048x1152 (16:9, Game's reduced)"], choicesFrom: "outputSizes", codec: "size" }]);
+      choices: ["2048x1152 (16:9)"], choicesFrom: "outputSizes", codec: "size" }]);
     // (a change to 1024x576 from the 1280x720 the game started at: previewed first)
     game.menu.caps({ sizes: [[1024, 576]] }).preview({ take: true, seconds: -1, keep: true });
     await reread(game);
@@ -2789,7 +2789,7 @@ export default {
   async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "display", kind: "choice", key: "output_res", label: "Output resolution", opens: "",
-        choices: ["2048x1152 (16:9, Game's reduced)"], choicesFrom: "outputSizes", codec: "size" },
+        choices: ["2048x1152 (16:9)"], choicesFrom: "outputSizes", codec: "size" },
       { page: "display", kind: "text", key: "custom_output_size", label: "Custom output size", opens: "",
         codec: "outputText" }]);
     // (a 21:9 monitor, the Aspect ratio its shape: 3840x2160 and 5120x2880 make its 5120x2160 too, each the monitor's
@@ -2798,13 +2798,13 @@ export default {
       [5120, 2880, 5120, 2160, "native"], [5120, 2160, 5120, 2160, "native"], [0, 0, 0, 0, "custom"]] });
     await reread(game);
     const options = () => input(game, "output_res").props.options as string[];
-    assert.deepEqual(options(), ["Custom", "5120x2160 (21:9, Native)", "2048x1152 (16:9, Game's reduced)", "1712x720 (21:9)"],
+    assert.deepEqual(options(), ["Custom", "5120x2160 (21:9, Native)", "2048x1152 (16:9)", "1712x720 (21:9)"],
       `Custom, then each picture once, the most pixels first, each with its shape: ${JSON.stringify(options())}`);
     assert.equal(drawnKeys(game).includes("custom_output_size"), false, "Custom output size: only while Custom");
     // (a size left out that is the value stands for its picture)
     game.menu.setRow("output_res", { value: 2 });
     await reread(game);
-    assert.deepEqual(options(), ["Custom", "5120x2160 (21:9, Native)", "2048x1152 (16:9, Game's reduced)", "1712x720 (21:9)"],
+    assert.deepEqual(options(), ["Custom", "5120x2160 (21:9, Native)", "2048x1152 (16:9)", "1712x720 (21:9)"],
       `3840x2160's entry for its picture, once: ${JSON.stringify(options())}`);
     const chosen = () => game.ui.text(input(game, "output_res"));
     assert.equal(chosen(), "5120x2160 (21:9, Native)", "the value's entry chosen");
@@ -2839,7 +2839,7 @@ export default {
     assert.ok(drawnKeys(game).includes("custom_output_size"), "its field asks for a size");
     game.ui.reset(input(game, "output_res"));
     await reread(game);
-    assert.equal(chosen(), "2048x1152 (16:9, Game's reduced)", "Reset: the default");
+    assert.equal(chosen(), "2048x1152 (16:9)", "Reset: the default");
     assert.equal(drawnKeys(game).includes("custom_output_size"), false, "Reset: the field gone");
     // (a size typed in the field and submitted: Custom output size set, as its own row would)
     game.ui.change(input(game, "output_res"), 0);
@@ -2863,7 +2863,7 @@ export default {
           { when: "outputRes.shape", text: "%s", vars: ["outputRes.shape"] },
           { when: "monitor.shape == '16:9'", text: "%s (monitor's)", vars: ["monitor.shape"] }] },
       { page: "display", kind: "choice", key: "output_res", label: "Output resolution", opens: "",
-        choices: ["2048x1152 (16:9, Game's reduced)"], choicesFrom: "outputSizes", codec: "size" }]);
+        choices: ["2048x1152 (16:9)"], choicesFrom: "outputSizes", codec: "size" }]);
     // (a 21:9 monitor: its 2560x1440 widened to 3440x1440, and a 4:3 size)
     game.menu.caps({ aspect: "21:9", sizes: [[2560, 1440, 3440, 1440, "native"], [1024, 768, 1024, 768]] });
     game.menu.setRow("output_res", { value: 1 }).setRow("ultrawide", { value: 0 });

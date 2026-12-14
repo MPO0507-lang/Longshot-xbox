@@ -158,7 +158,7 @@ An expression: whole numbers, strings in quotes, names, `( )`, `!`, unary `-`, `
   runs while a change waits for a restart), `dlss.envPresetLetter`, `aspect.compare` (the monitor's shape against
   16:9) and `output.compare` (a listed size against 16:9 or the screen), `dlss5.preset`, `dlss5.noCustom`,
   `simTurf.preset`, `outputRes.w` and `outputRes.h` (the saved Output resolution's size), and the text facts
-  `outputRes.shape` (that size's shape when it is one of its own, else empty), `monitor.shape` (the main monitor's shape,
+  `outputRes.shape` (that size's shape when it is one of its own, else empty), `monitor.shape` (the shape of the monitor the host widened to,
   empty where it is not known) and `upscalers.whyLine` (the row's own line with why DLSS, FSR 4 and XeSS are not
   offered).
 
