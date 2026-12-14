@@ -426,7 +426,8 @@ fn a_list_scrolls_to_the_row_its_mod_moves_selected_to() {
         u.tick(&Input { dt: 1.0, ..Input::default() });
     }
     u.tick(&Input { dt: 1.0, ..Input::default() });
-    // (the mod moves it one row beyond the one stepped to)
+    // (Down onto row 13, then the mod moves it one row beyond the one stepped to, as past a heading)
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
     u.commit(json!([["set", 2, {"selected": 14}]]));
     u.tick(&Input { dt: 1.0, ..Input::default() });
     u.tick(&Input { dt: 1.0, ..Input::default() });

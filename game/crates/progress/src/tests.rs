@@ -575,3 +575,18 @@ fn the_windmills_piece_of_heart_needs_the_hookshot_or_the_longshot() {
     assert_eq!(state(&[(master, 1), (long, 1)]), State::Available, "with the Longshot");
     assert_eq!(state(&[(hook, 1)]), State::Locked, "a child with the Hookshot");
 }
+
+/// The chest on the windmill's lookout is reached with the Longshot alone (found in play): an adult with the Hookshot
+/// only still has it locked.
+#[test]
+fn the_windmills_top_chest_needs_the_longshot() {
+    let c = shipped();
+    let (_, chest) = c.line("chest.kakariko_village.kakariko_windmill_top_chest").unwrap();
+    let (master, hook, long) =
+        (hash(b"IsGet.Weapon_Sword_Master"), hash(b"IsGet.Item_Hookshot"), hash(b"IsGet.Item_Longshot"));
+    let state = |flags: &[(u32, u32)]| chest.state(&Save::read(&save(flags, &[], &[])).unwrap());
+    assert_eq!(state(&[(master, 1)]), State::Locked, "an adult with neither item");
+    assert_eq!(state(&[(master, 1), (hook, 1)]), State::Locked, "with the Hookshot only");
+    assert_eq!(state(&[(master, 1), (long, 1)]), State::Available, "with the Longshot");
+    assert_eq!(state(&[(long, 1)]), State::Locked, "a child with the Longshot");
+}
