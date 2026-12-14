@@ -43,7 +43,7 @@ void queue_flush_locked();   // (vk_replay.cpp, batch_submits: held submits out;
 void queue_flush();          // (the same, taking dev.present_mu)
 bool replay_flush_upload(VkCommandBuffer& cur);   // (vk_replay.cpp: submits the recording's upload command buffer chunk and advances cur)
 void replay_upload_begin();                       // (vk_replay.cpp: lazily begins the recording's upload command buffer before its first command)
-int part_adaptive_mode();                         // (vk_main.cpp, RX_VK_PART_ADAPTIVE: 0 off, 1 on, 2 check; HOS_AB-wired)
+int part_adaptive_mode();                         // (vk_main.cpp, RX_VK_PART_ADAPTIVE: 0 off, 1 on, 2 check, 5 feedback; HOS_AB-wired)
 void part_adaptive_close();                       // (vk_replay.cpp: logs RX_VK_PART_ADAPTIVE=check summary at window close)
 // (longshot) held submits out, then vkDeviceWaitIdle with the present queue's lock taken too (dev.present_mu held): the device's
 // every queue is synchronized by the host around it
@@ -340,6 +340,9 @@ bool desc_span_fast_on();
 /// Around each submission's recording: mirrors wanted since the last one are made (begin), what the GPU wrote into
 /// mirrors goes back to guest memory (end, outside any pass, before the closing barrier)
 void memory_begin_submission();
+/// (issue 3851) The game's own pause (the pause menu, game over) is up or gone: the host's HOS_OPT_GAME_PAUSED notice.
+/// Its submissions are not counted toward an unbound mirror's long idle (vk_memory.cpp mirror_epoch_advance)
+void memory_game_paused(bool paused);
 bool probe_on();                                // (longshot: vk_draw.cpp, RX_VK_PROBE)
 void probe_dump_all(const char* why);
 void probe_log(uint64_t frame);

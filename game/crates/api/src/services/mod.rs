@@ -66,6 +66,7 @@ pub mod input;
 pub mod inspect;
 pub mod items;
 pub mod longshot;
+pub mod map;
 pub mod materials;
 pub mod memory;
 pub mod menu_flow;
@@ -87,6 +88,7 @@ pub mod recordings;
 pub mod renderer_reasons;
 pub mod restart_note;
 pub mod rules;
+pub mod served;
 pub mod settings_host;
 mod settings_push;
 pub mod shared;
@@ -97,6 +99,7 @@ pub mod time;
 mod title_menu;
 pub mod together;
 pub mod ui;
+pub mod ui_map;
 pub mod world;
 pub mod writes;
 
@@ -179,6 +182,7 @@ pub struct Services {
     world: RefCell<world::WorldService>,
     nav: RefCell<nav::NavService>,
     pause_menu: RefCell<pause_menu::PauseMenuService>,
+    map: RefCell<map::MapService>,
     title_menu: RefCell<title_menu::TitleMenuService>,
     progress: RefCell<progress::ProgressService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
@@ -277,6 +281,7 @@ impl Services {
             world: RefCell::default(),
             nav: RefCell::default(),
             pause_menu: RefCell::default(),
+            map: RefCell::default(),
             title_menu: RefCell::default(),
             progress: RefCell::default(),
             settings_host: RefCell::default(),
@@ -445,6 +450,7 @@ impl Services {
         self.input_gone(id);
         self.items_gone(id);
         self.actors_gone(id);
+        self.map_gone(id);
         self.world_gone(main, id);
         self.nav_gone(main, id);
         self.reshade_split_drop(id);
