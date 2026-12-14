@@ -656,6 +656,40 @@ mod tests {
         assert_eq!(Content::from_plan("local/other", "", plan.as_bytes()).unwrap_err(), PlanError::NotThisMods);
     }
 
+    /// An actor whose component carries hulls of points, `len` bytes of JSON in all: a declaration of that size.
+    fn hulls_actor(id: &str, len: usize) -> Vec<u8> {
+        let head = format!(r#"{{"id": "{id}", "from": "Obj_Jar_A_01", "components": {{"Physics": {{"#);
+        let tail = "}}}";
+        let points = vec![r#"{"X": 0.5, "Y": 1.25, "Z": -2.5}"#; 500].join(",");
+        let mut def = head.into_bytes();
+        for p in 0.. {
+            let h = format!(r#""Polytope/{p}/Vertices": [{points}]"#);
+            if def.len() + h.len() + 1 + tail.len() > len {
+                break;
+            }
+            if p > 0 {
+                def.push(b',');
+            }
+            def.extend_from_slice(h.as_bytes());
+        }
+        def.resize(len - tail.len(), b' ');
+        def.extend_from_slice(tail.as_bytes());
+        def
+    }
+
+    #[test]
+    fn a_kept_plan_longer_than_a_mods_file_is_read_back() {
+        // (17 declarations under 64 KiB each: a plan past the 1 MiB of a file a mod brings, still the loader's to keep)
+        let mut c = Content::new("local/hulls", "");
+        for i in 0..17 {
+            c.declare("actor", &hulls_actor(&format!("Hulls{i}"), 64_000)).unwrap();
+        }
+        let plan = c.plan();
+        assert!(plan.len() > strict_json::MAX);
+        let back = Content::from_plan("local/hulls", "", plan.as_bytes()).unwrap();
+        assert_eq!(back.len(), 17);
+    }
+
     #[test]
     fn scripts_and_entries() {
         let mut c = Content::new("a/b", "");
