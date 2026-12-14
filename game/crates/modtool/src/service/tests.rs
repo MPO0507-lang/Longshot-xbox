@@ -2181,43 +2181,22 @@ fn signed_pack_preview_shows_a_withdrawn_release_without_installing_it() {
     });
 }
 
-/// A source's listing that can't be written (a folder where `listing-2.json` goes, which no file is renamed over,
-/// whatever the test's privileges): adding the source says so and keeps nothing, not even the older builders'
-/// listing made for it; a refresh keeps it as the source's error.
+/// A source marked fetched whose listing is not there (a cache from before this builder's format, or one removed)
+/// is fetched again by the next command that reads the sources.
 #[test]
-fn a_listing_that_cant_be_written_fails_an_add_and_is_a_refreshs_error() {
-    let w = World::new("unwritable-listing");
+fn a_source_without_its_listing_is_fetched_again() {
+    let w = World::new("refetch-listing");
     let one = mod_files("a/hud", "1.0.0", "");
     w.net.serve("https://cdn.example/1.lsmod", lsmod(&borrowed(&one)));
     let url = "https://site.example/longshot-repo.json";
     let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &hash(&one), "https://cdn.example/1.lsmod")]}]);
     w.serve_repo(url, 1, &mods);
-    let place = crate::sources::Place::new(w.b.cache.path());
-    let probe = crate::sources::Source {
-        url: url.into(),
-        path: None,
-        kind: crate::sources::Kind::Repo,
-        name: String::new(),
-        key: None,
-        follow_branch: false,
-        fetched: None,
-        error: None,
-    };
-    let at = place.dir_of(&probe);
-    let (new, older) = (at.join("listing-2.json"), at.join("listing.json"));
-    std::fs::create_dir_all(&new).unwrap();
-    let added = w.op(Caller::Cli, Op::SourceAdd(SourceAdd { url: url.into(), yes: true, ..SourceAdd::default() }));
-    let e = added.expect_err("an add whose listing can't be written fails");
-    assert!(e.text.contains("listing-2.json"), "{}", e.text);
-    assert!(place.read().unwrap().sources.iter().all(|s| s.url != url), "the source is not kept");
-    assert!(!older.exists(), "nor the older builders' listing made for it");
-    // (added for real, then the same in its way: a refresh keeps the failure as the source's error)
-    std::fs::remove_dir(&new).unwrap();
     w.add(url);
-    std::fs::remove_file(&new).unwrap();
-    std::fs::create_dir(&new).unwrap();
-    let list = w.cli(Op::Sources(SourcesArgs { refresh: true }));
-    let mine = list.as_array().unwrap().iter().find(|s| s["url"] == url).unwrap().clone();
-    assert!(mine["error"].as_str().is_some_and(|e| e.contains("listing-2.json")), "{mine}");
-    assert!(older.exists(), "the older builders' listing from the add stays");
+    let place = crate::sources::Place::new(w.b.cache.path());
+    let s = place.read().unwrap().sources.into_iter().find(|s| s.url == url).unwrap();
+    assert!(s.fetched.is_some());
+    std::fs::remove_file(place.dir_of(&s).join("listing-2.json")).unwrap();
+    let found = w.cli(Op::Search(SearchArgs::default()));
+    assert_eq!(found["mods"][0]["id"], "a/hud", "{found}");
+    assert!(place.has_listing(&s));
 }
