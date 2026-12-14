@@ -57,7 +57,7 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // game's 16:9)
     ("aspect.compare", &["value"]),
     // (the saved Output resolution's shape when it is one of its own, more than 1 % off 16:9 ("4:3"), which the
-    // picture takes whatever the Aspect ratio says (host/hos_wide_size.h); "" a 16:9 one)
+    // picture takes whatever the Aspect ratio says (`wide_size::own_shape`); "" a 16:9 one)
     ("outputRes.otherShape", &["output_res", "custom_output_size"]),
     ("outputRes.shape", &["output_res", "custom_output_size"]),
     ("outputRes.tooLarge", &["output_res", "custom_output_size"]),
@@ -198,8 +198,9 @@ pub struct Ctx<'a> {
     pub setting: &'a dyn Fn(&str) -> Option<i64>,
     /// Another setting's text by its key (a text row's).
     pub setting_text: &'a dyn Fn(&str) -> Option<String>,
-    /// The ratio of the monitor the run widened the picture to (`services::devices::widened_ratio`), 0 not known.
-    pub widened_ratio: f64,
+    /// The shape of the monitor the run widened the picture to (`services::devices::widened_ratio`), `Ratio::NONE` not
+    /// known.
+    pub widened_ratio: crate::services::output::Ratio,
 }
 
 /// A status field's value by name.

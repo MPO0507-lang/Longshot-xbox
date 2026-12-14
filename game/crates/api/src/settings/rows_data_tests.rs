@@ -43,7 +43,7 @@ struct At {
     hint: J,
     dynres: Option<bool>,
     /// The ratio of the monitor the run widened to (`Ctx::widened_ratio`).
-    widened_ratio: f64,
+    widened_ratio: crate::services::output::Ratio,
 }
 
 impl At {
@@ -56,7 +56,7 @@ impl At {
             missing: false,
             hint: J::Null,
             dynres: None,
-            widened_ratio: 0.0,
+            widened_ratio: crate::services::output::Ratio::NONE,
         }
     }
 
@@ -613,7 +613,7 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     a.settings.insert("output_res", value_of(&wide, (2560, 1440)));
     a.settings.insert("handheld_profile", 0);
     a.caps = Some(wide);
-    a.widened_ratio = 3440.0 / 1440.0;
+    a.widened_ratio = crate::services::output::Ratio::of((3440, 1440));
     assert_eq!((locked(&a), shown(&a)), (None, None), "21:9 monitor, 16:9 output: the player's choice");
     // (the game's own 2048x1152, and a size of the monitor's shape: the rows move each other)
     for size in [None, Some((2560, 1080)), Some((3440, 1440))] {
@@ -646,7 +646,7 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     let sixteen_nine = caps((1920, 1080));
     a.settings.insert("output_res", value_of(&sixteen_nine, (1920, 1080)));
     a.caps = Some(sixteen_nine);
-    a.widened_ratio = 16.0 / 9.0;
+    a.widened_ratio = crate::services::output::Ratio::GAME;
     assert_eq!(
         locked(&a),
         Some(t("Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture."))

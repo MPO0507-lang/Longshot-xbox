@@ -282,7 +282,7 @@ impl DocOptions {
     /// ([`PAIR_HANDED`]); else (a twin past the host's widening budget, a 16:9 size it widened that has no twin the game
     /// draws) the change applies after a restart, as the player's would. Not under the Handheld profile or
     /// `HOS_ASPECT`, nor for a line the run sets. True when a line changed.
-    fn pair_aspect_output(&self, r: f64) -> bool {
+    fn pair_aspect_output(&self, r: api::services::output::Ratio) -> bool {
         use api::services::output::{PairMove, pair_move};
         let handheld = self.line("handheld_profile").is_some_and(|t| options_store::atoi(&t) != 0);
         if handheld
@@ -316,7 +316,8 @@ impl DocOptions {
         };
         let Some(moved) = moved else { return false };
         host_sys::log::info(&format!(
-            "game: the Aspect ratio and the Output resolution drew two pictures (a monitor of {r:.4}): {moved}"
+            "game: the Aspect ratio and the Output resolution drew two pictures (a monitor of {:.4}): {moved}",
+            r.to_f64()
         ));
         true
     }
@@ -2305,28 +2306,29 @@ fog_sky_scattering_percent = 150
 
     #[test]
     fn a_files_aspect_ratio_and_output_resolution_open_as_one_picture() {
-        let open = |name: &str, lines: &str, aspect: Option<f32>| {
+        use api::services::output::Ratio;
+        let open = |name: &str, lines: &str, aspect: Ratio| {
             let dir = scratch(name);
             std::fs::write(dir.join(settings_file::LAUNCHER_FILE), lines).expect("written");
             let d = DocOptions::open(Some(dir.join("settings.toml")), options_store::area_decls(), None, &[]);
-            // (as output_fact does once the monitor is known; HOS_ASPECT's runs know no monitor's shape: 0)
-            let _ = d.pair_aspect_output(aspect.map_or(0.0, f64::from));
+            // (as output_fact does once the monitor is known; HOS_ASPECT's runs know no monitor's shape: NONE)
+            let _ = d.pair_aspect_output(aspect);
             let got = (d.file_line("output_res"), d.file_line("ultrawide"));
             drop(d);
             let _ = std::fs::remove_dir_all(&dir);
             got
         };
         let s = |t: &str| Some(t.to_owned());
-        let wide = Some(3440.0 / 1440.0);
+        let wide = Ratio::of((3440, 1440));
         assert_eq!(open("pair-wide", "output_res=1920x1080\nultrawide=1\n", wide), (s("2584x1080"), s("1")));
         assert_eq!(open("pair-16x9", "output_res=1920x1080\nultrawide=0\n", wide), (s("1920x1080"), s("0")));
         assert_eq!(open("pair-large", "output_res=5120x2880\nultrawide=1\n", wide), (s("5120x2880"), s("0")));
         assert_eq!(open("pair-own", "output_res=2048x1152\nultrawide=1\n", wide), (s("2048x1152"), s("0")));
         assert_eq!(open("pair-shape", "output_res=2560x1080\nultrawide=0\n", wide), (s("2560x1080"), s("1")));
         assert_eq!(open("pair-third", "output_res=1024x768\nultrawide=1\n", wide), (s("1024x768"), s("1")));
-        let monitor_16x9 = Some(16.0 / 9.0);
+        let monitor_16x9 = Ratio::GAME;
         assert_eq!(open("pair-tv", "output_res=1920x1080\nultrawide=1\n", monitor_16x9), (s("1920x1080"), s("1")));
-        assert_eq!(open("pair-env", "output_res=1920x1080\nultrawide=1\n", None), (s("1920x1080"), s("1")));
+        assert_eq!(open("pair-env", "output_res=1920x1080\nultrawide=1\n", Ratio::NONE), (s("1920x1080"), s("1")));
     }
 
     /// A launcher that holds the choice a slider was (`stick_dead_zone=2`) and a record of it made before: the same value

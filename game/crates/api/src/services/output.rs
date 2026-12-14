@@ -14,11 +14,13 @@
 //! the pair stands for ([`pair_move`]).
 //!
 //! `HOS_DISPLAY_MODES=<w>x<h>,...` stands for the screen's modes for a run; `HOS_WIDE_MAX_PX` bounds a widened picture.
-//! The size arithmetic mirrors `host/hos_wide_size.h`, which the host starts the picture with.
+//! The size arithmetic is `wide_size`'s, the one the host starts the picture with: the menu's sizes are the picture's
+//! to the pixel.
 
 use std::hash::{Hash as _, Hasher as _};
 
 use host_sys::settings_link::{CAPS_SIZES, LsCapabilities};
+pub use wide_size::Ratio;
 
 /// A size in pixels, `(width, height)`.
 pub type Size = (u32, u32);
@@ -28,8 +30,6 @@ pub const GAME: Size = (2048, 1152);
 /// The most sizes listed after the game's own: with it and Custom, the menu's 64 choices (`CAPS_SIZES` holds them and
 /// Custom). A size past them is the player's own (Custom) when it is the one chosen.
 const LISTED: usize = CAPS_SIZES - 2;
-/// The most pixels an output takes: 7680 x 2160's.
-const MOST_PIXELS: u64 = 7680 * 2160;
 /// The sizes offered where the screen's modes are not known.
 const BEFORE: [Size; 5] = [(2560, 1440), (3840, 2160), (1920, 1080), (5120, 1440), (5120, 2880)];
 /// Common sizes of each shape, beyond what a screen lists.
@@ -66,11 +66,11 @@ const COMMON: [Size; 28] = [
 /// 16:9.
 const WIDE: f64 = 16.0 / 9.0;
 
-/// Whether the game can draw `size`: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9.
+/// Whether the game can draw `size`: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9
+/// (`wide_size::output_size_valid`, the host's check too).
 #[must_use]
-pub fn valid((w, h): Size) -> bool {
-    let (w, h) = (u64::from(w), u64::from(h));
-    w >= 640 && h >= 360 && w * h <= MOST_PIXELS && w * 4 >= h * 5 && w * 9 <= h * 48
+pub fn valid(size: Size) -> bool {
+    wide_size::output_size_valid(size)
 }
 
 fn ratio((w, h): Size) -> f64 {
@@ -169,49 +169,38 @@ fn shapes(sizes: &[Size]) -> Vec<String> {
 }
 
 /// An output size of a shape of its own: more than 1 % off 16:9. The picture takes it whatever the Aspect ratio says
-/// (`host/hos_wide_size.h`).
+/// (`wide_size::own_shape`).
 #[must_use]
 pub fn own_shape(size: Size) -> bool {
-    let r = ratio(size);
-    size.0 != 0 && size.1 != 0 && !(WIDE * 0.99..=WIDE * 1.01).contains(&r)
+    wide_size::own_shape(size)
 }
 
-/// Whether a monitor of ratio `r` has a shape the host widens or narrows the picture to: more than 1 % off 16:9, and
-/// wider than tall (0: not known; a portrait screen keeps 16:9, as the widescreen mod's picture does).
-fn shaped_monitor(r: f64) -> bool {
-    r > WIDE * 1.01 || (r > 1.0 && r < WIDE * 0.99)
+/// Whether `size` is the shape of a monitor `r`: the same name ([`shape`]), or within 2 %.
+fn same_shape(size: Size, r: Ratio) -> bool {
+    r.is_known() && (shape(size) == shape((r.num(), r.den())) || r.near(size, 2))
 }
 
-/// Whether `size` is the shape of a monitor of ratio `r`: the same name ([`shape`]), or within 2 %.
-fn same_shape(size: Size, r: f64) -> bool {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a ratio of a screen: small, positive")]
-    let monitor = ((r * 10_000.0).round() as u32, 10_000);
-    let got = ratio(size);
-    shape(size) == shape(monitor) || (got > 0.0 && (got / r - 1.0).abs() <= 0.02)
-}
-
-/// The Output resolution of a 16:9 size (the game's own too) at the shape of a monitor of ratio `r`: the same height,
-/// the width at that ratio in whole multiples of 8, as the host widens a picture (`host/hos_wide_size.h`). `None` on a
-/// 16:9 monitor or for a size of another shape. One past what the game draws (not [`valid`]) is one it cannot be: the
-/// Aspect ratio keeps the game's 16:9 for that size.
+/// The Output resolution of a 16:9 size (the game's own too) at the shape of a monitor `r`: the same height, the width
+/// at that shape in whole multiples of 8, the nearest (half up), as the host widens a picture (`wide_size::width`,
+/// exact: 1080 at 3440x1440's is 2584 for both). `None` on a 16:9 monitor (or one not known, or portrait) or for a
+/// size of another shape. One past what the game draws (not [`valid`]) is one it cannot be: the Aspect ratio keeps
+/// the game's 16:9 for that size.
 #[must_use]
-pub fn monitor_size(size: Size, r: f64) -> Option<Size> {
-    if !shaped_monitor(r) || size.1 == 0 || own_shape(size) {
+pub fn monitor_size(size: Size, r: Ratio) -> Option<Size> {
+    if !r.shaped() || size.1 == 0 || own_shape(size) {
         return None;
     }
-    // (a thousandth of a pixel more: a ratio the host passes as a float, 3440/1440's, makes 1080's 2580 the same 2584
-    // as a double does, not 2576)
-    Some((eights(f64::from(size.1) * clamp_ratio(r) + 0.001, 0.5), size.1))
+    Some((wide_size::width(size.1, r.clamp()), size.1))
 }
 
-/// The 16:9 Output resolution of a size of the shape of a monitor of ratio `r`, at its height: the way back from
+/// The 16:9 Output resolution of a size of the shape of a monitor `r`, at its height: the way back from
 /// [`monitor_size`] (2584x1080 to 1920x1080, 2752x1152 to the game's own 2048x1152). `None` for a size of another shape.
 #[must_use]
-pub fn game_size(size: Size, r: f64) -> Option<Size> {
-    if !shaped_monitor(r) || !own_shape(size) || !same_shape(size, r) {
+pub fn game_size(size: Size, r: Ratio) -> Option<Size> {
+    if !r.shaped() || !own_shape(size) || !same_shape(size, r) {
         return None;
     }
-    Some((eights(f64::from(size.1) * WIDE, 0.5), size.1))
+    Some((wide_size::width(size.1, Ratio::GAME), size.1))
 }
 
 /// The Output resolution an options line says (`output_res=`), as the host reads it (host/nn_applet.c
@@ -258,15 +247,15 @@ pub enum PairMove {
 }
 
 /// The move that makes a file's Aspect ratio (`ultrawide`) and Output resolution (`saved`, its `WxH`; one the game
-/// cannot draw is its own 2048x1152) one picture at a monitor of ratio `r`, as the menu keeps them: a 16:9 size with
+/// cannot draw is its own 2048x1152) one picture at a monitor `r`, as the menu keeps them: a 16:9 size with
 /// the monitor's shape moves to that shape at its height ([`monitor_size`], the picture the host drew for it), or to
 /// the game's 16:9 where that is past what the game draws, and for the game's own 2048x1152, which the host never
 /// widens (host/hos_main.c); a size of the monitor's shape takes the monitor's shape. `None`: one picture already, a
 /// 16:9 monitor, or a size of a third shape (the Aspect ratio locked to it).
 #[must_use]
-pub fn pair_move(saved: Size, r: f64, ultrawide: bool) -> Option<PairMove> {
+pub fn pair_move(saved: Size, r: Ratio, ultrawide: bool) -> Option<PairMove> {
     let size = if valid(rounded(saved)) { rounded(saved) } else { GAME };
-    if !shaped_monitor(r) {
+    if !r.shaped() {
         return None;
     }
     if own_shape(size) {
@@ -279,49 +268,6 @@ pub fn pair_move(saved: Size, r: f64, ultrawide: bool) -> Option<PairMove> {
         Some(to) if size != GAME && valid(to) => PairMove::Output(to),
         _ => PairMove::Aspect(false),
     })
-}
-
-/// A ratio as the picture takes it: 5:4 to 48:9.
-fn clamp_ratio(want: f64) -> f64 {
-    let surround = 48.0 / 9.0;
-    if want >= surround - 0.0001 { surround } else { want.max(if headset { 0.75 } else { 1.25 }) }
-}
-
-/// A side rounded to a whole multiple of 8 pixels, `add` 0.5 for the nearest.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a side of a picture: small, never negative"
-)]
-fn eights(v: f64, add: f64) -> u32 {
-    (v / 8.0 + add) as u32 * 8
-}
-
-/// The picture for an output height at ratio `r`, at most `max` pixels with the shape kept.
-fn wide_size(out_h: u32, r: f64, max: f64) -> Size {
-    let (mut w, mut h) = (eights(f64::from(out_h) * r, 0.5), out_h);
-    if f64::from(w) * f64::from(h) > max {
-        // (at 48:9, 24 rows keep both sides multiples of 8 without changing the ratio)
-        let step = if (r - 48.0 / 9.0).abs() < f64::EPSILON { 24.0 } else { 8.0 };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a picture's height")]
-        {
-            h = ((max / r).sqrt() / step) as u32 * step as u32;
-        }
-        w = eights(f64::from(h) * r, 0.0);
-    }
-    (w, h)
-}
-
-/// The picture for `out` drawn at ratio `r`: an output already that shape and a size the game takes keeps its own pixels
-/// when that is more than `max` (a 7680x2160 screen's native mode), unless the run set the budget (`chosen_max`).
-fn wide_picture(out: Size, r: f64, max: f64, chosen_max: bool) -> Size {
-    let picture = wide_size(out.1, r, max);
-    if chosen_max || out.1 == 0 || !valid(out) {
-        return picture;
-    }
-    let got = ratio(out);
-    let off = if got > r { got / r - 1.0 } else { r / got - 1.0 };
-    if off <= 0.02 && pixels(out) > pixels(picture) { out } else { picture }
 }
 
 /// The Output resolution when none is chosen: the game's 2560x1440, or the main screen's own size where that has fewer
@@ -357,7 +303,7 @@ pub struct Start {
     /// `HOS_DISPLAY_MODES`.
     pub forced_modes: Option<String>,
     /// `HOS_WIDE_MAX_PX`, when it is one that counts.
-    pub max_pixels: Option<u32>,
+    pub max_pixels: Option<u64>,
     /// `HOS_ASPECT` chose the run's picture: no monitor's shape for a new install's size.
     pub aspect_set: bool,
 }
@@ -383,10 +329,10 @@ pub struct Output {
 
 /// A screen's own size among the modes, and its shape at the most pixels a picture takes when the size itself is past
 /// what the game accepts.
-fn add_screen(modes: &mut Vec<Size>, screen: Size, max: f64) {
+fn add_screen(modes: &mut Vec<Size>, screen: Size, max: u64) {
     modes.push(screen);
     if screen.1 != 0 && !valid(rounded(screen)) {
-        let scaled = wide_size(screen.1, clamp_ratio(ratio(screen), false), max);
+        let scaled = wide_size::wide_size(screen.1, Ratio::of(screen).clamp(), max);
         if shape(scaled) == shape(screen) {
             modes.push(scaled);
         }
@@ -461,8 +407,8 @@ impl Output {
         self.widened.or_else(|| self.main())
     }
 
-    fn max_pixels(&self) -> f64 {
-        f64::from(self.start.max_pixels.unwrap_or(5120 * 2160))
+    fn max_pixels(&self) -> u64 {
+        self.start.max_pixels.unwrap_or(wide_size::WIDE_MAX_PX)
     }
 
     fn all(&self) -> Vec<Size> {
@@ -548,10 +494,10 @@ impl Output {
         shapes.contains(&name).then_some(name)
     }
 
-    /// The ratio of the monitor the host widened the picture to ([`Output::widened`]), 0 not known.
+    /// The shape of the monitor the host widened the picture to ([`Output::widened`]), [`Ratio::NONE`] not known.
     #[must_use]
-    pub fn widened_ratio(&self) -> f64 {
-        self.widened_to().map_or(0.0, ratio)
+    pub fn widened_ratio(&self) -> Ratio {
+        self.widened_to().map_or(Ratio::NONE, Ratio::of)
     }
 
     /// The Output resolution the Aspect ratio set to `monitor` (its monitor's shape, else the game's 16:9) moves `size`
@@ -578,7 +524,7 @@ impl Output {
     /// budget (`HOS_WIDE_MAX_PX`, 5120x2160's pixels), which it otherwise draws shorter.
     #[must_use]
     pub fn widens_to(&self, twin: Size) -> bool {
-        f64::from(twin.0) * f64::from(twin.1) <= self.max_pixels()
+        pixels(twin) <= self.max_pixels()
     }
 
     /// The Aspect ratio an Output resolution of `size` draws: `Some(true)` the widened-to monitor's shape, `Some(false)`
@@ -586,7 +532,7 @@ impl Output {
     #[must_use]
     pub fn output_aspect(&self, size: Size) -> Option<bool> {
         let r = self.widened_ratio();
-        if !shaped_monitor(r) {
+        if !r.shaped() {
             return None;
         }
         if !own_shape(size) {
@@ -631,12 +577,10 @@ impl Output {
     /// that shape, a 16:9 one itself (the Aspect ratio's monitor's shape is a size of its own, [`Output::aspect_output`]).
     fn picture(&self, size: Size) -> (Size, bool) {
         let mut out = size;
-        if !self.start.handheld && own_shape(out) {
-            let want = ratio(out);
-            if want > WIDE * 1.01 || (want > 1.0 && want < WIDE * 0.99) {
-                let chosen = self.start.max_pixels.is_some();
-                out = wide_picture(out, clamp_ratio(want, self.start.headset), self.max_pixels(), chosen);
-            }
+        if !self.start.handheld {
+            // (a size of a shape of its own draws that shape: `wide_size::picture`, the host's start's)
+            let chosen = self.start.max_pixels.is_some();
+            out = wide_size::picture(Ratio::NONE, out, self.max_pixels(), chosen).unwrap_or(out);
         }
         let native =
             !self.start.handheld && self.screens.window.or(self.screens.main).is_some_and(|s| out == rounded(s));

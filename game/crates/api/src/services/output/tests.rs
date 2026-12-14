@@ -295,8 +295,9 @@ fn past_the_menus_choices_the_largest_are_listed_and_a_size_past_them_is_custom(
 
 #[test]
 fn a_wide_picture_keeps_a_native_size_past_the_budget() {
-    assert_eq!(wide_picture((7680, 2160), 32.0 / 9.0, 5120.0 * 2160.0, false), (7680, 2160));
-    assert_eq!(wide_picture((3840, 2160), 32.0 / 9.0, 5120.0 * 2160.0, false), (6256, 1760));
+    let surround = Ratio::new(32, 9);
+    assert_eq!(wide_size::wide_picture((7680, 2160), surround, wide_size::WIDE_MAX_PX, false), (7680, 2160));
+    assert_eq!(wide_size::wide_picture((3840, 2160), surround, wide_size::WIDE_MAX_PX, false), (6256, 1760));
 }
 
 #[test]
@@ -325,9 +326,10 @@ fn a_screens_modes_become_the_sizes_the_game_takes() {
     assert!(!own_shape((1920, 1080)) && !own_shape((1600, 896)) && !own_shape((0, 0)));
     assert!(own_shape((2560, 1080)) && own_shape((1920, 1200)) && own_shape((5760, 1080)));
     assert!(valid((7680, 2160)) && !valid((7680, 4320)));
-    assert_eq!(wide_picture((5120, 2800), 5120.0 / 2800.0, 5120.0 * 2160.0, false), (5120, 2800));
+    let own = Ratio::of((5120, 2800));
+    assert_eq!(wide_size::wide_picture((5120, 2800), own, wide_size::WIDE_MAX_PX, false), (5120, 2800));
     // (a run's budget caps a native output too)
-    let capped = wide_picture((7680, 2160), 32.0 / 9.0, 8_294_400.0, true);
+    let capped = wide_size::wide_picture((7680, 2160), Ratio::new(32, 9), 8_294_400, true);
     assert!(u64::from(capped.0) * u64::from(capped.1) <= 8_294_400);
 }
 
@@ -347,25 +349,27 @@ fn ultrawide_on_is_the_screens_shape_as_the_aspect_ratio_has_it() {
 /// back is the 16:9 size at that height; a size larger than the game draws at that shape is none.
 #[test]
 fn the_aspect_ratio_moves_the_output_resolution_to_its_shape_and_back() {
-    let uw = 3440.0 / 1440.0;
+    let uw = Ratio::of((3440, 1440));
     let cases = [
         (uw, (1920, 1080), (2584, 1080)),
         (uw, (2560, 1440), (3440, 1440)),
         (uw, GAME, (2752, 1152)),
         (uw, (3840, 2160), (5160, 2160)),
-        (2560.0 / 1080.0, (1920, 1080), (2560, 1080)),
-        (32.0 / 9.0, (3840, 2160), (7680, 2160)),
-        (16.0 / 10.0, (1920, 1080), (1728, 1080)),
-        (4.0 / 3.0, (2560, 1440), (1920, 1440)),
-        (5.0 / 4.0, (1920, 1080), (1352, 1080)),
+        (Ratio::of((2560, 1080)), (1920, 1080), (2560, 1080)),
+        (Ratio::new(32, 9), (3840, 2160), (7680, 2160)),
+        (Ratio::new(16, 10), (1920, 1080), (1728, 1080)),
+        (Ratio::new(4, 3), (2560, 1440), (1920, 1440)),
+        (Ratio::new(5, 4), (1920, 1080), (1352, 1080)),
     ];
     for (r, from, to) in cases {
-        assert_eq!(monitor_size(from, r), Some(to), "{from:?} at {r:.4}");
+        assert_eq!(monitor_size(from, r), Some(to), "{from:?} at {r:?}");
         assert!(valid(to), "{to:?}");
-        assert_eq!(game_size(to, r), Some(from), "{to:?} back at {r:.4}");
+        assert_eq!(game_size(to, r), Some(from), "{to:?} back at {r:?}");
     }
     assert!(!valid(monitor_size((5120, 2880), uw).expect("a 16:9 size")), "6880x2880: larger than the game draws");
-    assert_eq!(monitor_size((1920, 1080), 16.0 / 9.0), None, "a 16:9 monitor: one picture");
+    assert_eq!(monitor_size((1920, 1080), Ratio::GAME), None, "a 16:9 monitor: one picture");
+    assert_eq!(monitor_size((1920, 1080), Ratio::NONE), None, "a monitor not known");
+    assert_eq!(monitor_size((1920, 1080), Ratio::of((1080, 1920))), None, "portrait: the game's 16:9");
     assert_eq!(monitor_size((1024, 768), uw), None, "a size of another shape");
     assert_eq!(game_size((1024, 768), uw), None, "a third shape: no way back");
 }
@@ -373,7 +377,7 @@ fn the_aspect_ratio_moves_the_output_resolution_to_its_shape_and_back() {
 /// A file's Aspect ratio and Output resolution where they part are moved to the picture the pair stands for.
 #[test]
 fn a_files_pair_moves_to_one_picture() {
-    let uw = 3440.0 / 1440.0;
+    let uw = Ratio::of((3440, 1440));
     assert_eq!(pair_move((1920, 1080), uw, true), Some(PairMove::Output((2584, 1080))));
     assert_eq!(pair_move((1920, 1080), uw, false), None);
     assert_eq!(pair_move((5120, 2880), uw, true), Some(PairMove::Aspect(false)), "past what the game draws");
@@ -382,7 +386,7 @@ fn a_files_pair_moves_to_one_picture() {
     assert_eq!(pair_move((2560, 1080), uw, false), Some(PairMove::Aspect(true)), "the monitor's shape");
     assert_eq!(pair_move((2560, 1080), uw, true), None);
     assert_eq!(pair_move((1024, 768), uw, true), None, "a third shape: the Aspect ratio locked to it");
-    assert_eq!(pair_move((1920, 1080), 16.0 / 9.0, true), None, "a 16:9 monitor");
+    assert_eq!(pair_move((1920, 1080), Ratio::GAME, true), None, "a 16:9 monitor");
 }
 
 /// The run's Output: the Aspect ratio's moves at the monitor the host widened to, and the Aspect ratio an Output

@@ -421,7 +421,7 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
 
 /// Custom output size's text as `output_res`'s line, as its field took it: empty the game's own (`0x0`); else the
 /// width, an x and the height, each rounded down to a multiple of 8, a size the game can draw (at least 640x360, at
-/// most 7680x2160's pixels, from 5:4 to 48:9 in shape: `host/hos_wide_size.h` `hos_output_size_valid`).
+/// most 7680x2160's pixels, from 5:4 to 48:9 in shape: `wide_size::output_size_valid`, the host's check).
 pub fn output_text_line(text: &str) -> Result<String, String> {
     let t = text.trim();
     if t.is_empty() {
@@ -432,10 +432,7 @@ pub fn output_text_line(text: &str) -> Result<String, String> {
         .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)));
     let Some((w, h)) = parsed else { return Err("Type the width, an x, then the height: 3440x1440.".into()) };
     let (w, h) = (w & !7, h & !7);
-    let pixels = u64::from(w) * u64::from(h);
-    // (5:4 <= w/h <= 48:9, in whole numbers: 4w >= 5h... w*4 >= h*5 and w*9 <= h*48)
-    let shaped = u64::from(w) * 4 >= u64::from(h) * 5 && u64::from(w) * 9 <= u64::from(h) * 48;
-    if w < 640 || h < 360 || pixels > 7680 * 2160 || !shaped {
+    if !wide_size::output_size_valid((w, h)) {
         return Err(
             "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape."
                 .into(),

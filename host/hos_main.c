@@ -33,7 +33,7 @@ void hos_tracy_start(void) {
 #include "start_timeline.h"   /* (the start-up timeline's marks) */
 #include "builder_channel.h"   /* (the builder's channel: the game runs only with one) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
-#include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
+#include "hos_wide_size.h"   /* (HOS_ASPECT's shape: game/crates/wide-size, shared with the Insert menu) */
 #include "game_settings.h"   /* (the Aspect ratio as the run started: HOS_SETTING_START) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
@@ -874,15 +874,18 @@ static int game_main(int argc, char **argv) {
     }
     hos_start_mark("image");
     hos_mem_init(hos_image_end);
-    {   /* (longshot) Widescreen and ultrawide (the widescreen system mod): HOS_ASPECT=<ratio> (2.3889 for 3440x1440), else the Insert menu's
+    {   /* (longshot) Widescreen and ultrawide (the widescreen system mod): HOS_ASPECT=<shape> (21:9, or 2.3889 for 3440x1440), else the Insert menu's
            Aspect ratio (on unless it says 0) takes the shape of the monitor the run starts on (the saved fullscreen monitor when
            Fullscreen is on, else the main one). The game's picture takes that shape at its own height (the
            world wider at the sides on an ultrawide screen, narrower on a 16:10 or 4:3 one), its 16:9 cameras the picture's ratio.
            An output that is not 16:9 takes precedence over both HOS_ASPECT and the Aspect ratio, matching the menu's picture. Wider
            than 16:9 the HUD, menus and movies keep the middle 16:9; narrower they fill the picture's width. Until now the one 16:9
            constant in the game's data was changed and the 16:9 picture stretched to the window. */
+        /* (the shape as two whole numbers, never a float: the picture is then the Insert menu's to the pixel, game/crates/
+           wide-size. HOS_ASPECT's "21:9" or "2.3889", hos_wide_ratio_parse; else the monitor's width and height) */
         const char *e = getenv("HOS_ASPECT");
-        float want = e ? (float)atof(e) : 0.0f;
+        uint32_t want_w = 0, want_h = 0;
+        if (e) hos_wide_ratio_parse(e, &want_w, &want_h);
         if (!e) {
             void hos_monitor_prepare(void);
             int hos_monitor_screen_size(int *,int *);
@@ -902,7 +905,7 @@ static int game_main(int argc, char **argv) {
             }
             /* (the Aspect ratio as the run started with it: the monitor's shape unless it says the game's 16:9) */
             const int on = HOS_SETTING_START(ultrawide, 1) != 0;
-            if (on && sh > 0) want = (float)sw / (float)sh;
+            if (on && sw > 0 && sh > 0) want_w = (uint32_t)sw, want_h = (uint32_t)sh;
         }
         extern volatile uint64_t hos_wide_out, hos_wide_scene;
         extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
@@ -911,22 +914,20 @@ static int game_main(int argc, char **argv) {
            own, or the Insert menu's Aspect ratio at the monitor's shape (21:9, 16:10, 4:3, a 32:9 surround) for a chosen
            16:9 size; an output's own
            shape is asked for over HOS_ASPECT and the Aspect ratio; a screen narrower than 16:9 keeps the game's height and is
-           narrower; at most HOS_WIDE_MAX_PX pixels, as host/hos_wide_size.h's, which the Insert menu's Output and Render
-           resolution rows share). The host keeps its words for the swapchain's size and the renderer (nn_applet.c,
+           narrower; at most HOS_WIDE_MAX_PX pixels: game/crates/wide-size's sizes, which the Insert menu's Output and
+           Render resolution rows share). The host keeps its words for the swapchain's size and the renderer (nn_applet.c,
            rx_backend.c); the game side logs it */
         /* (the game's own 2048x1152 keeps the game's 16:9: its frame is the game's 2560x1440 at graphics scale 0.8, which a
            wider or narrower camera was only squeezed into. The Output resolution's other sizes draw the monitor's shape
            for real: api services/output.rs) */
         int hos_output_chosen(void);
-        if (!hos_output_chosen() && want > 0.0f) {
+        if (!hos_output_chosen() && want_h > 0) {
             hos_log("boot: widescreen: the game's own size keeps its 16:9 (the %s's %.4f is for a chosen size)",
-                    e ? "HOS_ASPECT" : "Aspect ratio", want);
-            want = 0.0f;
+                    e ? "HOS_ASPECT" : "Aspect ratio", (double)want_w / (double)want_h);
+            want_w = want_h = 0;
         }
         GameWidePicture picture;
-        /* (a headset's picture, the VR Headset row as the run started, may be narrower than 5:4: an eye's shape) */
-        const int headset = HOS_SETTING_START(headset, 0) != 0;
-        if (game_wide_picture(want, hos_output_size(0), hos_output_size(1), headset, &picture)) {
+        if (game_wide_picture(want_w, want_h, hos_output_size(0), hos_output_size(1), &picture)) {
             hos_wide_out = (uint64_t)picture.out_h << 32 | picture.out_w;
             hos_wide_scene = (uint64_t)picture.scene_h << 32 | picture.scene_w;
             hos_wide_ratio = picture.ratio;

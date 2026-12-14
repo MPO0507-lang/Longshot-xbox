@@ -144,33 +144,42 @@ TEST_CASE("none chosen: the game's 2560x1440, or the screen's own size where tha
     }
 }
 
-TEST_CASE("only a headset's picture is narrower than 5:4 (hos_wide_shown, the widescreen mod's Picture::for_screen's twin)") {
-    // (a 2560x1440 output, the Aspect ratio at the screen's shape: an eye's 0.9 and a square screen are the game's 16:9 for a
-    // screen and their own shape for a headset, at the output's height; 0.5 is kept at 3:4; a 1.1 screen is 5:4 for a screen,
-    // its own for a headset; 4:3 and 21:9 the same for both)
-    const struct { int sw, sh, headset; unsigned w, h; } cases[] = {
-        {1296, 1440, 0, 2560, 1440}, {1296, 1440, 1, 1296, 1440}, {1440, 1440, 0, 2560, 1440}, {1440, 1440, 1, 1440, 1440},
-        {720, 1440, 1, 1080, 1440},  {1584, 1440, 0, 1800, 1440}, {1584, 1440, 1, 1584, 1440}, {1920, 1440, 0, 1920, 1440},
-        {1920, 1440, 1, 1920, 1440}, {3440, 1440, 0, 3440, 1440}, {3440, 1440, 1, 3440, 1440}};
+/* host/hos_wide_size.h's functions as the C calls them: game/crates/wide-size's C ABI, the one copy of the picture's
+   size the host's start, the renderer and the Insert menu share (its own tests check the sizes themselves). */
+TEST_CASE("the picture's size from C: the crate's exports") {
+    struct Shown { unsigned ow, oh; int ultrawide, sw, sh; double max; unsigned w, h; };
+    const Shown cases[] = {
+        {1920, 1080, 1, 3440, 1440, 0.0, 2584, 1080},      // (2580 exactly, half way between two multiples of 8: up)
+        {1920, 1080, 0, 3440, 1440, 0.0, 1920, 1080},      // (the game's 16:9)
+        {2560, 1440, 1, 1920, 1080, 0.0, 2560, 1440},      // (a 16:9 screen)
+        {3840, 2160, 1, 5120, 1440, 0.0, 6256, 1760},      // (32:9 kept to 5120 x 2160's pixels)
+        {2560, 1440, 1, 7680, 1440, 0.0, 7680, 1440},      // (48:9: a step of 24 rows)
+        {3840, 2160, 1, 7680, 1440, 8294400.0, 6528, 1224},// (HOS_WIDE_MAX_PX at 3840 x 2160's)
+        {7680, 2160, 0, 0, 0, 0.0, 7680, 2160},            // (a native 32:9 output kept)
+        {7680, 2160, 0, 0, 0, 8294400.0, 5400, 1520},      // (HOS_WIDE_MAX_PX caps it too)
+        {2560, 1600, 0, 0, 0, 0.0, 2560, 1600},            // (16:10: its own)
+    };
     for (const auto& c : cases) {
         unsigned w = 1, h = 1;
-        hos_wide_shown(2560, 1440, 1, c.headset, c.sw, c.sh, 5120.0 * 2160.0, &w, &h);
+        hos_wide_shown(c.ow, c.oh, c.ultrawide, c.sw, c.sh, c.max, &w, &h);
+        CAPTURE(c.ow);
+        CAPTURE(c.oh);
         CAPTURE(c.sw);
-        CAPTURE(c.headset);
+        CAPTURE(c.max);
         CHECK(w == c.w);
         CHECK(h == c.h);
     }
-}
-
-TEST_CASE("the renderer is told the picture made where an output is chosen, and for a headset with the game's own") {
-    // (hos_wide_reported: none made, the game's own output for a screen: worked out from the screen; an output chosen, or a
-    // headset's 1296x1440 eye with the game's own output on a 16:9 monitor: the picture made, not 2048x1152)
-    CHECK(!hos_wide_reported(0, 0, 1296, 1440));
-    CHECK(hos_wide_reported(1, 0, 3440, 1440));
-    CHECK(hos_wide_reported(0, 1, 1296, 1440));
-    CHECK(hos_wide_reported(1, 1, 1296, 1440));
-    CHECK(!hos_wide_reported(1, 1, 0, 0));
-    CHECK(!hos_wide_reported(0, 1, 0, 0));
+    CHECK(hos_output_size_valid(7680, 2160) == 1);
+    CHECK(hos_output_size_valid(7680, 4320) == 0);
+    CHECK(hos_output_size_valid(1000, 900) == 0);
+    uint32_t num = 9, den = 9;
+    CHECK(hos_wide_ratio_parse("21:9", &num, &den) == 1);
+    CHECK((num == 7 && den == 3));
+    CHECK(hos_wide_ratio_parse("2.3889", &num, &den) == 1);
+    CHECK((num == 23889 && den == 10000));
+    CHECK(hos_wide_ratio_parse("junk", &num, &den) == 0);
+    CHECK((num == 0 && den == 0));
+    CHECK(hos_wide_ratio_parse(nullptr, &num, &den) == 0);
 }
 
 LS_SELF_MAIN(run_case)

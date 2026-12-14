@@ -339,11 +339,8 @@ fn output_start(at_start: &LsSettings) -> output::Start {
         ultrawide: at_start.ultrawide > 0,
         size: (side(at_start.output_res_w), side(at_start.output_res_h)),
         forced_modes: std::env::var("HOS_DISPLAY_MODES").ok(),
-        // (host/hos_wide_size.h hos_wide_max_px: only a budget of at least 640x360's pixels counts)
-        max_pixels: std::env::var("HOS_WIDE_MAX_PX")
-            .ok()
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .filter(|&v| v >= 640 * 360),
+        // (read as the start reads it, `wide_size::max_switch`: only a budget of at least 640x360's pixels counts)
+        max_pixels: wide_size::max_switch(host_sys::paths::switch("HOS_WIDE_MAX_PX").as_deref()),
         aspect_set: host_sys::paths::switch("HOS_ASPECT").is_some(),
     }
 }
@@ -393,10 +390,10 @@ pub fn follows_screen(size: output::Size, ultrawide: bool) -> bool {
     with_output(|o| o.as_ref().is_some_and(|o| o.follows_screen(size, ultrawide)))
 }
 
-/// The ratio of the monitor the run widened to (`output::Output::widened_ratio`), 0 not known yet.
+/// The shape of the monitor the run widened to (`output::Output::widened_ratio`), `Ratio::NONE` not known yet.
 #[must_use]
-pub fn widened_ratio() -> f64 {
-    with_output(|o| o.as_ref().map_or(0.0, output::Output::widened_ratio))
+pub fn widened_ratio() -> output::Ratio {
+    with_output(|o| o.as_ref().map_or(output::Ratio::NONE, output::Output::widened_ratio))
 }
 
 /// The Output resolution the Aspect ratio set to `monitor` moves `size` to (`output::Output::aspect_output`).
