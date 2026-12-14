@@ -129,7 +129,7 @@ def pause_types(session, pause_address):
         ]
 
 
-def launch(game, trial, profile, run, job, label):
+def launch(game, trial, profile, run, job, label, *, headless=False, env_overrides=None):
     env_file = trial / "empty.env"
     if not env_file.exists():
         env_file.write_text("", encoding="utf-8")
@@ -183,6 +183,10 @@ def launch(game, trial, profile, run, job, label):
         "WAYLAND_DISPLAY": "",
         "HOS_CONTROL_MEM": "ro",
     }
+    if headless:
+        args.append("--headless")
+        env.update(HOS_HEADLESS="1", LONGSHOT_GAMESCOPE="0")
+    env.update(env_overrides or {})
     for name, value in env.items():
         args.extend(("--env", f"{name}={value}"))
     with (trial / f"{run.name}.launch.log").open("x", encoding="utf-8") as log:
@@ -190,7 +194,8 @@ def launch(game, trial, profile, run, job, label):
     session = bridge.Session.attach(str(run))
     try:
         meta = session.require_live()
-        require(meta["display"] == "gamescope-headless", "Gamescope did not provide a private display.")
+        expected_display = "headless" if headless else "gamescope-headless"
+        require(meta["display"] == expected_display, "The test game did not start on the requested private display.")
         require(Path(meta["game"]).resolve() == game.resolve(), "Wrong game folder launched.")
         require(Path(meta["game_profile"]).resolve() == profile.resolve(), "Wrong disposable profile launched.")
         return session
@@ -203,6 +208,21 @@ def key(session, name):
     session.request("menu_key", key=name, timeout=10)
     session.request("wait", event="present", frames=2, timeout=10)
     return session.request("status", timeout=10)["overlays"].get("focus")
+
+
+def open_save_menu(session):
+    deadline = time.monotonic() + 5
+    focus = key(session, "insert")
+    while not focus:
+        require(time.monotonic() < deadline, "The Insert menu did not receive focus.")
+        session.request("wait", event="present", frames=3, timeout=10)
+        focus = session.request("status", timeout=10)["overlays"].get("focus")
+    focus = key(session, "tab_prev")
+    while focus != "Exit":
+        require(time.monotonic() < deadline, "The Exit menu did not receive focus.")
+        session.request("wait", event="present", frames=3, timeout=10)
+        focus = session.request("status", timeout=10)["overlays"].get("focus")
+    key(session, "confirm")
 
 
 def select_save(session, action, pause_address, hold):
@@ -220,9 +240,7 @@ def select_save(session, action, pause_address, hold):
     while time.monotonic() < end:
         session.request("wait", event="present", frames=30, timeout=10)
         require(pause_types(session, pause_address) == [game_key("GamePause")], "Game pause ended early.")
-    key(session, "insert")
-    require(key(session, "tab_prev") == "Exit", "The Exit menu did not receive focus.")
-    key(session, "confirm")
+    open_save_menu(session)
     if action != "save":
         for _ in range(1 if action == "restart" else 2):
             key(session, "down")
