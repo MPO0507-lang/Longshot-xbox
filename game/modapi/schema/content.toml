@@ -107,7 +107,7 @@ export type ContentTree = {
 };
 export type ContentItem = ContentActor & {
   /** For a copy of an Obj_ actor, use Zed_ in its game name so its rows sort after Pouch_ rows.
-   *  Changing this option changes the name saved by the game. Defaults to false. */
+   *  Require content.item.lateName in the manifest. Migrate stored actor names before changing this option. Defaults to false. */
   readonly lateName?: boolean;
   readonly name?: ContentLocalized;
   /** The pause menu's and the get box's description (its `_Caption` and `_GetCaption`): its name when left out, else
@@ -398,7 +398,7 @@ export type ContentPatchFlowOp =
 
 [[function]]
 name = "item"
-features = ["content.item.independentSlot"]
+features = ["content.item.independentSlot", "content.item.lateName"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
