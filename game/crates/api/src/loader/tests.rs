@@ -2669,6 +2669,7 @@ impl crate::script::ContentRunner for Declares {
                     let item = crate::value::Json::parse(&item.to_string()).map_err(|e| e.message)?;
                     ContentApi::item(services, &mut cx, &item).map(drop)
                 }
+                "map" => ContentApi::map(services, &mut cx, &def).map(drop),
                 _ => return Err(format!("no kind {kind}")),
             };
             r.map_err(|e| e.message)?;
@@ -2760,6 +2761,36 @@ fn a_content_mod_s_item_is_declared_its_outputs_served_and_its_name_resolves() {
     l.start(&main, &mut services);
     assert_eq!(services.content_resolve(&ModId::new("other/mod"), "mooki/boots:boots"), Some(name));
     assert_eq!(l.rows()[l.row("mooki/boots").unwrap()].state, State::Content);
+}
+
+#[test]
+fn a_content_mod_s_made_zs_files_are_written_as_zstd_frames() {
+    // (the merge reads a served .zs as a zstd frame: a made file written as plain bytes is one it cannot read, and
+    // every patch onto it is dropped, as a mod's own map's entrances were in the game)
+    let disk = Arc::new(MemDisk::new());
+    content_mod(&disk, "mooki/cave", "map {\"id\": \"Cave\", \"like\": \"Market_Child\"}", "\"content.add\"");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/cave\",\"granted\":[\"content.add\"]}]}");
+    let mut rom = boots_game(&disk);
+    rom.game.insert("RSDB/GameBancInfo.Product.100.rstbl.byml.zs".to_owned(), table(&["Market_Child"]));
+    let params = {
+        use content::byml::{Dict, Document, Node};
+        let mut root = Dict::new();
+        root.insert("AreaIndex", Node::Int(5));
+        Document { big_endian: false, version: 7, root: Some(Node::Dict(root)) }.write().unwrap()
+    };
+    rom.game.insert("Banc/GameBancParam/Market_Child.game__banc__GameBancParam.bgyml".to_owned(), params);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    let zs = rom.zs.lock().unwrap();
+    let framed = |end: &str| zs.iter().any(|p| p.to_string_lossy().replace('\\', "/").ends_with(end));
+    for layer in ["Static", "Dynamic"] {
+        let file = format!("_Cave_{layer}.bcett.byml.zs");
+        assert!(framed(&file), "a made .zs is written as a zstd frame: {file} not in {zs:?}");
+    }
+    assert!(!framed(".bgyml") && !framed("plan.json"), "a file not .zs is written as it is: {zs:?}");
 }
 
 /// A WAV file of 16-bit mono PCM at `rate`: `frames` samples of a ramp.
