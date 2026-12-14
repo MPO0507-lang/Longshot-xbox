@@ -423,7 +423,7 @@ impl Services {
         let (Some(map), p) = (game_core::travel::current_map(), game_core::player::read()) else { return };
         let Some(at) = p.pos.filter(|_| p.present) else { return };
         let at = at.map(f64::from);
-        let inside = exits.into_iter().find(|(_, e)| e.maps.iter().flatten().any(|m| *m == map) && e.holds(at));
+        let inside = exits.into_iter().find(|(_, e)| e.maps.iter().flatten().any(|m| *m == map) && e.holds_link(at));
         let frame = self.frame_no();
         if !self.world.borrow_mut().exit.frame(inside.is_some(), frame) {
             return;

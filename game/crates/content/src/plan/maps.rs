@@ -193,6 +193,12 @@ impl Exit {
         let local = [d[0] * c - d[2] * s, d[1], d[0] * s + d[2] * c];
         (0..3).all(|k| local[k].abs() <= self.half[k])
     }
+
+    /// Whether Link, his feet at `feet` (`player.state().position`), is in its box.
+    #[must_use]
+    pub fn holds_link(&self, feet: [f64; 3]) -> bool {
+        self.holds(feet)
+    }
 }
 
 /// The flag an entrance is there by: `<word>.Arrive_<id>`, which no `content.flag` of the mod's can be (a flag's id is
@@ -566,6 +572,24 @@ mod tests {
         assert!(e.holds([10.0, 0.5, 3.5]), "along its long side, which is z turned a quarter");
         assert!(!e.holds([13.0, 0.5, 0.0]));
         assert!(!e.holds([10.0, 1.5, 0.0]));
+    }
+
+    /// An exit set on the floor (its bottom the floor's y) holds Link standing on that floor: the game puts his feet
+    /// a hair under it (round 3 in the game: y -0.00 on a floor at 0, and the exit was never taken).
+    #[test]
+    fn an_exit_on_the_floor_holds_link_standing_on_it() {
+        let e = Exit {
+            maps: [None, None],
+            center: [-7.0, 1.0, 7.0],
+            half: [0.75, 1.0, 0.75],
+            turn: 0.0,
+            to: String::new(),
+        };
+        assert!(e.holds_link([-7.0, -0.0001, 7.0]), "his feet a hair under its bottom");
+        assert!(e.holds_link([-7.0, 1.5, 7.0]), "in it");
+        assert!(!e.holds_link([-7.0, -0.5, 7.0]), "a floor under it");
+        assert!(!e.holds_link([-7.0, 2.0, 7.0]), "his feet at its top: over it");
+        assert!(!e.holds_link([-5.0, 0.0, 7.0]), "beside it");
     }
 
     #[test]
