@@ -26,13 +26,13 @@ import { global as store } from "longshot/storage";
 import { every } from "longshot/time";
 import { areaMap, areaMapNow, areaPlaces, areaPlacesNow, brokenWhy, catalogueNow, clearMarks, closeWindow, follow, hereNow,
   isMarked, load, markCount, onChange, onMarks, openWindow, placeName, statesNow, textsNow, toggleMark, windowOpen }
-  from "./shared";
-import type { AreaMap, Place } from "./shared";
+  from "./shared.ts";
+import type { AreaMap, Place } from "./shared.ts";
 import { KIND_ICONS, SHOWS, STORY, WINDOW_LEAST, areaMaps, cell, current, firstView, fitted, floorAt, floorOf, fullName,
   groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones }
-  from "./view";
-import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
-import { hideCorner, named } from "./companions";
+  from "./view.ts";
+import type { Catalogue, MapPoint, Show, State, Zone } from "./view.ts";
+import { hideCorner, named } from "./companions.tsx";
 
 const ZONE_ROW = 44;
 /** How often the open window looks at Link's age, seconds */
