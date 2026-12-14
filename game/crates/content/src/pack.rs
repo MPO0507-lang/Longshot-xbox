@@ -1478,6 +1478,12 @@ pub fn member_bytes<'p>(pack: &'p [u8], name: &str) -> Option<&'p [u8]> {
 /// `reference` with or without `"Ref"`), merged over that file's own parents, `"$parent"` left out, and the files it
 /// names put in its values, four files down. The document, and the component's member.
 pub fn component(pack: &[u8], actor: &str, reference: &str) -> Result<(Document, String), PackError> {
+    component_with(pack, actor, reference, true)
+}
+
+/// [`component`], with the files it names put in its values only when `inline` (a caller that reads a
+/// reference as a name, like [`bundle_actors`], keeps them as references).
+fn component_with(pack: &[u8], actor: &str, reference: &str, inline: bool) -> Result<(Document, String), PackError> {
     let (m, used) = resolve_ref(pack, actor, reference)
         .ok_or_else(|| PackError::NoSuchComponent { actor: actor.to_owned(), reference: reference.to_owned() })?;
     if m.is_empty() {
@@ -1489,27 +1495,41 @@ pub fn component(pack: &[u8], actor: &str, reference: &str) -> Result<(Document,
         member: m.clone(),
     })?;
     merge_chain(pack, &mut doc);
-    if let Some(root) = doc.root.as_mut() {
+    if inline && let Some(root) = doc.root.as_mut() {
         inline_refs(pack, root, 4);
     }
     Ok((doc, m))
 }
 
-/// A string of an actor's ActorParam's root (`key`, as `ActorNameRef`), its own or the nearest parent's along its
-/// `$parent` chain. An actor named through a reference (`"Work/Actor/<name>.engine__actor__ActorParam.gyml"`, with
-/// or without its `?`) reads as that actor's name. `None` when no file of the chain has it, or it is empty.
+/// The actor a reference names, as `<name>`: `"Work/Actor/<name>.engine__actor__ActorParam.gyml"` and
+/// `"?ActorSystem/ActorName/<name>.engine__actor__ActorName.bgyml"` both read as `<name>` (what `read.item`
+/// looks its `_Name` label and icon up under); a plain name reads as itself.
+fn actor_name_of_ref(v: &str) -> &str {
+    let v = v.strip_prefix('?').unwrap_or(v);
+    for (dir, end) in [
+        ("Work/Actor/", ".engine__actor__ActorParam.gyml"),
+        ("ActorSystem/ActorName/", ".engine__actor__ActorName.bgyml"),
+    ] {
+        if let Some(name) = v.strip_prefix(dir).and_then(|r| r.strip_suffix(end)) {
+            return name;
+        }
+    }
+    v
+}
+
+/// A string of an actor's ActorParam (`key`, as `ActorNameRef`: the game's files keep it inside `Components`;
+/// one at the file's root is read too), its own or the nearest parent's along its `$parent` chain. An actor
+/// named through a reference (see [`actor_name_of_ref`], with or without its `?`) reads as that actor's name.
+/// `None` when no file of the chain has it, or it is empty.
 #[must_use]
 pub fn actor_param_string(pack: &[u8], actor: &str, key: &str) -> Option<String> {
     let ix = Index::of(pack);
     let mut m = format!("Actor/{actor}.engine__actor__ActorParam.bgyml");
     for _ in 0..CHAIN {
         let doc = ix.get(&m).and_then(|d| Document::read(d).ok())?;
-        if let Some(v) = str_of(root_child(&doc, key)) {
-            let v = v.strip_prefix('?').unwrap_or(&v);
-            let named = v
-                .strip_prefix("Work/Actor/")
-                .and_then(|r| r.strip_suffix(".engine__actor__ActorParam.gyml"))
-                .unwrap_or(v);
+        let at = root_child(&doc, key).or_else(|| root_child(&doc, "Components").and_then(|c| c.get(key)));
+        if let Some(v) = str_of(at) {
+            let named = actor_name_of_ref(&v);
             return (!named.is_empty() && named.len() < 300).then(|| named.to_owned());
         }
         m = str_of(root_child(&doc, "$parent")).as_deref().and_then(work_member)?;
@@ -1518,17 +1538,25 @@ pub fn actor_param_string(pack: &[u8], actor: &str, key: &str) -> Option<String>
 }
 
 /// The actors an item's pack says it gives with it: its PouchContent component's `BundleActor` (a string, or a list
-/// of them), empty strings left out. Empty when it has no such component or names none.
+/// of them; a reference to an actor reads as that actor's name, as [`actor_param_string`] reads one), empty
+/// strings left out. Empty when it has no such component or names none.
 #[must_use]
 pub fn bundle_actors(pack: &[u8], actor: &str) -> Vec<String> {
-    let Ok((doc, _)) = component(pack, actor, "PouchContent") else { return Vec::new() };
+    // Without inlining: a `BundleActor` file in the pack would become its contents, not the name it refs.
+    let Ok((doc, _)) = component_with(pack, actor, "PouchContent", false) else { return Vec::new() };
     let names = |n: &Node| -> Vec<String> {
         match n {
             Node::Array(a) => a.iter().filter_map(|x| x.as_bytes().map(lossy)).collect(),
             other => other.as_bytes().map(lossy).into_iter().collect(),
         }
     };
-    root_child(&doc, "BundleActor").map(names).unwrap_or_default().into_iter().filter(|n| !n.is_empty()).collect()
+    root_child(&doc, "BundleActor")
+        .map(names)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| actor_name_of_ref(&n).to_owned())
+        .filter(|n| !n.is_empty())
+        .collect()
 }
 
 #[cfg(test)]
