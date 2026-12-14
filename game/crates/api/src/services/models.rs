@@ -155,7 +155,6 @@ fn actor_in(pack_path: &str, asked: &str) -> String {
 /// The game's model file of a name, as `content.modelOf` resolves it: an actor's (its ModelInfo, through its
 /// ActorParam's `$parent` chain), else `<project>` (`<project>.<project>`) or `<project>.<fmdb>`.
 fn game_model_file(name: &str) -> Result<String, ApiError> {
-    let read = |rel: &str| host_sys::romfs::case(rel).and_then(|s| host_sys::romfs::read_zs(&s, GAME_FILE_BYTES));
     let exists = |rel: &str| host_sys::romfs::case(rel).is_some();
     // (the pack's own file name gives the actor's spelling in the game, which a differently cased name is found by: its
     //  members are named in that spelling)

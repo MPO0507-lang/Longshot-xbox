@@ -447,7 +447,8 @@ mod tests {
         moved[t + 16..t + 24].copy_from_slice(&(pa as u64).to_le_bytes());
         assert_eq!(texture_fit(&moved, 8).unwrap(), want);
         // (a table entry past the file's end is refused, not read)
-        moved[t + 8..t + 16].copy_from_slice(&(moved.len() as u64 + 4096).to_le_bytes());
+        let past = moved.len() as u64 + 4096;
+        moved[t + 8..t + 16].copy_from_slice(&past.to_le_bytes());
         assert_eq!(texture_fit(&moved, 8).unwrap_err(), DecodeError::PastEnd);
     }
 
