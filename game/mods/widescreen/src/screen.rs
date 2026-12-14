@@ -440,6 +440,7 @@ mod tests {
                     keep_mask: 0,
                     keep_forced: false,
                     placements: [DEFAULT_PLACEMENT; 3],
+                    hud_area: crate::picture::HudArea::WHOLE,
                 };
                 for (before, after) in [(0, 1), (1, 0), (1, 2)] {
                     // The screen retains its original projection when the planner rebuilds the menu.
