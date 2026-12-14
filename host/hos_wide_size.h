@@ -117,4 +117,12 @@ static inline void hos_wide_shown(unsigned ow, unsigned oh, int ultrawide, int h
         hos_wide_picture(ow, oh, hos_wide_clamp(want, headset), max_px, w, h);
 }
 
+/* Whether the renderer is told the picture host/hos_main.c made (hos_wide_out, w x h; 0 x 0 none) rather than one worked out
+   here from the Output resolution and the screen (hos_wide_shown): where an output is chosen, the picture made is that
+   output's; a headset's picture (the VR Headset row as the run started) takes the eye's shape, which the screen here is
+   not, whatever the Output resolution. */
+static inline int hos_wide_reported(int chosen, int headset, unsigned w, unsigned h) {
+    return w && h && (chosen || headset);
+}
+
 #endif

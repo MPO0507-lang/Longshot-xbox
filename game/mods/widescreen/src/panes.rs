@@ -289,7 +289,7 @@ impl Ui {
         let side = if pushed != 0.0 || registered_tab {
             0.0
         } else if n.live_map_anchor() {
-            shape.ex
+            shape.hud_ex
         } else {
             n.plan
         };
@@ -320,7 +320,7 @@ impl Ui {
         let up = if pushed_y != 0.0 {
             0.0
         } else if n.live_map_anchor() {
-            -shape.ey
+            -shape.hud_ey
         } else {
             n.plany
         };
@@ -812,7 +812,7 @@ mod tests {
             place(&mut ui, &mut mem, &[]);
             let out = tick_in(&mut ui, &mem, 0.9, hud_area);
             place(&mut ui, &mut mem, &[(HEARTS, -1700.0, 950.0), (MAP, 1600.0, -800.0), (MIDDLE, 0.0, 0.0)]);
-            let (ex, ey) = (ui.shape().ex, ui.shape().ey);
+            let (ex, ey) = (ui.shape().hud_ex, ui.shape().hud_ey);
             assert_eq!((mem.get(HEARTS).x, mem.get(HEARTS).y), (-1700.0 - ex, 950.0 + ey), "the hearts by ex and ey");
             assert_eq!((mem.get(MAP).x, mem.get(MAP).y), (1600.0 + ex, -800.0 - ey), "the minimap by ex and ey");
             assert_eq!(mem.get(MIDDLE).x, 0.0, "the middle stays");
@@ -840,7 +840,8 @@ mod tests {
         let out = tick_in(&mut ui, &mem, 0.0, HudArea::new(0.9, 0.9));
         assert_eq!((out.qx, out.qy, out.keep_mask), (0.0, 0.0, 0x1f));
         let shape = ui.shape();
-        assert!(shape.on && (shape.ex - -192.0).abs() < 1e-3 && (shape.ey - -108.0).abs() < 1e-3, "{shape:?}");
+        assert!(shape.on && (shape.hud_ex - -192.0).abs() < 1e-3 && (shape.hud_ey - -108.0).abs() < 1e-3, "{shape:?}");
+        assert_eq!((shape.ex, shape.ey, shape.wx), (0.0, 0.0, 1.0 - 192.0 / CANVAS_HALF), "the picture's moves: none");
         assert!(out.line.is_some_and(|l| l.contains("canvas units in a HUD area of 90% x 90%; the menus at 100%")));
         // (the whole picture: the game's, as before)
         let mut ui = Ui::new();
@@ -854,6 +855,132 @@ mod tests {
                  canvas units; the menus at 100%"
             )
         );
+    }
+
+    /// The HUD placed over `presents` presents in an area, `extra` panes of its layout placed with it; the presents'
+    /// last shape.
+    fn in_area(
+        mem: &mut FakeMem,
+        ratio: f32,
+        area: HudArea,
+        hud_layout: i64,
+        placements: [i32; 3],
+        extra: &[u64],
+    ) -> Ui {
+        let mut ui = Ui::new();
+        let rest: Vec<(u64, f32, f32)> =
+            [HEARTS, MAP, MIDDLE].iter().chain(extra).map(|&p| (p, mem.get(p).x, mem.get(p).y)).collect();
+        let inp = TickIn {
+            ratio,
+            hud_layout,
+            menus_extended: false,
+            keep_mask: 0,
+            keep_forced: false,
+            placements,
+            hud_area: area,
+        };
+        for _ in 0..3 {
+            ui.tick(&inp, mem);
+            for &(p, x, y) in &rest {
+                mem.set_x(p, x);
+                mem.set_y(p, y);
+            }
+            ui.placed(mem, ROOT, 0, Scope::default());
+            for p in [HEARTS, MAP, MIDDLE].iter().chain(extra) {
+                let parent = if mem.get(*p).layout == HUD { ROOT } else { mem.get(*p).layout };
+                ui.placed(mem, *p, parent, Scope::default());
+            }
+        }
+        ui
+    }
+
+    /// A pane's bounds across and up, its origin at its centre.
+    fn bounds(mem: &FakeMem, p: u64) -> [f32; 4] {
+        let q = mem.get(p);
+        [q.x - q.w * 0.5, q.x + q.w * 0.5, q.y - q.h * 0.5, q.y + q.h * 0.5]
+    }
+
+    #[test]
+    fn an_area_smaller_than_a_pane_is_held_to_what_holds_it() {
+        // (16:9 in an area of 20% x 20%: a pane 1000 wide at the right edge, and the minimap 720 units in from the
+        // bottom, are more than its 384 x 216 units hold. The area is held to what holds them at their size: 1000 / 2
+        // across, the minimap's 720 / 2 up; every pane inside it)
+        const WIDE: u64 = 0x1_0300;
+        let mut mem = hud();
+        mem.add(WIDE, HUD, ("PlayerStatus_00", "N_Wide_00"), [1420.0, 0.0, 1000.0, 200.0]);
+        let ui = in_area(&mut mem, 0.0, HudArea::new(0.2, 0.2), 0, [DEFAULT_PLACEMENT; 3], &[WIDE]);
+        let shape = ui.shape();
+        assert_eq!((shape.hud_ex, shape.hud_ey), (500.0 - CANVAS_HALF, 360.0 - CANVAS_HALF_Y), "{shape:?}");
+        for p in [HEARTS, MAP, WIDE] {
+            let [x0, x1, y0, y1] = bounds(&mem, p);
+            assert!(x0 >= -500.0 && x1 <= 500.0 && y0 >= -360.0 && y1 <= 360.0, "{p:x}: {x0} {x1} {y0} {y1}");
+        }
+        assert_eq!(bounds(&mem, WIDE)[1], 500.0, "the pane at the area's edge, its size kept");
+        // (an area that holds them is as asked)
+        let mut mem = hud();
+        mem.add(WIDE, HUD, ("PlayerStatus_00", "N_Wide_00"), [1420.0, 0.0, 1000.0, 200.0]);
+        let ui = in_area(&mut mem, 0.0, HudArea::new(0.5, 0.5), 0, [DEFAULT_PLACEMENT; 3], &[WIDE]);
+        assert_eq!((ui.shape().hud_ex, ui.shape().hud_ey), (-960.0, -540.0));
+    }
+
+    #[test]
+    fn the_custom_placement_keeps_a_group_inside_the_hud_area() {
+        // (16:9, an area 85% wide: the hearts moved 15% left stop at the area's left edge, past which the whole
+        // picture would let them go)
+        let hearts_left = |area: HudArea| {
+            let mut mem = hud();
+            let placements = [crate::hud::pack_placement(-15, 0, 100), DEFAULT_PLACEMENT, DEFAULT_PLACEMENT];
+            in_area(&mut mem, 0.0, area, crate::settings::HUD_LAYOUT_CUSTOM, placements, &[]);
+            bounds(&mem, HEARTS)[0]
+        };
+        let edge = 0.85 * CANVAS_HALF;
+        let left = hearts_left(HudArea::new(0.85, 1.0));
+        assert!(left >= -edge && left < -1562.0 + 1.0, "moved left, inside the area: {left}");
+        assert!(hearts_left(HudArea::WHOLE) < -edge, "the whole picture lets them past");
+    }
+
+    #[test]
+    fn a_hud_area_leaves_held_layouts_and_the_loading_fade_at_the_pictures_sides() {
+        // (a dialog's choices, held at the canvas's right edge, and the loading fade's icon at its bottom right: with
+        // an area they are where the picture puts them, at 16:9 and on an eye's 0.9)
+        const DIALOG: u64 = 0x2000;
+        const CHOICES: u64 = 0x2_0010;
+        const FADE: u64 = 0x3000;
+        const ICON: u64 = 0x3_0010;
+        let placed = |ratio: f32, area: HudArea| {
+            let mut mem = hud();
+            mem.add(DIALOG, DIALOG, ("MessageDialog_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+            mem.add(CHOICES, DIALOG, ("MessageDialog_00", "N_BtnNum_00"), [1500.0, -200.0, 400.0, 300.0]);
+            mem.add(FADE, FADE, ("LoadingFade_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+            mem.add(ICON, FADE, ("LoadingFade_00", "N_Icon_00"), [1700.0, -950.0, 120.0, 120.0]);
+            let mut ui = Ui::new();
+            let inp = TickIn {
+                ratio,
+                hud_layout: 0,
+                menus_extended: false,
+                keep_mask: 0,
+                keep_forced: false,
+                placements: [DEFAULT_PLACEMENT; 3],
+                hud_area: area,
+            };
+            for _ in 0..3 {
+                ui.tick(&inp, &mem);
+                for (p, x, y) in [(CHOICES, 1500.0, -200.0), (ICON, 1700.0, -950.0)] {
+                    mem.set_x(p, x);
+                    mem.set_y(p, y);
+                }
+                for (root, child) in [(DIALOG, CHOICES), (FADE, ICON)] {
+                    ui.placed(&mut mem, root, 0, Scope::default());
+                    ui.placed(&mut mem, child, root, Scope::default());
+                }
+            }
+            ((mem.get(CHOICES).x, mem.get(CHOICES).y), (mem.get(ICON).x, mem.get(ICON).y))
+        };
+        let area = HudArea::new(0.85, 0.85);
+        assert_eq!(placed(0.0, area), ((1500.0, -200.0), (1700.0, -950.0)), "16:9: where the game has them");
+        let eye = placed(0.9, HudArea::WHOLE);
+        assert_ne!(eye.1, (1700.0, -950.0), "an eye's picture moves the fade's icon");
+        assert_eq!(placed(0.9, area), eye, "... with an area too");
     }
 
     #[test]

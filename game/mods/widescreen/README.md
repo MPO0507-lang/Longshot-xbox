@@ -20,10 +20,11 @@ Gameplay tab, HUD (`hud_layout` first, then `ultrawide_menus` and `fill_title_sc
   `reset_hud_placement`.
 - Hidden: `hud_area_width` and `hud_area_height` (sliders, 20 to 100 %, 100): the HUD area, the part of the picture, in
   its middle, that the HUD's sides and corners stay inside (`src/picture.rs`'s `HudArea`): where they would reach past
-  its edges, they stop at them. At 100 x 100 it is the whole picture and nothing changes. For a picture whose edges are
-  hard to read: a headset's eye, where the lenses blur toward their edges, or a screen that cuts its edges off. Set with
-  `--set system/widescreen:hud_area_width=60` or by a mod; read at each present, so a change shows at once. The HUD's
-  size, the menus, the fades and movies are the picture's, as without one.
+  its edges, they stop at them, and the Custom placement keeps its groups inside it. An area smaller than a HUD pane is
+  held to what holds it at its size. At 100 x 100 it is the whole picture and nothing changes. For a picture whose edges
+  are hard to read: a headset's eye, where the lenses blur toward their edges, or a screen that cuts its edges off. Set
+  with `--set system/widescreen:hud_area_width=60` or by a mod; read at each present, so a change shows at once. The
+  HUD's size, the menus, a dialog's choices, the fades and movies are the picture's, as without one.
 
 The HUD toggle's key reaches it through the host.
 

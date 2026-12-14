@@ -162,4 +162,15 @@ TEST_CASE("only a headset's picture is narrower than 5:4 (hos_wide_shown, the wi
     }
 }
 
+TEST_CASE("the renderer is told the picture made where an output is chosen, and for a headset with the game's own") {
+    // (hos_wide_reported: none made, the game's own output for a screen: worked out from the screen; an output chosen, or a
+    // headset's 1296x1440 eye with the game's own output on a 16:9 monitor: the picture made, not 2048x1152)
+    CHECK(!hos_wide_reported(0, 0, 1296, 1440));
+    CHECK(hos_wide_reported(1, 0, 3440, 1440));
+    CHECK(hos_wide_reported(0, 1, 1296, 1440));
+    CHECK(hos_wide_reported(1, 1, 1296, 1440));
+    CHECK(!hos_wide_reported(1, 1, 0, 0));
+    CHECK(!hos_wide_reported(0, 1, 0, 0));
+}
+
 LS_SELF_MAIN(run_case)
