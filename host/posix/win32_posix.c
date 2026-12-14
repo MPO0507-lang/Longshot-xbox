@@ -489,11 +489,11 @@ static SIZE_T stack_want(SIZE_T stack) {
 }
 HANDLE CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags, DWORD *id) {
     (void)attr;
-#if defined(__APPLE__)
-    if (!fn || flags & ~(DWORD)STACK_SIZE_PARAM_IS_A_RESERVATION) {
+    if (!fn || flags & ~(DWORD)STACK_SIZE_PARAM_IS_A_RESERVATION) {   /* (every system: no flag this file does not do) */
         last_error = flags & CREATE_SUSPENDED ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
         return NULL;                /* never start a requested suspended thread at once */
     }
+#if defined(__APPLE__)
     const long page = sysconf(_SC_PAGESIZE);
     if (page <= 0 || stack > SIZE_MAX - (size_t)page) { last_error = ERROR_INVALID_PARAMETER; return NULL; }
 #endif
