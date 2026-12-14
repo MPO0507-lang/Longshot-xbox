@@ -110,6 +110,27 @@ TEST_CASE("the counts: after run B's counter, before the trash; their shader's p
     CHECK(src_has(count, "const uint kHead = 4u, kCorners = 96u, kSlotWordsA = kHead + kCorners * 5u, kSlotWordsB = kHead + kCorners * 4u;"));
 }
 
+TEST_CASE("the copies of c4 and c5 and their sets: a ring as long as the chain's other host rings") {
+    // (the chain's host rings are six: what a frame wrote stays as it is while later() could still free it)
+    CHECK(kRing == 6);
+    // (a frame's slot, and the frame before's, which its run B reads: never the same, and the frame before's is the
+    // slot that frame wrote)
+    for (uint64_t f = 1; f < 40; f++) {
+        CHECK(ring_of(f) < kRing);
+        CHECK(ring_before(f) != ring_of(f));
+        CHECK(ring_before(f) == ring_of(f - 1));
+    }
+    // (a slot is written again only kRing frames on: a frame that reads it is then that many frames old)
+    for (uint64_t f = 0; f < 40; f++)
+        for (uint64_t g = f + 1; g < f + kRing; g++) CHECK(ring_of(g) != ring_of(f));
+    // (the chain keeps that many copies and sets, and takes the slots from here)
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    CHECK(src_has(chain, "VkDescriptorSet meshcap_sets[dlss_meshcap::kRing][2]{};"));
+    CHECK(src_has(chain, "Upload meshcap_copies[dlss_meshcap::kRing];"));
+    CHECK(src_has(chain, "constexpr uint32_t kSets = dlss_meshcap::kRing * 2;"));
+    CHECK(src_has(chain, "const int ring = (int)dlss_meshcap::ring_of(frame), was = (int)dlss_meshcap::ring_before(frame), at = (int)(frame & 1);"));
+}
+
 TEST_CASE("the guard's limit: RX_VK_DLSS_MESHCAP_LIMIT in render pixels, else 6") {
     CHECK(limit_of(nullptr) == kLimit);
     CHECK(limit_of("") == kLimit);
@@ -141,8 +162,17 @@ TEST_CASE("the chain and the draw recording hang the mesh capture where the othe
     const std::string call = "mesh_capture_after(cmd, p, s, at, topo, d, [&](VkCommandBuffer c) {";
     for (size_t at = draw.find(call); at != std::string::npos; at = draw.find(call, at + 1)) n++;
     CHECK(n == 2);
-    // (the copy's layout has set 1 after the program's own)
-    CHECK(src_has(draw, "if (p.mesh_cap) rt_sets[rt_set_count++] = temporal_meshcap_set_layout();"));
+    // (the copy's layout has set 1 after the program's own, and only there: a copy with another set 1 is not drawn with)
+    CHECK(src_has(draw, "if (rt_set_count == mesh_capture_spirv::kSet) rt_sets[rt_set_count++] = temporal_meshcap_set_layout();"));
+    CHECK(mesh_capture_spirv::kSet == 1);
+    // (a copy whose layout was not made lets its modules go)
+    const size_t refused = src_at(draw, "its layout with set 1 not made");
+    REQUIRE(refused != std::string::npos);
+    const size_t let_go = draw.rfind("vkDestroyShaderModule(dev.device, st.module, nullptr), st.module = VK_NULL_HANDLE;", refused),
+                 failed = draw.rfind("if (!v->layout || v->failed) {", refused);
+    REQUIRE(let_go != std::string::npos);
+    REQUIRE(failed != std::string::npos);
+    CHECK(let_go > failed);
     // (run A before run B: B reads the frame before's c4 and c5)
     const size_t a = src_at(draw, "mesh_capture_spirv::kSet, 1, &a, 0, nullptr);"), b = src_at(draw, "mesh_capture_spirv::kSet, 1, &b, 0, nullptr);");
     REQUIRE(a != std::string::npos);

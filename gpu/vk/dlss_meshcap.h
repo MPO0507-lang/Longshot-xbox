@@ -97,6 +97,16 @@ constexpr const char* kDefault = "8a8304edb7bdf4bf";
 /// What the program's mesh stage reads of its constant buffers c4 and c5, in bytes at most: the copies' room
 constexpr uint32_t kCopyBytes = 0x4000;
 
+/// The host copies of c4 and c5 and their two descriptor sets are a ring of this many frames, as the chain's other host
+/// rings (vk_temporal.cpp uploads[6]: what a frame wrote stays as it is for a few frames, as later() frees after more
+/// than four). A frame's copy is read by its own run A and by the next frame's run B, and the CPU can record frames
+/// before the GPU has run the ones before: a ring of three let a copy and its sets be written again while a frame that
+/// reads them was still to run
+constexpr uint32_t kRing = 6;
+/// A frame's slot of the ring, and the frame before's
+constexpr uint32_t ring_of(uint64_t frame) { return (uint32_t)(frame % kRing); }
+constexpr uint32_t ring_before(uint64_t frame) { return (uint32_t)((frame + kRing - 1) % kRing); }
+
 /// A program's capture runs only when its draw is one draw (no count buffer of several), its task count can be had, and
 /// the frame before has copies of this program's c4 and c5
 constexpr bool wanted(bool listed, bool fallback, bool one_draw, bool scene_depth) {

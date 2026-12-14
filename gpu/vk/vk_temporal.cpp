@@ -449,11 +449,11 @@ struct State {
     uint64_t turf_sum[6]{}, turf_read = 0;
     // (longshot, #1449) the mesh capture (dlss_meshcap.h; temporal_meshcap_runs, meshcap_motion): set 1 of the captured
     // programs' variants, two arenas (one a frame, by its parity: cleared at the upscale for their next frame), a ring of
-    // three frames' copies of c4 and c5 with the runs' parameters, two descriptor sets a ring slot (run A, run B), the
-    // copies of the frame before (by program), and the upscale's pipeline
+    // dlss_meshcap::kRing frames' copies of c4 and c5 with the runs' parameters, two descriptor sets a ring slot (run A,
+    // run B), the copies of the frame before (by program), and the upscale's pipeline
     VkDescriptorSetLayout meshcap_set = VK_NULL_HANDLE, meshcap_draw_set = VK_NULL_HANDLE;
     VkDescriptorPool meshcap_pool = VK_NULL_HANDLE;
-    VkDescriptorSet meshcap_sets[3][2]{};
+    VkDescriptorSet meshcap_sets[dlss_meshcap::kRing][2]{};
     struct MeshcapArena {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation memory = nullptr;
@@ -461,8 +461,8 @@ struct State {
     } meshcap_arenas[2];
     bool meshcap_clean[2]{};
     uint64_t meshcap_used[2]{};
-    Upload meshcap_copies[3];
-    uint64_t meshcap_copies_frame[3]{}, meshcap_copies_key[3]{};
+    Upload meshcap_copies[dlss_meshcap::kRing];
+    uint64_t meshcap_copies_frame[dlss_meshcap::kRing]{}, meshcap_copies_key[dlss_meshcap::kRing]{};
     Upload meshcap_uploads[6];
     int meshcap_upload_at = 0;
     VkPipelineLayout meshcap_layout = VK_NULL_HANDLE;
@@ -1748,8 +1748,9 @@ const MeshcapList& meshcap_list() {
     return l;
 }
 
-/// Its set 1 (mesh_capture_spirv.h), its arenas, the copies of c4 and c5 and the runs' parameters (a ring of three
-/// frames, host visible), the descriptor sets (two a frame), and the upscale's pipeline, once (false: none)
+/// Its set 1 (mesh_capture_spirv.h), its arenas, the copies of c4 and c5 and the runs' parameters (a ring of
+/// dlss_meshcap::kRing frames, host visible), the descriptor sets (two a frame), and the upscale's pipeline, once (false:
+/// none)
 bool make_meshcap(State& s) {
     if (s.meshcap_tried) return s.meshcap_ready;
     s.meshcap_tried = true;
@@ -1767,14 +1768,16 @@ bool make_meshcap(State& s) {
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 4, li.pBindings = b;
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &s.meshcap_set) != VK_SUCCESS) return no("its set layout was not made");
-    const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 18}};
+    // (two sets a ring slot, each with the arena and three uniform blocks)
+    constexpr uint32_t kSets = dlss_meshcap::kRing * 2;
+    const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSets}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSets * 3}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = 6, pi.poolSizeCount = 2, pi.pPoolSizes = sizes;
+    pi.maxSets = kSets, pi.poolSizeCount = 2, pi.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(dev.device, &pi, nullptr, &s.meshcap_pool) != VK_SUCCESS) return no("its descriptor pool was not made");
-    VkDescriptorSetLayout layouts[6];
+    VkDescriptorSetLayout layouts[kSets];
     for (auto& l : layouts) l = s.meshcap_set;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = s.meshcap_pool, ai.descriptorSetCount = 6, ai.pSetLayouts = layouts;
+    ai.descriptorPool = s.meshcap_pool, ai.descriptorSetCount = kSets, ai.pSetLayouts = layouts;
     if (vkAllocateDescriptorSets(dev.device, &ai, &s.meshcap_sets[0][0]) != VK_SUCCESS) return no("its descriptor sets were not made");
     const uint64_t bytes = dlss_meshcap::kLayout.words * 4;
     for (auto& a : s.meshcap_arenas) {
@@ -2739,7 +2742,9 @@ bool temporal_meshcap_runs(uint64_t key, const void* c4, uint32_t c4_bytes, cons
     if (!make_meshcap(s)) return false;
     const uint64_t frame = texture_frame_no();
     if (s.meshcap_taken_frame == frame) return false;   // (one program's draw a frame)
-    const int ring = (int)(frame % 3), was = (int)((frame + 2) % 3), at = (int)(frame & 1);
+    // (this frame's slot of the ring and the frame before's: dlss_meshcap::kRing frames, so that no slot is written again
+    // while a frame that reads it may still be to run)
+    const int ring = (int)dlss_meshcap::ring_of(frame), was = (int)dlss_meshcap::ring_before(frame), at = (int)(frame & 1);
     // (this frame's copies, for its run A and the next frame's run B)
     State::Upload& c = s.meshcap_copies[ring];
     const uint32_t n4 = std::min<uint32_t>(c4_bytes, dlss_meshcap::kCopyBytes), n5 = std::min<uint32_t>(c5_bytes, dlss_meshcap::kCopyBytes);

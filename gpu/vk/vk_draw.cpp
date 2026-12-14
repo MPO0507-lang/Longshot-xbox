@@ -1067,8 +1067,12 @@ void ensure_layout(Program& p) {
     VkDescriptorSetLayout rt_sets[3] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t rt_set_count = p.rt_gi ? 2 : 1;
     if (p.rt_refl) rt_sets[rt_set_count++] = rt::refl_set_layout();
-    // (longshot, #1449: the mesh capture's copy samples set 1 of its own, mesh_capture_spirv.h)
-    if (p.mesh_cap) rt_sets[rt_set_count++] = temporal_meshcap_set_layout();
+    // (longshot, #1449: the mesh capture's copy samples a set of its own, mesh_capture_spirv.h kSet. A copy has no ray
+    // tracing set, so that is set 1; a program with one would put it elsewhere, and is not drawn with)
+    if (p.mesh_cap) {
+        if (rt_set_count == mesh_capture_spirv::kSet) rt_sets[rt_set_count++] = temporal_meshcap_set_layout();
+        else p.failed = true;
+    }
     if (rt_set_count > 1 && rt_sets[1] && rt_sets[rt_set_count - 1]) {
         pi.setLayoutCount = rt_set_count, pi.pSetLayouts = rt_sets;
     } else if (rt_set_count > 1) {   // (rt::gi_patch_fragment / refl_patch_fragment patch no module without their layout: not reached)
@@ -12491,6 +12495,8 @@ static Program* mesh_capture_variant(const Program& plain) {
     v->variant = plain.variant ^ 0x4d43000000000000ull;   // (a number of its own: its pipelines are keyed by it)
     ensure_layout(*v);
     if (!v->layout || v->failed) {
+        for (Stage& st : v->stages)   // (its modules are its own: let them go with it)
+            if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr), st.module = VK_NULL_HANDLE;
         logf("vk: upscaler: mesh capture: program %016llx not captured: its layout with set 1 not made", (unsigned long long)plain.key);
         return nullptr;
     }
