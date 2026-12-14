@@ -824,7 +824,7 @@ SW(RX_VK_WB_DIFF, kill, bool, "on", "=0 makes write-backs copy every byte again 
 SW(RX_VK_WB_LEARN_FAST, kill, bool, "on: write-back learning uses fast-path probation tracking", "=0 uses the previous write-back learning path.")
 SW(RX_VK_WB_OBSERVE, diag, bool, "off", "Measures and logs actual mirror/shadow differences in the write-back diff pass every 600 submissions.")
 SW(RX_VK_WB_SPANS, kill, bool, "on", "=0 has a CPU read of GPU results wait for every write-back over its 4 KB pages again, not only those over its own bytes.")
-SW(RX_VK_WORKER_CACHES, kill, bool, "on for MoltenVK: each preparation worker compiles into a pipeline cache of its own, merged after", "0 uses one shared pipeline cache.")
+SW(RX_VK_WORKER_CACHES, kill, bool, "on for MoltenVK: each mesh-fallback build worker and each compile in play uses a pipeline cache of its own, merged after", "0 uses one shared pipeline cache.")
 SW(RX_VK_WORLD, kill, bool, "on: the shapes script mods draw in the world (gfx.world) are drawn", "=0 draws none of them (their mods still run), for an A/B.")
 SW(RX_VK_XESS, player, enum, "unset: the Insert menu's Upscaler row chooses", "0 keeps XeSS out for the run (library not loaded), 1 forces Intel XeSS over the row, 2 its Native AA.")
 SW(RX_VK_XESS_DIR, attempt, string, "libxess.dll is looked for beside the executable, then in the game folder", "Names a folder searched first for Intel's libxess.dll.")
