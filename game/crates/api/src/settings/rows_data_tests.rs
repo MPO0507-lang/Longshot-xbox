@@ -608,8 +608,10 @@ fn the_aspect_ratio_is_locked_to_the_picture_the_game_draws() {
     a.settings.insert("handheld_profile", 0);
     a.caps = Some(wide);
     assert_eq!((locked(&a), shown(&a)), (None, None), "21:9 monitor, 16:9 output: the player's choice");
+    // (the game's own 2048x1152 keeps the game's 16:9, host/hos_main.c: the choice changes nothing for it)
     a.settings.insert("output_res", 0);
-    assert_eq!((locked(&a), shown(&a)), (None, None), "the game's own 2048x1152 is 16:9 too");
+    assert_eq!(locked(&a), Some(t("The game's own 2048x1152 uses the game's 16:9.")));
+    assert_eq!(shown(&a), Some(t("Game's 16:9")));
 
     a.settings.insert("handheld_profile", 1);
     assert_eq!(locked(&a), Some(t("The Handheld profile uses the game's 16:9.")));

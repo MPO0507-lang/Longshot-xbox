@@ -5,8 +5,9 @@
 //! with, or one typed since), else empty (no size: the menu asks for one). Each with the picture it makes (a size of a
 //! shape of its own takes that shape, a 16:9 one the screen's where the Aspect ratio follows it) and whether that is
 //! the screen's own size. The shapes are those of the sizes, and of the sizes met while running (another monitor's, a
-//! size previewed); the Aspect ratio offers the one the host widened to among them (the saved fullscreen monitor's,
-//! when Fullscreen is on, else the main one's), its value 1 (`ultrawide=1`), after the game's 16:9.
+//! size previewed); the game's own size keeps 16:9 (host/hos_main.c), the others take the Aspect ratio's shape. The
+//! Aspect ratio offers the one the host widened to among them (the saved fullscreen monitor's, when Fullscreen is on,
+//! else the main one's), its value 1 (`ultrawide=1`), after the game's 16:9.
 //!
 //! `HOS_DISPLAY_MODES=<w>x<h>,...` stands for the screen's modes for a run; `HOS_WIDE_MAX_PX` bounds a widened picture.
 //! The size arithmetic mirrors `host/hos_wide_size.h`, which the host starts the picture with.

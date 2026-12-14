@@ -908,11 +908,21 @@ static int game_main(int argc, char **argv) {
         extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
         uint32_t hos_output_size(int height);
         /* The picture for that shape (game/game.h game_wide_picture, the widescreen system mod's: an output of a shape of its
-           own, or the Insert menu's Aspect ratio at the monitor's shape (21:9, 16:10, 4:3, a 32:9 surround); an output's own
+           own, or the Insert menu's Aspect ratio at the monitor's shape (21:9, 16:10, 4:3, a 32:9 surround) for a chosen
+           16:9 size; an output's own
            shape is asked for over HOS_ASPECT and the Aspect ratio; a screen narrower than 16:9 keeps the game's height and is
            narrower; at most HOS_WIDE_MAX_PX pixels, as host/hos_wide_size.h's, which the Insert menu's Output and Render
            resolution rows share). The host keeps its words for the swapchain's size and the renderer (nn_applet.c,
            rx_backend.c); the game side logs it */
+        /* (the game's own 2048x1152 keeps the game's 16:9: its frame is the game's 2560x1440 at graphics scale 0.8, which a
+           wider or narrower camera was only squeezed into. The Output resolution's other sizes draw the monitor's shape
+           for real: api services/output.rs) */
+        int hos_output_chosen(void);
+        if (!hos_output_chosen() && want > 0.0f) {
+            hos_log("boot: widescreen: the game's own 2048x1152 keeps its 16:9 (the %s's %.4f is for a chosen size)",
+                    e ? "HOS_ASPECT" : "Aspect ratio", want);
+            want = 0.0f;
+        }
         GameWidePicture picture;
         /* (a headset's picture, the VR Headset row as the run started, may be narrower than 5:4: an eye's shape) */
         const int headset = HOS_SETTING_START(headset, 0) != 0;

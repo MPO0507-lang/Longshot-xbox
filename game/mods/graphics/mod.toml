@@ -396,17 +396,19 @@ hintWhen = [
   { when = "value == 1 && aspect.compare == 3", text = "Narrower than 16:9: the camera sees more above and below. The HUD fills the width." },
 ]
 # (the monitor's shape names Monitor's shape where it is known, "21:9 (monitor's)": settings_host.rs choices_of_in. Locked
-# where the choice changes nothing, first match: the environment's, the Handheld profile's, the saved Output resolution's
-# own shape, a 16:9 monitor; textWhen shows the picture drawn, the menu's rows.tsx valueText)
+# where the choice changes nothing, first match: the environment's, the Handheld profile's, the game's own 2048x1152
+# (always 16:9: host/hos_main.c), the saved Output resolution's own shape, a 16:9 monitor; textWhen shows the picture drawn, the menu's rows.tsx valueText)
 lockedWhen = [
   { when = "env.HOS_ASPECT", text = "%s is set: it chooses for this run.", vars = ["'HOS_ASPECT'"] },
   { when = "handheld_profile != 0", text = "The Handheld profile uses the game's 16:9." },
+  { when = "output_res == 0", text = "The game's own 2048x1152 uses the game's 16:9." },
   { when = "outputRes.shape", text = "Set by the Output resolution (%ux%u).", vars = ["outputRes.w", "outputRes.h"] },
   { when = "monitor.shape == '16:9'", text = "Your monitor is 16:9: the game's 16:9 and your monitor's shape are the same picture." },
 ]
 textWhen = [
   { when = "env.HOS_ASPECT" },
   { when = "handheld_profile != 0", text = "Game's 16:9" },
+  { when = "output_res == 0", text = "Game's 16:9" },
   { when = "outputRes.shape", text = "%s", vars = ["outputRes.shape"] },
   { when = "monitor.shape == '16:9'", text = "%s (monitor's)", vars = ["monitor.shape"] },
 ]
