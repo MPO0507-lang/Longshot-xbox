@@ -915,13 +915,18 @@ impl Place {
 /// is there already (another builder's, written meanwhile, is never replaced). On a drive without hard links nothing
 /// is put: the source is fetched again, as a rename could replace one written meanwhile.
 fn put_new(dir: &Path, bytes: &[u8]) {
+    put_new_with(dir, bytes, |a, b| std::fs::hard_link(a, b));
+}
+
+/// [`put_new`], its link made by `link`, which must refuse a name taken.
+fn put_new_with(dir: &Path, bytes: &[u8], link: impl Fn(&Path, &Path) -> std::io::Result<()>) {
     let to = dir.join(LISTING);
     if to.exists() || std::fs::create_dir_all(dir).is_err() {
         return;
     }
     let tmp = build_core::fsx::temporary(&to);
     if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::hard_link(&tmp, &to);
+        let _ = link(&tmp, &to);
     }
     let _ = std::fs::remove_file(&tmp);
 }
@@ -1010,24 +1015,24 @@ mod tests {
     #[test]
     fn a_listing_put_where_there_is_none_never_replaces_one() {
         let dir = crate::testing::Scratch::new("sources-put-new");
-        let place = Place { root: dir.path().to_path_buf() };
-        let s = Source {
-            url: "https://h/o/r".into(),
-            path: None,
-            kind: Kind::Mod,
-            name: "r".into(),
-            key: None,
-            follow_branch: false,
-            fetched: None,
-            error: None,
+        // (a link that refuses a name taken, on any volume: a copy made only where there is none)
+        let link = |a: &Path, b: &Path| -> std::io::Result<()> {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(b)?.write_all(&std::fs::read(a)?)
         };
-        let theirs = Listing { mods: vec![RepoMod { id: "a/b".into(), ..RepoMod::default() }], ..Listing::default() };
-        place.write_listing(&s, &theirs).unwrap();
-        place.write_listing_if_none(&s, &Listing::default());
-        assert_eq!(place.listing(&s), theirs, "another builder's, written meanwhile, stays");
-        let other = Source { url: "https://h/o/none".into(), ..s };
-        place.write_listing_if_none(&other, &Listing::default());
-        assert!(place.has_listing(&other));
+        let to = dir.path().join(LISTING);
+        put_new_with(dir.path(), b"mine", link);
+        assert_eq!(std::fs::read(&to).unwrap(), b"mine", "put where there was none");
+        // (another builder's written after the check, just before the link: it stays)
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        put_new_with(&other, b"mine", |a, b| {
+            std::fs::write(b, b"theirs")?;
+            link(a, b)
+        });
+        assert_eq!(std::fs::read(other.join(LISTING)).unwrap(), b"theirs");
+        let left: Vec<_> = std::fs::read_dir(&other).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from(LISTING)], "no temporary file left");
     }
 
     #[test]
