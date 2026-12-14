@@ -10,7 +10,7 @@
 #include "host/hos_sdl.h"
 #include "cut/popout_sdl_top.inc"
  PopTop;
-#include "cut/popout_sdl_size.inc"
+#include "cut/ui_pop_size.inc"   /* (ui_renderer's cut, not in CUTS: its mutants are that check's to catch) */
 #include "cut/popout_sdl_pop.inc"
  Pop;
 #include "model_keys.h"
