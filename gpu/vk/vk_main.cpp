@@ -1130,6 +1130,10 @@ bool create_device() {
         // over them, each read once by one rule: device_policy_settings, device_policy_env)
         device_policy_settings(dev.policy, pf, settings_start());
         device_policy_env(dev.policy, pf, [](const char* name) -> const char* { return getenv(name); });
+        // (longshot) msl_depth.h models MoltenVK 1.4.2's SPIRV-Cross; another MoltenVK gets the conservative bound (vk_shader.cpp)
+        if (dev.driver_id == VK_DRIVER_ID_MOLTENVK && dev.props.driverVersion != 10402)
+            logf("vk: MoltenVK %u is not the modeled 1.4.2: expression depth bounded without temporaries (msl_depth.h)",
+                 (unsigned)dev.props.driverVersion);
         // (longshot) the translation's vendor and driver workarounds (device_policy.h fetch_bounds, nan_bits, gather_offset),
         // each forced by its RX_VK_ switch
         // (alpha-to-coverage in the pipeline, not dynamic state: AMD's Windows driver on GCN applies it when the state says off)

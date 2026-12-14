@@ -792,7 +792,7 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
     RewriteOpcodes(code, ctx.opcode_rewrites);
     PatchMeshInstructions(code, ctx);
     if (profile.bound_forwarded_depth) {   // (longshot: MoltenVK, Metal's 256 nested brackets)
-        BoundForwardedDepth(code);
+        BoundForwardedDepth(code, MSL_NESTING_LEVELS, profile.bound_forwarded_conservative);
     }
     if (profile.bound_scope_nesting) {   // (longshot: MoltenVK, Metal's 256 nested braces; after the expressions' bound)
         BoundScopeNesting(code);

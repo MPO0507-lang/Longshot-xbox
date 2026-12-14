@@ -270,7 +270,8 @@ struct TypeInfo {
 
 class Model {
 public:
-    Model(std::span<const u32> code_, u32 levels_) : code{code_}, levels{levels_} {}
+    Model(std::span<const u32> code_, u32 levels_, bool conservative_ = false)
+        : code{code_}, levels{levels_}, conservative{conservative_} {}
 
     /// Runs the model over every function; with lower, the values that must be materialized (materialized)
     u32 Run(bool lower_) {
@@ -310,6 +311,7 @@ public:
     static constexpr u32 kNone{~0U};
     std::span<const u32> code;
     u32 levels;
+    bool conservative;   // (no value counted a temporary: every use forwarded)
     bool lower{};
     bool in_function{};
     u32 bound{};
@@ -426,7 +428,7 @@ private:
     u32 Result(const Insn& in, u32 raw) const {
         if (ByName(in.op)) return 0;
         if (materialize[in.result]) return 1;   // (its load from a variable)
-        if (temp[in.result] && !Suppressed(in.op) && Value(in.type)) return 0;   // (a temporary)
+        if (!conservative && temp[in.result] && !Suppressed(in.op) && Value(in.type)) return 0;   // (a temporary)
         return raw;
     }
     /// Makes id's depth at most limit
@@ -582,9 +584,9 @@ u32 ForwardedDepth(std::span<const u32> code) {
     return model.Run(false);
 }
 
-u32 BoundForwardedDepth(std::vector<u32>& code, u32 levels) {
+u32 BoundForwardedDepth(std::vector<u32>& code, u32 levels, bool conservative) {
     if (code.size() < 5 || levels < 2) return 0;
-    Model model{code, levels};
+    Model model{code, levels, conservative};
     model.Run(true);
     if (model.found.empty()) return 0;
     // (the result types' Function pointer types: the module's own, or new ones after the result type's declaration)

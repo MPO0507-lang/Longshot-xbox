@@ -421,6 +421,13 @@ void program(const std::string& name, const std::function<std::vector<u32>(bool)
     if (applied != on) fail(name, "the module with the flag is not the plain one with BoundForwardedDepth applied");
     std::printf("%s: off depth %u, on depth %u, %u values materialized, %zu -> %zu words\n", name.c_str(),
                 Backend::SPIRV::ForwardedDepth(off), Backend::SPIRV::ForwardedDepth(on), materialized, off.size(), on.size());
+    // (the conservative mode, for a SPIRV-Cross other than the one modeled: at least as many values stored, the same words)
+    std::vector<u32> wary{off};
+    const u32 wary_n{Backend::SPIRV::BoundForwardedDepth(wary, Backend::SPIRV::MSL_NESTING_LEVELS, true)};
+    if (wary_n < materialized) fail(name, "the conservative mode stores fewer values than the model");
+    size_t steps_wary{};
+    if (run(name, wary, t, pieces, &steps_wary) != want) fail(name, "the conservative module differs from the reference on the CPU");
+    std::printf("%s: conservative %u values materialized\n", name.c_str(), wary_n);
 #endif
     save(name + "-expected.bin", want);
     std::printf("MODULE name=%s off_words=%zu on_words=%zu materialized=%u cpu_off=%s cpu_on=%s steps_off=%zu steps_on=%zu "

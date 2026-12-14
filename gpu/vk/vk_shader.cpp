@@ -891,6 +891,10 @@ Shader::Profile make_profile() {
     // (longshot) MoltenVK: no expression SPIRV-Cross forwards nests deeper than Metal's compiler takes (msl_depth.h; in the
     // cache's stamp)
     p.bound_forwarded_depth = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+    // (longshot) the model follows SPIRV-Cross 6c09849f, the one in MoltenVK 1.4.2 (driverVersion 10402, MVK_VERSION): another
+    // MoltenVK may choose its temporaries otherwise, so there no value counts as one and every use as forwarded (more values
+    // stored, none refused; in the cache's stamp)
+    p.bound_forwarded_conservative = p.bound_forwarded_depth && dev.props.driverVersion != 10402;
     // (longshot, CompileGaps) MoltenVK: no function's control flow nests deeper than Metal's compiler takes (msl_scope.h; in the
     // cache's stamp)
     p.bound_scope_nesting = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
@@ -2051,6 +2055,10 @@ uint64_t translator_stamp() {
     if (profile().bound_forwarded_depth) {
         const uint32_t msl_depth = 0x6d736c32u;   // ("msl2")
         add(&msl_depth, sizeof msl_depth);
+        if (profile().bound_forwarded_conservative) {
+            const uint32_t conservative = 0x6d736c63u;   // ("mslc": a MoltenVK other than the modeled 1.4.2)
+            add(&conservative, sizeof conservative);
+        }
     }
     // (longshot, CompileGaps) and the control flow nesting bound for MoltenVK (make_profile, msl_scope.h): only then, as the f16
     // word, so that other GPUs keep their caches, and programs cached without it (two refused for their 257th brace) are translated

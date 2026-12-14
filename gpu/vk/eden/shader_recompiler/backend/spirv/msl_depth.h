@@ -21,7 +21,9 @@ inline constexpr u32 MSL_NESTING_LEVELS = 32;
 
 /// Stores and loads back, through a Function variable each, the values whose expressions would otherwise nest deeper than levels
 /// instructions in SPIRV-Cross's output (the model in msl_depth.cpp); returns how many. A module that needs none is left as it is
-u32 BoundForwardedDepth(std::vector<u32>& code, u32 levels = MSL_NESTING_LEVELS);
+/// With conservative, no value is taken for a temporary SPIRV-Cross declares (each use counts as forwarded): for a SPIRV-Cross
+/// other than the one modeled, whose choice of temporaries the model cannot know
+u32 BoundForwardedDepth(std::vector<u32>& code, u32 levels = MSL_NESTING_LEVELS, bool conservative = false);
 
 /// The model's deepest expression in code, in instructions (1 + the deepest operand of an instruction, a value SPIRV-Cross prints
 /// by its name counting 0), for the tests
