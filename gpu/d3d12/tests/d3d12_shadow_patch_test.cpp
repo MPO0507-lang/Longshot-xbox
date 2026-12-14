@@ -1,6 +1,6 @@
 // The Direct3D 12 back end's shadow_patch (gpu/d3d12/d3d_shader.cpp), cut out of its source by
 // gpu/d3d12/tests/test_d3d12_shadow_patch.py into d3d12_shadow_patch.inc, run on SPIR-V modules shaped like the shadow shader Intel's
-// Arc driver miscompiles (program 5520 of Ocarina of Time's title: a phi whose arm a block cannot reach, a select around FAbs
+// Arc driver miscompiles (program 5520 of the game's title: a phi whose arm a block cannot reach, a select around FAbs
 // in Mesa's DXIL, and a solid box behind the menu's text). No game, GPU or Direct3D: the pass rewrites a module, and the
 // modules it makes are read back here, then checked by spirv-val when the check is given it.
 //

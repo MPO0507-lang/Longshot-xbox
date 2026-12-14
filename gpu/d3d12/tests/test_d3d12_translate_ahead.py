@@ -372,7 +372,7 @@ def main():
         "records": "struct RegistrationsView { uint64_t tex = ~0ull, samp = ~0ull; };\n" + block(src, "struct Pending {") + ";\n" + block(src, "struct Queue {") + ";",
         "replay_at": between(src, "struct ReplayAt {", "\n// A submit replayed from where it stopped"),
         "types_ahead": block(draw, "void colour_types_ahead(const nvn_p_set_rt& rt, uint8_t types[8]) {"),
-        "ahead": between(src, "struct Ahead {", "}  // namespace\n\n// doc: docs/d3d12.md#36-workers\n// At a load"),
+        "ahead": between(src, "struct Ahead {", "}  // namespace\n\n// doc" ": docs/d3d12.md#36-workers\n// At a load"),
         "translate": block(src, "void translate_ahead() {"),
     }
     static = ["-static"] if os.name == "nt" else ["-pthread"]   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)

@@ -4808,7 +4808,7 @@ void homes_stream_write(uint64_t dst, uint64_t n, const char* what) {
 
 void list_copied() { copied_at = flushes; }
 
-// doc: docs/d3d12.md#6-submits-and-the-replay
+// doc: docs/d3d12.md#6-sync
 namespace {
 int64_t b2b_now, b2b_in_place, b2b_cpu;
 Ref<ID3D12Resource> b2b_between;   // (a copy inside one pool: a buffer is a copy's source and its target at once in no state)

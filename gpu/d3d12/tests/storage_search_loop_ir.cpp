@@ -4,7 +4,7 @@
 // addresses and descriptors, no game data.
 //   storage_search_loop_ir <out folder>
 // writes <case>_off.spv and <case>_on.spv for each case:
-//   many:        13 singles (11 in c1, 2 in c3), then four tables of 16 and one of 3 in c4 (as OoT's culling stages)
+//   many:        13 singles (11 in c1, 2 in c3), then four tables of 16 and one of 3 in c4 (as the game's culling stages)
 //   few:         2 singles, then the tables (fewer than STORAGE_ARRAY_MIN: no array)
 // (a single after a table, the other case without the array, is tests/test_d3d12_ssbo_array_registers.py's: Eden's singles are
 // numbered apart from the tables, so such a stage does not emit at all, with the switch off as on)
@@ -130,7 +130,7 @@ std::vector<u32> emit(Case which, int accesses, std::string& error) {
         error = "the shader-info pass did not see the global accesses";
         return {};
     }
-    // (one bound storage buffer, its address and size in c1 at 0x10; four tables of 16 and one of 3 in c4, as OoT's culling)
+    // (one bound storage buffer, its address and size in c1 at 0x10; four tables of 16 and one of 3 in c4, as the game's culling)
     program.info.constant_buffer_descriptors.clear();
     program.info.constant_buffer_descriptors.push_back({1, 1});
     program.info.constant_buffer_descriptors.push_back({2, 1});
