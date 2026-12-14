@@ -27,7 +27,7 @@ import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, p
 import type { View } from "./view.ts";
 import type { ModsPlace } from "./mods.ts";
 import { TABS } from "./layout.ts";
-import { lay, st } from "./shared.ts";
+import { lay, settle, st } from "./shared.ts";
 import type { Act, Go } from "./shared.ts";
 import { ChecklistRows, POWER_KEYS, PageRows, PickRows } from "./rows.tsx";
 import { Asked, PowerQuestion, askSave, gameQuestion } from "./questions.tsx";
@@ -246,8 +246,11 @@ function Menu() {
     ?? (view.asking ? <Asked a={view.asking} go={go} /> : null);
   // (the menu closed: the power menu's dialog is over, and nothing follows its save)
   useEffect(() => {
-    if (!menuOpen && view.power)
+    if (!menuOpen && view.power) {
+      if (view.power.then && view.power.run !== null)
+        settle("cancel_save_power", host.press("cancel_save_power"));
       go({ kind: "power", power: null });
+    }
   }, [menuOpen]);
   // (the menu closed: the search and where it led are over)
   useEffect(() => {

@@ -81,6 +81,13 @@ export function askSave(): number {
   return before.run + 1;
 }
 
+/** A save requested as part of Quit or Restart: the host owns its power request until it commits or is cancelled. */
+function askPowerSave(): number {
+  const before = host.status().save;
+  settle("save_power", host.press("save_power"));
+  return before.run + 1;
+}
+
 function failure(why: SettingsHostStatus["save"]["why"]): string {
   switch (why) {
     case "cutscene": return t("You can't save during a conversation or cutscene.");
@@ -88,6 +95,10 @@ function failure(why: SettingsHostStatus["save"]["why"]): string {
     case "title": return t("You can't save on the title screen.");
     case "paused": return t("Close the game's pause menu and try again.");
     case "busy": return t("Saving is delayed. The game may save once Link reaches a safe position.");
+    case "pending": return t("A previous save is still pending. It may finish later.");
+    case "no_slot": return t("No autosave slot is available.");
+    case "open_failed": return t("The game couldn't open the save file. Check access to the save folder. The game may still save later.");
+    case "commit_failed": return t("The game couldn't finish saving. It may still save later.");
     default: return t("The game couldn't be saved now.");
   }
 }
@@ -96,7 +107,11 @@ function failure(why: SettingsHostStatus["save"]["why"]): string {
  *  Save alone, how the save goes: what follows it is pressed only once the game's save is written. */
 export function PowerQuestion({ p, save, go }: { p: Power; save: SettingsHostStatus["save"]; go: Go }) {
   const state = p.run === null ? null : save.run === p.run ? save.state : "saving";
-  const done = () => go({ kind: "power", power: null });
+  const done = () => {
+    if (p.then && p.run !== null && state !== "saved")
+      settle("cancel_save_power", host.press("cancel_save_power"));
+    go({ kind: "power", power: null });
+  };
   const act = () => {
     done();
     if (p.then)
@@ -112,7 +127,7 @@ export function PowerQuestion({ p, save, go }: { p: Power; save: SettingsHostSta
     return (
       <Question title={title} text={p.question} stacked>
         <Button focusKey="@no" autoFocus onPress={done}>{t("Cancel")}</Button>
-        <Button focusKey="@save" onPress={() => go({ kind: "power", power: { ...p, run: askSave() } })}>
+        <Button focusKey="@save" onPress={() => go({ kind: "power", power: { ...p, run: askPowerSave() } })}>
           {t(restart ? "Save and Restart" : "Save and Quit")}
         </Button>
         <Button focusKey="@yes" onPress={act}>

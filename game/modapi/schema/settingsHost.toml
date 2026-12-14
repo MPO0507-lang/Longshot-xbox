@@ -94,13 +94,15 @@ export interface SettingsHostStatus {
    *  a conversation or cutscene ("cutscene"), or the game's pause menu ("paused").
    *  The menu checks once per frame. If it still sees no new write after two seconds, it reports "busy"
    *  and cancels any pending quit or restart. The game may still save later. Until the write starts,
-   *  otherwise valid retries report "busy" immediately. While the game writes progress.sav, the menu
+   *  otherwise valid retries report "pending". "no_slot" means no safe autosave slot is available.
+   *  "open_failed" and "commit_failed" identify file open and publication failures for this slot.
+   *  While the game writes progress.sav, the menu
    *  rejects new requests with an empty `why`.
    *  For other failures and whenever the state is not "failed", `why` is empty. */
   readonly save: {
     readonly run: number;
     readonly state: "" | "saving" | "saved" | "failed";
-    readonly why: "" | "cutscene" | "loading" | "title" | "paused" | "busy";
+    readonly why: "" | "cutscene" | "loading" | "title" | "paused" | "busy" | "pending" | "no_slot" | "open_failed" | "commit_failed";
   };
   /** While the question is `"restart"`: the labels of the settings a restart applies, in the menu's order ("the mods"
    *  for the mods' order or switches); else empty. */
