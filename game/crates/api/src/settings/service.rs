@@ -2164,6 +2164,11 @@ mod tests {
         // (4:3 from 1920x1080: 1440x1080, and back with the monitor's shape)
         assert_eq!(pick("ultrawide", SettingValue::Int(four_three)), ("1440x1080".into(), four_three.to_string()));
         assert_eq!(pick("ultrawide", SettingValue::Int(1)), ("1920x1080".into(), "1".into()));
+        // (the way back is the size the move came from, kept by the move: 1600x896, not 1592x896, the 16:9 size at
+        // 1192x896's height)
+        opts.set_line("output_res", "1600x896");
+        assert_eq!(pick("ultrawide", SettingValue::Int(four_three)), ("1192x896".into(), four_three.to_string()));
+        assert_eq!(pick("ultrawide", SettingValue::Int(1)), ("1600x896".into(), "1".into()));
         // (a 4:3 size with the line at 1: the row shows 4:3, so the monitor's shape picked is a change, and moves it)
         opts.set_line("output_res", "1440x1080");
         devices::forget_move();
