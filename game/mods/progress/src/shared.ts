@@ -11,7 +11,7 @@ import { lang } from "longshot/i18n";
 import { mount } from "longshot/ui";
 import type { Mounted, UiElement } from "longshot/ui";
 import { after, now } from "longshot/time";
-import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
+import { catalogue as progressCatalogue, changed, details, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
 import { registry } from "longshot/mods";
 import { save } from "longshot/storage";
@@ -34,8 +34,11 @@ export function load(): Promise<Catalogue | null> {
     } catch (e) {
       asked = Promise.reject(e);
     }
+    // (the lines' tests tell which bean each line waits on; without them, every line shows)
+    const tests = Promise.resolve().then(() => details()).then((ds) => ds.map((d) => d.test), () => [] as string[]);
     // (a Heart Container is the heart line with a reward of its own: a Piece of Heart's name says what it gives)
-    loading = asked.then((lines) => catalogueOf(lines, lists(), (l) => !!text(`${l.id}.reward`, { language: "en" })))
+    loading = Promise.all([asked, tests])
+      .then(([lines, ts]) => catalogueOf(lines, lists(), (l) => !!text(`${l.id}.reward`, { language: "en" }), ts))
       .catch((e: unknown) => {
         broken = (e as Error)?.message ?? String(e);
         return null;
@@ -206,7 +209,7 @@ export interface AreaMap {
   frame: NonNullable<Awaited<ReturnType<typeof read.mapFrame>>>;
 }
 
-/** Each area's map by Link's age, read once a run (a read refused or failed is asked again at the next ask) */
+/** Each area's map by Link's age, read once a run (when none could be read for a failure, asked again at the next ask) */
 const maps = new Map<string, Promise<AreaMap[]>>();
 
 /** The map screen's maps of an area (a catalogue's area key), each the game has: Link's age's (`<area>_Child`,
@@ -220,12 +223,20 @@ export function areaMapChoices(area: string): Promise<AreaMap[]> {
     const own = (a: string): string[] => (adult ? [`${a}_Adult`, a, `${a}_Child`] : [`${a}_Child`, a, `${a}_Adult`]);
     const names = of === area ? own(area) : [...own(area), ...own(of)];
     got = (async (): Promise<AreaMap[]> => {
+      // (one read failed keeps the others: the area's own map stays when a fallback's fails; with none left, the
+      // first failure, so the next ask reads them again)
       const out: AreaMap[] = [];
+      let failed: unknown = null;
       for (const map of names) {
-        const frame = await read.mapFrame(map);
+        const frame = await read.mapFrame(map).catch((e: unknown) => {
+          failed ??= e;
+          return null;
+        });
         if (frame)
           out.push({ map, frame });
       }
+      if (!out.length && failed)
+        throw failed;
       return out;
     })();
     got.then((m) => mapsRead.set(key, m), () => maps.delete(key));

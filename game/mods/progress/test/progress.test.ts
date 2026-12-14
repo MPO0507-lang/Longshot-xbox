@@ -196,6 +196,24 @@ export default {
     assert.deepEqual(kindCount(c, states, "chest"), { done: 1, total: 3 });
   },
 
+  "a line its bean must be planted for shows once it is; one with another way shows all along": async (_game, assert) => {
+    const BEAN = "bool IsPlantedMagicBean_SmallFarm.@A_Adult:Obj_SmallFarm_A_01 0", SWORD = "bool IsGet.Weapon_Sword_Master 0";
+    const lines: Partial<Line>[] = [
+      { id: "bean.a.plant", kind: "bean" },
+      { id: "only", needs: [[[BEAN], [SWORD]]] },
+      { id: "or", needs: [[[BEAN]], [["bool IsGet.Item_Longshot 0"]]] },
+      { id: "plain", needs: [[[SWORD]]] },
+    ];
+    const tests = [BEAN, "", "", ""];
+    const c = catalogueOf(cat(lines).lines, lists(), () => false, tests);
+    const names = (states: State[]): string[] =>
+      groups(c, states, "A", "all", new Set()).flatMap((g) => g.lines.map((i) => c.lines[i].id));
+    assert.deepEqual(names(["locked", "locked", "locked", "locked"]).sort(), ["bean.a.plant", "or", "plain"]);
+    assert.deepEqual(names(["done", "locked", "locked", "locked"]).sort(), ["bean.a.plant", "only", "or", "plain"]);
+    // (without the tests, nothing is held back)
+    assert.equal(catalogueOf(cat(lines).lines, lists()).beans.size, 0);
+  },
+
   "a short name gets its kind's word back where it shows alone, in the language's form": async (_game, assert) => {
     const c = cat([{ id: "heart.gerudo_valley.cliff_chest", kind: "heart" }, { id: "heart.inside_the_deku_tree.gohma", kind: "heart" },
       { id: "quest.kakariko_village.skulltula_house_10_tokens", kind: "quest" }, { id: "poe.a.x", kind: "poe" },
