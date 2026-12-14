@@ -209,7 +209,7 @@ export interface AreaMap {
   frame: NonNullable<Awaited<ReturnType<typeof read.mapFrame>>>;
 }
 
-/** Each area's map by Link's age, read once a run (when none could be read for a failure, asked again at the next ask) */
+/** Each area's maps by Link's age, read once a run (when a read failed, asked again at the next ask) */
 const maps = new Map<string, Promise<AreaMap[]>>();
 
 /** The map screen's maps of an area (a catalogue's area key), each the game has: Link's age's (`<area>_Child`,
@@ -222,16 +222,18 @@ export function areaMapChoices(area: string): Promise<AreaMap[]> {
   if (!got) {
     const own = (a: string): string[] => (adult ? [`${a}_Adult`, a, `${a}_Child`] : [`${a}_Child`, a, `${a}_Adult`]);
     const names = of === area ? own(area) : [...own(area), ...own(of)];
+    // (one read failed, refused at once or later, keeps the others: the area's own map stays when a fallback's fails;
+    //  with none left, the first failure. Any failed: the next ask reads them all again)
+    let failed: unknown = null;
     got = (async (): Promise<AreaMap[]> => {
-      // (one read failed keeps the others: the area's own map stays when a fallback's fails; with none left, the
-      // first failure, so the next ask reads them again)
       const out: AreaMap[] = [];
-      let failed: unknown = null;
       for (const map of names) {
-        const frame = await read.mapFrame(map).catch((e: unknown) => {
+        let frame: AreaMap["frame"] | null = null;
+        try {
+          frame = await read.mapFrame(map);
+        } catch (e) {
           failed ??= e;
-          return null;
-        });
+        }
         if (frame)
           out.push({ map, frame });
       }
@@ -239,7 +241,11 @@ export function areaMapChoices(area: string): Promise<AreaMap[]> {
         throw failed;
       return out;
     })();
-    got.then((m) => mapsRead.set(key, m), () => maps.delete(key));
+    got.then((m) => {
+      mapsRead.set(key, m);
+      if (failed)
+        maps.delete(key);
+    }, () => maps.delete(key));
     maps.set(key, got);
   }
   return got;
