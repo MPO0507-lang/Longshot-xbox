@@ -270,7 +270,8 @@ the list were on.
   module below read; a loose `romfs/` copy is served by its path, so one edited in place is read anew at the game's
   next open all the same, as for any held path), and the modules wait in `Loader::content_waits`: the restart is offered (`Loader::changed`),
   and the next reload stages them again from the first of them. Which module read or made what is not traced: any
-  held path holds all of it, so the declarations always agree with what is served. A mod switched on or off while the game runs is checked
+  held path holds all of it, so the declarations agree with what the layers serve from `modcache/` (merged
+  patch files and content outputs); a loose copy edited in place is the exception above. A mod switched on or off while the game runs is checked
   against the read sets of the modules below it (`Loader::read_below`: each read's hash over the game with that mod's
   layer alone and with none): one that changes a read waits for the next start (`Wait::Reads`; switched off, the
   layers stay as they are). A module past `content::plan::READS` keeps no read set (`Content::reads_over`): it counts
