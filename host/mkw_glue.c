@@ -57,13 +57,18 @@ static DWORD WINAPI oom_box(LPVOID unused) {
     InterlockedExchange(&oom_state, 2);
     return 0;
 }
-void hos_out_of_memory(int wait) {
-    if (InterlockedCompareExchange(&oom_state, 1, 0) == 0) {
+/* (the line, said once for the run: 1 when this call said it, the notice then the caller's to show or not) */
+static int oom_say(void) {
+    if (InterlockedCompareExchange(&oom_state, 1, 0) != 0) return 0;
 #ifdef _WIN32
-        hos_log("mem: Windows is out of memory (RAM and page file): close other programs, or let Windows manage the page file size");
+    hos_log("mem: Windows is out of memory (RAM and page file): close other programs, or let Windows manage the page file size");
 #else
-        hos_log("mem: out of memory (RAM and swap): close other programs, or add swap");
+    hos_log("mem: out of memory (RAM and swap): close other programs, or add swap");
 #endif
+    return 1;
+}
+void hos_out_of_memory(int wait) {
+    if (oom_say()) {
         /* (on a thread of its own either way: on the game's thread that ran out, sead::MainThread, MessageBoxA came back at
            once and showed nothing) */
         HANDLE t = NULL;
@@ -123,8 +128,9 @@ void *hos_alloc_failed(int kind, void *old, size_t count, size_t size, const cha
 /* An allocation refused for 5 s: past the limit's wait, the line, the notice (waited for) and the fatal, which says
    out of memory; with over a GB more than it asked for still free, not the limit (a size gone wrong): a fatal that says so, no
    notice. hos_alloc_failed's end, and the renderer's: its new_handler (gpu/vk/vk_main.cpp new_refused) tried its C++
-   allocation again for the same 5 s, and it does not know the size: n 0, said with none */
-void hos_alloc_gave_up(size_t n, const char *what) {
+   allocation again for the same 5 s, and it does not know the size: n 0, said with none. notice 0: the line and the fatal
+   only, no notice shown or waited for (hos_alloc_gave_up_rust on Linux) */
+static void alloc_gave_up(size_t n, const char *what, int notice) {
     unsigned long long left = 0;   /* (MB of commit left: RAM and page file; on Linux free RAM and swap) */
 #ifdef _WIN32
     MEMORYSTATUSEX m = {.dwLength = sizeof m};
@@ -138,15 +144,28 @@ void hos_alloc_gave_up(size_t n, const char *what) {
     if (left > (n >> 20) + 1024 && !alloc_refused(what))   /* (over a GB more than it asked for: not the limit) */
         hos_fatal(NULL, "%s: %srefused for 5 s with %llu MB of commit left", what, bytes, left);
     hos_log("mem: %s: %sstill refused after 5 s at the commit limit (%llu MB of commit left)", what, bytes, left);
-    hos_out_of_memory(1);
+    if (notice) hos_out_of_memory(1);
+    else if (oom_say()) InterlockedExchange(&oom_state, 2);
 #ifdef _WIN32
     hos_fatal(NULL, "out of memory (RAM plus the page file): %s%s", what, size);
 #else
     hos_fatal(NULL, "out of memory (RAM plus swap): %s%s", what, size);
 #endif
 }
+void hos_alloc_gave_up(size_t n, const char *what) {
+    alloc_gave_up(n, what, 1);
+}
+/* The game's Rust allocations' end. On Windows the notice is Windows' own box: shown and waited for, as the host's. On
+   Linux it is the builder's box, shown through the game's Rust (host/posix/win32_posix.c MessageBoxA: its strings and JSON
+   over the builder channel, under the channel's lock): a Rust refusal on the notice's thread, or one under that lock, would
+   wait for it forever. There: the line and the fatal, no notice (none of its own, none of another's waited for); the
+   crash window says out of memory from the line. */
 void hos_alloc_gave_up_rust(size_t n, const char *what) {
-    hos_alloc_gave_up(n, what);
+#ifdef _WIN32
+    alloc_gave_up(n, what, 1);
+#else
+    alloc_gave_up(n, what, 0);
+#endif
 }
 void *hos_xmalloc(size_t size, const char *what) {
     void *p = alloc_try('m', NULL, 1, size, what);

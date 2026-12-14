@@ -5,14 +5,16 @@
 //! allocations (`host/mkw_glue.c`'s `hos_alloc_failed`) and the renderer's C++ (`gpu/vk/vk_main.cpp`'s `new_refused`,
 //! issue 1280) instead try again for up to 5 s while the renderer's textures give commit back, then show the notice
 //! that says what to do and stop with a FATAL line. [`Waiting`](crate::alloc::Waiting), the game's global allocator (longshot-rs), does the
-//! same for the Rust.
+//! same for the Rust. On Linux its end shows no notice: there the notice is the builder's box, shown through the game's
+//! own Rust, which would wait on the refused allocation's thread or lock; the crash window says out of memory instead.
 //!
 //! The common path is the system allocator's call and one null test; everything else is out of line, so an allocation
 //! that succeeds costs what it did.
 //!
 //! Every refusal waits, a fallible one too (`try_reserve`, and std's readers that reserve through it, as `fs::read`):
 //! still refused after 5 s, the game stops rather than hand back the `Err`, as the host's and the renderer's do. A caller
-//! whose fallback is meant for this (the Guide prompts' textures) asks with [`no_wait`](crate::alloc::no_wait).
+//! whose fallback is meant for this asks with [`no_wait`](crate::alloc::no_wait): the Guide prompts' textures, and a
+//! mod's own file read whole (the memory service's loads, the title-skip graph, a cheats file).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::CStr;
@@ -77,10 +79,22 @@ unsafe impl GlobalAlloc for Waiting {
 #[cold]
 #[inline(never)]
 fn refused(again: impl FnMut() -> *mut u8, size: usize) -> *mut u8 {
-    if NO_WAIT.try_with(core::cell::Cell::get).unwrap_or(false) {
+    if hands_back(size, NO_WAIT.try_with(core::cell::Cell::get).unwrap_or(false)) {
         return core::ptr::null_mut();
     }
     wait_for(again, size, &mut Real)
+}
+
+/// The size from which a [`no_wait`] scope hands a refusal back: a fallible caller's buffer. Below it the refusal
+/// waits as anywhere: std's own small allocations in a fallible call (`fs::read`'s path, as Windows' UTF-16) are not
+/// fallible, and a null handed back there would be std's abort.
+pub const NO_WAIT_FROM: usize = 64 << 10;
+
+/// Whether a refused allocation of `size` bytes is handed back at once: in a [`no_wait`] scope (`in_scope`), from
+/// [`NO_WAIT_FROM`] bytes.
+#[must_use]
+pub fn hands_back(size: usize, in_scope: bool) -> bool {
+    in_scope && size >= NO_WAIT_FROM
 }
 
 std::thread_local! {
@@ -89,9 +103,10 @@ std::thread_local! {
     static NO_WAIT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// `f` with this thread's refused allocations handed back as they are, with no wait and no out-of-memory end: for a
-/// caller with a fallback of its own for the failure (`try_reserve`'s `Err`), as the renderer's `NewNothrow` scope is
-/// for its C++.
+/// `f` with this thread's refused allocations of [`NO_WAIT_FROM`] bytes or more handed back as they are, with no wait
+/// and no out-of-memory end: for a caller with a fallback of its own for the failure (`try_reserve`'s `Err`, a
+/// `fs::read` or `read_to_end` whose error it handles), as the renderer's `NewNothrow` scope is for its C++. Only around
+/// fallible calls: a large infallible allocation refused in it is std's abort.
 pub fn no_wait<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
@@ -133,9 +148,11 @@ pub fn wait_for(mut again: impl FnMut() -> *mut u8, size: usize, hooks: &mut imp
     core::ptr::null_mut()
 }
 
-/// The game's hooks: the thread's sleep, the host's log and its out-of-memory end. None allocates (the log lines are
-/// printf-style calls with static formats). In a test or a `fake` build there is no host to call: no wait, no line, and
-/// the end only counted ([`GAVE_UP`]).
+/// The game's hooks: the thread's sleep, the host's log and its out-of-memory end. No Rust allocation (the log lines
+/// are printf-style calls with static formats); the host's C does allocate with its own malloc: the log's queue copies
+/// each line (`_strdup`; refused, the line is written at once instead), and the notice needs a thread of its own
+/// (refused, no notice: the line and the FATAL still). On Linux the end shows no notice (`hos_alloc_gave_up_rust`). In a
+/// test or a `fake` build there is no host to call: no wait, no line, and the end only counted ([`GAVE_UP`]).
 struct Real;
 
 #[cfg(any(test, feature = "fake"))]
@@ -206,7 +223,8 @@ impl Hooks for Real {
 
     fn gave_up(&mut self, size: usize) {
         #[cfg(not(any(test, feature = "fake")))]
-        // SAFETY: the size and a static NUL-terminated name; the host says the line, shows the notice and stops.
+        // SAFETY: the size and a static NUL-terminated name; the host says the line, shows the notice (Windows) and
+        // stops.
         unsafe {
             crate::ffi::hos_alloc_gave_up_rust(size, WHAT.as_ptr());
         }
@@ -391,5 +409,13 @@ mod tests {
         // SAFETY: as above.
         assert!(unsafe { Waiting.alloc(huge) }.is_null());
         assert_eq!(gave_up_here(), before + 1, "outside the scope a refusal still waits and ends");
+    }
+
+    #[test]
+    fn no_wait_hands_back_only_a_buffers_refusal() {
+        // (std's small allocations in a fallible call are not fallible: a null there would be its abort, so they wait)
+        assert!(hands_back(NO_WAIT_FROM, true) && hands_back(PB, true));
+        assert!(!hands_back(NO_WAIT_FROM - 1, true), "a small refusal in the scope must wait");
+        assert!(!hands_back(PB, false), "outside the scope every refusal waits");
     }
 }

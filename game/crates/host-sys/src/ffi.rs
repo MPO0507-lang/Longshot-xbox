@@ -45,7 +45,8 @@ unsafe extern "C" {
     /// (waited for), then the game stops with a FATAL line that says out of memory. `n` is the bytes asked for (0: not known),
     /// `what` names the allocations. Does not return.
     pub fn hos_alloc_gave_up(n: usize, what: *const c_char);
-    /// hos_alloc_gave_up for the game's Rust allocations (game/crates/host-sys/src/alloc.rs). Does not return.
+    /// hos_alloc_gave_up for the game's Rust allocations (game/crates/host-sys/src/alloc.rs): on Windows the same; on Linux the
+    /// line and the FATAL with no notice, as Linux's notice is shown through the game's Rust (host/mkw_glue.c). Does not return.
     pub fn hos_alloc_gave_up_rust(n: usize, what: *const c_char);
     /// The claimed channel's ends handed to their one owner (host/builder_channel.c): 1 with `rd` and `wr` set, 0 none,
     /// -1 not a usable pair.

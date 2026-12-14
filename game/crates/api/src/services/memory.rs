@@ -83,7 +83,8 @@ fn load_run(j: Load) {
         Source::Layer(host) => std::fs::metadata(&host)
             .ok()
             .filter(|m| m.len() <= ROMFS_LOAD_MAX as u64)
-            .and_then(|_| std::fs::read(&host).ok())
+            // (no wait at the commit limit: a read refused is the promise rejected, the game goes on)
+            .and_then(|_| host_sys::alloc::no_wait(|| std::fs::read(&host)).ok())
             .and_then(|b| if j.zstd { host_sys::romfs::zs_decode_named(&b, ROMFS_LOAD_MAX, named) } else { Some(b) }),
         Source::Index(later) => {
             if j.zstd {
