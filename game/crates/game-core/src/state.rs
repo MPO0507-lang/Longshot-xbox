@@ -172,6 +172,12 @@ pub fn in_play(mgr: GameData) -> bool {
 /// Link stops updating in the pause menu. A held menu keeps the current map alive past [`IN_MAP_NS`]
 /// until play resumes or the title screen appears.
 fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool) -> Mode {
+    // Remember the pause before the timeout too. Link can cross the timeout between the
+    // pause manager releasing the map and the first player update.
+    let paused_map = has_map
+        && since_seen.is_some_and(|since| since >= PLAYER_PRESENT_NS)
+        && !crate::menus::title_up()
+        && crate::menus::pause_kept_map();
     match since_seen {
         Some(since) if has_map && since < IN_MAP_NS => {
             if loading {
@@ -186,14 +192,7 @@ fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, m
                 Mode::Paused
             }
         }
-        Some(_)
-            if has_map
-                && !crate::menus::title_up()
-                && (crate::menus::pause_kept_map()
-                    || crate::pause::types().is_some_and(|held| held & crate::pause::GAME_MENU != 0)) =>
-        {
-            Mode::Paused
-        }
+        Some(_) if paused_map => Mode::Paused,
         _ => Mode::Title,
     }
 }
@@ -272,7 +271,6 @@ mod tests {
             assert_eq!(mode_of(false, Some(IN_MAP_NS), false, false, false), Mode::Title);
             assert_eq!(mode_of(true, None, false, false, false), Mode::Title);
         }
-        crate::menus::note_screen(crate::layout::menus::PAUSE_SCREEN_VTABLE);
         fake::write_u32(ENTRY + 0x1c, 0);
         fake::set_now(200 * IN_MAP_NS + PLAYER_PRESENT_NS);
         assert_eq!(stale(), Mode::Paused, "the menu closed before Link updated");
