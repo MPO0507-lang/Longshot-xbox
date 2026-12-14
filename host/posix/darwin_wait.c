@@ -45,12 +45,18 @@ int darwin_wait_until_ns(int64_t until) {
 int darwin_wait_word(volatile uint32_t *word, uint32_t seen, uint32_t ms) {
     if (__atomic_load_n(word, __ATOMIC_SEQ_CST) != seen) return 0;
     if (!ms) { errno = ETIMEDOUT; return -1; }
-    if (ms == UINT32_MAX)
-        return os_sync_wait_on_address((void *)word, seen, sizeof *word, OS_SYNC_WAIT_ON_ADDRESS_NONE);
-    const uint64_t now = mach_absolute_time(), ticks = ticks_for_ns((uint64_t)ms * 1000000);
-    const uint64_t deadline = ticks > UINT64_MAX - now ? UINT64_MAX : now + ticks;
-    return os_sync_wait_on_address_with_deadline((void *)word, seen, sizeof *word, OS_SYNC_WAIT_ON_ADDRESS_NONE,
-                                                 OS_CLOCK_MACH_ABSOLUTE_TIME, deadline);
+    /* A wake returns the number of waiters still on the address (>= 0), not 0: any r >= 0 is a wake, as the
+       futex's 0 is to the callers, which otherwise read a stale errno with two or more waiters */
+    int r;
+    if (ms == UINT32_MAX) {
+        r = os_sync_wait_on_address((void *)word, seen, sizeof *word, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    } else {
+        const uint64_t now = mach_absolute_time(), ticks = ticks_for_ns((uint64_t)ms * 1000000);
+        const uint64_t deadline = ticks > UINT64_MAX - now ? UINT64_MAX : now + ticks;
+        r = os_sync_wait_on_address_with_deadline((void *)word, seen, sizeof *word, OS_SYNC_WAIT_ON_ADDRESS_NONE,
+                                                  OS_CLOCK_MACH_ABSOLUTE_TIME, deadline);
+    }
+    return r >= 0 ? 0 : -1;
 }
 void darwin_wake_word(volatile uint32_t *word, int all) {
     if (all) os_sync_wake_by_address_all((void *)word, sizeof *word, OS_SYNC_WAKE_BY_ADDRESS_NONE);

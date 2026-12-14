@@ -325,6 +325,25 @@ impl std::fmt::Debug for Block {
     }
 }
 
+/// (macOS) A private regular file, its name unlinked at once: what memfd gives on Linux. XNU's POSIX shared memory has no
+/// read, write or pwrite, and a pid-named one collides within a process; mkstemp's name is unique.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn anonymous_file(stem: &str) -> libc::c_int {
+    use std::os::unix::ffi::OsStrExt;
+    let mut template = std::env::temp_dir().join(format!("{stem}-XXXXXX")).as_os_str().as_bytes().to_vec();
+    template.push(0);
+    // SAFETY: a NUL-terminated, writable template that mkstemp fills in; the name is unlinked once open.
+    unsafe {
+        let fd = libc::mkstemp(template.as_mut_ptr().cast());
+        if fd >= 0 {
+            libc::unlink(template.as_ptr().cast());
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        fd
+    }
+}
+
 #[cfg(unix)]
 #[allow(unsafe_code)]
 impl Block {
@@ -335,17 +354,9 @@ impl Block {
         unsafe {
             #[cfg(not(target_os = "macos"))]
             let fd = libc::memfd_create(c"longshot-crash".as_ptr(), libc::MFD_CLOEXEC);
-            // (macOS: no memfd. A shared memory object unlinked at once is the same anonymous file)
+            // (macOS: no memfd. A private file unlinked at once, which the host's pwrite can write: anonymous_file)
             #[cfg(target_os = "macos")]
-            let fd = {
-                let name = std::ffi::CString::new(format!("/longshot-crash-{}", std::process::id())).unwrap_or_default();
-                let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600 as libc::c_uint);
-                if fd >= 0 {
-                    libc::shm_unlink(name.as_ptr());
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-                fd
-            };
+            let fd = anonymous_file("longshot-crash");
             if fd < 0 {
                 return Err(std::io::Error::last_os_error());
             }

@@ -978,7 +978,23 @@ fn send_beside(msg: &str, fd: i32) -> std::io::Result<()> {
         std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>(), fd);
         libc::sendmsg(sock, &raw const m, libc::MSG_NOSIGNAL)
     };
-    if w == frame.len() as isize { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    if w < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // (macOS's stream may take part of it: the rest written after, the fd gone with the first part)
+    let mut rest = &frame[w as usize..];
+    while !rest.is_empty() && frame::STREAM && w > 0 {
+        // SAFETY: a plain send of bytes that outlive the call.
+        let k = unsafe { libc::send(sock, rest.as_ptr().cast(), rest.len(), libc::MSG_NOSIGNAL) };
+        if k < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if k <= 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        rest = &rest[k as usize..];
+    }
+    if rest.is_empty() { Ok(()) } else { Err(std::io::ErrorKind::WriteZero.into()) }
 }
 #[cfg(not(unix))]
 fn send_beside(_msg: &str, _fd: i32) -> std::io::Result<()> {
@@ -1126,7 +1142,26 @@ pub(crate) const CMSG_CLOEXEC: libc::c_int = libc::MSG_CMSG_CLOEXEC;
 #[cfg(target_os = "macos")]
 pub(crate) const CMSG_CLOEXEC: libc::c_int = 0;
 
-/// The download's bytes in a file of the game's own: Linux a memory file; Windows a temporary file that goes when its
+/// (macOS) A private regular file, its name unlinked at once: what memfd gives on Linux. XNU's POSIX shared memory has no
+/// read, write or pwrite, and a pid-named one collides within a process; mkstemp's name is unique.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn anonymous_file(stem: &str) -> libc::c_int {
+    use std::os::unix::ffi::OsStrExt;
+    let mut template = std::env::temp_dir().join(format!("{stem}-XXXXXX")).as_os_str().as_bytes().to_vec();
+    template.push(0);
+    // SAFETY: a NUL-terminated, writable template that mkstemp fills in; the name is unlinked once open.
+    unsafe {
+        let fd = libc::mkstemp(template.as_mut_ptr().cast());
+        if fd >= 0 {
+            libc::unlink(template.as_ptr().cast());
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        fd
+    }
+}
+
+/// The download's bytes in a file of the game's own: Linux a memory file; macOS a private unlinked file; Windows a temporary file that goes when its
 /// last handle closes (the builder's copy included).
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -1135,17 +1170,9 @@ fn download_file(bytes: &[u8]) -> Option<std::fs::File> {
     // SAFETY: a plain call with a NUL-terminated name; the descriptor is owned by the File below.
     #[cfg(not(target_os = "macos"))]
     let fd = unsafe { libc::memfd_create(c"longshot-download".as_ptr(), libc::MFD_CLOEXEC) };
-    // (macOS: no memfd; a shared memory object unlinked at once is the same anonymous file)
+    // (macOS: no memfd; a private file unlinked at once, which write_all and the builder's read take: anonymous_file)
     #[cfg(target_os = "macos")]
-    let fd = unsafe {
-        let name = std::ffi::CString::new(format!("/longshot-download-{}", std::process::id())).unwrap_or_default();
-        let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600 as libc::c_uint);
-        if fd >= 0 {
-            libc::shm_unlink(name.as_ptr());
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        }
-        fd
-    };
+    let fd = anonymous_file("longshot-download");
     if fd < 0 {
         return None;
     }
