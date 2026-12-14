@@ -61,6 +61,7 @@
 #include "vk_program_hooks.h"   // (longshot: the mods' program hooks, gfx.programs)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
+#include "dlss_turf.h"   // (longshot, #1449: the simulated turf's motion, turf_motion_note)
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_rt.h"
 #include "vk_temporal.h"
@@ -12373,6 +12374,66 @@ static const char* capture_stages_unfit(const Program& p) {
     return vertex ? nullptr : "no vertex stage";
 }
 
+/// (longshot, #1449) A draw of one of the game's turf programs (dlss_turf::program) into a scene-sized depth target,
+/// noted for the simulated turf's motion (vk_temporal.h TurfDraw; vk_temporal.cpp turf_motion draws its blades into the
+/// motion image at the upscale). Read here, as the draw has them: the pool's address (c0, where the program's stage
+/// reads it), the records where that stage reads them (the renderer's own pool when there is one for the address,
+/// sim_turf_private_binding, else the game's), the header in the game's buffer, and the words the blades' corners go
+/// by (the camera's place in c3, the turf block in c4, the pre-pass's cut in the fragment stage's c5)
+static void turf_motion_note(const dlss_turf::Known& known, const Program& p, const NvnState& s, const Targets& at) {
+    if (!at.depth || !temporal_scene_size(at.width, at.height) || !temporal_turf_on()) return;
+    const Stage* reader = nullptr;
+    const Stage* fragment = nullptr;
+    for (const Stage& st : p.stages) {
+        if (st.nvn_stage == 1) {
+            fragment = &st;
+            continue;
+        }
+        for (const auto& d : st.info.storage_buffers_descriptors)
+            if (d.cbuf_index == 0 && Shader::SimTurfStorageOrig(d) == dlss_turf::kPoolAt) reader = &st;
+    }
+    if (!reader) return;
+    TurfDraw t;
+    t.pool = turf_list_address(s, *reader, dlss_turf::kPoolAt);
+    if (!t.pool) return;
+    t.type = known.type, t.depth = at.depth;
+    const uint64_t salign = storage_binding_align();
+    const uint64_t base = t.pool & ~(salign - 1), prefix = t.pool - base;
+    if (prefix & 3) return;   // (the stages read whole words)
+    {
+        std::lock_guard lock(sim_turf_mu);
+        for (const SimTurfPrivate& g : sim_turf_private[1])
+            if (g.addr == t.pool && g.buf) t.records = g.buf, t.records_range = g.size, t.capacity = g.policy.capacity();
+    }
+    if (!t.records) {   // (no pool of the renderer's own for it: the game's, at its cap)
+        const uint64_t bytes = prefix + Shader::Optimization::kSimTurfListHeader +
+                               (uint64_t)Shader::Optimization::kSimTurfPoolCap * dlss_turf::kRecordBytes;
+        const BufferRef own = gpu_buffer_bind(base, bytes, false);
+        if (!own) return;
+        t.records = own.buffer, t.records_offset = own.offset, t.records_range = bytes, t.capacity = Shader::Optimization::kSimTurfPoolCap;
+    }
+    t.records_at = (uint32_t)prefix + dlss_turf::kRecordsAt;
+    const BufferRef header = gpu_buffer_bind(base, prefix + 16, false);
+    if (!header) return;
+    t.header = header.buffer, t.header_offset = header.offset, t.header_range = prefix + 16;
+    t.count_at = ((uint32_t)prefix + dlss_turf::kCountAt) / 4;
+    const auto word = [&](const Stage& st, uint32_t cbuf, uint32_t w) { return std::bit_cast<float>(stage_cbuf_word(s, st, cbuf, w * 4)); };
+    for (int i = 0; i < 3; i++) {
+        t.eye[i] = word(*reader, 3, dlss_turf::kEyeWords[i]);
+        t.origin[i] = word(*reader, 4, dlss_turf::kOriginWord + (uint32_t)i);
+        if (!std::isfinite(t.eye[i]) || !std::isfinite(t.origin[i])) return;
+    }
+    t.shape[0] = word(*reader, 4, dlss_turf::kWidthWord);
+    t.shape[1] = word(*reader, 4, dlss_turf::kFadeWord), t.shape[2] = word(*reader, 4, dlss_turf::kFadeWord + 1);
+    if (!std::isfinite(t.shape[0]) || !std::isfinite(t.shape[1]) || !std::isfinite(t.shape[2])) return;
+    t.unfaded = (stage_cbuf_word(s, *reader, 4, dlss_turf::kFlagWord * 4) & dlss_turf::kUnfadedBit) != 0;
+    if (known.cut && fragment) {
+        const float cut = word(*fragment, 5, dlss_turf::kCutWord);
+        if (std::isfinite(cut) && cut > 0.0f && cut <= 1.0f) t.cut = cut;
+    }
+    temporal_turf_note(t);
+}
+
 template <class Query>
 static void motion_capture_after(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
                                  const DrawArgs& d, uint32_t first_index, bool stats, Query& occ) {
@@ -13457,6 +13518,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (stats_query.cmd && gpu_dump_on) stats_query.state = &s, stats_query.prog = p.key;
     }
     if (d.mesh) {
+        // (longshot, #1449) a turf program's draw: noted for the simulated turf's motion
+        if (const dlss_turf::Known* turf = dlss_turf::program(p.key)) [[unlikely]] turf_motion_note(*turf, p, s, at);
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
             vkCmdDrawIndirect(cmd, fallback_draw_records, fallback_draw_offset, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
