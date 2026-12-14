@@ -196,10 +196,12 @@ impl Ratio {
             };
             let e_end = digits(e);
             if e_end > 0 {
-                let n = e[..e_end].parse::<i64>().unwrap_or(i64::MAX).min(1000);
-                ten += if neg { -n } else { n };
+                let n = e[..e_end].parse::<i64>().unwrap_or(i64::MAX);
+                ten = if neg { ten.saturating_sub(n) } else { ten.saturating_add(n) };
             }
         }
+        // (bounded once the fraction's places are in: sig is under 10^10, so 10^-21 leaves none and 10^11 the widest)
+        ten = ten.clamp(-21, 11);
         // (sig x 10^ten: past 32 bits the widest shape there is, under them a digit taken off sig while the power of
         //  ten does not fit the denominator, none once no digit is left)
         let (mut num, mut den) = (sig, 1u64);

@@ -519,10 +519,11 @@ impl Output {
         self.windowed
     }
 
-    /// The window is there: the sizes read again, from its monitor. The sizes chosen since stay offered.
+    /// The window is there: the sizes read again, from its monitor. The sizes chosen since stay offered, the one chosen
+    /// last too (listed before, it may be none of the new monitor's).
     pub fn relist(&mut self, screens: Screens) {
         let mut next = Output::new(std::mem::take(&mut self.start), screens);
-        for &size in &self.extras {
+        for &size in self.extras.iter().chain(&self.current) {
             next.keep(size);
         }
         if let Some(size) = self.custom {

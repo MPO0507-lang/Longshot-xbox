@@ -221,6 +221,23 @@ fn the_aspect_ratios_monitor_is_the_one_the_host_widened_to() {
     assert_eq!(shape(&o), [("16:9".to_owned(), true)], "the window moved to the 21:9 monitor");
 }
 
+/// A listed size chosen keeps its shape when the list is read again from a monitor that lists none of that shape: the
+/// Aspect ratio still names it (BeanBot F16).
+#[test]
+fn a_size_chosen_stays_listed_when_the_list_is_read_again() {
+    let screen = Some((1920, 1080));
+    let mut o = Output::new(
+        Start::default(),
+        Screens { modes: vec![(1920, 1200), (1920, 1080)], window: screen, main: screen },
+    );
+    assert!(o.all().contains(&(1920, 1200)), "listed from the modes");
+    o.chose((1920, 1200));
+    o.relist(Screens { modes: vec![(1920, 1080)], window: screen, main: screen });
+    assert!(o.all().contains(&(1920, 1200)), "still listed: {:?}", o.all());
+    assert!(o.aspect_shapes().iter().any(|s| s == "16:10"), "{:?}", o.aspect_shapes());
+    assert!(o.aspect_value((1920, 1200)).is_some());
+}
+
 /// Custom is always the list's last entry: the player's own size (the one started with, or one typed since: the one
 /// before kept for its shape), else empty; a size the list has is never Custom.
 #[test]

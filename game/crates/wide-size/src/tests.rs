@@ -112,6 +112,11 @@ fn shapes_read_and_compare_as_whole_numbers() {
     assert_eq!(Ratio::parse("0.000024E5"), Some(Ratio::new(12, 5)));
     // (from the first digit past 32 bits none counts, a smaller one after it neither: 4.2949672961 is 4.29496729)
     assert_eq!(Ratio::parse("4.2949672961"), Some(Ratio::new(429_496_729, 100_000_000)));
+    // (the exponent summed with the fraction's places before any bound: 1000 zeros, then 24e1001, is 2.4)
+    let zeros = format!("0.{}24e1001", "0".repeat(1000));
+    assert_eq!(Ratio::parse(&zeros), Some(Ratio::new(12, 5)));
+    assert_eq!(Ratio::parse("24e99999999999999999999").map(Ratio::clamp), Some(Ratio::SURROUND), "past i64: widest");
+    assert_eq!(Ratio::parse("24e-99999999999999999999"), None, "past i64 under: none");
     assert_eq!(Ratio::parse("99999999999").map(Ratio::clamp), Some(Ratio::SURROUND), "past 32 bits: the widest");
     assert_eq!(Ratio::parse("2.1234567891234"), Some(Ratio::new(2_123_456_789, 1_000_000_000)), "nine places");
     for none in ["", "0", "0:9", "21:0", "-2", "x", ":9"] {
