@@ -108,6 +108,7 @@
 #include "shaders/dlss_flow_vert_spv.h"
 #include "shaders/dlss_scroll_frag_spv.h"
 #include "shaders/dlss_scroll_vert_spv.h"
+#include "shaders/dlss_meshcap_count_comp_spv.h"
 #include "shaders/dlss_meshcap_frag_spv.h"
 #include "shaders/dlss_meshcap_vert_spv.h"
 #include "shaders/dlss_turf_frag_spv.h"
@@ -469,6 +470,14 @@ struct State {
     bool meshcap_tried = false, meshcap_ready = false;
     uint64_t meshcap_taken_frame = 0;   // (the frame a program's runs were last given: one program's draw a frame)
     uint64_t meshcap_frames = 0, meshcap_runs = 0, meshcap_drawn = 0, meshcap_unpaired = 0, meshcap_dirty = 0;
+    // (its counts, shaders/dlss_meshcap_count.comp: the pipeline, a ring of host copies of the arena's first words, and
+    // the sums since the status line)
+    VkDescriptorSetLayout meshcap_count_set = VK_NULL_HANDLE;
+    VkPipelineLayout meshcap_count_layout = VK_NULL_HANDLE;
+    VkPipeline meshcap_count = VK_NULL_HANDLE;
+    Upload meshcap_stats[6];
+    int meshcap_stats_at = 0;
+    uint64_t meshcap_sum[dlss_meshcap::kStatWords]{}, meshcap_sum_frames = 0;
     // (since the last status line: the poses taken as their draws read them, and those copied from the game's memory at the
     // upscale instead (not read at the draw, or RX_VK_DLSS_ACTOR_LIVE=1))
     uint64_t poses_read = 0, poses_copied = 0;
@@ -1792,6 +1801,9 @@ bool make_meshcap(State& s) {
     if (vkCreatePipelineLayout(dev.device, &pl, nullptr, &s.meshcap_layout) != VK_SUCCESS) return no("its draw's layout was not made");
     if (!make_motion_redraw(BUILTIN_SPV(DLSS_MESHCAP_VERT_SPV), BUILTIN_SPV(DLSS_MESHCAP_FRAG_SPV), s.meshcap_layout, &s.meshcap_draw))
         return no("its draw's pipeline was not made");
+    if (!make_pipeline(BUILTIN_SPV_ARGS(DLSS_MESHCAP_COUNT_COMP_SPV), nullptr, 0, sizeof(dlss_meshcap::CountPush), s.meshcap_count_set,
+                       s.meshcap_count_layout, s.meshcap_count))
+        return no("its counts' pipeline was not made");
     s.meshcap_clean[0] = s.meshcap_clean[1] = false;   // (cleared at the first upscale, before any capture runs)
     s.meshcap_ready = true;
     logf("vk: upscaler: mesh capture: 2 arenas of %llu MB made (%u task workgroups, %u slots a run)",
@@ -1839,10 +1851,41 @@ int meshcap_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, 
             p.arena = s.meshcap_arenas[at].address;
             p.slots_a = dlss_meshcap::kLayout.slots_a, p.slots_b = dlss_meshcap::kLayout.slots_b, p.map = dlss_meshcap::kLayout.map;
             p.tolerance = tolerance, p.show = show ? 1u : 0u;
-            // (the runs' writes, in the scene's mesh stages: read by this draw's vertex stage and its indirect arguments)
+            static const float limit = dlss_meshcap::limit_of(getenv("RX_VK_DLSS_MESHCAP_LIMIT"));
+            p.limit = limit;
+            // (the runs' writes, in the scene's mesh stages: read by the counts, this draw's vertex stage and its indirect
+            // arguments)
             stage_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
-                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                              VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            {   // (the counts for the status line: into the arena's words kStats.., then a host copy of its first words;
+                // the ring's oldest copy, six frames old, is summed first)
+                dlss_meshcap::CountPush c;
+                c.arena = p.arena, c.slots_a = p.slots_a, c.slots_b = p.slots_b, c.map = p.map;
+                c.max_slots = dlss_meshcap::kLayout.max_slots, c.half_w = 0.5f * (float)rw, c.half_h = 0.5f * (float)rh, c.limit = limit;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.meshcap_count);
+                vkCmdPushConstants(cmd, s.meshcap_count_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof c, &c);
+                vkCmdDispatch(cmd, (dlss_meshcap::kLayout.max_slots + 63) / 64, 1, 1);
+                stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                              VK_ACCESS_2_TRANSFER_READ_BIT);
+                State::Upload& h = s.meshcap_stats[s.meshcap_stats_at];
+                s.meshcap_stats_at = (s.meshcap_stats_at + 1) % (int)(sizeof s.meshcap_stats / sizeof s.meshcap_stats[0]);
+                if (h.buffer) {
+                    invalidate_mapped(h.memory, dlss_meshcap::kTrash * 4);
+                    const uint32_t* w = (const uint32_t*)h.map;
+                    for (uint32_t k = 0; k < dlss_meshcap::kStatWords; k++)
+                        s.meshcap_sum[k] = k + 1 == dlss_meshcap::kStatWords ? std::max<uint64_t>(s.meshcap_sum[k], w[dlss_meshcap::kStats + k])
+                                                                               : s.meshcap_sum[k] + w[dlss_meshcap::kStats + k];
+                    s.meshcap_sum_frames++;
+                } else if (!create_buffer_cached(dlss_meshcap::kTrash * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, h.buffer, h.memory, &h.map)) {
+                    h = {};
+                }
+                if (h.buffer) {
+                    const VkBufferCopy region{0, 0, dlss_meshcap::kTrash * 4};
+                    vkCmdCopyBuffer(cmd, s.meshcap_arenas[at].buffer, h.buffer, 1, &region);
+                }
+            }
             stage_barrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -1885,11 +1928,18 @@ int meshcap_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, 
                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     }
     if (++s.meshcap_frames % kCaptureTell == 0) {
+        const double f = s.meshcap_sum_frames ? (double)s.meshcap_sum_frames : 1.0;
+        const uint64_t* m = s.meshcap_sum;
         logf("vk: upscaler: mesh capture: in the last %llu frames %llu programs' draws captured twice, %llu frames drawn, %llu "
-             "draws without the frame before's constants, %llu without a clean arena",
+             "draws without the frame before's constants, %llu without a clean arena; a frame's slots: %.0f, %.0f with no partner, "
+             "%.0f whose counts differ, %.0f paired; their corners' own moves: %.0f under 1 px, %.0f under 4, %.0f under 16, %.0f "
+             "more (the largest %.1f px; the guard drops triangles past %.1f)",
              (unsigned long long)kCaptureTell, (unsigned long long)s.meshcap_runs, (unsigned long long)s.meshcap_drawn,
-             (unsigned long long)s.meshcap_unpaired, (unsigned long long)s.meshcap_dirty);
+             (unsigned long long)s.meshcap_unpaired, (unsigned long long)s.meshcap_dirty, m[0] / f, m[1] / f, m[2] / f, m[3] / f,
+             m[4] / f, m[5] / f, m[6] / f, m[7] / f, m[8] / 16.0, dlss_meshcap::limit_of(getenv("RX_VK_DLSS_MESHCAP_LIMIT")));
         s.meshcap_runs = s.meshcap_drawn = s.meshcap_unpaired = s.meshcap_dirty = 0;
+        for (auto& v : s.meshcap_sum) v = 0;
+        s.meshcap_sum_frames = 0;
     }
     return drawn;
 }

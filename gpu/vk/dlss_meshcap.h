@@ -11,12 +11,18 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 namespace dlss_meshcap {
 
 /// The arena, in words: the upscale's draw arguments (run A's counter in their instance count), run B's counter, the
 /// trash (where a workgroup with no slot writes), the map, run A's slots, run B's slots
 constexpr uint32_t kDrawArgs = 0, kCounterA = 1, kCounterB = 4, kTrash = 16, kTrashWords = 512, kMap = kTrash + kTrashWords;
+/// The status line's counts (shaders/dlss_meshcap_count.comp), after run B's counter: the slots, those with no partner,
+/// those whose counts differ, those paired, their corners that moved under 1, 4 and 16 pixels and more between the runs,
+/// and the largest move x 16
+constexpr uint32_t kStats = 5, kStatWords = 9;
+static_assert(kStats + kStatWords <= kTrash, "the counts are before the trash");
 constexpr uint32_t kCorners = 96, kHead = 4;
 constexpr uint32_t kSlotWordsA = kHead + kCorners * 4 + kCorners;   // (the header, the corners, a word of indices a triangle)
 constexpr uint32_t kSlotWordsB = kHead + kCorners * 4;
@@ -60,9 +66,29 @@ struct Push {
     float reproject[16]{};   // (this frame's jittered clip space to the frame before's without its jitter)
     uint64_t arena = 0;      // (its device address)
     uint32_t slots_a = 0, slots_b = 0, map = 0, tolerance = 0;
-    uint32_t show = 0, pad = 0;
+    uint32_t show = 0;
+    float limit = 0;   // (the guard: a triangle with a corner that moved more pixels than this between the runs is not drawn)
 };
 static_assert(sizeof(Push) == 96, "dlss_meshcap.vert's push constants");
+
+/// The counts' push constants (shaders/dlss_meshcap_count.comp)
+struct CountPush {
+    uint64_t arena = 0;
+    uint32_t slots_a = 0, slots_b = 0, map = 0, max_slots = 0;
+    float half_w = 0, half_h = 0, limit = 0;
+    uint32_t pad = 0;
+};
+static_assert(sizeof(CountPush) == 40, "dlss_meshcap_count.comp's push constants");
+
+/// The guard's limit (RX_VK_DLSS_MESHCAP_LIMIT, render pixels; unset or not a number over 0: kLimit). A blade's own move
+/// in a frame is a pixel or two; a pairing of two different blades moves a corner further
+constexpr float kLimit = 6.0f;
+inline float limit_of(const char* text) {
+    if (!text || !*text) return kLimit;
+    char* end = nullptr;
+    const float v = std::strtof(text, &end);
+    return end && !*end && v > 0.0f && v < 1.0e6f ? v : kLimit;
+}
 
 /// RX_VK_DLSS_MESHCAP: the mesh programs captured, as key prefixes in hex with a comma between (as RX_VK_DLSS_CAPTURE);
 /// 0 or -: none. Unset: the decorative short blades' depth pre-pass

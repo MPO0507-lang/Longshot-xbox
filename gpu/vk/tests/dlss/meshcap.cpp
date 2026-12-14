@@ -75,7 +75,7 @@ TEST_CASE("the upscale's push constants are dlss_meshcap::Push's, and its slots 
     CHECK(offsetof(Push, show) == 88u);
     CHECK(sizeof(Push) == 96u);
     const std::vector<std::string> want = {"mat4 reproject", "uint64_t arena", "uint slots_a, slots_b, map, tolerance",
-                                           "uint show, pad"};
+                                           "uint show", "float limit"};
     for (const char* name : {"dlss_meshcap.vert", "dlss_meshcap.frag"}) {
         CAPTURE(name);
         CHECK(declarations(read_repo_file(std::string("gpu/vk/shaders/") + name), "uniform P {", "} pc;") == want);
@@ -86,6 +86,32 @@ TEST_CASE("the upscale's push constants are dlss_meshcap::Push's, and its slots 
     // (run B's corner back to the game's depth before the reprojection: the mesh stage wrote (z + w) / 2)
     CHECK(src_has(vert, "before = pc.reproject * vec4(then.xy, then.z * 2.0 - then.w, then.w);"));
     CHECK(src_has(vert, "gl_Position = vec4(now.x, -now.y, now.z, now.w);"));
+}
+
+TEST_CASE("the counts: after run B's counter, before the trash; their shader's push constants and words are the header's") {
+    CHECK(kStats == kCounterB + 1);
+    CHECK(kStats + kStatWords <= kTrash);
+    CHECK(offsetof(CountPush, arena) == 0u);
+    CHECK(offsetof(CountPush, slots_a) == 8u);
+    CHECK(offsetof(CountPush, max_slots) == 20u);
+    CHECK(offsetof(CountPush, half_w) == 24u);
+    CHECK(offsetof(CountPush, limit) == 32u);
+    CHECK(sizeof(CountPush) == 40u);
+    const std::string count = read_repo_file("gpu/vk/shaders/dlss_meshcap_count.comp");
+    CHECK(declarations(count, "uniform P {", "} pc;") ==
+          std::vector<std::string>{"uint64_t arena", "uint slots_a, slots_b, map, max_slots", "float half_w, half_h", "float limit", "uint pad"});
+    CHECK(src_has(count, "const uint kStats = 5u;"));
+    CHECK(src_has(count, "const uint kHead = 4u, kCorners = 96u, kSlotWordsA = kHead + kCorners * 5u, kSlotWordsB = kHead + kCorners * 4u;"));
+}
+
+TEST_CASE("the guard's limit: RX_VK_DLSS_MESHCAP_LIMIT in render pixels, else 6") {
+    CHECK(limit_of(nullptr) == kLimit);
+    CHECK(limit_of("") == kLimit);
+    CHECK(limit_of("2.5") == 2.5f);
+    CHECK(limit_of("0") == kLimit);
+    CHECK(limit_of("-3") == kLimit);
+    CHECK(limit_of("6px") == kLimit);
+    CHECK(kLimit == 6.0f);
 }
 
 TEST_CASE("a program's runs: listed, native mesh shaders, one draw, into the scene's depth") {

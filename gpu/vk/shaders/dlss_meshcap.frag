@@ -10,7 +10,8 @@ layout(push_constant) uniform P {
     mat4 reproject;
     uint64_t arena;
     uint slots_a, slots_b, map, tolerance;
-    uint show, pad;
+    uint show;
+    float limit;
 } pc;
 layout(location = 0) in vec4 before;
 layout(location = 0) out vec2 motion;

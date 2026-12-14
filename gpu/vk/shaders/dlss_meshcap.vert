@@ -14,7 +14,8 @@ layout(push_constant) uniform P {
     mat4 reproject;
     uint64_t arena;
     uint slots_a, slots_b, map, tolerance;
-    uint show, pad;
+    uint show;
+    float limit;
 } pc;
 layout(location = 0) out vec4 before;
 
@@ -37,8 +38,18 @@ void main() {
     if (b1 == 0u) return;
     const uint sb = pc.slots_b + (b1 - 1u) * kSlotWordsB;
     if (a.w[sb] != key || a.w[sb + 1u] != vertices || a.w[sb + 2u] != primitives) return;
-    const uint c = (a.w[sa + kHead + kCorners * 4u + tri] >> (8u * k)) & 255u;
-    if (c >= min(vertices, kCorners)) return;
+    // (the guard: every corner of the triangle, so its three vertices decide alike: one that moved more than pc.limit
+    // pixels between the runs, in this frame's clip space (the blade's own move), is a pairing of two blades, and the
+    // triangle keeps the motion under it)
+    const vec2 half_size = 0.5 * vec2(uintBitsToFloat(data.w[34]), uintBitsToFloat(data.w[35]));
+    const uint packed = a.w[sa + kHead + kCorners * 4u + tri];
+    for (uint j = 0u; j < 3u; j++) {
+        const uint cj = (packed >> (8u * j)) & 255u;
+        if (cj >= min(vertices, kCorners)) return;
+        const vec4 p = corner(a, sa, cj), q = corner(a, sb, cj);
+        if (p.w <= 1e-6 || q.w <= 1e-6 || length((p.xy / p.w - q.xy / q.w) * half_size) > pc.limit) return;
+    }
+    const uint c = (packed >> (8u * k)) & 255u;
     const vec4 now = corner(a, sa, c), then = corner(a, sb, c);
     before = pc.reproject * vec4(then.xy, then.z * 2.0 - then.w, then.w);
     gl_Position = vec4(now.x, -now.y, now.z, now.w);
