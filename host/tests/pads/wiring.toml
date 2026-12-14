@@ -35,7 +35,8 @@ file = "host/nn_hid.c"
 has = ["controlled += hos_headset_pads(&raw, s);", "return env ? !env_value_off(env) : menu != 0 || hos_headset_live();",
        "hos_headset_rumble_side(dev, fmaxf(vibration_amp[dev][0], vibration_amp[dev][1]));",
        "hos_headset_rumble_side(0, 0), hos_headset_rumble_side(1, 0);",
-       "const int vr = input_in_front || pads_behind ? hos_headset_r2_pull() : -1;", "if (vr > r2) r2 = vr;"]
+       "const int r2 = hos_headset_hookshot_pull(hos_pad_r2_pull(), input_in_front || pads_behind, &vr_gone);",
+       "HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0 || vr_gone);"]
 why = "the controllers are one more pad before the player's mapping, play the game's vibration and its stop, and their right trigger's pull is the Hookshot's squeeze where their ZR reaches the game"
 
 [[rule]]

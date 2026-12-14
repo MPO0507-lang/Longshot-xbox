@@ -56,6 +56,19 @@ int hos_headset_r2_pull(void) {
     return !(t > 0) ? 0 : t >= 1 ? 1000 : (int)lrintf(t * 1000.0f);
 }
 
+/* (nn_hid.c npad_states) the Hookshot's pull: the deeper of a pad's R2 (pad: -1 none, or its poll stale) and the right VR
+   controller's while its ZR reaches the game (counts: in front, or with the pads counting behind other windows). *gone 1
+   when the VR controller is gone since the read before (disconnected, the headset off, or its input no longer counting):
+   its ZR going then is no let-go, so the assist forgets what was under way, as with a stale pad, whatever a pad's R2
+   reads. Its reader's thread only */
+int hos_headset_hookshot_pull(int pad, int counts, int *gone) {
+    static int was = -1;   /* (the VR pull at the read before, -1 none) */
+    const int vr = counts ? hos_headset_r2_pull() : -1;
+    *gone = vr < 0 && was >= 0;
+    was = vr;
+    return vr > pad ? vr : pad;
+}
+
 /* (nn_hid.c) whether the controllers are there now: while the headset shows the game the player is in it, so the pads
    count with the game's window behind another one */
 int hos_headset_live(void) {

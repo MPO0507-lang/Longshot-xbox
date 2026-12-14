@@ -65,8 +65,8 @@ The sticks take the Controls page's Stick dead zone, Stick range and Invert came
 or D-pad on one of their buttons, and the menu opens from the keyboard. While they are there the pads count with the
 game's window behind another one (unless `HOS_INPUT_BACKGROUND` says otherwise): the player is in the headset. The
 ocarina's note rows then play from the pads there too, the keyboard's not (`oc_pad_word`). The right trigger's pull is a
-pad's R2 for the Hookshot's Squeeze to fire and Let go to cancel (`hos_headset_r2_pull`), the deeper of it and the pads',
-where its ZR reaches the game.
+pad's R2 for the Hookshot's Squeeze to fire and Let go to cancel (`hos_headset_hookshot_pull`), the deeper of it and the
+pads', where its ZR reaches the game; the controller going (disconnected, or its input no longer counting) is no let-go.
 
 **Aim hand** (Controls > Motion, key `headset_aim_hand`: Off, Left, Right) makes that controller's aim a pad's motion sensors
 (`host/pad_sdl.c motion_poll`, `host/headset_pad.h`): the turn between two of its poses as the gyroscope, the room's up in its

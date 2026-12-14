@@ -231,6 +231,13 @@ int main(int argc, char **argv) {
     CHECK(oc_pad_word(0) == 1ULL << HOS_SW_L);
     oc_front = 1;   /* (in front: both) */
     CHECK(oc_pad_word(0) == ((1ULL << HOS_SW_L) | (1ULL << HOS_SW_R)));
+    /* (j3) an exclusive source (the control bridge's, HOS_INPUT_EXCLUSIVE's script: read_input keeps the player's devices
+       out) gives the game its word as it is, in front or behind: no note of the player's pads or keys is put in */
+    sprint_excluded = 1;
+    CHECK(oc_pad_word(0) == 0 && oc_pad_word(raw2) == raw2);
+    oc_front = 0, oc_behind = 1;
+    CHECK(oc_pad_word(0) == 0 && oc_pad_word(raw2) == raw2);
+    sprint_excluded = 0;
     oc_front = 0, oc_behind = 0, pad_raw_now = 0;
     oc_notes();
     oc_front = 1;

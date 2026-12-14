@@ -1259,7 +1259,8 @@ static void headset_without_sdl(void) {
     static volatile LONG started;
     if (!HOS_SETTING_START(headset, 0) || InterlockedExchange(&started, 1)) return;
     hos_log("hid: no SDL controllers: the VR controllers' Aim hand and vibration polled on their own");
-    CreateThread(NULL, 0, headset_main, NULL, 0, NULL);
+    const HANDLE t = CreateThread(NULL, 0, headset_main, NULL, 0, NULL);
+    if (t) CloseHandle(t);   /* (it stops by pads_stopped, never joined) */
 }
 
 static int pads_step(int state) {

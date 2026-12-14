@@ -1433,6 +1433,9 @@ static uint64_t oc_pad_word(uint64_t buttons) {
        there, and then the pads' notes alone, not the keyboard's; the pads' inputs still held after the menu are left
        out in oc_notes) */
     if (hos_input_held()) return buttons;
+    /* (an exclusive source's word as it gave it: the control bridge's or HOS_INPUT_EXCLUSIVE's script, read_input keeping
+       the player's devices out; the bridge's read skips oc_notes, so its note bits would be the last read's) */
+    if (sprint_excluded) return buttons;
     const int front = game_in_front();
     if (!front && !pads_in_background(getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING)) return buttons;
     const uint64_t notes = front ? hos_oc_note_bits : hos_oc_note_pad_bits;
@@ -1852,15 +1855,13 @@ static void npad_states(Ctx *c) {
         /* (longshot) the Hookshot's squeeze to fire and let go to cancel (game-core's triggers; both off by default) */
         _Static_assert(B_ZR == 9 && B_B == 1, "longshot-game's triggers.rs ZR and B");
         int hos_pad_r2_pull(void);   /* (pad_sdl.c; -1 while its last poll is old: ZR gone then is no let-go to cancel on) */
-        int hos_headset_r2_pull(void);   /* (headset_pad.c: the right VR controller's trigger, -1 none) */
-        int r2 = hos_pad_r2_pull();
-        {   /* (longshot) the right VR controller's trigger as a pad's R2, the deeper of the two, where its ZR reaches
-               the game: in front, or behind other windows as the pads are */
-            const int vr = input_in_front || pads_behind ? hos_headset_r2_pull() : -1;
-            if (vr > r2) r2 = vr;
-        }
+        int hos_headset_hookshot_pull(int pad, int counts, int *gone);   /* (headset_pad.c) */
+        /* (longshot) the right VR controller's trigger as a pad's R2, the deeper of the two, where its ZR reaches the game:
+           in front, or behind other windows as the pads are; the controller gone is no let-go */
+        int vr_gone;
+        const int r2 = hos_headset_hookshot_pull(hos_pad_r2_pull(), input_in_front || pads_behind, &vr_gone);
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
-                                      HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0);
+                                      HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0 || vr_gone);
     }
     uint64_t hos_title_input(uint64_t buttons);   /* totk_title.c: the title menu's credits entries */
     if (connected && !played) buttons = hos_title_input(buttons);

@@ -254,7 +254,7 @@ void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggl
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 int hos_pad_touch_presses(void) { return 0; }
 int hos_pad_r2_pull(void) { return 0; }
-int hos_headset_r2_pull(void) { return -1; }   /* (host/headset_pad.c: no right VR controller) */
+int hos_headset_hookshot_pull(int pad, int counts, int *gone) { (void)counts, *gone = 0; return pad; }   /* (no VR) */
 static int32_t pad_aim[2];
 static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);
 static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }

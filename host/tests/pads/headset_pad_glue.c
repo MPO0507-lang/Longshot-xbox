@@ -95,7 +95,19 @@ int main(void) {
         pad.hand[1].active = 1;
         have_pad = 0;
         CHECK(hos_headset_r2_pull() == -1);
-        have_pad = 1, pad.hand[0].trigger = pad.hand[1].trigger = 0;
+        have_pad = 1, pad.hand[1].trigger = 0.6f;
+        /* the Hookshot's pull, the deeper of a pad's and the VR controller's; the VR controller gone is no let-go */
+        int gone = -1;
+        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 600 && gone == 0);
+        CHECK(hos_headset_hookshot_pull(800, 1, &gone) == 800 && gone == 0);
+        pad.hand[1].active = 0;   /* (disconnected, a pad's R2 at rest) */
+        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 0 && gone == 1);
+        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 0 && gone == 0);   /* (once: then a pad's alone) */
+        pad.hand[1].active = 1;
+        CHECK(hos_headset_hookshot_pull(0, 1, &gone) == 600 && gone == 0);
+        CHECK(hos_headset_hookshot_pull(0, 0, &gone) == 0 && gone == 1);   /* (its input no longer counting) */
+        CHECK(hos_headset_hookshot_pull(-1, 0, &gone) == -1 && gone == 0);   /* (a stale pad, no VR: none) */
+        pad.hand[0].trigger = pad.hand[1].trigger = 0;
     }
     /* ---- the motion: once a pose, over the poses' times ---- */
     {
