@@ -327,14 +327,18 @@ def choose(root, pkg, found):
 
 
 def assign(branch, own):
-    """For each licence of the branch a file of `own` holding its text, or None, each file for one licence at most: the
-    most of them covered (the first such, in the files' order)"""
-    best = [None] * len(branch)
+    """For each licence of the branch a file of `own` holding its text, or None, each file for one licence at most. Of
+    every such assignment (a branch is a few licences, a crate a few files: all are tried), the one that leaves fewest
+    licences with no standard text uncovered, then covers the most; the first such in the files' order. (A LICENSE
+    holding MIT's and ISC's texts, for MIT AND ISC: ISC's, MIT from its standard text, not the other way round)"""
+    best, score = [None] * len(branch), None
     def walk(i, used, got):
-        nonlocal best
+        nonlocal best, score
         if i == len(branch):
-            if sum(g is not None for g in got) > sum(g is not None for g in best):
-                best = list(got)
+            covered = [g is not None for g in got]
+            key = (sum(c for x, c in zip(branch, covered) if x not in STANDARD), sum(covered))
+            if score is None or key > score:
+                best, score = list(got), key
             return
         for n, t, k in own:
             if n not in used and any(covers(branch[i], h) for h in k):

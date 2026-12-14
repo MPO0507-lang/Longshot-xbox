@@ -104,6 +104,16 @@ class Crates(unittest.TestCase):
         # (an ISC file that also says MIT's words: still ISC's alone, MIT from its standard text)
         isc = self.crate("isc", "MIT AND ISC", {"LICENSE-ISC": ISC + "\n" + MIT}, lib=HEADER)
         self.assertEqual(self.taken(isc), (["MIT", "ISC"], [("MIT", None), ("ISC", "LICENSE-ISC")]))
+        # (one LICENSE holding both full texts, named for neither: given to ISC, which has no standard text, and MIT
+        # from its standard text with the crate's copyright line; not to MIT, leaving ISC with none)
+        both = self.crate("both-isc", "MIT AND ISC", {"LICENSE": MIT + "\n" + ISC}, lib=HEADER)
+        self.assertEqual(rn.kinds("LICENSE", MIT + "\n" + ISC), {"MIT", "ISC"})
+        self.assertEqual(self.taken(both), (["MIT", "ISC"], [("MIT", None), ("ISC", "LICENSE")]))
+        _, problems = rn.render(str(ROOT), [both])
+        self.assertEqual(problems, [])
+        # (with a file of each: both its own)
+        two = self.crate("two-isc", "MIT AND ISC", {"LICENSE": MIT + "\n" + ISC, "LICENSE-ISC": ISC}, lib=HEADER)
+        self.assertEqual(self.taken(two), (["MIT", "ISC"], [("MIT", "LICENSE"), ("ISC", "LICENSE-ISC")]))
 
     def test_a_file_named_for_one_licence_is_no_text_of_another(self):
         # (LICENSE-MIT holding ISC's text: its name and its words disagree, it is neither's)
