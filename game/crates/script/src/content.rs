@@ -182,6 +182,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stage's reader whose every answer is one large array: 5000 placements-like values, some 400 KiB as JSON.
+    struct Large;
+
+    impl api::services::host::StageReader for Large {
+        fn read(&self, _: &api::services::host::ReadJob) -> Result<Option<String>, (api::error::ErrorClass, String)> {
+            let one = "{\"id\":\"00000000000000ff\",\"actor\":\"Obj_Pot_A_01\",\"position\":[1.5,2.5,3.5],\"params\":{\"k\":1}}";
+            Ok(Some(format!("[{}]", vec![one; 5000].join(","))))
+        }
+    }
+
+    /// A sync read's answer past what a value made from text holds (256 KiB) reaches the module whole, as the async
+    /// forms' answers do: a whole map's placements are some 900 KiB (Kokiri Forest's).
+    #[test]
+    fn a_sync_read_answers_past_a_values_size() {
+        let dir = module_dir(
+            "large",
+            &[(
+                "c.js",
+                "import { item, read } from 'longshot/content';\n\
+                 const all = read.placementsSync('KokiriForest_Child');\n\
+                 if (all.length !== 5000 || all[4999].position[2] !== 3.5) throw new Error('read ' + all.length);\n\
+                 item({ id: 'boots', from: 'Item_Boots_Iron' });\n",
+            )],
+        );
+        let mut s = services();
+        let id = ModId::new("me/large");
+        granted(&mut s, &id, &["content.add", "content.read"]);
+        s.content_begin(&id, "", false);
+        s.content_reads(Some(std::rc::Rc::new(Large) as std::rc::Rc<dyn api::services::host::StageReader>));
+        let r = ContentModules::new(crate::NATIVES)
+            .run(&s, &ContentModule { id: &id, root: &dir, module: "c.js", system: false });
+        assert_eq!(r, Ok(()));
+        assert_eq!(s.content_end().expect("declared").len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_declaration_without_its_permission_is_refused() {
         let dir = module_dir(

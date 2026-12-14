@@ -373,9 +373,13 @@ impl Services {
                 "content.read's sync reads (no reader of the game's data in this run)",
             ));
         };
+        // (kept as its tree, as the async forms' answers are: a map's placements reach 8 MiB as JSON, past what a value
+        // made from text holds; the reader keeps each answer within its own limit)
         match reader.read(job) {
-            Ok(Some(text)) => Json::parse(&text)
-                .map_err(|e| ApiError::host(format!("content.read: the answer is no value: {}", e.message))),
+            Ok(Some(text)) => serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|e| e.to_string())
+                .and_then(|v| Json::tree(v).map_err(|e| e.message))
+                .map_err(|why| ApiError::host(format!("content.read: the answer is no value: {why}"))),
             Ok(None) => Ok(Json::null()),
             Err((class, why)) => Err(ApiError::new(class, why)),
         }
