@@ -3221,6 +3221,7 @@ impl Core {
             label: helped.as_ref().and_then(|p| p.label.clone()),
             help: helped.as_ref().and_then(|p| p.help.clone()),
             focus: footer_label.map(Arc::from).or_else(|| props.as_ref().and_then(|p| focus_name(p))),
+            focus_key: props.as_ref().filter(|p| !p.disabled).and_then(|p| p.focus_key.clone()),
             hints: self.hints_in(),
             focused: footer_page.is_some() || self.window_focus.and(self.focus).is_some(),
             compacts: self.compacts,

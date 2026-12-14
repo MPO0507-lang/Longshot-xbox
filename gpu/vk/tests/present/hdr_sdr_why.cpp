@@ -13,9 +13,12 @@ enum VkColorSpaceKHR { VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0, VK_COLOR_SPACE_HDR
 struct VkSurfaceFormatKHR { VkFormat format; VkColorSpaceKHR colorSpace; };
 #include "cut/hdr_sdr_enum.inc"
 ;
-struct Device { bool swapchain_colorspace = true, hdr = false; HdrSdrWhy hdr_sdr_why = hdr_sdr_none; } dev;
+struct Device { bool swapchain_colorspace = true, hdr = false; HdrSdrWhy hdr_sdr_why = hdr_sdr_none; void* surface = nullptr; } dev;
 struct Options { int hdr = 1; } opts;
 namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
+uintptr_t hdr_probe_monitor() { return 1; }
+bool hdr_recheck_take() { return false; }
+void hdr_swap_state_publish(bool, HdrSdrWhy) {}
 int windows_says = -1;   // (system_hdr_on's answer: 1 on, 0 off, -1 not known)
 const char* windows_display = "Screen A";   // (and the display it names)
 int system_hdr_on(std::string* display) {
@@ -110,5 +113,8 @@ TEST_CASE("with HDR on and an SDR swapchain, the log says why") {
 }
 
 TEST_CASE("the capabilities say where HDR can be had") {
-    CHECK(src_has(renderer_text(), "if (dev.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;"));
+    // (read via the synchronized hdr_swap_state_load under settings_mu)
+    CHECK(src_has(renderer_text(), "const HdrSwapState hdr_state = hdr_swap_state_load();"));
+    CHECK(src_has(renderer_text(), "if (hdr_state.active || !opts.hdr || (hdr_state.sdr_why != hdr_sdr_no_extension && hdr_state.sdr_why != hdr_sdr_driver))"));
+    CHECK(src_has(renderer_text(), "out->has |= LS_CAP_HDR;"));
 }

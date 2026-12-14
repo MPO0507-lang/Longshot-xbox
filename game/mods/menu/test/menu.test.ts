@@ -388,7 +388,7 @@ const ACTIONS = new Set(["Save", "Restart", "Quit"]);
 const OWN_LABELS: Record<string, string> = { microphone_level: "Microphone level" };
 // (the lines with no default: actions and the meter)
 const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Button mapping", "Keyboard", "Controller", "Discord status", "Bug report", "Tap tag", "Remove tag",
-  "Scan tag on controller", "Rescan ReShade presets", "Microphone level"]);
+  "Scan tag on controller", "Rescan ReShade presets", "Recheck HDR", "Microphone level"]);
 
 /** The table's lines ([tab, option, choices, default]), up to the Debug tab's unless `debug`. */
 function tableLines(game: Game, debug = false): string[][] {
@@ -422,7 +422,8 @@ const PLACED: Record<string, readonly string[]> = {
   // (the Display tab, 2026-12-07: the screen and HDR, the output size and the latency, frame generation, the CRT filter
   //  and colour vision, from Graphics; HDR's tuning on a page of its own)
   display: [
-    "# screen", "fullscreen", "fullscreen_monitor", "fullscreen_mode", "vsync", "hdr", "> hdr_custom", "# output",
+    "# screen", "fullscreen", "fullscreen_monitor", "fullscreen_mode", "vsync", "hdr", "> hdr_custom", "recheck_hdr",
+    "# output",
     "ultrawide", "output_res", "custom_output_size", "upscaling", "nvidia_reflex", "amd_anti-lag_2", "# framegen",
     "frame_generation", "frame_generation_multiplier", "frame_generation_target", "frame_generation_by",
     "dlss_fg_through", "# crt", "crt_filter", "crt_lines", "# picture", "picture_brightness", "picture_contrast",
@@ -1306,11 +1307,29 @@ export default {
     assert.ok(!drawnKeys(game).includes("hdr_custom"), "HDR Off: no Customize HDR");
     game.menu.setRow("hdr", { value: 1 });
     await reread(game);
-    assert.ok(inOrder(drawnKeys(game), ["hdr", "hdr_custom"]), `HDR on: its link after it: ${drawnKeys(game)}`);
+    assert.ok(inOrder(drawnKeys(game), ["hdr", "hdr_custom", "recheck_hdr"]), `HDR on: its link and recheck after it: ${drawnKeys(game)}`);
+    await press(game, "recheck_hdr");
+    assert.ok((game.menu.asked as string[]).includes("press recheck_hdr"), "Recheck HDR sends renderer press");
     await press(game, "hdr_custom");
     assert.ok(shows(game, "Customize HDR"), "the page's title");
     assert.deepEqual(drawnKeys(game), ["@back", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast",
       "hdr_tone_mapper"], "the HDR tuning's rows");
+    // Focusing an active HDR slider shows the unobstructed Live HDR preview bar (with zero $shade)
+    await focusOn(game, "hdr_paper_white");
+    await drawn(game);
+    assert.ok(shows(game, "Live HDR preview"), "Live HDR preview bar shown while focusing HDR slider");
+    assert.ok(!JSON.stringify(page(game)).includes("$shade"), "HDR tune bar uses zero $shade");
+    // Locking the focused HDR slider (e.g. display drops to SDR) hides the preview bar immediately without blur
+    game.menu.setRow("hdr_paper_white", { locked: "HDR is not active on this display: these settings apply only to HDR output." });
+    await reread(game);
+    assert.ok(!shows(game, "Live HDR preview"), "Live HDR preview bar hidden when focused slider becomes locked");
+    game.menu.setRow("hdr_paper_white", { locked: "" });
+    await reread(game);
+    assert.ok(shows(game, "Live HDR preview"), "Live HDR preview bar restored when slider unlocks");
+    game.ui.nav("up");
+    await drawn(game);
+    assert.equal(focusedKey(game), "@back", "Up returns to Back");
+    assert.ok(!shows(game, "Live HDR preview"), "Live HDR preview bar hidden when leaving HDR sliders");
   },
 
   "Gameplay: the HUD's groups on a page its link shows from Middle 16:9 on": async (game: Game, assert: Assert) => {

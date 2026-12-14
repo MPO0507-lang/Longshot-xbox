@@ -1142,5 +1142,13 @@
  "Auto (3x)": "Auto (3x)",
  "Auto (4x)": "Auto (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Rétablir les réglages d’origine — Distance de vue et végétation + Herbe simulée",
- "Restore Auto for all distances and simulated grass on this page.": "Rétablir les recommandations — Distance de vue et végétation + Herbe simulée"
+ "Restore Auto for all distances and simulated grass on this page.": "Rétablir les recommandations — Distance de vue et végétation + Herbe simulée",
+ "Recheck HDR": "Revérifier le HDR",
+ "Checks the display and Windows HDR settings again without restarting the game.": "Vérifie à nouveau l'écran et les paramètres HDR de Windows sans redémarrer le jeu.",
+ "HDR is not active on this display: these settings apply only to HDR output.": "Le HDR n'est pas actif sur cet écran : ces réglages ne s'appliquent qu'à la sortie HDR.",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR indisponible : le pilote graphique n'offre aucune sortie HDR (pas de VK_EXT_swapchain_colorspace).",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "Le HDR est désactivé pour cet écran dans les paramètres d'affichage de Windows. Activez Utiliser HDR, puis appuyez sur Revérifier le HDR.",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows a le HDR activé, mais le pilote graphique n'offre aucune sortie HDR. Réinstallez le pilote avec une installation propre, puis redémarrez le PC (longshot.magicbean.dev/help).",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "Cet écran n'offre aucune sortie HDR pour le moment. Activez le HDR dans les paramètres d'affichage, puis appuyez sur Revérifier le HDR.",
+ "Live HDR preview": "Aperçu HDR en direct"
 }

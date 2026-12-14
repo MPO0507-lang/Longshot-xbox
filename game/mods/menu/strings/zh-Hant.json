@@ -1149,5 +1149,13 @@
  "Auto (3x)": "自動 (3x)",
  "Auto (4x)": "自動 (4x)",
  "Restore Original for all distances and simulated grass on this page.": "恢復遊戲原始設定 — 視距與植被 + 模擬草地",
- "Restore Auto for all distances and simulated grass on this page.": "恢復建議設定 — 視距與植被 + 模擬草地"
+ "Restore Auto for all distances and simulated grass on this page.": "恢復建議設定 — 視距與植被 + 模擬草地",
+ "Recheck HDR": "重新偵測 HDR",
+ "Checks the display and Windows HDR settings again without restarting the game.": "無需重啟遊戲，重新偵測顯示器與 Windows 的 HDR 設定。",
+ "HDR is not active on this display: these settings apply only to HDR output.": "此顯示器目前未啟用 HDR：這些設定僅適用於 HDR 輸出。",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR 無法使用：顯示卡驅動未提供 HDR 輸出（缺少 VK_EXT_swapchain_colorspace）。",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "Windows 顯示設定中此顯示器的 HDR 已關閉。請開啟「使用 HDR」，然後點擊「重新偵測 HDR」。",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows 已開啟 HDR，但顯示卡驅動未提供 HDR 輸出。請全新安裝驅動，然後重啟電腦（longshot.magicbean.dev/help）。",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "此顯示器目前未提供 HDR 輸出。請在顯示設定中開啟 HDR，然後點擊「重新偵測 HDR」。",
+ "Live HDR preview": "即時 HDR 預覽"
 }
