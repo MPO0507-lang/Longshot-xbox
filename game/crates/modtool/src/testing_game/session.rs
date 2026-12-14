@@ -212,6 +212,7 @@ impl Game {
     pub fn restart(&mut self) {
         // (the clock goes on from now: the game's next session, not a day later)
         let now = host_sys::time::now_ns();
+        game_core::menus::pause_pages::testing::close();
         self.world = World::new();
         host_sys::fake::set_now(now);
         self.notes_waiting.clear();
@@ -365,6 +366,7 @@ impl Session {
             fault_rings.push(id, level, line);
         }));
         game_core::pause::fake_reset(&main);
+        game_core::menus::pause_pages::testing::reset();
         game_core::attach::fake_reset(&main);
         game_core::pose::fake_reset(&main);
         game_core::materials::fake_reset(&main);
@@ -647,7 +649,9 @@ impl Session {
                 let lang = manifest.default_language.clone().unwrap_or_default();
                 let saved = grants.holds(api::bindings::Permission::SaveFlags);
                 let actors = self.game.borrow().romfs_actors.clone();
-                let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved, actors.as_deref());
+                let reader = Arc::clone(&self.game.borrow().reader) as Arc<dyn api::services::host::ContentReader>;
+                let r =
+                    super::content::stage(&self.services, reader, &id, &root, &module, &lang, saved, actors.as_deref());
                 self.services.perms.get_mut().gone(id.as_str());
                 r
             } else {
