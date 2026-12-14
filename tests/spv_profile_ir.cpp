@@ -102,7 +102,7 @@ void run(const Case& c) {
     }
     const auto emit_with = [](Fixture& fixture) {
         return [&fixture](const Profile& q, const RuntimeInfo& r, Backend::Bindings& b) {
-            return Backend::SPIRV::EmitSPIRV(q, r, fixture.program, b);
+            return Backend::SPIRV::EmitSPIRV(r.segmented.empty() ? q : without_compute_subgroups(q), r, fixture.program, b);   // (as emit)
         };
     };
     {   // (off: the one emission, the same words, nothing measured or kept)

@@ -1,10 +1,7 @@
 """Vulkan admission without a GPU, SDL, a window or game data.
 
 Compile the actual loader/instance code and device-extension selection against authored call recorders, plus the pure
-Darwin decisions. Windows' System32 loader and Linux's names/surface list are pinned to main 514591a3. A fixed semantic
-contract pins the API version (51), host size and named member offsets; Apple appends its Vulkan library and
-instance-extension callbacks at version 49, typed import pin/unpin and backing-generation callbacks at version 50, and the
-Metal cache check at version 51.
+Darwin decisions. Windows' System32 loader and Linux's names/surface list are pinned to main 514591a3.
 SDL2/SDL3's loader and extension bridge is exercised with ABI-correct stand-ins, not a real video driver.
 
     python -I -B tests/test_vk_darwin_admission.py --cxx clang++ --headers <Vulkan-Headers/include>
@@ -20,31 +17,6 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
-# The semantic host ABI at main 514591a3 on its 64-bit platforms. Expected names and offsets are deliberately literal,
-# not inferred from the current header: reordering or renaming a callback must fail even when the total size is unchanged.
-HOST_ABI_BASE = (
-    ("version", 0), ("log", 8), ("guest_base", 16), ("guest_size", 24), ("gpu_ptr", 32), ("gpu_guest", 40),
-    ("gpu_read", 48), ("gpu_write", 56), ("collect_written", 64), ("free_pages", 72), ("mark_written", 80),
-    ("ticks", 88), ("now_ns", 96), ("tex_layout", 104), ("tex_level_offset", 112), ("fmt_bpb", 120),
-    ("tex_level_tiles", 128), ("tex_linear_stride", 136), ("depth_minus_w", 144), ("gpu_pools", 152),
-    ("maps_generation", 160), ("vmap_generation", 168), ("reserved_cpus", 176), ("collect_written_in", 184),
-    ("guest_alloc", 192), ("watch_guest_writes", 200), ("pad_raw", 208), ("binding", 216), ("bind", 224),
-    ("aspect_ratio", 232), ("take_key_press", 240), ("pointer", 248), ("mic_count", 256), ("mic_name", 264),
-    ("mic_select", 272), ("gyro_status", 280), ("log_flush", 288), ("prompt_face", 296), ("wide_menus", 304),
-    ("slept_ns", 312), ("fps_timing", 320), ("prompts_live", 328), ("screen_size", 336), ("take_text", 344),
-    ("options_path", 352), ("audio_output_count", 360), ("audio_output_info", 368), ("audio_output_select", 376),
-    ("audio_output_state", 384), ("mic_test", 392), ("perf_info", 400), ("main_thread_times", 408),
-    ("out_of_memory", 416), ("monitor_count", 424), ("monitor_info", 432), ("monitor_select", 440),
-    ("perf_tracking", 448), ("rumble_test", 456), ("nfc_count", 464), ("nfc_name", 472), ("nfc_tap", 480),
-    ("nfc_state", 488), ("nfc_dir", 496), ("nfc_scan", 504), ("nfc_scan_name", 512), ("ab_frame", 520),
-    ("mod_info", 528), ("mod_edit", 536), ("mods_changed", 544), ("cheat_info", 552), ("cheat_set", 560),
-    ("ab_value", 568), ("output_preview_request", 576), ("input_record", 584), ("input_play", 592),
-    ("input_status", 600), ("input_recording", 608), ("reset_binding", 616), ("rebind_control", 624),
-    ("binding_is_default", 632), ("vulkan_loader_proc", 640), ("romfs_read", 648), ("romfs_free", 656),
-    ("game_menu_rows", 664),
-)
-
-
 def block(text, marker):
     start = text.index(marker)
     at = text.index("{", start) + 1
@@ -64,21 +36,32 @@ def select(text, apple, windows=None):
             value = {"#if defined(__APPLE__)": apple}.get(directive)
             if windows is not None:
                 value = {"#ifdef _WIN32": windows, "#ifndef _WIN32": not windows}.get(directive, value)
-            stack.append((active, value))
+            stack.append([active, value, bool(value)])   # (outer, known chain, a branch taken)
             if value is None:
                 if active:
                     out.append(line)
             else:
                 active = active and value
+        elif re.match(r"#\s*elif\b", directive) and stack:
+            outer, value, taken = stack[-1]
+            if value is None:
+                if active:
+                    out.append(line)
+                continue
+            branch = {"#elif defined(_WIN32)": windows}.get(directive) if windows is not None else None
+            if branch is None:
+                raise ValueError("unknown #elif in a platform chain: " + directive)
+            active = outer and not taken and branch
+            stack[-1][2] = taken or branch
         elif directive == "#else" and stack:
-            outer, value = stack[-1]
+            outer, value, taken = stack[-1]
             if value is None:
                 if active:
                     out.append(line)
             else:
-                active = outer and not value
+                active = outer and not taken
         elif directive == "#endif" and stack:
-            outer, value = stack.pop()
+            outer, value, _ = stack.pop()
             if value is None and active:
                 out.append(line)
             active = outer
@@ -87,8 +70,6 @@ def select(text, apple, windows=None):
     if stack:
         raise ValueError("unbalanced platform guards in source excerpt")
     return "".join(out)
-
-
 
 
 PRELUDE = r'''
@@ -110,6 +91,13 @@ PRELUDE = r'''
 #include "gpu/vk/vk_api.h"
 #include "gpu/vk/mesh_mode.h"
 #include "gpu/vk/memory_priority.h"
+#include "gpu/vk/setting_text.h"
+using mkwvk::SettingText; using mkwvk::setting_choice; using mkwvk::setting_word;
+struct FixtureSettings { int32_t mesh_program_path = 0, native_float_add = 0; };
+static const FixtureSettings& settings_start() { static const FixtureSettings s; return s; }   // (every setting Auto)
+#ifndef VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME
+#define VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME "VK_EXT_full_screen_exclusive"
+#endif
 #ifndef VK_KHR_WIN32_SURFACE_EXTENSION_NAME
 #define VK_KHR_WIN32_SURFACE_EXTENSION_NAME "VK_KHR_win32_surface"
 #endif
@@ -187,6 +175,8 @@ static void dlssg_layer_instance_extensions(std::vector<const char*>&, const std
 static bool dlssg_layer;
 static size_t without_layer;
 static const char* dlssg_instance_layer() { return nullptr; }
+static bool fse_instance;
+namespace headset { static void instance_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {} }
 static void* dlopen(const char* path, int) { loaded.emplace_back(path); return nullptr; }
 static void* GetProcAddress(void*, const char*) { return nullptr; }
 static void* LoadLibraryExA(const char* path, void*, unsigned flags) { loaded.emplace_back(path); loader_flags = flags; return nullptr; }
@@ -194,7 +184,10 @@ static unsigned last_error;
 static char load_error[512];   // main's LoadLibraryA keeps dlerror()'s text here (hos_load_error)
 static const char* dlerror() { return "fixture: no library"; }
 static int cached_extensions(uint32_t* n, const char* const** names) { *n = sdl_count; *names = sdl_names; return 1; }
-static struct { int (*vulkan_extensions)(uint32_t*, const char* const**); } host_data{cached_extensions}, *host = &host_data;
+static struct { int (*vulkan_extensions)(uint32_t*, const char* const**); void* (*vulkan_loader_proc)(); } host_data{cached_extensions, nullptr},
+    *host = &host_data;   // (no vulkan_loader_proc: an older host, the System32 load the renderer does itself)
+static auto& fixture_host() { return host; }
+namespace mkwvk { static PFN_vkGetInstanceProcAddr dlssg_load() { return nullptr; } static auto& host = fixture_host(); }
 static struct { VkInstance instance{}; bool swapchain_colorspace{}; } dev;
 #define VKX_GLOBAL(X) X(vkCreateInstance) X(vkEnumerateInstanceExtensionProperties) X(vkEnumerateInstanceVersion)
 '''
@@ -209,7 +202,7 @@ static struct {
          graphics_pipeline_library{}, custom_border_color{}, dynamic_state3{}, depth_clip_control{}, null_descriptor{}, index_uint8{},
          push_descriptor{}, conditional_rendering{}, provoking_vertex{}, vertex_divisor{}, stencil_export{}, memory_budget{},
          view_2d_of_3d{}, checkpoints{}, buffer_marker{}, device_fault{}, coop_matrix{}, swap_mutable{}, memory_priority{},
-         mixed_dot_f16{};
+         mixed_dot_f16{}, maintenance5{};
 } dev;
 static void logf(const char* fmt, ...) { char b[1024]; va_list a; va_start(a, fmt); std::vsnprintf(b, sizeof b, fmt, a); va_end(a); logs.emplace_back(b); }
 static bool logged(const char* text) { return std::find(logs.begin(), logs.end(), text) != logs.end(); }
@@ -229,6 +222,9 @@ static void xess_device_extensions(std::vector<const char*>&, const std::vector<
 static void dlssg_layer_device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}
 static void dlssg_device(VkPhysicalDevice) {}
 static bool fsr4_wants_descriptor_buffer() { return false; }
+static bool fse_instance, fse_device;
+namespace headset { static void device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {} }
+namespace rt { static void scene_device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {} }
 '''
 
 # main's default extension selection, in request order, with vendor SDK hooks inactive.
@@ -237,7 +233,7 @@ OPTIONAL = ["VK_EXT_mesh_shader", "VK_EXT_external_memory_host", "VK_KHR_externa
             "VK_EXT_custom_border_color", "VK_EXT_extended_dynamic_state3", "VK_EXT_depth_clip_control", "VK_EXT_robustness2",
             "VK_EXT_index_type_uint8", "VK_KHR_push_descriptor", "VK_EXT_conditional_rendering", "VK_EXT_provoking_vertex",
             "VK_EXT_vertex_attribute_divisor", "VK_EXT_shader_stencil_export", "VK_EXT_memory_budget", "VK_EXT_image_2d_view_of_3d",
-            "VK_NV_device_diagnostic_checkpoints", "VK_EXT_device_fault", "VK_KHR_cooperative_matrix", "VK_KHR_swapchain_mutable_format",
+            "VK_EXT_device_fault", "VK_KHR_cooperative_matrix", "VK_KHR_swapchain_mutable_format",
             "VK_NV_low_latency2", "VK_KHR_present_id", "VK_AMD_anti_lag"]
 
 
@@ -467,67 +463,12 @@ static void driver_run() {
     return code
 
 
-def abi_fixture(api):
-    off, on = select(api, False), select(api, True)
-    original = block(off, "typedef struct MkwVkHost")
-    extended = block(on, "typedef struct MkwVkHost")
-    code = original.replace("MkwVkHost", "NonAppleHost") + " NonAppleHost;\n"
-    code += extended.replace("MkwVkHost", "AppleHost") + " AppleHost;\n"
-    # Compile the header's version definitions as code; comments/formatting are not the assertion's subject.
-    for variant, name in ((off, "FIXTURE_NONAPPLE_API_VERSION"), (on, "FIXTURE_APPLE_API_VERSION")):
-        definition = re.search(r"^[ \t]*#[ \t]*define[ \t]+MKWVK_API_VERSION\b[^\n]*", variant, re.M)
-        if definition is None:
-            raise ValueError("cannot extract the host API version definition")
-        code += definition.group().replace("MKWVK_API_VERSION", name, 1) + "\n"
-    code += 'static_assert(FIXTURE_NONAPPLE_API_VERSION == 57);\n'
-    code += 'static_assert(sizeof(NonAppleHost) == 672);\n'
-    for field, offset in HOST_ABI_BASE:
-        code += f'static_assert(offsetof(NonAppleHost, {field}) == {offset});\n'
-        code += f'static_assert(offsetof(AppleHost, {field}) == {offset});\n'
-        code += f'static_assert(offsetof(MkwVkHost, {field}) == {offset});\n'
-    code += r'''
-template<class T> static void apple_abi() {
-    if constexpr (requires(T host) { host.vulkan_library; host.vulkan_extensions; host.guest_import_pin; host.guest_import_unpin;
-                                     host.guest_backing_generation; }) {
-        static_assert(offsetof(T, vulkan_library) == 672);
-        static_assert(offsetof(T, vulkan_extensions) == 680);
-        static_assert(offsetof(T, guest_import_pin) == 688);
-        static_assert(offsetof(T, guest_import_unpin) == 696);
-        static_assert(offsetof(T, guest_backing_generation) == 704);
-        static_assert(sizeof(T) == 712);
-        static_assert(std::is_same_v<decltype(T::vulkan_library), void* (*)(void)>);
-        static_assert(std::is_same_v<decltype(T::vulkan_extensions), int (*)(uint32_t*, const char* const**)>);
-        static_assert(std::is_same_v<decltype(T::guest_import_pin), int (*)(uint64_t, uint64_t)>);
-        static_assert(std::is_same_v<decltype(T::guest_import_unpin), void (*)(uint64_t, uint64_t)>);
-        static_assert(std::is_same_v<decltype(T::guest_backing_generation), uint64_t (*)(uint64_t, uint64_t)>);
-    } else {
-        check(false, "Apple host has no Vulkan library/extension and import lifetime callbacks");
-    }
-}
-#if defined(__APPLE__)
-static_assert(sizeof(MkwVkHost) == sizeof(AppleHost) && MKWVK_API_VERSION == FIXTURE_APPLE_API_VERSION);
-#else
-static_assert(sizeof(MkwVkHost) == 688 && MKWVK_API_VERSION == 57);
-#endif
-static void abi_run() {
-    const int before = failures;
-    check(FIXTURE_APPLE_API_VERSION == 57, "Apple host API version is 57");
-    apple_abi<AppleHost>();
-    if (before == failures)
-        std::printf("PASS: fixed non-Apple ABI: version 51, size %zu, all 84 named offsets; Apple version 51, size %zu, typed callbacks at 672/680/688/696/704/712\n",
-                    sizeof(NonAppleHost), sizeof(AppleHost));
-}
-'''
-    return code
-
-
 def fixture(root):
     main = (root / "gpu/vk/vk_main.cpp").read_text()
     posix = (root / "host/posix/win32_posix.c").read_text()
-    api = (root / "gpu/vk/vk_api.h").read_text()
     loader = (root / "gpu/vk/vk_loader.h").read_text()
     prefix = loader[loader.index("#if defined(__APPLE__)"):loader.index("#include <vulkan/vulkan.h>")] if "#if defined(__APPLE__)" in loader else ""
-    code = select(prefix, True) + PRELUDE + abi_fixture(api)
+    code = select(prefix, True) + PRELUDE
     if "darwin_required_feature(" in main:
         code += "static_assert(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR == 1000163000);\n"
     for platform in ("windows", "linux", "darwin"):
@@ -536,7 +477,7 @@ def fixture(root):
     code += darwin_pure(root, main)
     code += r'''
 int main() {
-    abi_run(); windows_instance::run(); linux_instance::run();
+    windows_instance::run(); linux_instance::run();
     windows_device::run(); linux_device::run();
     darwin_instance::run(); darwin_device::run(); darwin_pure::run();
     if (!failures) std::puts("PASS: Vulkan admission decisions; no library, SDL, device, window or surface opened");

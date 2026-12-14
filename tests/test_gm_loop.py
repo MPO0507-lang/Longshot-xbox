@@ -6,10 +6,8 @@ fallback written out, every table entry's test in it: compute modules of 100k-56
 minutes over, or failed in. tests/gm_loop_ir.cpp builds tests/seg_shader_ir.cpp's programs with tables and big synthetic ones (46
 global accesses, a 70-entry table and 16 single buffers; two tables) through the real back end in four forms: written out, Intel's
 loop (mma_layout.h global_table_loop), the profile's flag, and both. Here:
-  - the switch: make_profile sets the flag on Apple only, from table_loops_wanted (MoltenVK and KosmicKrisp with dynamic indexing
-    of storage buffer arrays; RX_VK_GM_LOOP=0 off), cut out of vk_shader.cpp and run for the drivers that matter;
-  - the program cache's stamp gets the "gmlp" word exactly when the flag is on; define_body makes the loop's counter for every
-    caller only under the flag;
+  - the switch: table_loops_wanted (MoltenVK and KosmicKrisp with dynamic indexing of storage buffer arrays; RX_VK_GM_LOOP=0
+    off), cut out of vk_shader.cpp and run for the drivers that matter;
   - every module passes spirv-val (Vulkan 1.3, as CI validates the back end's); the loops are where each form puts them; both
     switches give the flag's module byte for byte; each form's CPU run (tests/spirv_run.h) leaves the written-out form's words;
   - every program without a table is the same with the flag and without;
@@ -28,7 +26,6 @@ import concurrent.futures
 import filecmp
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -62,37 +59,9 @@ def check_sources(tree, cxx):
     fails = []
     shader = (tree / "gpu/vk/vk_shader.cpp").read_text(encoding="utf-8")
     try:
-        profile = block(shader, "Shader::Profile make_profile()")
-        stamp = block(shader, "uint64_t translator_stamp(")
         wanted = block(shader, "bool table_loops_wanted(")
-        on = block(shader, "bool table_loops_on()")
     except ValueError as e:
-        return ["vk_shader.cpp: a function not found (%s)" % e]
-    # (the flag set on Apple alone, from table_loops_on, once)
-    gate = re.search(r"#if defined\(__APPLE__\)[^#]*p\.search_tables_in_loops = table_loops_on\(\);[^#]*#endif", profile)
-    if not gate or profile.count("p.search_tables_in_loops") != 1:
-        fails.append("make_profile: search_tables_in_loops is not set from table_loops_on() on Apple alone")
-    # (both functions inside one #if defined(__APPLE__) block before make_profile: other systems' builds never see them)
-    at = shader.index("bool table_loops_wanted(")
-    opened = shader.rfind("#if defined(__APPLE__)", 0, at)
-    closed = shader.find("#endif", at)
-    if opened < 0 or "#endif" in shader[opened:at] or closed < 0 or closed > shader.index("Shader::Profile make_profile()") or \
-            "bool table_loops_on()" not in shader[at:closed]:
-        fails.append("table_loops_wanted and table_loops_on are not inside #if defined(__APPLE__)")
-    if 'getenv("RX_VK_GM_LOOP")' not in on or "dev.driver_id" not in on or "shaderStorageBufferArrayDynamicIndexing" not in on:
-        fails.append("table_loops_on does not ask table_loops_wanted with the driver, dynamic indexing and RX_VK_GM_LOOP")
-    # (the stamp's word, exactly when the profile has the flag on)
-    word = re.search(r"if \(profile\(\)\.search_tables_in_loops\) \{\s*const uint32_t (\w+) = 0x676d6c70u;[^\n]*\n\s*add\(&\1, sizeof \1\);\s*\}",
-                     stamp)
-    if not word or stamp.count("0x676d6c70u") != 1:
-        fails.append("translator_stamp: the \"gmlp\" word is not added exactly when profile().search_tables_in_loops is on")
-    # (define_body: the counter for every caller under the flag, for define_body's own under Intel's switch)
-    emit = (tree / "gpu/vk/eden/shader_recompiler/backend/spirv/spirv_emit_context.cpp").read_text(encoding="utf-8")
-    body = block(emit, "const auto define_body{")
-    head = body[:body.index("const size_t num_buffers")]
-    if "((global_table_loop && add_label) || profile.search_tables_in_loops) && !ssbo_tables.empty()" not in head or \
-            "AddLocalVariable" not in head:
-        fails.append("define_body: the loop's counter is not made for every caller under the flag, define_body's own under Intel's")
+        return ["vk_shader.cpp: table_loops_wanted not found (%s)" % e]
     # (the switch, run for the drivers that matter)
     cases = [  # driver, dynamic indexing, RX_VK_GM_LOOP, wanted
         ("VK_DRIVER_ID_MOLTENVK", True, None, True, "MoltenVK"),

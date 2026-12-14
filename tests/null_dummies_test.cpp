@@ -32,6 +32,9 @@ struct {
     VkPhysicalDeviceFeatures features{};
     VkPhysicalDeviceProperties props{};
     bool null_descriptor = false;
+    struct {
+        bool null_emulation = true;   // (device_policy.h: Metal's drivers; make() sets it from kApple)
+    } policy;
     std::mutex present_mu;
 } dev;
 bool kApple = true;   // (vk_texture.cpp's constexpr: the cases set it)
@@ -239,6 +242,7 @@ void make(const std::string& how) {
     dev.features.imageCubeArray = VK_TRUE;
     refuse_1d_depth = how == "make-missing";
     if (how == "make-off-apple") kApple = false;
+    dev.policy.null_emulation = kApple;
     if (how == "make-off-null") dev.null_descriptor = true;
     slow_clear = how == "make-slow-clear";
     NullDummies d;

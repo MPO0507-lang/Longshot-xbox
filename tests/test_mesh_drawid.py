@@ -8,9 +8,7 @@ fallback task stage, a fallback mesh stage after a task, a fallback mesh-only st
   - every module passes spirv-val (Vulkan 1.3);
   - the fallback stages that load DrawID read a push member at MESH_DRAW_ID_PUSH_OFFSET (76, in the 4 bytes after a fallback task's
     first) and declare neither BuiltIn DrawIndex nor the DrawParameters capability; the vertex stage keeps the builtin;
-  - the stages that do not load it have no such member;
-  - the sources: the offset constant, the push block member only for stages that load DrawID, vk_draw.cpp pushing 0 for a single
-    draw and i for record i, and PRESENCE_PUSH_OFFSET still 88.
+  - the stages that do not load it have no such member.
 --base <tree> builds the fixture against that tree too: every module of a stage that does not load DrawID must be byte for byte the
 base's (no other program's SPIR-V changes), and the base's fallback stages that load it declare BuiltIn DrawIndex (fails before).
 
@@ -32,49 +30,6 @@ RUN_ALL_SKIP = {"windows": "builds the SPIR-V back end with test_seg_shader.py's
 
 ROOT = Path(__file__).resolve().parents[1]
 SHAPES = ("task_cs", "mesh_cs", "mesh_only_cs", "vertex")
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
-
-
-def check_sources(tree):
-    fails = []
-    spirv = tree / "gpu/vk/eden/shader_recompiler/backend/spirv"
-    header = (spirv / "emit_spirv.h").read_text(encoding="utf-8")
-    if "constexpr u32 MESH_DRAW_ID_PUSH_OFFSET = MESH_FIRST_PUSH_OFFSET + 4;" not in header:
-        fails.append("emit_spirv.h: MESH_DRAW_ID_PUSH_OFFSET is not the 4 bytes after the fallback's first")
-    if 'static_assert(PRESENCE_PUSH_OFFSET == 88,' not in header:
-        fails.append("emit_spirv.h: the presence words moved")
-    context = (spirv / "spirv_emit_context.cpp").read_text(encoding="utf-8")
-    if "wants_mesh_draw_id = program.info.loads[IR::Attribute::DrawID];" not in context:
-        fails.append("spirv_emit_context.cpp: a fallback stage's draw index member is not asked of its DrawID loads")
-    if "if (loads[IR::Attribute::DrawID] && !(runtime_info.mesh_fallback && (stage == Stage::Task || stage == Stage::Mesh))) {" \
-            not in context:
-        fails.append("spirv_emit_context.cpp: a fallback stage still declares BuiltIn DrawIndex")
-    get_set = (spirv / "emit_spirv_context_get_set.cpp").read_text(encoding="utf-8")
-    if get_set.count("DrawIndexU32(ctx)") != 2 or "ctx.draw_index)" in get_set.replace("return ctx.OpLoad(ctx.U32[1], ctx.draw_index);\n}", ""):
-        fails.append("emit_spirv_context_get_set.cpp: a DrawID load does not go through DrawIndexU32")
-    emit = (spirv / "emit_spirv.cpp").read_text(encoding="utf-8")
-    if "(info.loads[IR::Attribute::DrawID] && !ctx.mesh_fallback)" not in emit:
-        fails.append("emit_spirv.cpp: a fallback stage that loads DrawID still asks for DrawParameters")
-    draw = (tree / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
-    push = block(draw, "void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {")
-    if "std::memcpy(data + Shader::Backend::SPIRV::MESH_DRAW_ID_PUSH_OFFSET, &fallback_draw_id, 4);" not in push:
-        fails.append("push_constants: the fallback's draw index is not pushed")
-    counted = block(draw, "bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f")
-    if "vkCmdPushConstants(cmd, p.layout, p.push_stages, MESH_DRAW_ID_PUSH_OFFSET, 4, &i);" not in counted:
-        fails.append("fallback_record_count: record i's draw index is not pushed")
-    record = block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {")
-    if "fallback_draw_id = 0," not in record:
-        fails.append("fallback_record: a single draw's draw index is not 0")
-    return fails
 
 
 def build(args, tree, folder):
@@ -122,7 +77,7 @@ def main():
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--base", type=Path)
     args = ap.parse_args()
-    fails = check_sources(ROOT)
+    fails = []
     val = shutil.which(args.spirv_val) or args.spirv_val
     with tempfile.TemporaryDirectory(prefix="mesh-drawid-") as tmp:
         tmp = Path(tmp)

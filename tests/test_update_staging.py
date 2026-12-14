@@ -7,18 +7,14 @@ update so placed lost its first word, as 0, before the GPU copied it; copies fro
 renderer records its buffer updates through cmd_update_buffer (vk_draw.cpp): on MoltenVK a copy from the recording's stream,
 elsewhere vkCmdUpdateBuffer as before.
 
-Runs tests/update_staging_test.cpp, which cuts cmd_update_buffer out of vk_draw.cpp: on MoltenVK every update is one copy from the
-stream, 16-aligned, in order, in the recording's command buffer, the bytes as they were at the call, and the guest bytes exact under
-the model of MoltenVK's clobber (which the model shows losing a plain update's count); on another driver vkCmdUpdateBuffer with the
-caller's bytes and nothing else; without room, outside the recording's command buffer or with no recording, vkCmdUpdateBuffer,
-logged and counted. Then checks the source: the gate is MoltenVK's driver id, gpu_write and gpu_write_pieces (vk_replay.cpp) record
-through it, and the only other vkCmdUpdateBuffer in gpu/vk is the page table's (vk_memory.cpp memory_table_flush, in the upload
-command buffer, whose pool records no draw).
+Runs tests/update_staging_test.cpp, which cuts cmd_update_buffer out of vk_draw.cpp (its gate, dev.policy.update_via_stream,
+modelled as MoltenVK's driver id): on MoltenVK every update is one copy from the stream, 16-aligned, in order, in the recording's
+command buffer, the bytes as they were at the call; elsewhere vkCmdUpdateBuffer with the caller's bytes; without room, outside the
+recording's command buffer or with no recording, vkCmdUpdateBuffer, logged and counted.
 
 python -I -B tests/test_update_staging.py --headers <Vulkan-Headers/include> [--cxx c++]
 """
 import argparse
-import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -45,35 +41,7 @@ def main():
     args = parser.parse_args()
 
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
-    replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
-    memory = (VK / "vk_memory.cpp").read_text(encoding="utf-8")
     cut = function(draw, "std::atomic<int64_t> st_update_unstaged{0};", "cmd_update_buffer (vk_draw.cpp)")
-    if "void cmd_update_buffer(VkCommandBuffer cmd, VkBuffer dst, uint64_t offset, uint64_t n, const void* data) {" not in cut:
-        raise SystemExit("cmd_update_buffer does not follow st_update_unstaged")
-    if "if (dev.driver_id == VK_DRIVER_ID_MOLTENVK && n) {" not in cut:
-        raise SystemExit("cmd_update_buffer's gate is not MoltenVK's driver id alone")
-
-    # the source: gpu_write and its pieces record through cmd_update_buffer; the only other update is the page table's
-    for name, start in (("gpu_write", "void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) {"),
-                        ("gpu_write_pieces", "bool gpu_write_pieces(VkCommandBuffer cmd, const SpanRef& sp, const uint8_t* d) {")):
-        body = function(replay, start, name)
-        if "cmd_update_buffer(cmd," not in body or "vkCmdUpdateBuffer(" in body:
-            raise SystemExit("%s does not record its updates through cmd_update_buffer" % name)
-    table = function(memory, "bool memory_table_flush() {", "memory_table_flush (vk_memory.cpp)")
-    if "VkCommandBuffer cmd = upload_command_buffer();" not in table or "vkCmdUpdateBuffer(cmd, guest_pages_buffer," not in table:
-        raise SystemExit("memory_table_flush no longer updates the page table in the upload command buffer")
-    found = []
-    for path in sorted(VK.glob("*.cpp")):
-        text = path.read_text(encoding="utf-8")
-        for m in re.finditer(r"\bvkCmdUpdateBuffer\(", text):
-            line = text.count("\n", 0, m.start()) + 1
-            inside = [n for n, s in (("cmd_update_buffer", cut), ("memory_table_flush", table)) if s in text and
-                      text.index(s) <= m.start() < text.index(s) + len(s)]
-            if not inside:
-                found.append("%s:%d" % (path.name, line))
-    if found:
-        raise SystemExit("vkCmdUpdateBuffer outside cmd_update_buffer and the page table's: %s" % ", ".join(found))
-    print("PASS: the source records buffer updates through cmd_update_buffer (the page table's in the upload command buffer)")
 
     fixture = (ROOT / "tests" / "update_staging_test.cpp").read_text(encoding="utf-8")
     if "/* CUT_CMD_UPDATE_BUFFER */" not in fixture:

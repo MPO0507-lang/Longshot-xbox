@@ -153,6 +153,7 @@ void build_local(Fixture& f, Stage stage, u32 bytes, bool computed) {
     }
     f.single(b);
     IR::IREmitter ir{b};
+    if (stage == Stage::Mesh) ir.Prologue();   // (as the frontend's: the mesh fallback declares its epilogue's variables there)
     using Op = IR::Opcode;
     const IR::U32 lane{workgroups ? ir.LocalInvocationIdX() : ir.GetCbuf(ir.Imm32(0u), ir.Imm32(kLaneWord))};
     const std::array<u32, kSlots> fixed{offsets_of(bytes, 0)};

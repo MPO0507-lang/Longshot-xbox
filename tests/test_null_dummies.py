@@ -125,6 +125,7 @@ def run_fixture(a, cases):
         "namespace {",
         cut.between(texture, "using TexelViewKey =", "} // namespace"),
         "} // namespace",
+        cut.block(texture, "bool stand_ins_on() {"),
         cut.block(texture, "bool null_dummies_on() {"),
         cut.block(texture, "VkBufferView texel_zero_view("),
         cut.block(texture, "bool null_dummies_make(NullDummies* out) {"),

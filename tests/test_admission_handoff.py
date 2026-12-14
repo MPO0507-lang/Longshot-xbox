@@ -3,7 +3,7 @@
 The growth handoff must, in this order: end the recording's pass, write its uniform updates and write-backs, make its writes the
 host's (ALL_COMMANDS/MEMORY_WRITE -> HOST/HOST_READ|HOST_WRITE), submit it and wait for it, and only then begin the next recording,
 make the planned imports (memory_admit_after_handoff) and order its work after the host's (HOST/HOST_WRITE -> ALL_COMMANDS). The
-seam hands off only on the replay thread's own recording, with no parallel worker, and returns the new recording's command buffer.
+seam hands off only with admission on, and returns the new recording's command buffer.
 No Vulkan library, device or game: the calls are a recorder.
 """
 import argparse
@@ -39,13 +39,9 @@ static Recording* rec_cur = &slots[0];
 static uint64_t rec_cur_value = 9;
 static int64_t part_work = 5;
 static int rec_parts = 0;
-static size_t ub_first_of_recording = 0, ub_limit = SIZE_MAX;
+static size_t ub_first_of_recording = 0;
 static std::vector<int> ub_updates(3);
-enum class Mode { Serial, Dry, Worker };
-static thread_local Mode rmode = Mode::Serial;
-static thread_local bool admit_fallback = false;
 static thread_local VkCommandBuffer handoff_cmd = VK_NULL_HANDLE;
-std::atomic<bool> par_active{false};
 static bool admission = true;
 static Admit next = Admit::Handoff;
 static std::string name(VkCommandBuffer c) { return std::to_string((uintptr_t)c); }
@@ -87,15 +83,7 @@ int main() {
           "the seam does not go on in the new recording");
     calls.clear(); handoff_cmd = VK_NULL_HANDLE; next = Admit::Ready;
     check(replay_admit(slots[1].cmd, &d, 1) == slots[1].cmd && calls.size() == 1 && !handoff_cmd, "a ready admission handed off");
-    calls.clear(); next = Admit::Handoff; par_active = true;
-    check(replay_admit(slots[1].cmd, &d, 1) == slots[1].cmd && calls.empty(), "admission while parallel workers record");
-    par_active = false; rmode = Mode::Worker;
-    check(replay_admit(slots[1].cmd, &d, 1) == slots[1].cmd && calls.empty(), "a worker's segment handed off");
-    admit_fallback = true; ub_limit = 2; ub_first_of_recording = 1; rec_cur = &slots[0];
-    replay_admit(slots[0].cmd, &d, 1);
-    check(calls.size() > 2 && calls[2] == "flush_ub 1 2" && ub_first_of_recording == 2,
-          "a dry-passed command buffer's handoff wrote uniform updates past its place");
-    calls.clear(); rmode = Mode::Serial; admit_fallback = false; admission = false;
+    calls.clear(); next = Admit::Handoff; admission = false;
     check(replay_admit(slots[1].cmd, &d, 1) == slots[1].cmd && calls.empty(), "off alias isolation the seam did anything");
     std::puts("PASS: the admission handoff's order and its seam");
     return 0;

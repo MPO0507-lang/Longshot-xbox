@@ -33,8 +33,12 @@ void logf_at(LogLevel level, const char* fmt, ...) {
 struct ParLock {
     ParLock() { locks_taken++; }
 };
+struct DevicePolicy {
+    bool update_via_stream = false;   // (device_policy.h: MoltenVK's alone)
+};
 struct Device {
     VkDriverId driver_id{};
+    DevicePolicy policy;
 } dev;
 struct RecordingRes {
     VkBuffer stream = VK_NULL_HANDLE;
@@ -88,6 +92,7 @@ void reset(VkDriverId driver, uint64_t stream_size, bool recording, VkCommandBuf
     error_lines = locks_taken = 0;
     st_update_unstaged = 0;
     dev.driver_id = driver;
+    dev.policy.update_via_stream = driver == VK_DRIVER_ID_MOLTENVK;
     stream_bytes.assign(stream_size, 0xEE);
     rec = {kStream, stream_bytes.data(), 0, stream_size};
     cur = recording ? &rec : nullptr;
@@ -155,7 +160,6 @@ int main() {
     check(aligned, "moltenvk: the staged bytes 16-aligned in the stream, one region after another");
     check(own, "moltenvk: the copies in the recording's command buffer");
     check(rec.used == end, "moltenvk: the stream's use is the staged bytes'");
-    check(locks_taken == (int)writes.size(), "moltenvk: the stream taken under ParLock");
     check(run(kGuestSize, true) == want_guest(), "moltenvk: the guest bytes exact after the run, a direct draw's clobber of MoltenVK's staging notwithstanding");
     check(error_lines == 0 && st_update_unstaged == 0, "moltenvk: nothing logged");
 

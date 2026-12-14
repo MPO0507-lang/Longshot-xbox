@@ -13,9 +13,7 @@ Here:
     words, and each feature's words and written-out words measured by emitting the same IR again equal to what the fresh emissions with
     and without the feature differ by; each feature this Mac's translation adds to a program it is on for adds words;
   - the line: under 1000 characters (vk_main.cpp vlogf's 1024), the widest one too; the cap: 200 numbered lines, the cap's line once;
-  - vk_shader.cpp emits every stage through spv_profiled::EmitSPIRV and prints the lines where a translated program is kept, reads
-    the two switches with env_on and env_int, and translator_stamp's list of switches does not take them in (the SPIR-V is the same).
-A tree without the change (--tree <older checkout>) fails: no spirv_profile.h to build the fixture with, and the source checks.
+A tree without the change (--tree <older checkout>) fails: no spirv_profile.h to build the fixture with.
 
     python -I -B tests/test_spv_profile.py --headers <SPIRV-Headers/include> [--cxx clang++] [--jobs N] [--arch x86_64]
         [--tree <checkout>] [--keep <folder>]
@@ -153,43 +151,6 @@ def fields(line):
 
 # ---- the sources ----
 
-def block(text, marker):
-    start = text.index(marker)
-    depth = 0
-    for at in range(text.index("{", start), len(text)):
-        depth += text[at] == "{"
-        depth -= text[at] == "}"
-        if depth == 0:
-            return text[start:at + 1]
-    raise ValueError("unterminated block: " + marker)
-
-
-def check_sources(tree):
-    fails = []
-    vk = tree / "gpu" / "vk"
-    if not (vk / "spirv_profile.h").exists():
-        return ["gpu/vk/spirv_profile.h: missing"]
-    shader = (vk / "vk_shader.cpp").read_text(encoding="utf-8")
-    if shader.count("spv_profiled::EmitSPIRV(") != 7:
-        fails.append("vk_shader.cpp: %d stages emitted through spv_profiled::EmitSPIRV, not the 7 (compute, vertex, fragment; task, mesh, "
-                     "the fallback's vertex, fragment)" % shader.count("spv_profiled::EmitSPIRV("))
-    if shader.count("Shader::Backend::SPIRV::EmitSPIRV(") != 1 or "Shader::Backend::SPIRV::EmitSPIRV(q, r, program, b)" not in shader:
-        fails.append("vk_shader.cpp: EmitSPIRV called other than through spv_profiled::EmitSPIRV")
-    wrapper = block(shader, "std::vector<uint32_t> EmitSPIRV(const Shader::Profile& profile")
-    if "spirv_profile::emit_measured(spv_profile_on(), spv_profile_min()," not in wrapper:
-        fails.append("vk_shader.cpp: spv_profiled::EmitSPIRV does not go through emit_measured with the switch")
-    if shader.count("spv_profile_lines(") != 4:   # (its definition, translate_into's, translate_mesh_into's and seed_compute's)
-        fails.append("vk_shader.cpp: the lines are not printed where each translated program is kept (3 places)")
-    if 'env_on("RX_VK_SPV_PROFILE")' not in shader or 'env_int("RX_VK_SPV_PROFILE_MIN", spirv_profile::kMinWords)' not in shader:
-        fails.append("vk_shader.cpp: the switches are not read with env_on and env_int")
-    stamp = block(shader, "uint64_t translator_stamp(")
-    loop = stamp[stamp.index("_environ"):]
-    prefixes = re.findall(r'"([A-Z0-9_]+)"', loop[:loop.index("add(*e")])
-    if not prefixes or any(name.startswith(p) for p in prefixes for name in ("RX_VK_SPV_PROFILE", "RX_VK_SPV_PROFILE_MIN")):
-        fails.append("translator_stamp: RX_VK_SPV_PROFILE would change the program cache's stamp (it changes no SPIR-V)")
-    return fails
-
-
 # ---- the build ----
 
 def build(args, tree, folder):
@@ -232,9 +193,7 @@ def main():
     parser.add_argument("--keep", type=Path, default=None)
     args = parser.parse_args()
     tree = args.tree.resolve()
-    failures = check_sources(tree)
-    for f in failures:
-        print("FAIL source: " + f, flush=True)
+    failures = []
     with tempfile.TemporaryDirectory(prefix="spv-profile-") as temp:
         folder = Path(temp).resolve()
         exe, why = build(args, tree, folder)

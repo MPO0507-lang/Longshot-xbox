@@ -44,6 +44,8 @@ void build(Fixture& f, Shape shape, bool draw_id) {
     }
     f.single(b);
     IR::IREmitter ir{b};
+    // (a mesh stage's Prologue declares the fallback epilogue's variables, EmitMeshPrologue: every translated program has one)
+    if (stage == Stage::Task || stage == Stage::Mesh) ir.Prologue();
     using Op = IR::Opcode;
     const IR::U32 lane{workgroups ? ir.LocalInvocationIdX() : ir.Imm32(0u)};
     const IR::U32 value{draw_id ? ir.GetAttributeU32(IR::Attribute::DrawID) : ir.Imm32(7u)};

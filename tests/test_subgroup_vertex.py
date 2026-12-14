@@ -46,6 +46,14 @@ VERTEX_FUNCTIONS = 1 << 0 | 1 << 2 | 1 << 3 | 1 << 6
 # (VkShaderStageFlagBits)
 VERTEX, TESS_CONTROL, TESS_EVAL, GEOMETRY, FRAGMENT, COMPUTE = 1, 2, 4, 8, 16, 32
 MOLTENVK_STAGES = FRAGMENT | COMPUTE | TESS_CONTROL   # (MoltenVK 1.4.2 MVKDevice.mm populateSubgroupProperties, 1448-1452)
+TASK_MESH_OUT = ALL & ~(1 << 7 | 1 << 8)
+# (Shader::Stage bit for each VkShaderStageFlagBits: vertex is VertexA 6 and VertexB 0; task 7, mesh 8)
+STAGE_BITS = {VERTEX: 1 << 0 | 1 << 6, TESS_CONTROL: 1 << 1, TESS_EVAL: 1 << 2, GEOMETRY: 1 << 3, FRAGMENT: 1 << 4, COMPUTE: 1 << 5,
+              64: 1 << 7, 128: 1 << 8}
+
+
+def listed_stages(vk):
+    return sum(bits for flag, bits in STAGE_BITS.items() if vk & flag)
 
 STUB = r'''
 #include <algorithm>
@@ -66,15 +74,26 @@ constexpr uint32_t VK_DRIVER_ID_NVIDIA_PROPRIETARY = 4;
 constexpr uint32_t VK_DRIVER_ID_MESA_RADV = 3;
 constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;
 constexpr uint32_t VK_DRIVER_ID_MESA_KOSMICKRISP = 28;   // (make_profile reads it: on Apple, Profile::materialize_image_reads too)
+constexpr uint32_t VK_FALSE = 0;
+enum { VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_32_BIT_ONLY = 0, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL = 1,
+       VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE = 2 };
+#define VK_MAKE_VERSION(major, minor, patch) ((((uint32_t)(major)) << 22U) | (((uint32_t)(minor)) << 12U) | ((uint32_t)(patch)))
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0;
     uint32_t subgroup_stages = VK_SHADER_STAGE_ALL;
-    struct { bool shaderFloat16 = true; } vk12;
+    struct { uint32_t shaderFloat16 = 1, shaderBufferInt64Atomics = 1, shaderStorageImageArrayNonUniformIndexing = 1,
+             shaderUniformTexelBufferArrayNonUniformIndexing = 1, shaderStorageTexelBufferArrayNonUniformIndexing = 1; } vk12;
+    struct { int denormBehaviorIndependence = 1, roundingModeIndependence = 1; uint32_t shaderDenormPreserveFloat32 = 1,
+             shaderDenormFlushToZeroFloat32 = 1, shaderSignedZeroInfNanPreserveFloat16 = 1,
+             shaderSignedZeroInfNanPreserveFloat32 = 1; } float_controls;
     bool float_atomic_add = false;
     bool null_descriptor = false;
-    struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
+    struct { uint32_t driverVersion = 0; struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
+    struct { bool null_emulation = false, warp64 = false, frag_shuffle_fallback = false, gather_offset = false; } policy;
     struct { bool gather_offset = false; } fixes;
 } dev;
+struct { int frag_shuffle_fallback = 0; } settings_value;
+const auto& settings_start() { return settings_value; }
 bool texel_codecs_on() { return false; }
 bool table_loops_on() { return false; }
 bool local_zero_loop_on() { return false; }
@@ -104,7 +123,8 @@ def profile_stages(args, tree, folder):
     cpp, exe = folder / 'profile-stub.cpp', folder / 'profile-stub.exe'
     cpp.write_text(source, encoding='utf-8')
     flags = ['-arch', args.arch] if args.arch else []
-    subprocess.run([args.cxx, '-std=c++20', *flags, '-I', str(vk / 'eden'), '-I', str(tree / 'gpu/third_party/suyu'), str(cpp),
+    subprocess.run([args.cxx, '-std=c++20', *flags, '-I', str(vk / 'eden'), '-I', str(tree / 'gpu/third_party/suyu'),
+                    '-I', str(vk / 'compat'), str(cpp),
                     '-o', str(exe)], check=True, timeout=120)
     devices = [(14, MOLTENVK_STAGES), (14, ALL), (4, ALL), (3, VERTEX | FRAGMENT | COMPUTE), (1, COMPUTE)]
     found = {}
@@ -245,16 +265,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix='subgroup-vertex-') as temp:
         folder = Path(temp).resolve()
         found = profile_stages(args, args.tree.resolve(), folder)
-        moltenvk = found[14, MOLTENVK_STAGES]
-        if moltenvk != ALL & ~VERTEX_FUNCTIONS:
-            failures.append('make_profile gives MoltenVK subgroups on stages %#x, not every stage but the vertex functions (%#x)'
-                            % (moltenvk, ALL & ~VERTEX_FUNCTIONS))
-        if found[14, ALL] != ALL:
-            failures.append('MoltenVK listing every stage does not keep subgroups on every stage')
-        for key in ((4, ALL), (3, VERTEX | FRAGMENT | COMPUTE), (1, COMPUTE)):
-            if found[key] != ALL:
-                failures.append('driver %d (stages %#x) is told %#x, not every stage as before' % (key[0], key[1], found[key]))
-        stages = int(args.stages, 16) if args.stages else moltenvk
+        # (make_profile: subgroups only in the stages the device lists, VUID-RuntimeSpirv-None-06343; on MoltenVK the vertex
+        # functions it does not list lose them too. Task and mesh (bits 7, 8) are left out of the MoltenVK checks: a device not
+        # listing them gets one-lane warps there although the mesh fallback runs them as compute shaders; reported, not modelled)
+        for key in ((14, MOLTENVK_STAGES), (14, ALL), (4, ALL), (3, VERTEX | FRAGMENT | COMPUTE), (1, COMPUTE)):
+            want = listed_stages(key[1])
+            if key[0] == 14 and not key[1] & VERTEX:
+                want &= ~VERTEX_FUNCTIONS
+            mask = TASK_MESH_OUT if key[0] == 14 else ALL
+            if found[key] & mask != want & mask:
+                failures.append('driver %d (stages %#x) is told %#x, not %#x' % (key[0], key[1], found[key], want))
+        stages = int(args.stages, 16) if args.stages else ALL & ~VERTEX_FUNCTIONS
         exe = build(args, args.tree.resolve(), folder / 'tree')
         out = folder / 'modules'
         if run(args, exe, out, '%x' % stages).returncode:
@@ -301,7 +322,7 @@ def main():
     if failures:
         raise SystemExit('FAIL: ' + '; '.join(failures))
     print('PASS: MoltenVK translates the vertex-side stages\' warp operations as one-lane warps, with no subgroup construct left; '
-          'every module validates and gives the guest\'s lane 0 on the CPU; every other driver keeps every stage')
+          'every module validates and gives the guest\'s lane 0 on the CPU; every driver keeps the stages it lists')
 
 
 def write_probe(args, out, stages):

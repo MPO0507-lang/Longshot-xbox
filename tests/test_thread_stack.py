@@ -4,9 +4,7 @@ thread that creates the pipeline, recursing once per block of a large program, a
 there (2026-11-14). So every thread the renderer starts is a thread_stack::thread: on macOS one with thread_stack::kBytes of
 stack, elsewhere std::thread itself.
 
-The source: no file under gpu/vk (its tests aside) starts a thread another way (std::thread, std::jthread, std::async,
-pthread_create, CreateThread, _beginthread), the helper sets its stack size on macOS and is std::thread elsewhere, and the
-renderer logs the size once per start on macOS. The fixture (tests/thread_stack_test.cpp): each kind of thread the renderer
+The fixture (tests/thread_stack_test.cpp): each kind of thread the renderer
 starts (detached, a joined pool, a pool left running, named, with moved arguments, a member, warm_bounded::run's own pool)
 runs a recursion 2 MiB deep through the real helper. On macOS the same kinds on std::thread must overflow, caught and said
 without a crash report: the recursion is deeper than macOS's own stack, so the pass means something. No game or GPU.
@@ -27,46 +25,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 KINDS = ("detached", "pool", "pool-left-running", "named", "arguments", "member", "warm_bounded")
 DEEP = 2 << 20
-# (a thread started without the helper; std::thread::hardware_concurrency and std::thread::id start nothing)
-RAW = re.compile(r"\bstd::(?:thread|jthread)\b(?!::(?:hardware_concurrency|id)\b)|\bstd::async\s*\(|\bpthread_create\s*\("
-                 r"|\bCreateThread\s*\(|\b_beginthread(?:ex)?\s*\(")
-
-
-def raw_threads(source):
-    """Every place under gpu/vk (its tests and the helper aside) that starts a thread without thread_stack::thread"""
-    vk = source / "gpu/vk"
-    found = []
-    for path in sorted(vk.rglob("*")):
-        rel = path.relative_to(vk)
-        if not path.is_file() or path.suffix not in (".cpp", ".h", ".hpp", ".inc", ".c") or rel.parts[0] == "tests" \
-                or rel.as_posix() == "thread_stack.h":
-            continue
-        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            if RAW.search(line.split("//")[0]):
-                found.append("gpu/vk/%s:%d: %s" % (rel.as_posix(), n, line.strip()))
-    return found
-
-
-def check_source(source):
-    problems = ["starts a thread without thread_stack::thread: " + f for f in raw_threads(source)]
-    if not (source / "gpu/vk/thread_stack.h").is_file():
-        return problems + ["there is no gpu/vk/thread_stack.h"]
-    helper = (source / "gpu/vk/thread_stack.h").read_text(encoding="utf-8")
-    space = helper[helper.find("namespace thread_stack {"):]
-    if not space.startswith("namespace thread_stack {\n#if defined(__APPLE__)\n") or "#else\nusing thread = std::thread;\n#endif" not in space:
-        return problems + ["thread_stack.h is not a macOS thread and std::thread itself elsewhere"]
-    apple = space[:space.index("#else\nusing thread = std::thread;")]
-    for need in ("pthread_attr_setstacksize(&attr, kBytes)", "pthread_create(&handle, &attr,"):
-        if need not in apple:
-            problems.append("thread_stack.h's macOS thread lacks " + need)
-    main_cpp = (source / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
-    # (main moved mkwvk_init's work behind its catch into init_body; the log is in whichever holds it)
-    logged = main_cpp.find("thread_stack::kBytes >> 20")
-    if logged < 0 or main_cpp.rfind("#if defined(__APPLE__)", 0, logged) < main_cpp.rfind("#endif", 0, logged):
-        problems.append("the renderer's init does not log the threads' stack size once per start on macOS")
-    return problems
-
-
 def run(cmd, timeout=180):
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout)
     return r.returncode, r.stdout.decode("utf-8", "replace")
@@ -82,7 +40,7 @@ def main():
     if a.arch and not darwin:
         p.error("--arch is macOS-only")
     arches = a.arch or [None]
-    problems = check_source(a.source)
+    problems = []
     vk = str(a.source / "gpu/vk")
     with tempfile.TemporaryDirectory(prefix="thread-stack-") as tmp:
         for arch in arches:

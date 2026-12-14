@@ -46,6 +46,7 @@ struct Info {
     std::vector<TextureDescriptor> texture_descriptors;
     std::vector<ImageDescriptor> image_descriptors;
     std::vector<int> storage_buffers_descriptors;
+    bool uses_global_memory = false;
 };
 namespace Backend::SPIRV {
 /* PUSH OFFSETS */
@@ -101,6 +102,9 @@ enum class ViewUse { Sample, Attachment, Storage };
 struct {
     bool null_descriptor = false;
     VkPhysicalDeviceFeatures features{};
+    struct {
+        bool typeless_int_view = false;
+    } policy;
 } dev;
 struct ParLock {};
 enum { log_error = 1 };
@@ -169,7 +173,7 @@ uint32_t handle_for(const Key& key) {
     return id | (spec == "ok:nosampler" ? 2u : 1u) << 20;   // (bits 20 on: the sampler id sampler_for gets)
 }
 template <class D> uint32_t handle_of(const NvnState&, const Stage& st, const D& d, uint32_t k) { return handle_for(locate(st, d, k)); }
-void stage_handles(const NvnState&, const Stage& st, uint32_t program, uint32_t count, uint32_t* out) {
+void stage_handles(const NvnState&, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t = 0) {
     const uint16_t stage = (uint16_t)(&st - building->stages.data());
     for (uint32_t k = 0; k < count; k++) out[k] = handle_for({stage, 2, program, k});   // (a table's handle_program: its index)
 }
@@ -272,13 +276,69 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType vt, ViewUse use, Vk
     // (a depth descriptor's texture is a depth one, unless the spec names a colour texture for it: depthcolor)
     const bool depth = key.kind == 2 && building->stages[key.stage].info.texture_descriptors[key.desc].is_depth && spec != "depthcolor";
     t.format = depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    last_view_format = t.format;
     *tex = &t;
     return named<VkImageView>(std::string(use == ViewUse::Storage ? "image:storage:" : "image:sampled:") + std::to_string(t.id) + ":vt" + std::to_string((int)vt));
 }
-VkSampler sampler_for(int id, bool compare) {
+VkSampler sampler_for(int id, bool compare, bool = false) {
     if (id == 2) return VK_NULL_HANDLE;   // (sampler_make failed)
     return named<VkSampler>(std::string("sampler:game:") + std::to_string(id) + (compare ? ":compare" : ""));
 }
+
+// (the texture descriptor memo, tex_desc_memo.h: off here (mode 0), only compiled; and what its branches name)
+constexpr int tex_desc_memo_mode = 0;
+struct {
+    std::atomic<bool> watching{false};
+} sampler_book;
+namespace tex_desc_memo {
+struct State {
+    VkSampler zero_sampler[2]{};
+};
+struct Entry {};
+struct HitResult {
+    VkDescriptorImageInfo img{};
+    const Texture* sampled_tex = nullptr;
+    Texture* depth_tex = nullptr;
+    uint64_t fp_word = 0;
+    bool fp_dummy = false, nonzero_dummy = false;
+};
+struct PeekResult {
+    bool hit = false;
+    const Texture* tex = nullptr;
+    uint32_t tex_epoch = 0;
+};
+template <class... A> bool lookup(A&&...) { return false; }
+template <class... A> PeekResult peek(A&&...) { return {}; }
+template <class... A> void store(A&&...) {}
+template <class... A> void sync_generations(A&&...) {}
+template <class... A> bool c2_can_read(A&&...) { return false; }
+template <class... A> uint32_t c2_handle_of(A&&...) { return 0; }
+}   // namespace tex_desc_memo
+tex_desc_memo::State& tex_desc_memo_tls() { static tex_desc_memo::State st; return st; }
+void tex_desc_touch_slow(tex_desc_memo::State&, tex_desc_memo::Entry&, uint32_t, bool, uint64_t*) {}
+uint64_t registrations_generation() { return 0; }
+uint64_t texture_destroy_generation() { return 0; }
+uint64_t sampler_registrations_generation() { return 0; }
+uint32_t texture_slot_version(int) { return 0; }
+uint32_t texture_epoch() { return 0; }
+bool desc_span_fast_on() { return false; }
+bool desc_fp_on = false;
+thread_local bool desc_fp_dummy = false;
+std::vector<uint64_t>& desc_fp() { static std::vector<uint64_t> v; return v; }
+bool tex_desc_exact_stale = false;
+bool texture_still_resolved(uint32_t, uint64_t, uint64_t) { return true; }
+VkSampler tex_desc_zero_sampler(bool) { return VK_NULL_HANDLE; }
+uint64_t tex_desc_checks = 0, tex_desc_hits = 0, tex_desc_misses = 0, tex_desc_mismatches = 0;
+// (vk_draw.cpp's: a comparison through a view whose format has no depth comparison (only the depth formats here) is not bound)
+void guard_depth_comparison(VkImageView& view, Texture*& texture, VkFormat format, bool comparison, bool, uint64_t, uint32_t) {
+    if (!comparison || !view || is_depth_format(format)) return;
+    view = VK_NULL_HANDLE;
+    texture = nullptr;
+}
+bool is_depth_texture(const Texture* t) { return t && is_depth_format(t->format); }
+namespace draw_overhead_lean {
+inline bool image_unbindable(const VkDescriptorImageInfo&, bool) { return false; }
+}   // namespace draw_overhead_lean
 /* VIEW TYPE */
 #ifndef BASE
 /* NULL DUMMIES STRUCT */
@@ -302,6 +362,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
     /* WRITE */;
     for (const Stage& st : p.stages) {
         const Shader::Info& info = st.info;
+        const int ns = st.nvn_stage;
+        (void)ns;
 /* LOOPS */
     }
 /* TAIL */
@@ -316,7 +378,17 @@ bool mesh_args_ready() { return false; }
 uint64_t mesh_args_address = 0;
 thread_local uint64_t fallback_payload_address = 0x1111, fallback_records_address = 0x2222;
 thread_local uint64_t fallback_indirect_input = 0x3333;
-thread_local uint32_t fallback_draw_id = 0;   // (MeshCountDraws: pushed at MESH_DRAW_ID_PUSH_OFFSET, 0 for single draws)
+thread_local uint32_t fallback_draw_id = 0;
+thread_local uint32_t fallback_fit_shift = 0;
+void frame_overlap_op(bool) {}
+struct CmdBound {
+    VkPipelineLayout push_layout = VK_NULL_HANDLE;
+    VkShaderStageFlags push_stages = 0;
+    uint8_t push_data[kPushSize]{};
+    bool push_valid = false;
+};
+CmdBound& bound() { static CmdBound b; return b; }
+bool cmd_fast_on() { return false; }   // (MeshCountDraws: pushed at MESH_DRAW_ID_PUSH_OFFSET, 0 for single draws)
 std::vector<std::string> pushes;
 void vkCmdPushConstants(VkCommandBuffer, VkPipelineLayout layout, VkShaderStageFlags stages, uint32_t offset, uint32_t size, const void* data) {
     std::string s = "{\"layout\":" + std::to_string(reinterpret_cast<uintptr_t>(layout)) + ",\"stages\":" + std::to_string(stages) +

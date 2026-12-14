@@ -58,6 +58,13 @@ std::unordered_set<uint64_t> noted;
 void notes_open_locked(const char*) { note_file = tmpfile(); }
 long note_bytes() { return note_file ? (fflush(note_file), ftell(note_file)) : 0; }
 void dump_ssbos(VkCommandBuffer, const Program&, const char*) {}
+bool note_file_packed = true, notes_write_failed = false;
+bool note_new_locked(uint64_t key) { return noted.insert(key).second; }
+std::string pipe_notes_path() { return "notes"; }
+void logf(const char*, ...) {}
+namespace note_pack {
+inline bool append(FILE* f, const std::string&, const uint8_t* rec, size_t n, bool) { return fwrite(rec, 1, n, f) == n; }
+}
 
 @NOTE@
 
