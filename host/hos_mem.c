@@ -650,8 +650,9 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
     static int zero_all = -1;
 #if defined(__APPLE__)
     /* The native reservation is committed already. A repeated 4 KiB allocation
-       must not erase live bytes, even below the old 4 GiB used-page bitmap.
-       Free completed its exact zeroing before dropping this same ownership lock. */
+       must not erase live bytes, even below the old 4 GiB used-page bitmap: freed
+       pages already read as zero, as FreeMemoryPages discards them before it gives
+       them back (and before this allocation can count them again). */
     (void)end;
     LOCK();
     if (zero_all < 0) zero_all = env_on("HOS_ZERO_ALL_PAGES");
@@ -713,20 +714,26 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
         RET(0xCA01);
         return;
     }
+#if defined(__APPLE__)
+    /* (macOS: one canonical owner discards guest pages against the import-pin ledger, active and retired imports alike;
+       the renderer's overlap query is not a pin. The discard comes first and outside memory_mu, a leaf lock, and the
+       pages are given back and uncounted only once it succeeded: a failed free leaves them the game's, as mapped) */
+    const int failed = discard_pages(ARG(0), ARG(1));
+    if (!failed) {
+        LOCK();   /* (longshot: no longer counted against the console's total, AllocateMemoryPages above) */
+        mapped_bytes -= (uint64_t)pages_count_locked(ARG(0), ARG(1), 0);
+        given_back_locked(ARG(0), ARG(1), 1);
+        pages_report_locked();
+        UNLOCK();
+    }
+    hos_output_page_change_end();
+    RET(failed ? 0xCA01 : 0);
+#else
     LOCK();   /* (longshot: no longer counted against the console's total, AllocateMemoryPages above) */
     mapped_bytes -= (uint64_t)pages_count_locked(ARG(0), ARG(1), 0);
     given_back_locked(ARG(0), ARG(1), 1);
     pages_report_locked();
     UNLOCK();
-#if defined(__APPLE__)
-    /* (macOS: one canonical owner discards guest pages against the import-pin ledger, active and retired imports alike;
-       the renderer's overlap query is not a pin) */
-    const uint64_t lo = (ARG(0) + 0xFFF) & ~0xFFFULL, hi = (ARG(0) + ARG(1)) & ~0xFFFULL;
-    const int failed = ARG(0) + ARG(1) > (1ULL << 32)
-        ? (hi > lo && hos_posix_guest_discard(GP(lo), (size_t)(hi - lo))) : discard_pages(ARG(0), ARG(1));
-    hos_output_page_change_end();
-    RET(failed ? 0xCA01 : 0);
-#else
     if (ARG(0) + ARG(1) > (1ULL << 32)) {   /* (mkw-recomp: the pair of AllocateMemoryPages' commit above) */
         const uint64_t lo = (ARG(0) + 0xFFF) & ~0xFFFULL, hi = (ARG(0) + ARG(1)) & ~0xFFFULL;
         /* (pages the Vulkan back end imported, as part of a pool's 16 MB chunk, stay committed and are zeroed: the GPU
