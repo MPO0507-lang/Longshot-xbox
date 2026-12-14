@@ -1054,7 +1054,7 @@ in the lift's key and every function's: turning it on or off lifts every unit ag
 the game's loop is 8 to 9 % shorter in the Market, Hyrule Field and Lake Hylia; the Steam Deck spends 7 to 9 % less CPU
 time a frame (#2235).
 `LONGSHOT_SLIM` has the lifted code written smaller, the same to the game, unless it is an off word (`0`, `off`, `no`,
-`false`, empty), which lifts it as before. Unset or an on word (`1`, `on`, `yes`, `true`) takes every part: `marks`, a page
+`false`, empty), which lifts it as before. Unset or an on word (`1`, `on`, `yes`, `true`) enables `marks,slow,sync`: `marks`, a page
 mark asks the GPU's page bitmap for its first page alone and is made out of line; `slow`, an interrupt poll's and a float
 slow path's calls keep the general registers; `sync`, a register written on some ways into a block is stored to the
 context on those ways, so that the others neither load nor store it ([the builder](builder.md#smaller-lifted-code)). A
