@@ -219,11 +219,18 @@ pub fn game_size(size: Size, r: f64) -> Option<Size> {
 /// game's own.
 #[must_use]
 pub fn line_size(text: &str) -> Size {
-    // (a C %u: blanks skipped, then digits; the rest after them. `None` for no digits; a number past u32 none either)
+    // (a C %u: blanks skipped, a sign, then digits, wrapped to 32 bits as glibc does (-1 is 4294967295); the rest
+    // after them. `None` for no digits, or a number past 64 bits)
     fn number(t: &str) -> Option<(u32, &str)> {
         let t = t.trim_start();
+        let (minus, t) = match t.as_bytes().first() {
+            Some(b'-') => (true, &t[1..]),
+            Some(b'+') => (false, &t[1..]),
+            _ => (false, t),
+        };
         let end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
-        Some((t[..end].parse().ok()?, &t[end..]))
+        let n = t[..end].parse::<u64>().ok()? as u32;
+        Some((if minus { n.wrapping_neg() } else { n }, &t[end..]))
     }
     let size = number(text).and_then(|(w, rest)| {
         let after = rest.trim_start_matches(['x', 'X']);
