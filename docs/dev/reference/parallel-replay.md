@@ -3,7 +3,7 @@
 The render thread replays every command buffer of a frame on its own ([the renderer's threads](threads.md)). Where it is
 the limit, a frame could go faster with a second thread recording some of a submission's parts. This page is the design
 for that, the part of it that is in the code (the part plan and its check), and what is left. The code is
-`gpu/vk/vk_replay.cpp`: `apply_state`, `plan_run`, `plan_check`; the test is `tests/test_part_plan.py`.
+`gpu/vk/vk_replay.cpp`: `apply_state`, `plan_run`, `plan_check`; the test is `gpu/vk/tests/replay/part_plan.cpp`.
 
 ## Why one thread now
 
@@ -62,7 +62,8 @@ pieces rather than many small ones.
 The render thread stays the one thread that runs jobs. For a big command buffer it first walks it with the state alone
 (the **part plan**): where its parts end, by `maybe_split`'s own rule (after each draw or dispatch, a part ends if the
 game's render pass is not open then and the part holds enough draws and dispatches: 32 for a submission's first part,
-then 120, then 240 and 512 with `RX_VK_PART_ADAPTIVE` on, its default; with the pass open, at 512; and where parts may
+then 120, then 240 and 512 during the part plan check. Normal replay uses feedback by default on all GPUs.
+With the pass open the limit stays 512, and where parts may
 end only before a plain draw, at the next one rendering is not off for: a render condition, render enable off or
 rasterizer discard), and the state each part begins with (`NvnState`, the ubo generations kept beside it, and how many
 uniform updates come before it). Then one helper thread records the parts the render thread has not taken, each into a
@@ -88,7 +89,8 @@ remove most of the replay, but changes every shader's bindings and is weeks of w
 ## The part plan (in the code)
 
 `RX_VK_PART_PLAN=check` plans each command buffer as `replay()` begins it (not while a frame dump is armed: no parts
-then), and checks the plan as the replay goes; the recording is the same as without it but for timing: the walks delay
+then), and checks the plan as the replay goes. In mode 5 both use the deterministic ramp during the check, so
+the part boundaries can differ from normal feedback. The walks also delay
 the replay, so a condition the game did not snap can read memory written in the meantime, as with any slower replay.
 `=check-fault` leaves the texture binds out of the walk, so its check reports differences in a scene that binds
 textures: the control.
@@ -138,6 +140,18 @@ skip-tail's; readback-early's are among the replay's own ends, not told apart, a
 `HOS_AB` run switching `RX_VK_PART_ADAPTIVE` between two parts of a command buffer (the walk keeps the mode the part it
 starts in has). A helper would take its cuts from the plan, not from `maybe_split`, so these only shift where parts end.
 
+### Feedback by default
+
+`RX_VK_PART_ADAPTIVE=feedback` (5) keeps the first two thresholds and chooses later
+ones from the number of submitted recordings still outstanding. At the minimum draw count,
+read the recording timeline once without waiting. Grow to twice the minimum at three
+outstanding recordings and to the maximum at five, shrinking below four and two. The third
+part can at most double the minimum. With no timeline, stay at twice the minimum, bounded
+by the maximum. A submit held for batching can count as outstanding before it reaches the GPU.
+The part plan check uses the original ramp on both sides because it cannot predict future
+completion times. The ordinary pass boundaries and hard ceiling are unchanged.
+Set `RX_VK_PART_ADAPTIVE=1` for the original ramp or `0` for a fixed minimum after the first part.
+
 ## What is left
 
 1. **The helper** (`RX_VK_PART_HELPERS=1`, off): one thread recording planned parts into slots of its own; the shared
@@ -153,7 +167,7 @@ starts in has). A helper would take its cuts from the plan, not from `maybe_spli
 
 ## Checking
 
-- `python -I -B tests/test_part_plan.py --cxx clang++`: the walk, cut from the source, on op streams against a model of
+- `gpu/vk/tests/replay/part_plan.cpp`: the walk, cut from the source, on op streams against a model of
   the replay, and the replay's hook (`plan_at`) op by op, with 24 controls that must fail (a snapshot one op late, no
   stop at a wait, uniform updates of no bytes counted, the walk's queries noted for the part, a live condition taken as
   exact, a condition's words not read (either word, or a snapped one's own), no cut exact, a draw that opens no pass, a

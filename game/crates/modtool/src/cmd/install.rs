@@ -24,6 +24,7 @@ pub(crate) enum Op {
     Installed,
     Pin,
     Unpin,
+    Beta,
     Tags,
     Enable,
     Disable,
@@ -31,6 +32,8 @@ pub(crate) enum Op {
     Add,
     Import,
     Gc,
+    SaveProgress,
+    SaveProgressMark,
 }
 
 /// Performs an op for the command line: its progress on stderr in text mode (each step once).
@@ -135,9 +138,12 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
                 }),
             )?;
             for m in r["mods"].as_array().into_iter().flatten() {
-                let latest = m["latest"]["version"].as_str().unwrap_or("-");
+                let latest = marked(&m["latest"]);
                 let note = if m["from_repo"] == true { String::new() } else { " (not from a repo)".into() };
                 out.line(format!("{} {latest}: {}, from {}{note}", s(m, "id"), s(m, "name"), s(m, "source")));
+                if let Some(why) = m["held"]["why"].as_str() {
+                    out.line(format!("  held back: {why}"));
+                }
                 if let Some(c) = m["clash"].as_array().filter(|c| !c.is_empty()) {
                     out.line(format!(
                         "  also offered by {} (your source order uses the first)",
@@ -155,7 +161,9 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
                 perform(cx, ops::Op::Details(ops::DetailsArgs { id, source: a.value("--source").map(str::to_owned) }))?;
             out.line(format!("{} ({}), from {}", s(&r, "name"), s(&r, "id"), s(&r, "source")));
             for v in r["versions"].as_array().into_iter().flatten() {
-                out.line(format!("  {} {}", s(v, "version"), s(v, "sha256")));
+                let why = v["why"].as_str().map(|w| format!(" (does not load here: {w})")).unwrap_or_default();
+                let gone = if v["withdrawn"] == true { " [withdrawn]" } else { "" };
+                out.line(format!("  {} {}{gone}{why}", marked(v), s(v, "sha256")));
             }
             out.result(r);
         }
@@ -213,6 +221,22 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             out.line(format!("{id} unpinned: updates move it again"));
             out.result(r);
         }
+        Op::Beta => {
+            let a = Args::parse("beta", args, &[], &[])?;
+            let (id, on) = match a.at_most("beta", 2)? {
+                [id, w] if w == "on" || w == "off" => (id.clone(), w == "on"),
+                _ => return Err(Error::Usage("mod beta <id> on|off".into())),
+            };
+            let r = perform(cx, ops::Op::Beta(ops::BetaArgs { id: id.clone(), on }))?;
+            out.line(if on {
+                format!(
+                    "{id}: betas on (an install or an update takes the newest release that loads here, beta or not)"
+                )
+            } else {
+                format!("{id}: betas off (stable releases only)")
+            });
+            out.result(r);
+        }
         Op::Installed => {
             let a = Args::parse("installed", args, &[], &[])?;
             a.at_most("installed", 0)?;
@@ -258,8 +282,41 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             out.line(format!("{verb} {n} versions, {} bytes", r["freed"]));
             out.result(r);
         }
+        Op::SaveProgress => {
+            let a = Args::parse("save-progress", args, &[], &[])?;
+            let (slot, language) = match a.at_most("save-progress", 2)? {
+                [slot] => (slot, None),
+                [slot, language] => (slot, Some(language.clone())),
+                _ => return Err(Error::Usage("mod save-progress <slot> [language]".into())),
+            };
+            let slot = number(slot, "slot")?;
+            let r = perform(cx, ops::Op::SaveProgress(ops::SaveProgressArgs { slot, language }))?;
+            let lines = r["lines"].as_array().map_or(&[][..], Vec::as_slice);
+            let done = lines.iter().filter(|l| l["state"] == "done").count();
+            out.line(format!("slot {slot}: {done} of {} done ({})", lines.len(), s(&r, "file")));
+            out.result(r);
+        }
+        Op::SaveProgressMark => {
+            let a = Args::parse("save-progress-mark", args, &[], &[])?;
+            let [slot, line, revision] = a.at_most("save-progress-mark", 3)? else {
+                return Err(Error::Usage("mod save-progress-mark <slot> <line> <revision>".into()));
+            };
+            let slot = number(slot, "slot")?;
+            let (line, revision) = (line.clone(), revision.clone());
+            let args = ops::SaveProgressMarkArgs { slot, line: line.clone(), revision };
+            let r = perform(cx, ops::Op::SaveProgressMark(args))?;
+            out.line(format!("line {line} marked done in slot {slot}; the save before is {}", s(&r, "backup")));
+            if let Some(why) = r["unconfirmed"].as_str() {
+                out.line(why.to_owned());
+            }
+            out.result(r);
+        }
     }
     Ok(())
+}
+
+fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T> {
+    text.parse().map_err(|_| Error::Usage(format!("{what} {text}: a number")))
 }
 
 fn pick(a: &Args, id: String) -> ops::Pick {
@@ -269,5 +326,14 @@ fn pick(a: &Args, id: String) -> ops::Pick {
         version: a.value("--version").map(str::to_owned),
         sha256: a.value("--sha256").map(str::to_owned),
         plan: a.has("--plan"),
+    }
+}
+
+/// A release's version as a line says it, `-` for none: `1.3.0 [beta]` for a beta.
+pub(crate) fn marked(release: &Value) -> String {
+    match release["version"].as_str() {
+        None => "-".into(),
+        Some(v) if release["prerelease"] == true => format!("{v} [beta]"),
+        Some(v) => v.to_owned(),
     }
 }

@@ -307,6 +307,7 @@ struct Shared {
     mods_list_before: Mutex<Option<Vec<u8>>>,
     /// `settings_write`'s file, coalesced ([`SETTINGS_EVERY`]).
     settings: Arc<Coalesced>,
+    pack_settings: Option<Arc<Coalesced>>,
     /// The message boxes shown this run (`message_box`, [`build_core::message_box::MAX`] at most).
     message_boxes: std::sync::atomic::AtomicU32,
     cfg: Config,
@@ -524,18 +525,8 @@ pub fn serve_with(
         mods_list: Arc::new(Mutex::new(std::fs::read(cfg.profile.join(launcher_profile::FILE)).ok())),
         net_ask: std::sync::OnceLock::new(),
         mods_list_before: Mutex::new(None),
-        settings: {
-            let profile = cfg.profile.clone();
-            Coalesced::new(SETTINGS_EVERY, move |text| {
-                if let Err(e) = settings_put(&profile, text) {
-                    tracing::warn!(
-                        "settings_write: {} not written ({})",
-                        launcher_profile::Layout::new(&profile).settings().display(),
-                        e.text
-                    );
-                }
-            })
-        },
+        settings: settings_writer(modtool::packs::parent(&cfg.profile).unwrap_or(&cfg.profile)),
+        pack_settings: modtool::packs::parent(&cfg.profile).map(|_| settings_writer(&cfg.profile)),
         cfg,
     });
     shared.rebase();
@@ -633,8 +624,10 @@ pub fn serve_with(
                 shared.send(&r.line(Some(id)));
             }
             "trust" => {
-                // (bound to the copy the builder finds itself, never one the game names)
-                let from_of = |id: &str| mod_from(&shared, id);
+                // (bound to the copy the builder finds itself, never one the game names: the game's `from` can only
+                // stop the change, `stale`. Read from the profile's list as it is now, under the trust op's lock: the
+                // launcher may have replaced the mod since the start, and the confined game cannot write that file)
+                let from_of = |id: &str| mods_reading(&shared.cfg, |cx| modtool::trust_from(cx, id));
                 let r = Reply::of(shared.ops.trust(&shared.cfg.profile, &args, &from_of));
                 shared.send(&r.line(Some(id)));
             }
@@ -671,7 +664,21 @@ pub fn serve_with(
             }
             "reconnect" => reconnect(&shared, id, &args),
             "settings_write" => {
-                let r = Reply::of(settings_write(&shared.cfg.profile, &args, &shared.settings));
+                let r = Reply::of(if args.get("pack") == Some(&Value::Bool(true)) {
+                    if let Some(writer) = &shared.pack_settings {
+                        let mut payload = args.clone();
+                        payload.as_object_mut().unwrap().remove("pack");
+                        settings_write(&shared.cfg.profile, &payload, writer)
+                    } else {
+                        Err(OpError::new("bad_args", "no active mod pack"))
+                    }
+                } else {
+                    settings_write(
+                        modtool::packs::parent(&shared.cfg.profile).unwrap_or(&shared.cfg.profile),
+                        &args,
+                        &shared.settings,
+                    )
+                });
                 shared.send(&r.line(Some(id)));
             }
             "save_download" => {
@@ -803,7 +810,23 @@ pub fn serve_with(
     // (a clip the builder held for the game let go: the game is gone, crashed or not)
     build_core::cursor_clip::release();
     shared.settings.flush();
+    if let Some(writer) = &shared.pack_settings {
+        writer.flush();
+    }
     Served { restart: shared.restart.get().action, requests }
+}
+
+fn settings_writer(dir: &std::path::Path) -> Arc<Coalesced> {
+    let profile = dir.to_path_buf();
+    Coalesced::new(SETTINGS_EVERY, move |text| {
+        if let Err(e) = settings_put(&profile, text) {
+            tracing::warn!(
+                "settings_write: {} not written ({})",
+                launcher_profile::Layout::new(&profile).settings().display(),
+                e.text
+            );
+        }
+    })
 }
 
 /// The most bytes of the settings file `settings_write` takes (longshot-game builder_link.rs `SETTINGS_MAX`).
@@ -974,14 +997,19 @@ fn profile_reply(cfg: &Config) -> Reply {
         Err(e) => return Reply::err("refused", e.to_string()),
     };
     let mods: Value = p.raw("mods").and_then(|m| serde_json::from_str(m.get()).ok()).unwrap_or(Value::Null);
+    let parent = modtool::packs::parent(&cfg.profile);
+    let shared = parent.and_then(|dir| launcher_profile::Layout::new(dir).read().ok());
+    let pack = parent.and_then(|_| launcher_profile::Profile::read(&cfg.profile.join("modpack.json")).ok());
+    let settings = shared.as_ref().unwrap_or(&p);
+    let active = pack.as_ref().unwrap_or(&p);
     Reply::Ok(json!({
         "dir": layout.dir(),
-        "name": p.name(),
-        "color": p.color(),
-        "version": p.version(),
-        "game": p.game(),
-        "start_slot": p.start_slot().and_then(Result::ok),
-        "upscalers": p.upscaler_names(),
+        "name": active.name(),
+        "color": settings.color(),
+        "version": active.version(),
+        "game": settings.game(),
+        "start_slot": active.start_slot().and_then(Result::ok),
+        "upscalers": settings.upscaler_names(),
         "mods": mods,
     }))
 }
@@ -1035,19 +1063,14 @@ fn mods_reading<R>(c: &crate::channel::Config, f: impl FnOnce(&modtool::BuilderC
         profile_dir: Some(c.profile.clone()),
         game_input: None,
         version_dir: Some(c.version.clone()).filter(|v| v.is_dir()),
+        builds_dir: Some(crate::play::builds_dir(&c.version)),
+        release: crate::sources::carried_version(),
         cache_dir: c.cache.clone(),
         output: modtool::OutputMode::Text,
         play: &play,
         confirm: &no,
     };
     f(&cx)
-}
-
-/// The `"from"` of the profile's copy of `id` as the builder reads it itself (`modtool::trust_from`, the builder's own
-/// copy of the list), `None` when the profile has none: what its changes of the trust file are bound to.
-fn mod_from(s: &Arc<Shared>, id: &str) -> Option<String> {
-    let list = s.mods_list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    mods_reading(&s.cfg, |cx| modtool::trust_from(cx, list, id))
 }
 
 /// The network permissions (`net:*`, `net.lan`, `net:<origin>`) `id`'s manifest requires that the trust file's

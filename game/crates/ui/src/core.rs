@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::anim::{Group, Look, Motion, NodeAnim, prop};
-use crate::atlas::Atlas;
+use crate::atlas::{Atlas, Miss};
 use crate::doc::{ImageRef, ModDoc};
 use crate::draw::{DrawList, Frame, ImageInfo, RootGroup, Texture, Transform, root};
 use crate::events::{Event, Kind as Ev, Payload};
@@ -102,6 +102,9 @@ pub enum Msg {
         /// Where (none: not shown: behind the camera, off the picture, too far, its actor gone).
         place: Option<WorldPlace>,
     },
+    /// Where the map screens and everything on them are this frame (the main thread's placing, `crate::map`): sent when
+    /// anything moved.
+    Map(Arc<crate::map::MapFrame>),
     /// Where the player put a HUD root (the Mods tab's HUD layout): another region, or hidden.
     HudPlace {
         /// Its mod's.
@@ -236,6 +239,9 @@ struct Root {
     dirty: bool,
     /// Painted again this tick, not laid out (an animation steps).
     repaint: bool,
+    /// The glyphs that found no room in its last paint, each once: its lists lack them until it is painted again with
+    /// room ([`Atlas::finish_frame`]'s `short`).
+    short: Vec<Miss>,
     shown: bool,
     /// A window laid out with its title bar, and with room for its pop-out box (`titleBar` not false, `popOut` true), as
     /// it was last painted: what a click is tested against until its new props are laid out and painted.
@@ -254,6 +260,7 @@ impl Default for Root {
             density: 1.0,
             dirty: false,
             repaint: false,
+            short: Vec::new(),
             shown: false,
             titled: true,
             poppable: true,
@@ -318,6 +325,7 @@ pub struct Core {
     hover: Option<Key>,
     /// The tab title under the pointer, when `hover` is a Tabs.
     hover_tab: Option<usize>,
+    hover_part: Option<paint::FieldPart>,
     /// Where the pointer is this tick (target px).
     pointer_at: [f32; 2],
     /// This present's seconds (a touchpad's speed is its delta over them).
@@ -329,6 +337,9 @@ pub struct Core {
     bar_in: f32,
     /// The row the focus lights (keys and pad mode), as last painted: its mod's serial and id.
     lit_row: Option<Key>,
+    /// The `focusEnter` row the player entered with Confirm, the focus in it; `None` while the focus is on no such row or
+    /// on one as a whole.
+    entered: Option<Key>,
     /// Where on a Slider's thumb the drag grabbed it (target px from its centre).
     slider_grab: f32,
     /// Where it eases to.
@@ -371,6 +382,12 @@ pub struct Core {
     want_focus: Vec<(Key, bool)>,
     /// The World roots' places.
     world: HashMap<Key, WorldPlace>,
+    /// The maps and their roots' and anchors' places ([`Msg::Map`]).
+    map: Arc<crate::map::MapFrame>,
+    /// The built-in map cursor's reticle moved, came or went: a frame is owed.
+    map_cursor_moved: bool,
+    /// What the pointer did over the pause map this tick for the built-in cursor, for the next output.
+    map_feed: Option<crate::map::CursorFeed>,
     /// The player's places for HUD roots: (region, hidden).
     hud_places: HashMap<Key, (Option<u8>, bool)>,
     /// The root the renderer hosts now, and its rect (virtual px: x, y, width, height).
@@ -536,6 +553,22 @@ fn look_of(l: &crate::layout::Laid) -> Look {
     k
 }
 
+/// The atlas pages a painted root draws from: its list's, and its titles' drawn in the host's banner (`bar`).
+fn pages_of(p: &Painted) -> impl Iterator<Item = u32> + '_ {
+    p.list.textures.iter().chain(&p.bar.textures).filter_map(|t| match t {
+        Texture::Page(id) => Some(*id),
+        _ => None,
+    })
+}
+
+/// The atlas pages held by exits, whose lists cannot be painted again.
+fn exit_pages(ghosts: &[Ghost]) -> impl Iterator<Item = u32> + Clone + '_ {
+    ghosts.iter().flat_map(|g| &g.list.textures).filter_map(|t| match t {
+        Texture::Page(id) => Some(*id),
+        _ => None,
+    })
+}
+
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]
 }
@@ -558,11 +591,13 @@ impl Core {
             ring: true,
             hover: None,
             hover_tab: None,
+            hover_part: None,
             pointer_at: [0.0; 2],
             last_dt: 0.0,
             tab_focus: None,
             bar_in: 0.0,
             lit_row: None,
+            entered: None,
             slider_grab: 0.0,
             bar_to: 0.0,
             canvas_over: None,
@@ -590,6 +625,9 @@ impl Core {
             resize_settle: None,
             want_focus: Vec::new(),
             world: HashMap::new(),
+            map: Arc::default(),
+            map_feed: None,
+            map_cursor_moved: false,
             hud_places: HashMap::new(),
             hosted: None,
             hosted_bar: None,
@@ -664,6 +702,7 @@ impl Core {
     pub fn output(&mut self) -> Output {
         let mut o = self.out.clone();
         o.copy = self.out.copy.take();
+        o.map_cursor = self.out.map_cursor.take();
         self.out.flags &= !(out::BACK | out::CLOSE);
         o
     }
@@ -1066,6 +1105,7 @@ impl Core {
                 }
             }
             Msg::World { mod_serial, id, place } => self.set_world((mod_serial, id), place),
+            Msg::Map(m) => self.set_map(m),
             Msg::HudPlace { mod_serial, id, region, hidden } => {
                 let k = (mod_serial, id);
                 if self.hud_places.get(&k) != Some(&(region, hidden)) {
@@ -1158,6 +1198,7 @@ impl Core {
     fn mod_gone(&mut self, s: u32) {
         self.mods.remove(&s);
         let gone: Vec<Ghost> = self.ghosts.extract_if(.., |g| g.key.0 == s).collect();
+        self.roots_gone |= !gone.is_empty();
         for g in gone {
             self.release_images(&g.images);
         }
@@ -1195,6 +1236,48 @@ impl Core {
             self.editor = None;
         }
         self.serial += 1;
+    }
+
+    /// The maps placed anew: the map roots painted again where their anchors are now (none laid out again); a root
+    /// shown or hidden changes the frame.
+    fn set_map(&mut self, m: Arc<crate::map::MapFrame>) {
+        if !m.differs(&self.map) {
+            return;
+        }
+        let shown_changed = m.roots != self.map.roots;
+        let cursor = |f: &crate::map::MapFrame| {
+            f.views[usize::from(crate::map::view::PAUSE)].and_then(|v| v.cursor.map(|c| (c, v.alpha)))
+        };
+        self.map_cursor_moved |= cursor(&m) != cursor(&self.map);
+        self.map = m;
+        for (k, r) in &mut self.roots {
+            if matches!(r.surface, Some(Surface::Map { .. })) || self.map.roots.contains_key(k) {
+                r.repaint = true;
+            }
+        }
+        self.serial += u64::from(shown_changed);
+    }
+
+    /// A map root's map as painting reads it, target px, with its anchors' points in `anchors`; none while it is not
+    /// shown.
+    fn map_paint<'a>(&self, k: Key, anchors: &'a mut HashMap<u32, [f32; 2]>) -> Option<paint::MapPaint<'a>> {
+        let v = *self.map.roots.get(&k)?;
+        let view = self.map.views.get(usize::from(v)).copied().flatten()?;
+        #[allow(clippy::cast_precision_loss)]
+        let size = [self.size[0] as f32, self.size[1] as f32];
+        anchors.clear();
+        for ((s, id), p) in self.map.anchors.range((k.0, 0)..=(k.0, u32::MAX)) {
+            debug_assert_eq!(*s, k.0);
+            anchors.insert(*id, [p[0] * size[0], p[1] * size[1]]);
+        }
+        let clip = crate::map::to_px(view.clip, size);
+        Some(paint::MapPaint {
+            clip,
+            radii: crate::map::clip_radii(clip, view.round),
+            anchors,
+            screen: size,
+            sides: v == crate::map::view::PAUSE,
+        })
     }
 
     /// Root `k`'s place in the world, `None` none (on the HUD).
@@ -1350,6 +1433,12 @@ impl Core {
         (self.window_focus, self.focus)
     }
 
+    /// The `focusEnter` row the focus is in, entered by Confirm, for `mod test`.
+    #[must_use]
+    pub fn entered(&self) -> Option<Key> {
+        self.entered
+    }
+
     /// The control under the pointer (its hover state), for `mod test`.
     #[must_use]
     pub fn hovered(&self) -> Option<Key> {
@@ -1380,7 +1469,7 @@ impl Core {
         (y > r[1] && y < r[3]).then_some([(r[0] + r[2]) * 0.5, y])
     }
 
-    /// The last input was the pointer's (a Choice a dropdown, no focus ring), not the keys' or the controller's.
+    /// Whether the pointer was the last input (no focus ring).
     #[must_use]
     pub fn pointer_mode(&self) -> bool {
         !self.ring
@@ -1395,6 +1484,7 @@ impl Core {
     /// One present: the input acted on, what changed laid out and painted; a new frame, or `None` when the last one
     /// stands.
     pub fn tick(&mut self, input: &Input, w: u32, h: u32) -> Option<Frame> {
+        self.atlas.advance_tick();
         if [w, h] != self.size {
             self.size = [w, h];
             PICTURE.store(u64::from(w) << 32 | u64::from(h), std::sync::atomic::Ordering::Relaxed);
@@ -1519,13 +1609,15 @@ impl Core {
         // (a held item moved on: its list painted again)
         self.reorder_step(input, &order);
         let hidden = self.mark_dirty(&order);
-        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
+        // (a repack due: its frame comes, or a glyph that found no room stays missing)
+        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint) || self.atlas.repack_due();
         // (the density easing: the same lists, moved and scaled again, and once more as it ends)
         let dense = self.dense.is_some();
         if dense && self.dense_now().is_none() {
             self.dense = None;
         }
-        let shown_changed = hidden
+        let shown_changed = std::mem::take(&mut self.map_cursor_moved)
+            || hidden
             || clocked
             || dense
             || before.4 != after.4
@@ -1560,6 +1652,7 @@ impl Core {
         let (pages, dropped_pages) = self.take_pages();
         self.events_after_paint();
         let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
+        self.atlas.finish_frame(&f.list, exit_pages(&self.ghosts), self.roots.values().map(|r| r.short.as_slice()));
         self.work.frames += 1;
         self.finish_output(input);
         self.last = input.clone();
@@ -1880,7 +1973,92 @@ impl Core {
         {
             hits.push(r);
         }
+        // (the map roots' controls the pointer reaches, and the pause map itself while the built-in cursor is on: a click
+        //  there is the UI's, which gives what no control took to the cursor (`Output::map_cursor`), never the game's
+        //  bound mouse button as well). Each control's rects are where its presses are taken ([`Self::map_click_rects`]:
+        //  on a round map, strips inside the circle), the same whatever the pointer: the host tests each click at its own
+        //  point against them, so it and the UI agree on whose every click is
+        for k in self.map.roots.keys() {
+            if let Some(r) = self.roots.get(k) {
+                for h in r.painted.hits.iter().filter(|h| {
+                    !h.props.disabled
+                        && (h.kind == Kind::Pressable || h.kind == Kind::Canvas && h.props.want & want::POINTER != 0)
+                }) {
+                    hits.extend(self.map_click_rects(*k, h.visible).unwrap_or_default());
+                }
+            }
+        }
+        if let Some(v) = self.map.views[usize::from(crate::map::view::PAUSE)].filter(|v| v.cursor.is_some()) {
+            #[allow(clippy::cast_precision_loss)]
+            hits.push(crate::map::to_px(v.clip, [self.size[0] as f32, self.size[1] as f32]));
+        }
         hits
+    }
+
+    /// The top control of the map roots shown at `p` (target px) the pointer reaches: a Pressable, or a Canvas hearing
+    /// the pointer, not disabled. The map roots take no focus and no keys: only these, by the pointer.
+    fn map_hit_at(&self, p: [f32; 2]) -> Option<paint::Hit> {
+        let reaches = |h: &paint::Hit| {
+            !h.props.disabled
+                && (h.kind == Kind::Pressable || h.kind == Kind::Canvas && h.props.want & want::POINTER != 0)
+        };
+        let mut top = None;
+        for k in self.map.roots.keys() {
+            if let Some(r) = self.roots.get(k)
+                && let Some(h) = r.painted.hits.iter().rev().find(|h| {
+                    reaches(h) && self.map_click_rects(*k, h.visible).is_some_and(|rs| crate::map::in_rects(&rs, p))
+                })
+            {
+                top = Some(h.clone());
+            }
+        }
+        top
+    }
+
+    /// Where a control of map root `k` with box `b` (target px) takes clicks: the rects the host is told, and the UI's
+    /// own test of a press and its release ([`crate::map::click_rects`]: on the minimap, strips inside its circle). None
+    /// for a root on no map.
+    fn map_click_rects(&self, k: Key, b: [f32; 4]) -> Option<Vec<[f32; 4]>> {
+        let v = self.map.roots.get(&k).and_then(|&v| self.map.views[usize::from(v)])?;
+        #[allow(clippy::cast_precision_loss)]
+        let clip = crate::map::to_px(v.clip, [self.size[0] as f32, self.size[1] as f32]);
+        Some(crate::map::click_rects(clip, v.round, b))
+    }
+
+    /// A map root's control pressed: a Pressable held (its `onPress` as it is let go over it), a Canvas told "down".
+    fn map_press(&mut self, p: [f32; 2], h: &paint::Hit) {
+        let k = (h.serial, h.id);
+        if h.kind == Kind::Canvas {
+            let s = self.scale_of(k);
+            self.post(k.0, k.1, Ev::Pointer, Payload::Pointer((p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s, "down"));
+        } else {
+            self.press = Some(k);
+            self.dirty_root_of(k);
+        }
+    }
+
+    /// The pause map's pointer, wheel and left click for the built-in cursor while it is on, kept for the output:
+    /// `free` when the pointer is on the picture under no window and no mod's control; `took_press` and `took_wheel`
+    /// when another took them (an open dropdown, a Scroll).
+    fn feed_map_cursor(&mut self, inp: &Input, free: bool, took_press: bool, took_wheel: bool) {
+        let Some(v) = self.map.views[usize::from(crate::map::view::PAUSE)].filter(|v| v.cursor.is_some()) else {
+            return;
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let clip = crate::map::to_px(v.clip, [self.size[0] as f32, self.size[1] as f32]);
+        let over = |p: [f32; 2]| crate::map::inside(clip, v.round, p);
+        let p = inp.pointer;
+        let on = free && over(p);
+        let wp = inp.wheel_point();
+        let wheel = if !took_wheel && free && over(wp) { crate::map::wheel_steps(inp.wheel[1]) } else { 0 };
+        let click = on && !took_press && inp.pressed & button::LEFT != 0;
+        // (the pointer only as it moves, or with a click: a mouse resting over the map leaves the cursor to the stick)
+        let moved = p != self.last.pointer;
+        let feed = crate::map::CursorFeed { mouse: (on && (moved || click)).then_some(p), wheel, click };
+        self.map_feed = Some(match self.map_feed.take() {
+            Some(a) => a.then(feed),
+            None => feed,
+        });
     }
 
     /// Window `w` is popped out: the host shows it in a system window.
@@ -2058,6 +2236,17 @@ impl Core {
         }
         worlds.sort_by(|a, b| b.1.total_cmp(&a.1));
         order.extend(worlds.iter().map(|w| w.0));
+        // (the map roots while their map is up: over the World labels, under every HUD root and window)
+        for (s, d) in &self.mods {
+            for r in &d.roots {
+                if matches!(d.nodes.get(r).and_then(|n| n.mount), Some(Surface::Map { .. }))
+                    && self.map.roots.contains_key(&(*s, *r))
+                    && !self.expired.contains(&(*s, *r))
+                {
+                    order.push((*s, *r));
+                }
+            }
+        }
         for (s, d) in &self.mods {
             for r in &d.roots {
                 let surf = d.nodes.get(r).and_then(|n| n.mount);
@@ -2183,23 +2372,25 @@ impl Core {
         hidden
     }
 
-    /// The atlas pages every kept list (and every exit's) draws from: this frame's too.
+    /// The atlas pages every exit's list and every kept list (its banner titles' too) draws from: this frame's too. A
+    /// repack due lets go of the pages no exit draws from (an exit's list is not painted again) first; then every kept
+    /// root is painted again in this frame, those whose glyphs all found no room too.
     fn touch_kept_pages(&mut self) {
         self.atlas.begin_frame();
-        for r in self.roots.values() {
-            if !r.dirty {
-                for t in &r.painted.list.textures {
-                    if let Texture::Page(p) = t {
-                        self.atlas.touch(*p);
-                    }
-                }
-            }
+        for p in exit_pages(&self.ghosts) {
+            self.atlas.touch(p);
         }
-        for g in &self.ghosts {
-            for t in &g.list.textures {
-                if let Texture::Page(p) = t {
-                    self.atlas.touch(*p);
-                }
+        let repacked = !self.atlas.repack().is_empty();
+        for r in self.roots.values_mut() {
+            if r.dirty {
+                continue;
+            }
+            if repacked {
+                r.repaint = true;
+                continue;
+            }
+            for p in pages_of(&r.painted) {
+                self.atlas.touch(p);
             }
         }
     }
@@ -2276,8 +2467,8 @@ impl Core {
                     r.dirty = true;
                 }
             }
-        } else if matches!(surface, Some(Surface::Screen | Surface::ScreenOverHost)) {
-            // (an engine screen: the whole screen, laid out again when it changes or the screen does)
+        } else if matches!(surface, Some(Surface::Screen | Surface::ScreenOverHost | Surface::Map { .. })) {
+            // (an engine screen, a map root: the whole screen, laid out again when it changes or the screen does)
             let r = self.roots.entry(k).or_default();
             if was_dirty || r.layout.size != self.screen {
                 self.relayout_in(k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
@@ -2382,41 +2573,24 @@ impl Core {
         }
     }
 
-    /// The atlas's new and evicted pages; an evicted page a kept list still draws from: those roots painted again
-    /// (and the pages that takes added).
+    /// The atlas's pages, with what changed of them, and those let go. A page let go that a kept list still draws from:
+    /// that root painted again first (until no more go), so the one take has every page this frame made or changed.
     fn take_pages(&mut self) -> (Vec<crate::draw::PageInfo>, Vec<u32>) {
-        let (pages, dropped_pages) = self.atlas.take();
-        if !dropped_pages.is_empty() {
+        let mut seen = 0;
+        while self.atlas.dropped().len() > seen {
+            let gone = self.atlas.dropped()[seen..].to_vec();
+            seen += gone.len();
             let again: Vec<Key> = self
                 .roots
                 .iter()
-                .filter(|(_, r)| {
-                    r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if dropped_pages.contains(p)))
-                })
+                .filter(|(_, r)| pages_of(&r.painted).any(|p| gone.contains(&p)))
                 .map(|(k, _)| *k)
                 .collect();
             for k in again {
                 self.repaint(k);
             }
         }
-        let (mut pages, dropped_pages) = if dropped_pages.is_empty() {
-            (pages, dropped_pages)
-        } else {
-            let (more, also) = self.atlas.take();
-            let mut p = pages;
-            for m in more {
-                if let Some(x) = p.iter_mut().find(|x| x.id == m.id) {
-                    *x = m;
-                } else {
-                    p.push(m);
-                }
-            }
-            let mut d = dropped_pages;
-            d.extend(also);
-            (p, d)
-        };
-        pages.retain(|p| !dropped_pages.contains(&p.id));
-        (pages, dropped_pages)
+        self.atlas.take()
     }
 
     /// The frame: each shown root's lists and group (the exits of HUD roots after the HUD roots, the windows' last),
@@ -2437,6 +2611,7 @@ impl Core {
         let mut f = Frame { width: w, height: h, serial: self.serial, ..Frame::default() };
         f.list = DrawList::new();
         let mut ghosts_hud = false;
+        let mut reticle = false;
         for (at, k) in order.iter().enumerate() {
             if at == hud_end {
                 self.push_ghosts(&mut f, true);
@@ -2445,7 +2620,16 @@ impl Core {
             if fillers.iter().any(|x| x.0 == *k) {
                 continue; // (in its owner's group)
             }
+            // (the map cursor's reticle over the World labels and the map roots, under everything else)
+            let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
+            if !reticle && !matches!(surface, Some(Surface::World | Surface::Map { .. })) {
+                self.push_map_cursor(&mut f);
+                reticle = true;
+            }
             self.push_root(&mut f, k, hosted);
+        }
+        if !reticle {
+            self.push_map_cursor(&mut f);
         }
         if !ghosts_hud {
             self.push_ghosts(&mut f, true);
@@ -2473,8 +2657,16 @@ impl Core {
         // (the hosted page's density easing: its picture, laid out at the new density, scaled and moved from where it
         //  was, cut to the card's rect on its way)
         let easing = self.dense_now().filter(|_| Some(*k) == hosted);
+        // (a map root fades with its map)
+        let map_alpha = self
+            .map
+            .roots
+            .get(k)
+            .and_then(|v| self.map.views.get(usize::from(*v)).copied().flatten())
+            .map(|v| v.alpha.clamp(0.0, 1.0))
+            .filter(|a| *a < 0.999);
         let mut pushed = Frame::default();
-        let to = if easing.is_some() { &mut pushed } else { &mut *f };
+        let to = if easing.is_some() || map_alpha.is_some() { &mut pushed } else { &mut *f };
         to.push_list(&r.painted.list);
         let mut inside = Vec::new();
         self.fillers_in(*k, 0, &mut inside);
@@ -2494,6 +2686,10 @@ impl Core {
             };
             pushed.list.transform_since(crate::draw::Marks::default(), &t);
             f.push_list_in(&pushed.list, Some(now));
+        } else if let Some(alpha) = map_alpha {
+            let t = Transform { about: [0.0; 2], scale: 1.0, translate: [0.0; 2], alpha };
+            pushed.list.transform_since(crate::draw::Marks::default(), &t);
+            f.push_list(&pushed.list);
         }
         let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
         let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
@@ -2549,6 +2745,32 @@ impl Core {
                 ..RootGroup::default()
             });
         }
+    }
+
+    /// The built-in map cursor's reticle, while it is on and the pause map is up: a group of its own, uncut, in the
+    /// theme's focus colour outlined in its shade, faded with the map ([`crate::map::cursor_reticle`]).
+    fn push_map_cursor(&self, f: &mut Frame) {
+        let Some(v) = self.map.views[usize::from(crate::map::view::PAUSE)] else { return };
+        let Some(c) = v.cursor else { return };
+        #[allow(clippy::cast_precision_loss)]
+        let p = [c[0] * self.size[0] as f32, c[1] * self.size[1] as f32];
+        let ink = self.theme.color(crate::style::Color::Token(crate::style::ColorToken::Focus));
+        let shade = self.theme.color(crate::style::Color::Token(crate::style::ColorToken::Shade));
+        let list = crate::map::cursor_reticle(p, self.scale, ink, shade, v.alpha);
+        let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
+        f.push_list(&list);
+        let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
+        let r = crate::map::RETICLE[0] * self.scale * 1.2;
+        f.roots.push(RootGroup {
+            kind: root::SCREEN,
+            key: u64::MAX,
+            rect: [p[0] - r, p[1] - r, p[0] + r, p[1] + r],
+            scale: 1.0,
+            alpha: 1.0,
+            first,
+            count,
+            ..RootGroup::default()
+        });
     }
 
     /// The exits playing of HUD roots (`hud`) or of windows, each its last list as its exit has it now.
@@ -2765,6 +2987,11 @@ impl Core {
             theme_resets: self.theme_resets,
             hits,
             seen: input.serial,
+            // (this tick's over those no output took yet)
+            map_cursor: match (self.out.map_cursor.take(), self.map_feed.take()) {
+                (Some(a), Some(b)) => Some(a.then(b)),
+                (a, b) => b.or(a),
+            },
         };
     }
 
@@ -2847,6 +3074,23 @@ impl Core {
 
     fn relayout(&mut self, k: Key, surface: Option<Surface>, cascade: &mut u32) {
         self.relayout_avail(k, surface, cascade, [None, None]);
+    }
+
+    // Suppress the automatic pointer ring in a field. Its controls can still use their own hover styles.
+    fn visual_hover(doc: &ModDoc, hover: Option<Key>) -> Option<Key> {
+        let key = hover.filter(|k| k.0 == doc.serial)?;
+        let mut id = key.1;
+        for _ in 0..crate::caps::DEPTH {
+            let n = doc.nodes.get(&id)?;
+            if n.props.focus_row {
+                return None;
+            }
+            if n.parent == 0 {
+                break;
+            }
+            id = n.parent;
+        }
+        Some(key)
     }
 
     fn relayout_avail(&mut self, k: Key, surface: Option<Surface>, cascade: &mut u32, avail: [Option<f32>; 2]) {
@@ -2981,7 +3225,17 @@ impl Core {
         }
     }
 
+    /// Paints root `k` again ([`Self::paint_lists`]), and keeps the glyphs it found no atlas room for.
     fn repaint(&mut self, k: Key) {
+        let mark = self.atlas.miss_mark();
+        self.paint_lists(k);
+        let short = self.atlas.misses_since(mark);
+        if let Some(r) = self.roots.get_mut(&k) {
+            r.short = short;
+        }
+    }
+
+    fn paint_lists(&mut self, k: Key) {
         let bar = self.bar_of(k);
         let popout = match self.pop_box(k) {
             None => 0,
@@ -3021,8 +3275,11 @@ impl Core {
         if focus.is_some() {
             self.lit_row = focus_row.map(|r| (k.0, r));
         }
-        // (a row of more than one control (a binding's two keys): the row lit faintly, the focused control's ring too)
-        let row_multi = focus_row.is_some_and(|row| {
+        // (a row of more than one control (a binding's two keys): the row lit, the focused control's ring too; a focusEnter
+        //  one's only once it is entered)
+        let whole =
+            |row: u32| doc.nodes.get(&row).is_some_and(|n| n.props.focus_enter) && self.entered != Some((k.0, row));
+        let row_multi = focus_row.filter(|row| !whole(*row)).is_some_and(|row| {
             let mut n = 0;
             let mut at = vec![row];
             while let Some(id) = at.pop() {
@@ -3039,6 +3296,8 @@ impl Core {
             n > 1
         });
         let caret_on = self.caret_on();
+        let mut map_anchors = HashMap::new();
+        let map = self.map_paint(k, &mut map_anchors);
         let popup_room = self.widgets.popup.map(|pp| self.popup_room(pp.key));
         let editor = match &mut self.editor {
             Some((ek, e, _)) if ek.0 == k.0 => Some((ek.1, e)),
@@ -3074,14 +3333,16 @@ impl Core {
             popout,
             bar,
             looks: &self.anims,
-            hover: self.hover.filter(|h| h.0 == k.0).map(|h| (h.1, self.hover_tab)),
+            hover: Self::visual_hover(doc, self.hover).map(|h| (h.1, self.hover_tab)),
             pointer: !self.ring,
+            field_hover: self.hover.filter(|h| h.0 == k.0).map(|h| (h.1, self.hover_part)),
             popup: self.widgets.popup.filter(|pp| pp.key.0 == k.0).map(|pp| paint::PopupPaint {
                 id: pp.key.1,
                 scroll: pp.scroll,
                 room: popup_room.unwrap_or_default(),
                 cursor: pp.cursor,
             }),
+            map,
         };
         let painted = paint::paint_root(&r.layout, doc, &mut cx);
         self.work.paints += 1;
@@ -3560,6 +3821,9 @@ impl Core {
             self.dirty_root_of(was);
         }
         self.focus = to;
+        if self.entered.is_some() && to.and_then(|k| self.enter_row(k)) != self.entered {
+            self.entered = None;
+        }
         if let Some(now) = to {
             self.post_if(now, want::FOCUS, Ev::Focus, Payload::None);
             self.dirty_root_of(now);
@@ -3823,8 +4087,7 @@ impl Core {
     /// for the window with the focus.
     fn input(&mut self, inp: &Input) {
         let p = inp.pointer;
-        // (the last input the player used: the pointer (its look: a Choice a dropdown, no focus ring), or the keys and
-        //  the controller (a Choice's arrows, the ring))
+        // (the pointer hides the focus ring, the keys and controller show it)
         //  A key in the same tick wins; a pointer moved less than a few px (a mouse on the desk jittering) is no switch.
         let back = self.theme_way_back(inp);
         let inp = back.as_ref().unwrap_or(inp);
@@ -3832,7 +4095,12 @@ impl Core {
         let compact = if self.reorder_takes_compact(inp) { None } else { self.toggle_compact(inp) };
         let inp = compact.as_ref().unwrap_or(inp);
         //  The tick a page is hosted, the pointer's place is no move (the host may move or show it as the menu opens).
+        //  Nor is a place changed under a still mouse: the window moved or resized (the Fullscreen row, by the keys).
+        // A controller can open the page before the host reports the cursor's initial position.
+        let first_cursor = inp.has(flag::PAD) && self.hosted.is_some() && !self.last.has(flag::POINTER_IN);
         let moved = !std::mem::take(&mut self.hosted_now)
+            && !first_cursor
+            && !inp.has(flag::POINTER_STILL)
             && (inp.pointer[0] - self.last.pointer[0]).abs() + (inp.pointer[1] - self.last.pointer[1]).abs() > 3.0;
         let ring = if inp.nav != 0 || !inp.keys.is_empty() {
             true
@@ -3859,11 +4127,39 @@ impl Core {
         let over_window = self.window_at(p);
         let over_popup = self.popup_hit_at().is_some_and(|r| inside(r, p))
             && self.widgets.popup.is_some_and(|pk| over_window.is_none_or(|w| self.shows(w, pk.key)));
+        // (on the game's picture, under no window and with the Insert menu shut: a map root's control (a Pressable, a
+        //  Canvas hearing the pointer), else the pause map's cursor)
+        let on_picture = over_window.is_none()
+            && !over_popup
+            && inp.has(flag::POINTER_IN)
+            && !inp.has(flag::MENU_OPEN)
+            && inp.pointer_in == 0;
+        let map_top = if on_picture { self.map_hit_at(p) } else { None };
         let top = over_window
             .filter(|_| !over_popup)
-            .and_then(|w| self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled));
+            .and_then(|w| self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled))
+            .or_else(|| map_top.clone());
         let hover = top.as_ref().map(|h| (h.serial, h.id));
         let hover_tab = top.as_ref().filter(|h| h.kind == Kind::Tabs).and_then(|h| self.tab_at(h, p));
+        let part = top.as_ref().and_then(|h| {
+            if h.kind != Kind::Slider {
+                return h.choice_part(p[0]);
+            }
+            if h.thumb.is_some_and(|r| inside(r, p)) {
+                return Some(paint::FieldPart::Thumb);
+            }
+            h.span.filter(|[l, r]| (*l..=*r).contains(&p[0])).map(|_| paint::FieldPart::Track)
+        });
+        if part != self.hover_part {
+            self.hover_part = part;
+            // Crossing between parts of one control changes paint alone.
+            if let Some((serial, id)) = hover
+                && let Some(doc) = self.mods.get(&serial)
+                && let Some(root) = self.roots.get_mut(&(serial, doc.root_of(id)))
+            {
+                root.repaint = true;
+            }
+        }
         if hover_tab != self.hover_tab {
             self.hover_tab = hover_tab;
             if let Some(k) = hover {
@@ -3897,8 +4193,13 @@ impl Core {
         if (inp.has(flag::POINTER_IN) && inp.pointer_in == 0) || !matches!(self.widgets.drag, Some(Drag::Resize(..))) {
             self.drag_to(p);
         }
+        // (the pause map under no window and no mod's control: the built-in map cursor's pointer, wheel and click)
+        self.feed_map_cursor(inp, on_picture && map_top.is_none(), took_press, took_wheel || wheel_to.is_some());
         if inp.pressed & button::LEFT != 0 && !took_press {
             self.left_press(inp, over_window);
+            if let Some(h) = map_top.as_ref() {
+                self.map_press(p, h);
+            }
         }
         if inp.released & button::LEFT != 0 {
             self.left_release(p);
@@ -4321,7 +4622,7 @@ impl Core {
                     //  as the paint's, the value's text and the thumb's room left out; held while the pointer is off it)
                     let value = self.widgets.pending.get(&k).copied().unwrap_or(n.value);
                     let t = h
-                        .track
+                        .span
                         .unwrap_or_else(|| paint::slider_track(h.rect, paint::slider_text(&n, value).is_some(), false));
                     let share = paint::slider_share(t, p[0] - self.slider_grab, false);
                     let v = slider_value(&n, n.value, 0, Some(share));
@@ -4452,7 +4753,7 @@ impl Core {
         match h.kind {
             Kind::Slider => {
                 // (a press on the thumb keeps where on it it was grabbed; elsewhere the thumb jumps under the pointer)
-                let t = h.track.unwrap_or_else(|| {
+                let t = h.span.unwrap_or_else(|| {
                     paint::slider_track(h.rect, paint::slider_text(&h.props, h.props.value).is_some(), false)
                 });
                 let span = if h.props.max > h.props.min { h.props.max - h.props.min } else { 1.0 };
@@ -4490,8 +4791,17 @@ impl Core {
             }
             Kind::Keybind => self.set_listening(Some(k)),
             Kind::Choice => {
-                // (the pointer's Choice is a dropdown: its options listed under it, the one it has in view)
-                self.open_popup(k, h);
+                let step = match h.choice_part(p[0]) {
+                    Some(paint::FieldPart::Left) => -1,
+                    Some(paint::FieldPart::Right) => 1,
+                    _ => return self.open_popup(k, h),
+                };
+                self.post_if(
+                    k,
+                    want::CHANGE,
+                    Ev::Change,
+                    Payload::Number(choice_value(&h.props, if h.rtl { -step } else { step })),
+                );
             }
             Kind::Tabs => {
                 if let Some(t) = self.tab_at(h, p).and_then(|t| u32::try_from(t).ok()) {
@@ -4524,7 +4834,11 @@ impl Core {
     /// The left button let go: a press over its control, a drag's end.
     fn left_release(&mut self, p: [f32; 2]) {
         if let Some(k) = self.press.take() {
-            let still = self.hit(k).is_some_and(|h| inside(h.visible, p));
+            let root = self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)));
+            let still = self.hit(k).is_some_and(|h| match root.and_then(|r| self.map_click_rects(r, h.visible)) {
+                Some(rs) => crate::map::in_rects(&rs, p),
+                None => inside(h.visible, p),
+            });
             let kind = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| n.kind);
             if still && kind == Some(Kind::Pressable) {
                 self.post_if(k, want::PRESS, Ev::Press, Payload::None);
@@ -4643,6 +4957,15 @@ impl Core {
     /// The controller's and the keys' navigation in window `w`: Back, the control with the focus, Tabs, the focus moved.
     fn nav_input(&mut self, w: Key, inp: &Input) {
         let hits = self.hits_of(w);
+        let cur = self.focus.and_then(|f| hits.iter().find(|h| (h.serial, h.id) == f)).cloned();
+        // (this window's focus in the row entered: one entered in another window leaves Back to this one)
+        if inp.nav & navb::BACK != 0
+            && self.entered.is_some()
+            && cur.as_ref().and_then(|h| self.enter_row((h.serial, h.id))) == self.entered
+        {
+            self.enter(None);
+            return;
+        }
         if inp.nav & navb::BACK != 0 {
             if self.hosted.is_some_and(|h| h.0 == w) {
                 // (the hosted page: its "@back" or "@no" control pressed, else the host goes back)
@@ -4661,18 +4984,11 @@ impl Core {
             self.close_box(w);
             return;
         }
-        let cur = self.focus.and_then(|f| hits.iter().find(|h| (h.serial, h.id) == f)).cloned();
         if self.page_keys(&hits, cur.as_ref(), inp) {
             return;
         }
-        let rtl = cur.as_ref().and_then(|h| {
-            self.roots
-                .get(&w)
-                .and_then(|r| r.layout.index.get(&h.id).and_then(|i| r.layout.nodes.get(*i)))
-                .map(|l| l.inh.direction == Direction::Rtl)
-        }) == Some(true);
         if let Some(h) = &cur
-            && self.nav_control(w, inp, h, rtl)
+            && (self.nav_entered(w, &hits, h, inp) || self.nav_control(w, inp, h, h.rtl))
         {
             return;
         }
@@ -4814,6 +5130,97 @@ impl Core {
         true
     }
 
+    /// The `focusEnter` row a control is in (the nearest up its tree).
+    fn enter_row(&self, k: Key) -> Option<Key> {
+        let nodes = &self.mods.get(&k.0)?.nodes;
+        let mut id = nodes.get(&k.1)?.parent;
+        for _ in 0..crate::caps::DEPTH {
+            let n = nodes.get(&id)?;
+            if n.props.focus_enter {
+                return Some((k.0, id));
+            }
+            id = n.parent;
+        }
+        None
+    }
+
+    /// The controls of a `focusEnter` row that take the focus, in reading order: line by line, when it wraps.
+    fn entered_controls<'h>(&self, hits: &'h [Hit], row: Key) -> Vec<&'h Hit> {
+        let mut left: Vec<&Hit> =
+            hits.iter().filter(|h| h.takes_focus() && self.enter_row((h.serial, h.id)) == Some(row)).collect();
+        let middle = |h: &Hit| (h.rect[1] + h.rect[3]) * 0.5;
+        left.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+        let mut out = Vec::with_capacity(left.len());
+        while let Some(first) = left.first() {
+            // (a line: the controls whose middles are over the foot of its highest one)
+            let foot = first.rect[3];
+            let n = left.iter().take_while(|h| middle(h) < foot).count().max(1);
+            let mut line: Vec<&Hit> = left.drain(..n).collect();
+            line.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+            if line.first().is_some_and(|h| h.rtl) {
+                line.reverse();
+            }
+            out.append(&mut line);
+        }
+        out
+    }
+
+    /// A `focusEnter` row entered, or left (`None`): the focus's highlight drawn again.
+    fn enter(&mut self, row: Option<Key>) {
+        if self.entered != row {
+            self.entered = row;
+            if let Some(f) = self.focus {
+                self.dirty_root_of(f);
+            }
+        }
+    }
+
+    /// The navigation of a `focusEnter` row, the focus on its control `h`: Confirm enters it, and once entered the
+    /// directions go between its controls (Left and Up to the one before, Right and Down to the one after) and not out
+    /// of it, which Back does. A control that only the directions work keeps its own two: a Slider, a Compare and a Tabs
+    /// Left and Right, a List Up and Down until its ends. Before, Left and Right change nothing, and Up and Down go past
+    /// the row. True when it took it.
+    fn nav_entered(&mut self, w: Key, hits: &[Hit], h: &Hit, inp: &Input) -> bool {
+        let across = inp.nav & (navb::LEFT | navb::RIGHT) != 0;
+        let along = inp.nav & (navb::UP | navb::DOWN) != 0;
+        // (first: every tick comes here, and the row is looked for up the tree)
+        if !across && !along && inp.nav & navb::CONFIRM == 0 {
+            return false;
+        }
+        let k = (h.serial, h.id);
+        let Some(row) = self.enter_row(k) else { return false };
+        if self.entered != Some(row) {
+            if inp.nav & navb::CONFIRM != 0 {
+                self.enter(Some(row));
+                return true;
+            }
+            // (Up and Down pass the row, whichever control stands for it: a List would step its items)
+            if !across && let Some(dir) = nav_dir(inp.nav) {
+                self.move_focus(hits, Some(h), dir);
+            }
+            return true;
+        }
+        if !across && !along {
+            return false;
+        }
+        let own = match h.kind {
+            Kind::Slider | Kind::Compare | Kind::Tabs => across,
+            Kind::List => along,
+            _ => false,
+        };
+        if own && self.nav_control(w, inp, h, h.rtl) {
+            return true;
+        }
+        let controls = self.entered_controls(hits, row);
+        let at = controls.iter().position(|c| (c.serial, c.id) == k);
+        let on = if across { (inp.nav & navb::RIGHT != 0) != h.rtl } else { inp.nav & navb::DOWN != 0 };
+        let to = at.and_then(|i| if on { i.checked_add(1) } else { i.checked_sub(1) });
+        if let Some(to) = to.and_then(|i| controls.get(i)).map(|c| (c.serial, c.id)) {
+            self.set_focus(Some(to));
+        }
+        true
+    }
+
     /// The navigation of the control with the focus (`h`): a value stepped, a confirm or a reset. True when it took it.
     fn nav_control(&mut self, w: Key, inp: &Input, h: &Hit, rtl: bool) -> bool {
         let s = self.scale_of((h.serial, h.id));
@@ -4858,8 +5265,10 @@ impl Core {
             Kind::Tabs if horiz != 0 => {
                 let t = self.widgets.tab_of(k, &p);
                 let n = u32::try_from(p.options.len()).unwrap_or(1).max(1);
-                // (Right past the last tab or Left before the first: the banner's menu, when the page has one)
+                // (Right past the last tab or Left before the first: the banner's menu, when the page has one; not from
+                //  a focusEnter row, which Back alone leaves)
                 if (horiz > 0 && t + 1 >= n || horiz < 0 && t == 0)
+                    && self.enter_row(k).is_none()
                     && let Some(b) = self.hits_of(w).into_iter().find(|x| x.kind == Kind::Choice && x.props.banner)
                 {
                     self.set_focus(Some((b.serial, b.id)));
@@ -4935,11 +5344,8 @@ impl Core {
         //  rows reach its field, not the button beside it (its focus key's ":keys"): Right reaches that)
         let into_search = matches!(dir, Dir::Up | Dir::Down) && !cur.is_some_and(Hit::is_search);
         let side = |h: &Hit| h.is_search() && h.props.focus_key.as_deref().is_some_and(|k| k.ends_with(":keys"));
-        let focusable: Vec<&Hit> = hits
-            .iter()
-            .filter(|h| (h.kind.focusable() && !h.props.disabled || h.kind == Kind::List) && !h.props.banner)
-            .filter(|h| !(into_search && side(h)))
-            .collect();
+        let focusable: Vec<&Hit> =
+            hits.iter().filter(|h| h.takes_focus() && !h.props.banner).filter(|h| !(into_search && side(h))).collect();
         let items: Vec<Item> = focusable
             .iter()
             // (a control scrolled out of its Scroll's view is reached too, and the focus reveals it, so Down walks
@@ -4962,10 +5368,33 @@ impl Core {
                 Item { rect, shown: shows || in_scroll }
             })
             .collect();
-        let at = cur.and_then(|c| focusable.iter().position(|h| (h.serial, h.id) == (c.serial, c.id)));
-        if let Some(to) = nav::nav_focus(&items, at, dir).and_then(|i| focusable.get(i)) {
-            let k = (to.serial, to.id);
-            self.set_focus(Some(k));
+        // (the stops: a control, or a focusEnter row as one, its box its controls' together: gone to at its first, left
+        //  from whichever has the focus)
+        let mut stops: Vec<(Item, Key, Option<Key>)> = Vec::with_capacity(items.len());
+        let mut at = None;
+        for (h, item) in focusable.iter().zip(items) {
+            let k = (h.serial, h.id);
+            let row = self.enter_row(k);
+            let i = match stops.iter().position(|s| row.is_some() && s.2 == row) {
+                Some(i) => {
+                    let (a, b) = (&mut stops[i].0, item.rect);
+                    a.rect = [a.rect[0].min(b[0]), a.rect[1].min(b[1]), a.rect[2].max(b[2]), a.rect[3].max(b[3])];
+                    a.shown |= item.shown;
+                    i
+                }
+                None => {
+                    stops.push((item, k, row));
+                    stops.len() - 1
+                }
+            };
+            if cur.is_some_and(|c| (c.serial, c.id) == k) {
+                at = Some(i);
+            }
+        }
+        let items: Vec<Item> = stops.iter().map(|s| s.0).collect();
+        if let Some((_, k, row)) = nav::nav_focus(&items, at, dir).and_then(|i| stops.get(i)) {
+            let first = row.and_then(|r| self.entered_controls(hits, r).first().map(|h| (h.serial, h.id)));
+            self.set_focus(first.or(Some(*k)));
         }
     }
 
@@ -5022,7 +5451,7 @@ impl Core {
     /// Every mod's mounted trees as plain data, for `mod test` (`game.ui.tree()`): `[{mod, root, surface, node}]`,
     /// each node `{id, kind, text?, value?, props?, children}`: `value` a Keybind's or a TextInput's text, a Slider's,
     /// a Choice's or a Compare's number; `props` what a test finds a control by and reads, those given (focusKey,
-    /// label, help, title, options, selected, disabled, autoFocus, name, of, unit, dock, passInput, a handle's part).
+    /// label, help, title, options, selected, disabled, autoFocus, focusEnter, name, of, unit, dock, passInput, a handle's part).
     #[must_use]
     pub fn tree(&self) -> serde_json::Value {
         fn node(d: &ModDoc, id: u32, depth: usize, laid: Option<&RootLayout>) -> serde_json::Value {
@@ -5073,6 +5502,7 @@ impl Core {
                 ("autoFocus", p.auto_focus),
                 ("passInput", p.pass_input),
                 ("banner", p.banner),
+                ("focusEnter", p.focus_enter),
             ] {
                 if on {
                     props.insert(k.into(), true.into());
@@ -5106,6 +5536,7 @@ impl Core {
                     Some(Surface::Debug) => "debug",
                     Some(Surface::World) => "world",
                     Some(Surface::Slot { .. }) => "slot",
+                    Some(Surface::Map { .. }) => "map",
                     Some(Surface::Screen | Surface::ScreenOverHost) => "screen",
                     None => continue,
                 };

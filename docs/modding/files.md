@@ -28,6 +28,7 @@ A mod's files are the ones under its `romfs` folder, at the path they have there
 mods/
   01-brighter-ui/romfs/UI/Some/File.bntx.zs      replaces the game's UI/Some/File.bntx.zs
   02-other/romfs/UI/Some/File.bntx.zs            lower in the list: this one is served
+  03-patch/romfs/UI/Other.bntx.zs.lspatch         an asset patch of the game's UI/Other.bntx.zs (below)
 ```
 
 The layers are built at each start, before the game opens its first file, and again while the game runs when a folder
@@ -73,6 +74,62 @@ mods/
 Longshot writes each changed pack on your PC, in `modcache/files/`, and serves it in the game's pack's place. The first
 start after a change looks into the game's packs once to find which carry the members (a few seconds), and keeps what it
 found in `modcache/members.txt`. A start with the same files makes nothing again.
+
+## Asset patches
+
+To change a game file that no typed patch covers (a texture, a model, a sound archive, a table of a format of its
+own), **ship an asset patch, not the whole file**: `romfs/<game path>.lspatch`, a binary patch against the game's file:
+the parts it finds in the game's file are copied from the player's copy, and the rest is stored (your changes, and
+sometimes unchanged bytes around them, [the format](lspatch.md)). It is the recommended way to ship any changed game file:
+
+- your mod carries your changes, not the game's file: what is unchanged is copied from the player's game (a few
+  unchanged bytes beside an edit may be stored with it, [the format](lspatch.md));
+- it is a diff of the **decompressed** file (a `.zs` file's content), so a small edit is a small patch;
+- it names the game file it was made from by its SHA-256: after a game update that changed the file, it is not applied
+  (the log names it, and [`mod asset status`](tools.md#asset) says so) rather than making a damaged file.
+
+```
+mods/
+  04-red-tunic/romfs/Model/Link.bfres.zs.lspatch      patches the game's Model/Link.bfres.zs
+```
+
+Make one with [`Longshot.exe mod asset`](tools.md#asset): `mod asset extract Model/Link.bfres` writes the game's file,
+decompressed, to `extracted-assets/Model/Link.bfres` in your mod's folder; edit it; `mod asset diff` writes the patch.
+`extracted-assets/` is your game's data: a `.gitignore` of its own keeps it out of git whatever your mod's says, and it
+is never packed or shipped. A mod that
+already ships whole game files turns each into a patch with `mod asset to-patch <path>`.
+
+How it is served:
+
+- A patch applies onto **the game's own file**, never onto what a mod above it serves (the patch names the game file's
+  hash, and another mod's copy is not it). The result is your mod's copy of the path, as if you shipped that file whole,
+  written in `modcache/files/` once: last layer wins, an archive several mods change is made one of their copies (so an
+  asset patch of a pack and another mod's whole pack merge member by member), and member files and typed patches go into
+  it as into any file.
+- A mod that ships both a file and its patch: the whole file is served (the log says so).
+- Two mods that patch or replace one path: the mod lower in the list is served, and the log says which.
+- The format is open: [the `.lspatch` format](lspatch.md), with test vectors, for other tools and loaders.
+
+## Emulator mods: `romfslite` and `romfs_ext`
+
+A mod in the emulators' layout (a folder with no `mod.toml`, or one [imported](tools.md#sources-and-the-store)) may
+have the RomFS folders the emulators of yuzu's lineage read besides `romfs/`, and Longshot serves them as they do:
+
+- **`romfslite/`** (Atmosphere 1.9.5's): a second folder of files, under the mod's `romfs/` (a path both have is
+  served from `romfs/`).
+- **`romfs_ext/<path>.ips`**: an IPS or IPS32 patch of the RomFS file at `<path>`, applied to **the file's bytes as
+  stored**, so for a `.zs` file to its compressed frame. It patches the file the layers serve (a mod's copy, or the
+  game's own). Of several mods' `.ips` for one path only the one of the mod lowest in the list applies, as an emulator
+  applies one. As on the emulators, a record past the file's end refuses the whole patch, one that runs past it is cut
+  there (a patch never grows a file), and a patch with no end marker is refused: the file is served as it was, and the
+  log says so. The patched file is served whole, so several mods' copies of that path are not merged. Unlike on the emulators, a
+  file larger than 256 MiB is not patched (the log says so).
+- **`romfs_ext/<path>.stub`**: the file or folder at `<path>` is taken out of the RomFS (any mod's stub): the game's
+  open of it finds nothing. A folder listing still names a removed game file.
+
+An `.lspatch` in such a mod's `romfs/` or `romfslite/` is an asset patch, as in any mod. Prefer it to IPS for anything
+new: an IPS patch works on compressed bytes and does not know which version of the file it was made for, so a game
+update can turn it into a damaged file.
 
 ## Typed patches: changing keys, not whole files
 
@@ -170,7 +227,8 @@ lists its placed actors, each named by its 64-bit `Hash`, written as `"0x"` and 
 
 `add` appends the placement with its `Hash` and `Phive`/`Placement`/`ID` set to the hash (a hash the file has already
 does not add), its `Translate`, `Rotate` (radians) and `Scale` numbers as floats and its `SRTHash` as a uint; `set`
-changes a path inside the placement, `remove` takes it out. Choose a hash no other mod will: a content module's
+changes a path inside the placement (a `Translate`, `Rotate` or `Scale` it lacks, left at the game's default, is made
+first), `remove` takes it out. Choose a hash no other mod will: a content module's
 placements get one made of the mod's id.
 
 A `set` with `"rail"` in place of `path` and `value` makes the placement **follow a rail** of the same file (below):
@@ -275,8 +333,8 @@ rails are one too; two links of one placement to different placements both apply
 
 The game's cutscenes and the scripted moments around them (a song played, a chest opened, a door's question) are **event
 flows** (`Event/EventFlow/<name>.bfevfl.zs`): graphs of events, each an action of an actor, a switch on a query, a fork, a
-call into another flow. A `"flow"` patch adds events to one and routes around the game's, by the flow's own event names,
-so the mod ships no part of the game's file:
+call into another flow. A `"flow"` patch adds events to one and routes around the game's, and gives the game's events
+new values for their params, by the flow's own event names, so the mod ships no part of the game's file:
 
 ```json
 { "target": "Event/EventFlow/Dm_SY_Ocarina.bfevfl.zs",
@@ -286,30 +344,63 @@ so the mod ships no part of the game's file:
     { "op": "branch", "id": "TuneIfSung", "before": "Event171", "flag": ":Sung", "then": "Tune" } ] }
 ```
 
-- **`action`** adds an action event: an `actor` and its `action` the flow already has (the game's own actions, by their
-  names in it), its `params` (a bool, a whole number, another number or text each; none: no params), then `next` (an
-  event; none: its branch ends there).
+- **`action`** adds an action event: an `actor` and its `action`, by their names (the game's own, as its flows name
+  them), its `params` (a bool, a whole number, another number or text each; none: no params), then `next` (an event;
+  none: its branch ends there). An actor the flow does not have is added to it, bound as the game binds the actors of a
+  scene it finds by name (`"actor": "Animal_Epona_Adult"` in a flow that never named her); an action an actor of the flow
+  does not have is added to that actor's list, after the game's own. Nothing is added for an op that does not apply. The
+  name must be one the game knows for that actor: an action the game has no code for does nothing, or stops the event.
 - **`branch`** checks a bool game flag before an event: whatever went to `before` goes to the check instead (the events
   before it, a switch's cases, a fork's branches, an entry point that started there), which goes on to `before` while the
   flag is clear and to `then` while it is set. (It is the game's own check, `EventQueryIsGameDataBool`, which answers 0
   for a set flag and 1 for a clear one: in a flow you read, a check's case 0 is the flag set.) A fork's join is never
   moved: the fork still waits on its own. Two checks before one event chain, the later one on the earlier one's clear
-  side. The flag may be the game's own, by its name,
+  side. A flow that never checks a flag gets the game's `GameDataActor` and its query added. The flag may be the game's
+  own, by its name,
   or a mod's [content flag](content.md#flags) by its id, as the runtime takes your content: `":Sung"` is your mod's
   own, `"owner/name:Sung"` another mod's. The mod's script sets it, and the flow reads it as it gets there.
+- **`params`** gives an `event` of the flow new values for params it has: an action's, a switch's query's, a subflow's
+  (the values a call of another flow passes). `set` names 1 to 32 of them, as the event names them, each a value of the
+  param's own type: a bool for a bool, a whole number of 32 bits for an int (`3`, not `3.0`), a number a 32-bit float
+  holds for a float (any number in its range; a whole one past 16777216 only when the float holds it exactly, however
+  it is written: `16777217`, `16777217.0` and `1.6777217e7` alike), text for text. A number the file cannot keep as
+  written (a whole one past 64 bits, or past 2^53 where a double skips it, a nonzero one so small it reads as 0)
+  refuses the patch file as it is read. The event's other params stay as they are. An event the flow does not have, a fork or a join (they have no
+  params), a param the event does not have (the log lists the ones it has), a value of another type or one the param
+  cannot hold, or a param that is none of those four (an argument of the flow, wide text, an array, an actor) is
+  refused, the op whole. The event is named by its name in the flow alone (an `id` of this patch that is the same
+  names this patch's own new event, not the flow's). It may be another mod's new event, by its name in the flow
+  (`"owner/name.Tune"`), but not one of this patch's own (an `action` op gives its params itself), and a check an earlier patch's `branch` added
+  keeps its flag: a `GameDataName` or `Index` set on it is refused, since the loop guard below counted on that flag.
+  Two `params` ops of one event both apply, a later one's value of a param over an earlier one's. With made-up names:
+
+  ```json
+  { "op": "params", "event": "Event40", "set": { "ActorName": "Item_Made", "Count": 3 } }
+  ```
+
+  The event is written again pointing at its new values (the game's own stay in the file, unused by it).
 - An event is named by its name in the flow (`"Event171"`) or by an `id` an op before it in the same patch gave. Each op's
   `id` is the mod's own (a letter, then letters and digits, at most 24); its event's name in the flow is the mod's name,
   a `.` and the id, so two mods' ids never meet.
-- An op that does not apply (an event, an actor or an action the flow does not have, an id used twice, a text param over
-  65535 bytes, the longest a flow holds) is left out, the rest applied, and the log says why.
+- A `branch` may not route to itself: when `then`, followed by each event's `next` and by every case of a switch or subflow switch and a fork's
+  branches (this patch's checks, an earlier patch's, the flow's own), comes to `before`, that link now goes to the check, and the event would loop forever (the game aborts). Such a check is refused, and the log names the event
+  that goes back to `before`. The usual slip is an `action` whose `next` is the `before` of the branch that leads to it:
+  give the action the event after `before` as its `next`, or put the check before another event. A check of a flag
+  that one of the patch's checks read just before (no action between) takes only the case that flag's value takes. A check with too many routes to follow (over 65536 combinations of the
+  flags its route reads) is refused too.
+- An op that does not apply (an event the flow does not have, an id used twice, a text param over 65535 bytes, the
+  longest a flow holds, a check that would route to itself, a param the event does not have or of another type, a
+  number its param cannot hold, another patch's check's flag) is left out, the rest applied, and the log says why.
 - A flow patch applies to an event flow alone, by the file's own header: one aimed at another file fails by itself, and
   that file's other patches still apply. A flow whose flowchart or events are not before its relocation table (a
   damaged file, or one in its place) takes no flow patch. The patches of one flow are applied in the order of the mods in the list, each on
-  what the ones before it made. They are never a conflict: each mod's events are its own.
+  what the ones before it made. Their new events are never a conflict: each mod's events are its own. Two mods whose
+  `params` ops set one param of one event to different values are: the log names it, and the later mod's value is used.
+  Each mod's value is the last its patch files and ops set, as they apply.
 
 To see a flow's events and their names, read your own copy of the file with any BFEVFL reader (the
 [evfl](https://github.com/leoetlino/evfl) library prints them). The patched flow is written by Longshot's own writer,
-keeping every byte of the game's file as it is and adding the new events after it
+keeping every byte of the game's file as it is and adding the new events (and an event's new params) after it
 (`game/crates/content/src/evfl.rs` has how).
 
 ## The merged-file cache

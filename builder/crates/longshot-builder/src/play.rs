@@ -99,6 +99,7 @@ pub fn wanted(exe: &Path, args: &[String]) -> Option<Vec<String>> {
 struct PlayArgs {
     /// `--profile <id or dir>` overrides the default player profile.
     profile: Option<String>,
+    modpack: Option<String>,
     builds_dir: Option<String>,
     /// The game's arguments: every other one, and all after a `--`.
     rest: Vec<String>,
@@ -120,6 +121,8 @@ fn split_args(args: &[String]) -> PlayArgs {
         };
         if let Some(v) = option("--profile") {
             p.profile = Some(v);
+        } else if let Some(v) = option("--modpack") {
+            p.modpack = Some(v);
         } else if let Some(v) = option("--builds-dir") {
             p.builds_dir = Some(v);
         } else {
@@ -327,7 +330,7 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> SetUp) -> Resu
                     format!(
                         "Longshot isn't set up yet: the profile {} names no game files. Set it up with your launcher \
                          (RecompLauncher's Easy Setup), which builds it from your copy of the game, or build it once \
-                         with longshot-builder build --profile <this profile> --game <your .nup file or dump folder>.",
+                         with longshot-builder build --profile <this profile> --game <your .nup, .nx or dump folder>.",
                         dir.display()
                     ),
                 )
@@ -505,6 +508,12 @@ struct Player<'a> {
     version: &'a Path,
     /// Pass the foreground grant on to the next start after a window restart.
     foreground_restart: bool,
+    /// The game log of the last start, when it had one.
+    last_log: Option<PathBuf>,
+    /// `--benchmark`'s switches, until the start that runs it takes them.
+    benchmark: Option<Vec<(&'static str, String)>>,
+    /// That start, once it ended (its result is read from its log).
+    benchmark_ran: Option<crate::benchmark::Ran>,
 }
 
 impl Host for Player<'_> {
@@ -578,12 +587,17 @@ impl Host for Player<'_> {
             // (the mod store: the profile's mods from sources, read through their records; the sandbox reads it)
             .env(play::MOD_STORE_VAR, play::mod_store())
             .envs(self.env.iter().map(|(k, v)| (k, v)));
+        play::game_profile(&mut c, profile);
         // (a restart the game asked for: not a Safe start again, nor --set's settings, which were the first start's)
         if again {
             for var in play::ONE_OFF_VARS {
                 c.env_remove(var);
             }
         }
+        // (the benchmark: --benchmark's at its first start, else the menu's request, at any start: this start alone runs
+        // it; benchmark.rs)
+        let prepare = args.iter().any(|a| a == "--prepare-shaders");
+        let benchmark = crate::benchmark::arm(&mut c, &mut self.benchmark, profile, prepare);
         if managed {
             c.env("LONGSHOT_LAUNCHER_STARTUP", "1");
         } else {
@@ -610,9 +624,13 @@ impl Host for Player<'_> {
         let log = (!args.iter().any(|a| a == "--prepare-shaders"))
             .then(|| build_core::game_log::open(&log_dir, &tails))
             .flatten();
+        self.last_log = log.as_ref().map(|(path, _)| path.clone());
         let nowhere = build_core::game_log::nowhere();
         // (with a log file or without one: every start's stderr goes through the redacting relay)
         let stderr_tee = redacting_tee(log.map(|(_, file)| file), &tails, nowhere);
+        // (a benchmark start's result and stopped lines, from this child's own stream: the log file it shares with any
+        // other start of the folder (another profile's) may be another run's by the time it is read)
+        let benchmark_lines = stderr_tee.as_ref().filter(|_| benchmark).map(|t| t.keep_lines(crate::benchmark::TAG));
         // (the crash block: a crashing game writes its numbers there and waits; the builder reads the game from outside
         // and writes the record after the run, build_core::crash_block, crash::record)
         let block = build_core::crash_block::Block::new()
@@ -636,6 +654,13 @@ impl Host for Player<'_> {
         let status = build_core::run_game_with(
             &mut c,
             &mut |pid| {
+                if modhook::packs::parent(profile).is_some() {
+                    let folder = crate::after::folder_of(program);
+                    let stamp = folder.file_name().and_then(|s| s.to_str()).unwrap_or("default");
+                    if let Err(e) = modhook::packs::remember(profile, self.version, stamp, true) {
+                        tracing::warn!("could not record pack build: {e}");
+                    }
+                }
                 if foreground {
                     build_core::allow_game_foreground(pid);
                 }
@@ -682,6 +707,13 @@ impl Host for Player<'_> {
             let end = block.as_ref().map(build_core::crash_block::Block::end).unwrap_or_default();
             crate::after::after_game(&paths, pid, started, status, watch.oom(), end);
         }
+        if benchmark {
+            self.benchmark_ran = Some(crate::benchmark::Ran {
+                log: self.last_log.clone(),
+                lines: benchmark_lines.map(|k| k.text()),
+                status: exit_status(status),
+            });
+        }
         Ok(play::Started { status: exit_status(status), restart: restart.action })
     }
 
@@ -718,7 +750,17 @@ pub fn request(req: PlayRequest) -> Result<(Vec<String>, modhook::Env), String> 
         .profile
         .to_str()
         .ok_or_else(|| format!("the profile folder {} is not named in Unicode", req.profile.display()))?;
-    let mut args = vec!["--profile".to_string(), profile.to_string(), "--".to_string()];
+    let mut args = if let Some(parent) = modhook::packs::parent(&req.profile) {
+        vec![
+            "--profile".to_string(),
+            parent.to_string_lossy().into_owned(),
+            "--modpack".to_string(),
+            req.profile.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            "--".to_string(),
+        ]
+    } else {
+        vec!["--profile".to_string(), profile.to_string(), "--".to_string()]
+    };
     for a in req.game_args {
         args.push(a.into_string().map_err(|a| format!("the game's argument {a:?} is not Unicode"))?);
     }
@@ -974,6 +1016,24 @@ pub fn run_with(
         env.retain(|(k, _)| k != play::SET_VAR);
         env.push((play::SET_VAR.into(), joined.into()));
     }
+    // (--benchmark [--passes N] [--preset P] [--benchmark-out FILE]: the game's built-in benchmark, LONGSHOT_BENCHMARK=cli; its result
+    // read from the run's log after the game ends: benchmark.rs)
+    let benchmark = match crate::benchmark::take_args(&mut args) {
+        Ok(b) => b,
+        Err(why) => {
+            let _ = crate::usage_error(why, json);
+            return 2;
+        }
+    };
+    // (its switches given to its start alone, by Player::start: never to a restart)
+    let benchmark_vars = benchmark.as_ref().map(|b| {
+        let set = env
+            .iter()
+            .find(|(k, _)| k == play::SET_VAR)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var_os(play::SET_VAR));
+        crate::benchmark::vars("cli", b.passes, b.preset, set.as_deref())
+    });
     // A directly launched portable version reads the same NFC tags as its launcher.
     if let Some((data, _)) = exe.parent().and_then(build_driver::layout::portable_launcher_folders)
         && !env.iter().any(|(k, _)| k == "LONGSHOT_NFC_DIR")
@@ -985,7 +1045,7 @@ pub fn run_with(
     }
     let env = env.as_slice();
     crate::after::set_builder(release, builder);
-    let PlayArgs { profile, builds_dir, rest } = split_args(&args);
+    let PlayArgs { profile, modpack, builds_dir, rest } = split_args(&args);
     if let Some(dir) = builds_dir {
         if dir.is_empty() {
             say("--builds-dir needs a directory.", true, true);
@@ -1054,11 +1114,39 @@ pub fn run_with(
     if let Some(modules) = upscalers {
         p.upscalers = modules;
     }
+    let profile = if let Some(name) = modpack {
+        match modhook::packs::resolve(&profile, &name) {
+            Ok(dir) => dir,
+            Err(e) => {
+                say(&e.to_string(), true, true);
+                return FAILED;
+            }
+        }
+    } else {
+        profile
+    };
+    if modhook::packs::parent(&profile).is_some()
+        && !env.iter().any(|(key, _)| key == play::SAFE_START_VAR)
+        && let Err(why) = check_pack(&version, &profile)
+    {
+        say(&why, true, true);
+        return FAILED;
+    }
     // (a crash record of an earlier run nobody showed: shown first)
     for folder in crate::after::game_folders(&version) {
         crate::after::at_start(&crate::after::paths(&folder, &profile));
     }
-    let mut host = Player { run_build, release, builder, env, version: &version, foreground_restart: false };
+    let mut host = Player {
+        run_build,
+        release,
+        builder,
+        env,
+        version: &version,
+        foreground_restart: false,
+        last_log: None,
+        benchmark: benchmark_vars,
+        benchmark_ran: None,
+    };
     let mut first = true;
     let mut checked = |stale: Option<RebuildReason>, took: std::time::Duration| {
         // (the first check's time from this program's start: longshot.json read and checked)
@@ -1075,8 +1163,12 @@ pub fn run_with(
         build_core::report::Reporter::stdout(crate::output::chosen().format())
             .send(build_core::report::Event::PlayPlan { rebuild: stale.map(RebuildReason::why) });
     };
+    let mut played_through = false;
     let status = match play::play(&version, &profile, &p, builder, &rest, &build_driver::env, &mut host, &mut checked) {
-        Played::Exited(status) => status,
+        Played::Exited(status) => {
+            played_through = true;
+            status
+        }
         Played::UpdateFailed(text) => {
             say(&text, true, true);
             FAILED
@@ -1110,7 +1202,31 @@ pub fn run_with(
     };
     build_driver::storage::prune_if_due(&said);
     crate::after::wait_sent();
-    status
+    // (the benchmark's result, from its start's log, in play's output format; a play that never ended a game had none)
+    match &benchmark {
+        Some(b) => crate::benchmark::report(
+            b,
+            host.benchmark_ran.as_ref().filter(|_| played_through),
+            crate::output::chosen().format(),
+            Box::new(std::io::stdout()),
+        ),
+        None => status,
+    }
+}
+
+/// The same check as the launcher's version picker, using the selected builder and store.
+pub(crate) fn check_pack(version: &Path, dir: &Path) -> Result<(), String> {
+    let cx = modhook::BuilderCx::resolve(
+        version,
+        Some(dir),
+        build_driver::layout::cache_root(build_driver::env_os),
+        modhook::Output::Text,
+        &|_| std::process::ExitCode::FAILURE,
+        &|_| false,
+    );
+    build_driver::read::source_mods_whole(&cx.cache_dir, dir, &mut |line| eprintln!("{line}"))
+        .map_err(|e| e.to_string())?;
+    modhook::with_modtool(&cx, |m| modhook::packs::require_fit(m).map_err(|e| e.to_string()))
 }
 
 #[cfg(test)]
@@ -1190,6 +1306,7 @@ mod tests {
     fn its_own_options_are_taken_and_the_rest_goes_to_the_game() {
         let play = |profile: Option<&str>, rest: &str| PlayArgs {
             profile: profile.map(String::from),
+            modpack: None,
             rest: words(rest),
             ..PlayArgs::default()
         };

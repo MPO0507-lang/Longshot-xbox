@@ -412,7 +412,15 @@ and are one grammar ([below](#handles)):
   place of `SubscribeOptions`. Each of its fields must be a field of the payload of the same type (bool, int, string or
   enum); a listener is called only with the payloads equal to every field it gave. The filter is checked at `on()` as
   an argument is (the generated `EventFilter`'s `parse`), kept with the subscription, and compared at each fire, field
-  by field of the same name, before the payload is made into a script object.
+  by field of the same name, before the payload is made into a script object. A filter field that is a
+  `list<string>` (`FlagsFilter.flags`) names what the service watches for the listener instead: no payload field
+  matches it, the event is `filter_required`, and the service fires it with a payload made for each listener from its
+  filter (`ScriptHost::fire_each`: `game.flagsChanged`, the changes of the listener's own list). Beside such a
+  list, a `string` field the payload has not is the service's to match too (`FlagsFilter.prefix`, the names it
+  stands for).
+- **Lists in records.** A result record's field may be a `list<T>` of scalars, enums or records declared before it
+  (`FlagsChange.changes`), and an options record's a `list<string>`; the adapter hands an array inside a record over
+  as `Value::List`, at most 4,096 items.
 
 ### Interfaces
 
@@ -667,7 +675,8 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
 9. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (15 to 17), then the
    pad's filters, and what the game reads until the next frame.
 10. The game's moments ([game-events.md](game-events.md)): `game.mapLoading` and `game.mapLoaded` (20, 21),
-    `game.saveWriting` (22), `game.flagChanged` (23) and `game.paused` (24).
+    `game.saveWriting` (22), `game.flagChanged` (23), `game.paused` (24), `game.songPlayed` (29) and
+    `game.flagsChanged` (33); then `items.checksReset` (34) and `progress.changed` (35).
 11. Mods together (`Services::together_step`): the network's events, the workers' messages, calls between mods and
     their answers, mods' events and registries.
 12. The frame's writes (`api::services::writes`), the memory writes, the writes to actors, then a turned-off mod's
@@ -756,6 +765,7 @@ library's `mod.d.ts` with `--lib`, from its exports' isolated declarations (oxc'
 | 9 | `world` (`ray`, `rayAll`) | `state.read` | | A Promise of the first hit (or every hit, nearest first) by kind: the ground, objects, characters and water unless turned off, Link only when turned on, an actor passed through (`ignore`), the hit actor's key for a mod with `actors.read`; cast by the game's physics step after the frame that asked it (at most 64 a frame a mod; null after 4 frames uncast) |
 | 8.6 | `native` (`call`) and native source mods | none (the mod is marked unsafe) | M11 | **Removed**: native C mods are gone; Longshot's own native code is Rust system mods (game/DESIGN.md) |
 | | `behaviour` (`longshot/behaviour`: JavaScript) | `actors.read` | the actor kit | **In** ([behaviour.md](behaviour.md)): scripted components on actor types |
+| | `map` (`longshot/map`, with `map.cursor`), `navi` (`longshot/navi`) | `state.read`, `map.draw`, `navi` | | **In** ([map.md](map.md)), absent where the build places no map site: a marker is a structured `value` (its shape the namespace's `ts_types`), a layer's markers checked and kept on the host and handed to `game_core::map` at the frame's end; a module method making a handle (`add`, `layer.add(marker)`), whose hand-written `ts` loses its first parameter on the handle; the claim `map.game-icons`, which the manifest must name; the services over a `MapGame` the fake game stands in for (`Hosts::map`) |
 | 8.3, 12.4 | `memory`, `romfs`, `hooks` | `memory.read`, `memory.write`, `romfs.read`, `hooks.unsafe` | M11 | **In** ([unsafe.md](unsafe.md)): `bytes` results and parameters; `hooks.listen` by the site's name in the mod's own `sites.toml` (not a namespace a site: a mod's sites are its own, and are known at the build, not to the schema) |
 
 Each later phase (for example one after the job threads join, if plan S1's trace finds it) is a new `[[phase]]` in

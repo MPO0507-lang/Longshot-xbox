@@ -55,6 +55,7 @@ pub fn install(wiring: Wiring) {
         }
     }
     crate::narration::install();
+    crate::title_menu::install();
 }
 
 /// The core's engine callbacks: the host's features first, then the game's features by module.
@@ -64,6 +65,10 @@ pub fn callbacks() -> Vec<EngineCallback> {
         // ---- the host's features on sites (this module) ----
         rust("items.shortcutConfirm", crate::equipment::shortcut_confirm),
         rust("items.nativeSelected", crate::equipment::native_selected),
+        rust("items.quickSelectFilter", crate::quick_select::filter_entry),
+        rust("items.quickSelectGroupedFilter", crate::quick_select::filter_entry),
+        rust("items.quickSelectKeepHiddenAssignment", crate::quick_select::keep_hidden_assignment),
+        rust("magic.fullHighlight", crate::magic::full_highlight),
         rust("items.usableVisual", crate::equipment::usable_visual),
         rust("items.usableCount", crate::equipment::usable_count),
         rust("items.usableStock", crate::equipment::usable_stock),
@@ -136,6 +141,11 @@ fn features() -> Vec<EngineCallback> {
         rust("opening.skipQuery", session::on_opening_skip_query),
         rust("event.skip", session::on_event_skip),
         rust("save.request", session::on_save_request),
+        // ---- the game's dungeon adds a dungeon's item by Longshot's name holds (crate::rewards) ----
+        rust("rewards.dungeonSmallKey", crate::rewards::on_dungeon_small_key),
+        rust("rewards.dungeonMap", crate::rewards::on_dungeon_map),
+        rust("rewards.dungeonCompass", crate::rewards::on_dungeon_compass),
+        rust("rewards.dungeonBossKey", crate::rewards::on_dungeon_boss_key),
         // ---- the camera's turn speed, the movie frames, whole frames, the ocarina's wait, loops (crate::video) ----
         rust("camera.yawSpeed", video::on_camera_yaw_speed),
         rust("camera.pitchSpeed", video::on_camera_pitch_speed),
@@ -192,11 +202,13 @@ fn features() -> Vec<EngineCallback> {
         crate::fixes::tex_compact::ENGINE_CALLBACKS,
         crate::fixes::ocb_hold::ENGINE_CALLBACKS,
         crate::fixes::box_light::ENGINE_CALLBACKS,
+        crate::fixes::owned_horse::ENGINE_CALLBACKS,
         crate::menus::ENGINE_CALLBACKS,
         crate::layouts::ENGINE_CALLBACKS,
         crate::action_prompt::ENGINE_CALLBACKS,
         crate::render::ENGINE_CALLBACKS,
         crate::output::ENGINE_CALLBACKS,
+        crate::map::ENGINE_CALLBACKS,
     ] {
         v.extend(list.iter().map(|&(site, f)| rust(site, f)));
     }
@@ -622,8 +634,11 @@ mod tests {
 pub const MOD_OUTCOME_SITES: &[&str] = &[
     "options.voiceWritten",
     "camera.followYaw",
+    "player.heartAlert",
     "save.captionMgrSize",
     "save.captionMgrMade",
+    "save.captionHeap",
+    "save.captionHeapLoad",
     "save.chooseAuto",
     "save.chooseManual",
     "save.captionRefresh",

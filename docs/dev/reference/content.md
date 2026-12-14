@@ -35,7 +35,8 @@ placement's SRTHash is not known: the FNV-1a 32 of its scale, rotation and posit
 `texts-<code>-<n>.json`, `place-<n>.json`, `change-<n>.json`, `rails-<n>.json`, `anchors-<n>.json`, `walk-<n>.json`,
 `schedule-<n>.json`,
 `flags.json`, `patch-<n>.json`, `pouch.json`), each new or changed actor's pack spec (`packs/`), behaviour-tree changes (`trees/`), the mod's files copied or made on the player's
-PC by a recipe (`skins/`, `romfs/`: `bntx:`, `bwav:`, `zs:`), and `plan.json` last.
+PC by a recipe (`skins/`, `romfs/`: `bntx:`, `bwav:`, `zs:`), the player's own game files an alias copies
+(`romfs/<to>` from `game:<from>`, read whole and written again, a zstd frame for a `.zs`), and `plan.json` last.
 
 **The layers.** Layer 0 is the game's own RomFS; each mod that is on is a layer above it, in the list's order, and a
 path several layers have is served the last layer's copy whole, except an archive several mods ship (a `.zs` whose
@@ -159,6 +160,40 @@ and queues the read (at most 64 wait, all mods together); a reader thread reads 
 - **Components**: the actor's pack (`Pack/Actor/<actor>.pack.zs`), the component resolved and made a document.
 - **Placements**: the map's `Dynamic` and `Static` files. A map's answer is made in parts and settles in parts; the
   reader waits while more than 8 MiB wait to be handed to the mods, and stops a read whose Promise was let go.
+- **Map frames** (`mapFrame`): the map screen's two lists, `Game/MapMenuInfo/MapMenuInfo.game__ui__MapMenuInfo.bgyml`
+  (each place's maps, `BancName`, and their pictures, `TextureName`) and
+  `Game/MapCaptureInfo/MapCaptureInfo.game__MapCaptureInfo.bgyml` (the top-down capture of each place, entry for entry:
+  `CameraPos` the picture's middle, `Height` what it shows along Z), both served as they are (not compressed), and the
+  picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`): its size from its BRTI, the part of it the map is drawn on from
+  its pixels (`content::read::drawn_part`, decoded by the renderer's decoder if it takes them at once, else all of it).
+  The picture lies over the world as a top-down view, +Z down it and +X to its right (seen in the game: Castle Town,
+  Kakariko, the Lost Woods, Jabu-Jabu's Belly). A dungeon's capture (`IsDungeon`) names the stem of its
+  pictures (`UI/CustomTex/Map/Dungeon/<stem>_<floor>_Back`, `_Main`, `_State00_Main`, `_Lv1_Main`..., and `<stem>_All`):
+  its floors are those the game serves a picture of, probed from 9F down to B9 (`content::read::dungeon_floors`), and
+  its size and drawn part the whole dungeon's picture's (`<stem>_All`), else its first floor's. Its floors' heights,
+  places and rooms are the dungeons' maps file's, `Banc/BancBasedResource/MapParam.byml.zs` (decompressed at each
+  call: some 116 KiB, under 0.2 ms; `content::read::floor_params`): by map name, `MinFloor` the lowest floor's
+  number (0 is 1F, -1 B1), `Floor` the floors from it up, each with `TransY` (where it starts in height) and the lists
+  of what its map shows on it (`TBox`, `CollectSign`, `Door`..., each item's `InstanceID` a placement's id), and
+  `Room` each room's `Floor` numbers (a placement's room is its `DefaultDungeonRoomIndex`). Its lists place a few
+  chests and Gold Skulltulas (five, in four dungeons) a floor lower than their height, so the lists come first.
+- **Map pages** (`mapParam`): one page of the maps file, `Banc/BancBasedResource/MapParam.byml.zs`, decompressed at
+  each call (`content::read::map_param`; some 120 KiB). The file's root is a dictionary of pages by map; the read
+  gives a fixed set of its keys, each of one type (`content::read`'s `PAGE_VALUES`, `PAGE_LISTS`, `FLOOR_LISTS`,
+  `ROOM` and the entries' fields), by their own names so a path read is a typed patch's path; a key of another type is
+  left out, and a list's item that is no dictionary is `null`, so indices stay the file's. Its `Door`,
+  `EntranceAnchor`, `StoneTablet`, `PlayerIconAnchor`, `CenterTrans` (a page's areas) and a room's `Entrance` and
+  `AreaAnchor` are not given yet. Beside them: the map screen's place and capture of the page's map (`map_frame`), and
+  its dungeon: its map's game parameters
+  (`Banc/GameBancParam/<map>.game__banc__GameBancParam.bgyml`, through `$parent` up to four deep) name a DungeonParam
+  (`Scene/Component/DungeonParam/<param>.game__scene__DungeonParam.bgyml`), whose `TargetGameData` is the murmur3 of the
+  dungeon's name (`DungeonInfo.<name>`: its map, compass and boss key), the param's name or that name without `_Child` or
+  `_Adult` (`GerudoFortress`); `IsFieldData` marks an area's. A page is at most 256 KiB as JSON (the largest is some
+  24 KiB with every key), written a value at a time into the capped JSON, and its read, the root's lookup with it,
+  takes no more than 4 Mi steps (`MAP_STEPS`: first a byte of the key table each, every key's end looked for once;
+  then an entry or an item looked at, a byte of a key compared, never a key's whole; a list's items may all point at
+  one big entry), past it `MapPageTooLong`; a list, an entry, a value or a key
+  outside the file, or a key of the key table without its end, is `DocBroken`.
 
 The bytes may come from a mod, so nothing in them is trusted: every offset is checked, containers nest to a fixed depth
 and a value's JSON is capped. A file read once (a table, a language's texts) is kept for the session.

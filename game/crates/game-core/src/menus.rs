@@ -55,13 +55,24 @@ pub use host_sys::movie::MenuChoice;
 static SPRINT_MENU_SEEN: AtomicBool = AtomicBool::new(false);
 /// When one last updated (0: never).
 static MENU_NS: AtomicI64 = AtomicI64::new(0);
+/// When the pause screen itself last updated, for Save when the pause manager is unavailable.
+static PAUSE_NS: AtomicI64 = AtomicI64::new(0);
 /// How long after its last update such a screen still counts as up: four frames at 20 a second.
 const MENU_UP_NS: i64 = 200_000_000;
 
 /// Whether the pause menu or one of the panel's pages is up now. Any thread; takes nothing from [`sprint_active`].
 #[must_use]
 pub fn up_now() -> bool {
-    let at = MENU_NS.load(Ordering::Relaxed);
+    recent_menu(&MENU_NS)
+}
+
+/// Whether the pause screen itself updated recently.
+pub(crate) fn pause_up() -> bool {
+    recent_menu(&PAUSE_NS)
+}
+
+fn recent_menu(last: &AtomicI64) -> bool {
+    let at = last.load(Ordering::Relaxed);
     at != 0 && host_sys::time::now_ns() - at < MENU_UP_NS
 }
 
@@ -89,19 +100,17 @@ pub fn title_up() -> bool {
     at != 0 && host_sys::time::now_ns() - at < TITLE_UP_NS
 }
 
-fn title_tick(screen: u64) {
-    if mem::read::<u64>(screen, 0) == Some(layout::TITLE_SCREEN_VTABLE) {
+/// Record which screen updated before platform-specific mouse handling.
+pub(crate) fn note_screen(vt: u64) {
+    if vt == layout::TITLE_SCREEN_VTABLE {
         TITLE_NS.store(host_sys::time::now_ns(), Ordering::Relaxed);
-    }
-}
-
-fn sprint_menu_tick(screen: u64) {
-    if screen == 0 {
-        return;
-    }
-    if mem::read::<u64>(screen, 0).is_some_and(|vt| layout::SPRINT_MENU_VTABLES.contains(&vt)) {
+    } else if layout::SPRINT_MENU_VTABLES.contains(&vt) {
+        let now = host_sys::time::now_ns();
         SPRINT_MENU_SEEN.store(true, Ordering::Relaxed);
-        MENU_NS.store(host_sys::time::now_ns(), Ordering::Relaxed);
+        MENU_NS.store(now, Ordering::Relaxed);
+        if vt == layout::PAUSE_SCREEN_VTABLE {
+            PAUSE_NS.store(now, Ordering::Relaxed);
+        }
     }
 }
 
@@ -140,7 +149,7 @@ fn text_at(a: u64, cap: usize) -> String {
 }
 
 /// The screen's list of entries: `f(button)` for each, at most `max`; how many there were.
-fn each_entry(screen: u64, max: usize, mut f: impl FnMut(u64)) -> usize {
+pub(crate) fn each_entry(screen: u64, max: usize, mut f: impl FnMut(u64)) -> usize {
     let head = screen.wrapping_add(layout::SCREEN_LIST_HEAD);
     let off = layout::SCREEN_LIST_OFFSET.read(screen).unwrap_or(0);
     let mut node = layout::SCREEN_LIST_FIRST.read(screen).unwrap_or(0);
@@ -449,6 +458,27 @@ fn prompt_at(x: f32, y: f32) -> Option<u32> {
     })
 }
 
+/// The pause menu's button hints shown now (the panel frame's guides, [`panel_frame`]): each one's box in the layout's
+/// units (x0, y0, x1, y1; y up), as the prompts' clicks read them. The map's area keeps above them.
+#[must_use]
+pub fn panel_guides(frame: u64) -> Vec<[f32; 4]> {
+    let (count_at, panes_at) = layout::PAUSE_OVERLAY_GUIDES;
+    if mem::read::<u64>(frame, 0) != Some(layout::PAUSE_OVERLAY_VTABLE) {
+        return Vec::new();
+    }
+    let count = mem::read::<i32>(frame, count_at).unwrap_or(0).clamp(0, 16);
+    let Some(panes) = mem::read_ptr(frame, panes_at) else { return Vec::new() };
+    (0..u64::try_from(count).unwrap_or(0))
+        .filter_map(|i| {
+            let pane = mem::read_ptr(panes, 8 * i)?;
+            let shown = mem::read::<u32>(pane, layout::GUIDE_PANE_FLAGS)? & 1 != 0;
+            let alpha = mem::read::<f32>(pane, layout::GUIDE_PANE_ALPHA)?;
+            let r = pane_rect(pane)?;
+            (shown && alpha > 0.5).then_some([r.x0, r.y0, r.x1, r.y1])
+        })
+        .collect()
+}
+
 /// Whether `overlay` is the system screens' overlay (for the trace's hidden guides).
 fn overlay_is_system(overlay: u64) -> bool {
     mem::read::<u64>(overlay, 0) == Some(layout::SYSTEM_OVERLAY_VTABLE)
@@ -599,7 +629,7 @@ fn tab_spread() -> f32 {
 /// -457 to -2, Items 3 to 458, System 463 to 918; the boxes meet in the gaps between, and the L and R signs (at -990
 /// and 990) take the bar past them. A spread bar's places are taken back to these ([`set_tab_spread`]). -1: none.
 fn tab_at(x: f32, y: f32) -> i32 {
-    if !(900.0..=1080.0).contains(&y) {
+    if !(layout::TAB_BAR_FROM_Y..=1080.0).contains(&y) {
         return -1;
     }
     let x = x / tab_spread();
@@ -659,6 +689,19 @@ static TICKS: AtomicU32 = AtomicU32::new(0);
 static MAP_PAGE: AtomicBool = AtomicBool::new(false);
 /// The game's HUD screen, kept as the screens are seen.
 static HUD_SCREEN: AtomicU64 = AtomicU64::new(0);
+
+/// The panel's frame (`MenuOverlay_00`: the pause menu's tab bar and button hints), and when its update last ran.
+static PANEL_FRAME: AtomicU64 = AtomicU64::new(0);
+static PANEL_FRAME_NS: AtomicI64 = AtomicI64::new(0);
+
+/// The panel's frame screen while it runs (its update within the last 200 ms), on every platform: the layout of the
+/// pause menu's tab bar and its button hints, which the map's area keeps clear of (`map::placement`).
+#[must_use]
+pub fn panel_frame() -> Option<u64> {
+    let at = PANEL_FRAME_NS.load(Ordering::Relaxed);
+    let screen = PANEL_FRAME.load(Ordering::Relaxed);
+    (screen != 0 && at != 0 && host_sys::time::now_ns() - at < 200_000_000).then_some(screen)
+}
 
 fn pause_screen() -> u64 {
     PAUSE_SCREEN.load(Ordering::Relaxed)
@@ -1149,7 +1192,7 @@ impl Mouse {
             let k = wheel.unsigned_abs();
             // (the wheel scrolls a list, or turns the pages)
             let (mut list, mut pan_off) = (!keys, keys);
-            let on_tabs = !hidden && self.hit.y > 900.0 && self.hit.y < 1080.0;
+            let on_tabs = !hidden && self.hit.y > layout::TAB_BAR_FROM_Y && self.hit.y < 1080.0;
             let panel_turn = page >= 0 && (keys || on_tabs);
             if panel_turn {
                 self.panel_wheel(page, wheel, now);
@@ -1547,7 +1590,7 @@ impl Mouse {
                     ));
                 }
             }
-        } else if y > 900.0 && y < 1080.0 {
+        } else if y > layout::TAB_BAR_FROM_Y && y < 1080.0 {
             // (the tabs: Key Items, Threads of Time, Map; L and R. Another tab: L to the left, R to the right, stepped
             // toward it in the tick)
             match panel_tab_at(x) {
@@ -1783,10 +1826,14 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
     if screen == 0 {
         return;
     }
-    sprint_menu_tick(screen);
-    title_tick(screen);
+    let vt = peek64(screen);
+    note_screen(vt);
+    if vt == layout::PANEL_FRAME_VTABLE {
+        PANEL_FRAME.store(screen, Ordering::Relaxed);
+        PANEL_FRAME_NS.store(host_sys::time::now_ns(), Ordering::Relaxed);
+    }
     // (before the mouse menus' gate: the mouse's motion turns the item carousel on every platform, host/nn_hid.c)
-    if peek64(screen) == layout::ITEM_CHOICE_VTABLE {
+    if vt == layout::ITEM_CHOICE_VTABLE {
         host_sys::mouse::item_choice_shown();
     }
     if !MOUSE_MENUS {
@@ -1845,6 +1892,7 @@ pub(crate) fn on_menu_focus(cx: &mut SiteCx<'_, '_>) -> i32 {
 pub(crate) fn on_menu_update(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
     let screen = g.x(layout::UPDATE_SCREEN_REG);
+    crate::pause_buttons::on_update(g, screen);
     tick(g, screen);
     if trace() {
         trace_prompts();

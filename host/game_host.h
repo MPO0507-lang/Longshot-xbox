@@ -2,7 +2,7 @@
    ffi.rs is made from it (game/tools/ffi-gen: cargo run -p ffi-gen; docs/dev/reference/ffi.md), so every function and
    global the game's Rust calls is declared here, below the "ffi-gen" line, once, with its doc comment; the host's C
    that defines one includes this header, so the compiler holds the definition to it. The other side of the line is
-   game/game.h, what the game gives the host (generated from the Rust). tests/test_game_boundary.py checks the includes:
+   game/game.h, what the game gives the host (generated from the Rust). tests/repo/tests/game_boundary.rs checks the includes:
    game/ reaches nothing else of host/ or gpu/, and host/ and gpu/ reach the game only through game/game.h.
    game/README.md says what belongs on which side.  The headers it re-exports, each the host's own: -
    the game folder's paths (hos_paths.h: first, as it brings windows.h on Windows and host/posix's on Linux); - guest
@@ -269,8 +269,9 @@ int hos_fs_save_root(char *out, size_t cap);
 /* host/nn_fs.c: lets go of what `hos_fs_save_root` held. */
 void hos_fs_save_end(void);
 /* host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
-   committed with its caption (0 none), and when that was (hos_now_ns). */
-void hos_fs_save_progress(uint32_t *begun, uint32_t *done, int64_t *done_ns);
+   committed with its caption (0 none), and when that was (hos_now_ns). Returns 1 while a progress.sav writer is open
+   or the host is processing its close, else 0. */
+int hos_fs_save_progress(uint32_t *begun, uint32_t *done, int64_t *done_ns);
 /* host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
    3 the heap, 4 an address region), 0 when it is not wholly mapped. */
 int hos_mem_region(uint64_t addr, uint64_t size);
@@ -456,8 +457,10 @@ int hos_input_movie_playing(void);
 int hos_input_movie_action(int live, int *dropped);
 /* The action the game took, recorded (0 none). */
 void hos_input_movie_action_taken(int a);
-/* Link's position after his update: 1 with `to` when he is to be put back there. */
-int hos_input_movie_link(const float pos[3], float to[3]);
+/* Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with
+   `to` when he is to be put there, and `*to_face` the facing to turn him to (NaN: left as it is). */
+int hos_input_movie_link(const float pos[3], float face, const float *vel, float to[3], float *to_face, float to_vel[3],
+                         int *exact);
 /* The game clock in 60ths while a recording runs, else -1 (hos.h). */
 double hos_input_movie_clock(void);
 /* Recording: a menu choice of the mouse's (kind 1 a focus change, `button`; 2 an item choice, `key`). */
@@ -521,9 +524,10 @@ int hos_romfs_case(const char *rel, char *out, size_t cap);
 /* ---- files (host/nn_fs.c, host/game_host.c) */
 /* A file written whole or not at all (`<path>.hosnew` written, flushed and moved over `path`): 1, or 0. */
 int hos_write_whole(const char *path, const void *data, size_t size);
-/* A change of the trust file asked of the builder (a confined game cannot write it): 1 kept, 0
-   refused or failed, -1 no builder. */
-int hos_trust_set(const char *id, const char *key, const char *value);
+/* A change of the trust file asked of the builder (a confined game cannot write it), for the copy of the mod `from`
+   names (its "from"; NULL none, the builder's own): 1 kept, 0 refused or failed (also when the profile has no copy of
+   the mod), 2 not made, the builder finding another copy of the mod in the profile, -1 no builder. */
+int hos_trust_set(const char *id, const char *key, const char *value, const char *from);
 /* host/control.h: a control bridge client the builder handed over (an fd or a handle), the bridge's: 1 taken. */
 int hos_control_adopt(intptr_t h);
 /* A host path's part under the RomFS folder (a pointer into `path`), null when it is not in it. */
@@ -541,6 +545,16 @@ int hos_prompts_startup_file(const char *key, char *out, size_t cap);
 /* The entry the button prompts' font needs in a size table whose entry for the game's font is `entry`: `entry`
    when that fits, 0 when no prompts' font is served. */
 uint32_t hos_prompts_font_entry(uint32_t entry);
+
+/* ---- textures the host makes for the game's own 2D UI to bind (host/nvn_native.c, beside its memory pools and
+   textures): a mod's PNG as a map marker's picture (game_core::map) */
+/* Slot `slot`'s texture (256 slots, each one texture at a time) made again of `width` x `height` pixels (each side 1
+   to 256), rows top first: `format` 0 RGBA8 in sRGB (4 bytes a pixel), 1 one channel (R8, 1 byte: a shadow, as the
+   game's own are). Its storage is guest memory of the slot's own, which the renderer reads as any game texture's, and
+   it is registered in the game's texture pool past the game's own descriptors. The texture's id there (the handle the
+   game's UI binds) once made; 0 when it cannot be (no texture pool yet, a slot or a size out of range, no guest
+   memory). A slot made again keeps its id while the game's pool does; its texture before is released. */
+uint32_t hos_ui_texture_make(uint32_t slot, uint32_t format, uint32_t width, uint32_t height, const uint8_t *pixels);
 
 /* The item carousel ran a frame (host/nn_hid.c): the mouse's motion is no right stick meanwhile, but steps it. */
 void hos_mouse_item_choice_shown(void);

@@ -128,7 +128,7 @@ pub fn taffy_style(c: &Computed, rtl: bool, kind: Kind) -> Style {
     s.scrollbar_width = 0.0;
     match kind {
         Kind::Scroll | Kind::List => s.overflow = taffy::geometry::Point { x: Overflow::Scroll, y: Overflow::Scroll },
-        Kind::Window if s.padding == Rect::zero() => {
+        Kind::Window if !c.padding_set => {
             s.padding = Rect {
                 left: length(WINDOW_PAD),
                 right: length(WINDOW_PAD),
@@ -406,6 +406,12 @@ impl Build<'_, '_, '_, '_> {
                     s.size.width = Dimension::length(w);
                     s.size.height = Dimension::length(h + title_bar(p));
                 }
+            }
+            Kind::MapAnchor | Kind::MapSide => {
+                // (out of the flow, at its root's top-left as wide and tall as its children: painting moves it to its
+                //  spot, or beside the map, each frame with no layout: crate::map)
+                s.position = Position::Absolute;
+                s.inset = Rect { top: length(0.0), left: length(0.0), right: auto(), bottom: auto() };
             }
             Kind::Tabs if self.cx.bar_tabs != Some(id) => s.padding.top = top_plus(&s, TAB_STRIP),
             Kind::List if s.size.height.is_auto() => {

@@ -11,7 +11,7 @@ use game_ui::draw::Frame;
 use game_ui::events::{Event, Kind as Ev, Payload};
 use game_ui::input::{Input, button, flag, nav};
 use game_ui::menu_layout::Screen;
-use game_ui::reference::{Picture, Textures};
+use game_ui::reference::Textures;
 use serde_json::{Value as J, json};
 
 /// The target the fake game draws at.
@@ -29,7 +29,10 @@ struct Inner {
     size: [u32; 2],
     events: Vec<Event>,
     textures: Textures,
-    picture: Option<Picture>,
+    /// The last frame drawn, made a picture only when a test asks for one (`snapshot`): its textures are `textures` as
+    /// they were taken for it, as no later frame came. Most frames are never looked at, and a 1080p picture of each
+    /// was most of the menu's tests' time.
+    frame: Option<Frame>,
     /// The page the test hosts as the Insert menu hosts one (`game.ui.host`): its input is the menu's.
     host: Option<Host>,
     /// The Compact menu setting, which the compact key or button flips, and its asks acted on.
@@ -42,6 +45,14 @@ struct Inner {
     batches: std::collections::HashMap<String, (u64, J)>,
     /// Each World root's place as the main thread last told it (none: not shown), by its mod's serial and its id.
     worlds: std::collections::HashMap<(u32, u32), Option<game_ui::core::WorldPlace>>,
+    /// The maps and their roots' and anchors' places as the main thread last told them (`game.ui.maps`).
+    map: Arc<game_ui::map::MapFrame>,
+    /// Where the test last put the pointer on the picture (a hover, a press, a drag, the wheel; none: off it, or never
+    /// put): where `game.ui.wheel(null)` turns the wheel. A frame's own present moves no pointer.
+    pointer: Option<[f32; 2]>,
+    /// The wheel turned since the last frame (`game.ui.wheel`): where, and its lines (up positive), given the UI with
+    /// the next frame's present and its dt, as the renderer gives it the wheel turned since its last present.
+    wheel: Option<([f32; 2], f32)>,
 }
 
 impl Default for Inner {
@@ -51,7 +62,7 @@ impl Default for Inner {
             size: SIZE,
             events: Vec::new(),
             textures: Textures::default(),
-            picture: None,
+            frame: None,
             host: None,
             compact: false,
             compacts: 0,
@@ -59,6 +70,9 @@ impl Default for Inner {
             theme_resets: 0,
             batches: std::collections::HashMap::new(),
             worlds: std::collections::HashMap::new(),
+            map: Arc::default(),
+            pointer: None,
+            wheel: None,
         }
     }
 }
@@ -110,6 +124,9 @@ impl UiSink for FakeUi {
             if let Msg::World { mod_serial, id, place } = &m {
                 g.worlds.insert((*mod_serial, *id), *place);
             }
+            if let Msg::Map(f) = &m {
+                g.map = Arc::clone(f);
+            }
             g.core.apply(m);
         });
     }
@@ -119,9 +136,9 @@ impl UiSink for FakeUi {
     }
 }
 
-fn draw(g: &mut Inner, f: &Frame) {
-    g.textures.take(f);
-    g.picture = Some(game_ui::reference::render(f, &g.textures));
+fn draw(g: &mut Inner, f: Frame) {
+    g.textures.take(&f);
+    g.frame = Some(f);
 }
 
 impl FakeUi {
@@ -132,11 +149,19 @@ impl FakeUi {
                 input.flags |= flag::MENU_OPEN | flag::HOSTED;
                 input.host = Some(h.clone());
             }
+            if input.flags & flag::POINTER_IN != 0 {
+                g.pointer = Some(input.pointer);
+            }
             if let Some(f) = g.core.tick(&input, g.size[0], g.size[1]) {
-                draw(g, &f);
+                draw(g, f);
             }
             // (compact: the setting flipped, the menu's page laid out so from the next present, as the game's)
-            let asks = g.core.output().compacts;
+            let first = g.core.output();
+            let asks = first.compacts;
+            // (the pause map's pointer, wheel and click no mod's control took: the built-in cursor's, as the game feeds it)
+            if let Some(m) = first.map_cursor {
+                game_core::map::cursor_input(m.mouse, m.wheel, m.click);
+            }
             if asks.wrapping_sub(g.compacts) % 2 == 1 {
                 g.compact = !g.compact;
             }
@@ -165,8 +190,16 @@ impl FakeUi {
             "tick" => {
                 #[allow(clippy::cast_possible_truncation)]
                 let dt = a.as_f64().map_or(1.0 / 60.0, |d| d as f32);
-                // (the present on the host's clock, the fake's: the frame's, as longshot/time's now() reads it)
-                self.tick(&Input { dt, now_ns: host_sys::time::now_ns(), ..Input::default() });
+                // (the present on the host's clock, the fake's: the frame's, as longshot/time's now() reads it; with the
+                //  wheel turned since the last one, at the place it turned)
+                let (wheel_at, lines) = with(|g| g.wheel.take()).map_or((None, 0.0), |(at, l)| (Some(at), l));
+                self.tick(&Input {
+                    dt,
+                    now_ns: host_sys::time::now_ns(),
+                    wheel: [0.0, lines],
+                    wheel_at,
+                    ..Input::default()
+                });
                 Ok(J::Null)
             }
             "tree" => Ok(with(|g| g.core.tree())),
@@ -340,21 +373,76 @@ impl FakeUi {
             }
             "focused" => {
                 let (w, f) = with(|g| g.core.focused());
-                Ok(
-                    json!({ "window": w.map(|k| k.1), "control": f.map(|k| k.1), "pointer": with(|g| g.core.pointer_mode()) }),
-                )
+                let (pointer, entered) = with(|g| (g.core.pointer_mode(), g.core.entered()));
+                Ok(json!({ "window": w.map(|k| k.1), "control": f.map(|k| k.1), "pointer": pointer,
+                    "entered": entered.map(|k| k.1) }))
             }
             // (the pointer moved onto a node's middle (null: off every window), and what it hovers: a control's id)
             "hover" => {
                 // (null: the pointer off the picture, over no window)
                 let (p, flags) = match a {
-                    J::Null => ([-100.0, -100.0], 0),
+                    J::Null => {
+                        with(|g| g.pointer = None);
+                        ([-100.0, -100.0], 0)
+                    }
                     t => {
                         let key = self.target(t)?;
                         (with(|g| g.core.middle_of(key)).ok_or("game.ui.hover: it is not drawn")?, flag::POINTER_IN)
                     }
                 };
                 self.tick(&Input { flags, pointer: p, ..Input::default() });
+                Ok(J::Null)
+            }
+            // (the player turns the mouse wheel over a node's middle (the pointer moved there first), or where the pointer
+            //  is (null): { target, notches }, notches down positive)
+            "wheel" => {
+                let notches = a["notches"].as_f64().filter(|n| n.is_finite() && *n != 0.0 && n.abs() <= 100.0).ok_or(
+                    "game.ui.wheel(target, notches): notches a number, down (up: negative), not 0, at most 100 either \
+                     way",
+                )?;
+                let p = match &a["target"] {
+                    J::Null => {
+                        // (where the pointer was left, while on the picture: a drag may have ended off it)
+                        let (p, size) = with(|g| (g.pointer, g.size));
+                        #[allow(clippy::cast_precision_loss)]
+                        let on = |p: &[f32; 2]| {
+                            (0.0..size[0] as f32).contains(&p[0]) && (0.0..size[1] as f32).contains(&p[1])
+                        };
+                        p.filter(on).ok_or(
+                            "game.ui.wheel(null): the pointer is off the picture: give a target, or hover() one",
+                        )?
+                    }
+                    t => {
+                        let key = self.target(t)?;
+                        with(|g| g.core.middle_of(key)).ok_or("game.ui.wheel: it is not drawn")?
+                    }
+                };
+                // (the UI's input has the wheel in lines, up positive, f32: a whole one a mouse's notch, which flings
+                //  what scrolls; a fraction a touchpad's, followed 1:1. It goes with the next frame's present, as the
+                //  renderer's does with its present's dt, which the touchpad's glide is reckoned over; turned again at
+                //  the same place before that, the two add up, as the renderer's do)
+                #[allow(clippy::cast_possible_truncation)]
+                let lines = -notches as f32;
+                let queued = with(|g| g.wheel);
+                if queued.is_some_and(|(at, _)| at != p) {
+                    return Err("game.ui.wheel: the wheel turned at another place since the last frame: step a frame \
+                                between them (await game.frames(1))"
+                        .into());
+                }
+                let total = queued.map_or(lines, |(_, before)| before + lines);
+                // (the UI takes a delta whose fraction is at most 0.001 as whole notches: a fraction given, and its sum
+                //  with the turn before, keep more than that in f32, as the UI gets them)
+                let whole = |v: f32| v.fract().abs() <= 1e-3;
+                if (notches.fract() != 0.0 && whole(lines)) || (total.fract() != 0.0 && whole(total)) {
+                    return Err("game.ui.wheel: a fraction of a notch is a touchpad's move of more than 0.001 of a \
+                                unit, as the UI gets it (f32; the UI takes less as whole notches)"
+                        .into());
+                }
+                // (all checked: only now the pointer moves onto the target, then the turn waits for its frame)
+                if !a["target"].is_null() {
+                    self.tick(&Input { flags: flag::POINTER_IN, pointer: p, ..Input::default() });
+                }
+                with(|g| g.wheel = Some((p, total)));
                 Ok(J::Null)
             }
             "hovered" => Ok(json!(with(|g| g.core.hovered()).map(|k| k.1))),
@@ -426,6 +514,55 @@ impl FakeUi {
                     })
                     .collect();
                 J::Array(out)
+            })),
+            // (the map screens up and the map roots on them, as the main thread placed them this frame: each view's clip
+            //  in target px, each root's view, each anchor's point in target px (the anchors not listed are hidden))
+            "maps" => Ok(with(|g| {
+                let size = [SIZE[0] as f32, SIZE[1] as f32];
+                let view = |i: usize| {
+                    g.map.views[i].map(|v| {
+                        let c = game_ui::map::to_px(v.clip, size);
+                        json!({ "clip": { "x": c[0], "y": c[1], "width": c[2] - c[0], "height": c[3] - c[1] },
+                            "round": v.round, "alpha": v.alpha,
+                            "cursor": v.cursor.map(|c| json!({ "x": c[0] * size[0], "y": c[1] * size[1] })) })
+                    })
+                };
+                let tree = g.core.tree();
+                let roots: Vec<J> = tree
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|r| r["surface"] == "map")
+                    .map(|r| {
+                        let key = (r["mod"].as_u64().unwrap_or(0) as u32, r["root"].as_u64().unwrap_or(0) as u32);
+                        let on = g
+                            .map
+                            .roots
+                            .get(&key)
+                            .map(|v| if *v == game_ui::map::view::PAUSE { "pause" } else { "minimap" });
+                        // (this root's own anchors: the nodes of its tree, not its mod's other roots')
+                        fn ids(n: &J, out: &mut std::collections::BTreeSet<u64>) {
+                            if let Some(id) = n["id"].as_u64() {
+                                out.insert(id);
+                            }
+                            for c in n["children"].as_array().into_iter().flatten() {
+                                ids(c, out);
+                            }
+                        }
+                        let mut mine = std::collections::BTreeSet::new();
+                        ids(&r["node"], &mut mine);
+                        let anchors: Vec<J> = g
+                            .map
+                            .anchors
+                            .range((key.0, 0)..=(key.0, u32::MAX))
+                            .filter(|((_, node), _)| mine.contains(&u64::from(*node)))
+                            .map(|((_, node), p)| json!({ "node": node, "x": p[0] * size[0], "y": p[1] * size[1] }))
+                            .collect();
+                        json!({ "mod": key.0, "root": r["node"], "on": on, "anchors": anchors })
+                    })
+                    .collect();
+                json!({ "pause": view(0), "minimap": view(1), "roots": roots })
             })),
             // (the player on a window: its close box pressed; its title bar dragged by { dx, dy }; its grip by them)
             "close" | "move" | "resize" => {
@@ -503,7 +640,9 @@ impl FakeUi {
                 Ok(J::Null)
             }
             "snapshot" => {
-                let png = with(|g| g.picture.as_ref().map(Picture::png).unwrap_or_default());
+                let png = with(|g| {
+                    g.frame.as_ref().map(|f| game_ui::reference::render(f, &g.textures).png()).unwrap_or_default()
+                });
                 // (its bytes, which fake.js makes a Uint8Array: what the guide and the tests read)
                 Ok(J::Array(png.into_iter().map(J::from).collect()))
             }

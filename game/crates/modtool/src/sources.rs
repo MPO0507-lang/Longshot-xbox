@@ -18,9 +18,12 @@
 //! under the builder's cache folder:
 //!
 //! - `<cache>/mods/sources.json`: `{"v": 1, "sources": [Source...]}` in the player's order;
-//! - `<cache>/mods/sources/<16 hex of the source's SHA-256>/listing.json`: what the source offered at its last fetch
-//!   (its mods as a repo index lists them, [`Listing`]); a single git mod's releases by commit are kept there too,
-//!   so a refresh fetches only new tags.
+//! - `<cache>/mods/sources/<16 hex of the source's SHA-256>/listing-2.json`: what the source offered at its last
+//!   fetch (its mods as a repo index lists them, [`Listing`]); a single git mod's releases by commit are kept there
+//!   too, so a refresh fetches only new tags. Its releases say what they need (`requires`, `game_builds`), which a
+//!   builder from before them refuses to read: those builders keep their own `listing.json` beside it, never
+//!   written here. One that only has that older file is read from it until its next fetch, its releases by commit
+//!   and its content hash left out, so that fetch reads every tag (and an `.lsmod`) again with what it needs.
 //!
 //! - `<cache>/mods/defaults.json`: `{"v": 1, "added": [URL...]}`, the default repos ([`repo::DEFAULT_REPOS`]) added
 //!   already.
@@ -31,6 +34,11 @@
 //! added, so it does not come back, and `source add` with its URL adds it again (still with its built-in key). Only
 //! its key is special: what it offers is installed through the same review and permissions as any source's.
 //!
+//! A default repo that moved keeps its former URLs ([`repo::DefaultRepo::former`]): a source at one of them is the
+//! repo, moved to its URL when the sources are read (its key, name and place in the order kept, fetched again there),
+//! and `defaults.json` naming one names the repo, so a removed one stays removed. A mod installed from it is found at
+//! the URL it has now.
+//!
 //! Two sources may offer the same mod id: the player's source order decides which one is used, and the clash is shown
 //! ([`Offered::clash`]); releases of two sources are never mixed.
 
@@ -39,12 +47,21 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use mod_store::Data;
+
+use crate::download::DOWNLOAD_MAX;
 use crate::net::{Net, NetError, Watch};
 use crate::ops::OpError;
 use crate::repo::{self, FileRef, GitPin, Release, RepoMod};
 
-/// The most bytes a mod's package or files may have together.
-pub const MOD_MAX: u64 = 512 << 20;
+// What a mod may weigh. Nothing of a mod's files is held in memory (but its `mod.toml`): a download is written to a
+// file of the cache as it arrives, a package unpacked from that file into a scratch folder, and the files put in the
+// store or the profile from there. A download, and a fetched mod's files together (a package's, a git checkout's), are
+// at most `download::DOWNLOAD_MAX` (8 GiB). A mod from the player's own disk (`mod add`'s package or folder, and
+// `mod import`'s emulator-layout folder or `.zip`; a 7z or RAR is extracted first) has no byte limit: only its disk's
+// room, found first (`import::Converted::write`). Everywhere each file is at most `mod_store::FILE_MAX`, an archive
+// keeps its reader's checks (each entry's ratio, its declared size against what it unpacks to, its path), and a mod's
+// files are counted by [`crate::files::FILES_MAX`], its `mod.toml` among them.
 /// The most tags of a single git mod read as releases (the newest).
 pub const TAGS_MAX: usize = 32;
 /// The most sources a player may add.
@@ -119,10 +136,21 @@ pub(crate) fn set_test_defaults(d: Vec<repo::DefaultRepo>) {
     TEST_DEFAULTS.with(|t| *t.borrow_mut() = d);
 }
 
-/// The key built in for a source: a default repo's.
+/// The default repo a source's URL names: its URL now, or one it had before.
+fn default_of(url: &str, path: Option<&str>) -> Option<repo::DefaultRepo> {
+    defaults().into_iter().find(|d| path.is_none() && (d.url == url || d.former.contains(&url)))
+}
+
+/// The key built in for a source: a default repo's (at its URL now or a former one).
 #[must_use]
 pub fn built_in_key(url: &str, path: Option<&str>) -> Option<String> {
-    defaults().into_iter().find(|d| path.is_none() && d.url == url).map(|d| d.key.to_owned())
+    default_of(url, path).map(|d| d.key.to_owned())
+}
+
+/// A source's URL now: a default repo's former URL moved to the one it has now, any other URL as it is.
+#[must_use]
+pub fn moved(url: &str, path: Option<&str>) -> String {
+    default_of(url, path).map_or_else(|| url.to_owned(), |d| d.url.to_owned())
 }
 
 /// `defaults.json`: the default repos added already (a removed one stays removed).
@@ -142,6 +170,11 @@ pub struct SourcesFile {
     /// The sources in the player's order.
     pub sources: Vec<Source>,
 }
+
+/// The listing's file ([`Listing`]); [`LEGACY_LISTING`] is the one of the builders from before releases said what
+/// they need.
+const LISTING: &str = "listing-2.json";
+const LEGACY_LISTING: &str = "listing.json";
 
 /// What a source offered at its last fetch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +267,7 @@ pub fn net_error(e: NetError) -> OpError {
     match e {
         NetError::Cancelled => OpError::new("cancelled", "cancelled"),
         NetError::Refused(_) => OpError::refused(e.to_string()),
+        NetError::NoSpace(..) => OpError::new("no_space", e.to_string()),
         NetError::TooBig(..) | NetError::Failed(_) => OpError::new("network", e.to_string()),
     }
 }
@@ -275,22 +309,27 @@ impl Fetcher<'_> {
                 let sig = self.net.get(&format!("{url}.sig"), repo::SIG_MAX, self.watch).map_err(net_error)?;
                 repo_found(&bytes, &sig, key)
             }
-            Origin::Package(url) => {
-                let bytes = self.net.get(url, MOD_MAX, self.watch).map_err(net_error)?;
-                let m = read_package(&bytes)?;
-                let release = Release { files: vec![FileRef { url: url.clone() }], ..m.release(bytes.len() as u64) };
-                let listing = Listing { content: Some(release.sha256.clone()), ..Listing::default() };
-                Ok(Found {
-                    kind: Kind::Mod,
-                    name: m.name.clone(),
-                    key: None,
-                    listing: Listing { mods: vec![m.offer(vec![release])], ..listing },
-                })
-            }
+            Origin::Package(url) => self.fetch_package(url),
             Origin::Git { url, path } => self.fetch_git(url, path.as_deref(), key, follow_branch, before),
         };
         let _ = std::fs::remove_dir_all(&self.scratch);
         found
+    }
+
+    /// An `.lsmod` source fetched: its package downloaded into the scratch folder and read there. (A function of its
+    /// own, so a failure on the way returns to [`Self::fetch`], which empties the scratch folder whatever happened.)
+    fn fetch_package(&self, url: &str) -> Result<Found, OpError> {
+        let dir = self.sub("package")?;
+        let got = self.net.download(url, DOWNLOAD_MAX, &dir, self.watch).map_err(net_error)?;
+        let m = read_package_file(&got.path, &dir, &download_limits(), Some(DOWNLOAD_MAX), self.watch.cancelled)?;
+        let release = Release { files: vec![FileRef { url: url.to_owned() }], ..m.release(got.size) };
+        let listing = Listing { content: Some(release.sha256.clone()), ..Listing::default() };
+        Ok(Found {
+            kind: Kind::Mod,
+            name: m.name.clone(),
+            key: None,
+            listing: Listing { mods: vec![m.offer(vec![release])], ..listing },
+        })
     }
 
     fn fetch_git(
@@ -324,7 +363,7 @@ impl Fetcher<'_> {
         }
         let pin =
             |commit: &str| GitPin { url: url.to_owned(), commit: commit.to_owned(), path: path.map(str::to_owned) };
-        let head_mod = read_folder(&at(&head_dir))?;
+        let head_mod = read_folder(&at(&head_dir), Some(DOWNLOAD_MAX), self.watch.cancelled)?;
         let mut commits = BTreeMap::new();
         let mut releases: Vec<Release> = Vec::new();
         // (the newest tags: a tag named as a version sorted by it, the rest after in the remote's order)
@@ -342,7 +381,7 @@ impl Fetcher<'_> {
                 None => {
                     let dir = self.sub(&format!("tag{n}"))?;
                     let got = self.net.git_fetch(url, commit, &dir, self.watch).map_err(net_error)?;
-                    let m = match read_folder(&at(&dir)) {
+                    let m = match read_folder(&at(&dir), Some(DOWNLOAD_MAX), self.watch.cancelled) {
                         Ok(m) => m,
                         // (a tag without the mod, or with a manifest this builder refuses, is no release)
                         Err(_) => continue,
@@ -427,22 +466,33 @@ pub struct ModBundle {
     pub size: u64,
     /// Its `dependencies`, as `mod.toml` writes them.
     pub dependencies: Vec<String>,
+    /// Its `requires`: the API features it cannot run without.
+    pub requires: Vec<String>,
+    /// Its `game.builds` (`["*"]`: every build).
+    pub game_builds: Vec<String>,
     /// Its licence.
     pub licence: Option<String>,
     /// Its manifest's `description`.
     pub description: Option<String>,
     /// Its manifest's `sourceCode`.
     pub source_code: Option<String>,
-    /// Its shipped files.
-    pub files: Vec<(String, Vec<u8>)>,
+    /// Its shipped files: each one's path in the mod and where its bytes are (a file of a folder, never read into
+    /// memory but `mod.toml`).
+    pub files: Vec<(String, Data)>,
 }
 
 impl ModBundle {
     /// Of shipped files: the manifest (`mod.toml`) read with the manifest reader (a
-    /// player's mod), the content hash computed.
-    pub fn of(files: Vec<(String, Vec<u8>)>) -> Result<Self, OpError> {
+    /// player's mod), the content hash computed (a file's bytes read in parts).
+    pub fn of(files: Vec<(String, Data)>) -> Result<Self, OpError> {
+        Self::of_watched(files, &|| false)
+    }
+
+    /// [`Self::of`], given up (`cancelled`) when the caller cancels: looked at between the files and between the
+    /// parts of each file hashed, a mod of 8 GiB taking a while.
+    pub fn of_watched(files: Vec<(String, Data)>, cancelled: &dyn Fn() -> bool) -> Result<Self, OpError> {
         use api::manifest::file;
-        let manifest = files.iter().find(|(r, _)| r == file::NAME).ok_or_else(|| {
+        let (_, manifest) = files.iter().find(|(r, _)| r == file::NAME).ok_or_else(|| {
             // (a mod of the older format says so, rather than that its manifest is missing)
             if files.iter().any(|(r, _)| api::manifest::file::is_old_name(r)) {
                 OpError::new("failed", api::manifest::file::OLD_FORMAT)
@@ -450,12 +500,34 @@ impl ModBundle {
                 OpError::new("failed", "no mod.toml at the mod's root")
             }
         })?;
-        let m = api::manifest::parse_toml(&manifest.1, api::manifest::Reader::Player)
+        let manifest = match manifest {
+            Data::Bytes(b) => b.clone(),
+            Data::File(p) => read_capped(p, api::loader::MANIFEST_MAX as u64)?,
+        };
+        let m = api::manifest::parse_toml(&manifest, api::manifest::Reader::Player)
             .map_err(|e| OpError::new("failed", crate::moddir::refusal(&e)))?;
-        let sha256 = crate::hash::of_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())));
-        let size = files.iter().map(|(_, b)| b.len() as u64).sum();
+        let mut digests = Vec::with_capacity(files.len());
+        let mut size = 0u64;
+        let mut buf = vec![0u8; 1 << 16];
+        for (_, d) in &files {
+            let (digest, n) = match d {
+                Data::Bytes(b) => (mods_stamp::hex(&mods_stamp::sha256(b)), b.len() as u64),
+                Data::File(p) => crate::hash::of_file_watched(p, &mut buf, cancelled).map_err(|e| {
+                    if cancelled() {
+                        OpError::new("cancelled", "cancelled")
+                    } else {
+                        OpError::new("failed", e.to_string())
+                    }
+                })?,
+            };
+            digests.push(digest);
+            size = size.saturating_add(n);
+        }
+        let sha256 = mods_stamp::tree_hash_of_digests(
+            files.iter().map(|(r, _)| r.as_str()).zip(digests.iter().map(String::as_str)),
+        );
         // (the dependencies as written: the manifest reader has them parsed, the listing keeps their text)
-        let raw = file::to_value(&manifest.1).unwrap_or_default();
+        let raw = file::to_value(&manifest).unwrap_or_default();
         let dependencies = raw["dependencies"]
             .as_array()
             .map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_owned)).collect())
@@ -473,6 +545,8 @@ impl ModBundle {
             sha256,
             size,
             dependencies,
+            requires: m.requires.clone(),
+            game_builds: m.builds.clone(),
             licence: m.license.clone(),
             description: m.description.clone(),
             source_code: m.source_code.clone(),
@@ -490,8 +564,11 @@ impl ModBundle {
             sha256: self.sha256.clone(),
             size,
             permissions: self.permissions.clone(),
-            replaces_game_files: self.files.iter().any(|(p, _)| p.starts_with("romfs/")),
+            replaces_game_files: self.files.iter().any(|(p, _)| crate::tier::replaces_game_file(p)),
             dependencies: self.dependencies.clone(),
+            requires: self.requires.clone(),
+            // (every build is written as none: what an index leaves out)
+            game_builds: if self.game_builds == ["*"] { Vec::new() } else { self.game_builds.clone() },
             licence: self.licence.clone(),
             ..Release::default()
         }
@@ -519,59 +596,131 @@ fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, OpError> {
     std::fs::read(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))
 }
 
-/// A mod's folder read: its shipped files ([`crate::files::shipped`]), at most [`MOD_MAX`] bytes together.
-pub fn read_folder(dir: &Path) -> Result<ModBundle, OpError> {
+/// A mod's folder read: its shipped files ([`crate::files::shipped`]), each at most `mod_store::FILE_MAX` bytes, at
+/// most `max` bytes together (`None`: any, the player's own disk), never read into memory (but `mod.toml`): the
+/// bundle's files are the folder's, which must stay until they are put.
+pub fn read_folder(dir: &Path, max: Option<u64>, cancelled: &dyn Fn() -> bool) -> Result<ModBundle, OpError> {
     let shipped = crate::files::shipped(dir).map_err(|e| OpError::new("failed", e.to_string()))?;
     let mut files = Vec::with_capacity(shipped.len());
     let mut total = 0u64;
     for f in shipped {
-        let b = read_capped(&f.path, MOD_MAX)?;
-        total = total.saturating_add(b.len() as u64);
-        if total > MOD_MAX {
-            return Err(OpError::new("failed", format!("{}: more than {MOD_MAX} bytes", dir.display())));
+        let len =
+            std::fs::metadata(&f.path).map_err(|e| OpError::new("failed", format!("{}: {e}", f.path.display())))?.len();
+        if len > mod_store::FILE_MAX {
+            return Err(OpError::new(
+                "failed",
+                format!("{}: larger than {} bytes", f.path.display(), mod_store::FILE_MAX),
+            ));
         }
-        files.push((f.rel, b));
+        total = total.saturating_add(len);
+        if let Some(max) = max.filter(|&m| total > m) {
+            return Err(OpError::new("failed", format!("{}: more than {max} bytes", dir.display())));
+        }
+        files.push((f.rel, Data::File(f.path)));
     }
-    ModBundle::of(files)
+    ModBundle::of_watched(files, cancelled)
 }
 
-/// A package's (`.lsmod`'s) shipped files, read with the game's package reader and its limits.
-pub fn package_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, OpError> {
-    let bad = |e: content::archive::ArchiveError| OpError::new("failed", format!("not a mod package: {e}"));
-    let a = content::archive::Archive::open_memory(bytes.to_vec(), None).map_err(bad)?;
-    let mut files = Vec::new();
+/// What a package downloaded may hold: the archive reader's defaults (each entry at most `mod_store::FILE_MAX`, the
+/// ratio, the names), at most [`DOWNLOAD_MAX`] unpacked.
+#[must_use]
+pub fn download_limits() -> content::archive::Limits {
+    content::archive::Limits { max_total: DOWNLOAD_MAX, ..content::archive::Limits::default() }
+}
+
+/// A package (an `.lsmod`, or a `.zip` of a mod's folder) read from its file `path` with the game's package reader and
+/// `limits`: its shipped files chosen by their names in the archive, as a package's files are named (its one top
+/// folder holding the manifest, when the manifest is not at its root, is the mod: the other entries beside it, a
+/// `__MACOSX/` of `._` files, are not the mod's and never choose), each unpacked into a file of its own in `scratch`
+/// (a folder of the cache: refused first, `no_space`, when its disk has no room for them), named by its place in
+/// the archive, never by its name: the bundle's files keep the archive's names as they are, which a folder on a disk
+/// that ignores case would not (`assets/a` and `Assets/b` in one folder). At most `max` bytes together. The bundle's
+/// files are in `scratch`, which must stay until they are put. `cancelled` is looked at as each part is unpacked and
+/// hashed.
+pub fn read_package_file(
+    path: &Path,
+    scratch: &Path,
+    limits: &content::archive::Limits,
+    max: Option<u64>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ModBundle, OpError> {
+    let bad = |e: &dyn std::fmt::Display| OpError::new("failed", format!("not a mod package: {e}"));
+    let gone = || OpError::new("cancelled", "cancelled");
+    // (the archive closed before its file is removed: Windows removes no open file)
+    let a = content::archive::Archive::open(path, Some(limits)).map_err(|e| bad(&e))?;
+    let mut entries: Vec<(String, usize)> = Vec::new();
     for i in 0..a.count() {
         if a.is_folder(i) {
             continue;
         }
         let name = a.name(i).unwrap_or_default().to_owned();
         if !build_core::fsx::relative_ok(&name) {
-            return Err(OpError::new("failed", format!("not a mod package: an entry named {name}")));
+            return Err(bad(&format!("an entry named {name}")));
         }
-        if !crate::files::ships(&name) {
-            continue;
-        }
-        let size = usize::try_from(a.size(i)).unwrap_or(usize::MAX);
-        files.push((name, a.read(i, size).map_err(bad)?));
+        entries.push((name, i));
     }
-    // (a zip of the mod's folder: its one top folder, holding the manifest, is the mod)
+    // (a zip of the mod's folder: its one top folder, holding the manifest, is the mod; chosen by the names that ship)
     let manifest = |n: &str| api::manifest::file::is_name(n);
-    if !files.iter().any(|(n, _)| manifest(n))
-        && let Some((top, _)) = files.iter().find_map(|(n, _)| n.split_once('/').filter(|(_, r)| manifest(r)))
-    {
-        let top = format!("{top}/");
-        if files.iter().all(|(n, _)| n.starts_with(&top)) {
-            files = files.into_iter().map(|(n, b)| (n[top.len()..].to_owned(), b)).collect();
-            files.retain(|(n, _)| crate::files::ships(n));
+    let ships = |n: &str| crate::files::ships(n);
+    let prefix = if entries.iter().any(|(n, _)| manifest(n)) {
+        String::new()
+    } else {
+        match entries.iter().find_map(|(n, _)| n.split_once('/').filter(|(_, r)| manifest(r)).map(|(t, _)| t)) {
+            Some(top) if entries.iter().filter(|(n, _)| ships(n)).all(|(n, _)| n.starts_with(&format!("{top}/"))) => {
+                format!("{top}/")
+            }
+            _ => String::new(),
         }
+    };
+    let chosen: Vec<(String, usize)> = entries
+        .into_iter()
+        .filter_map(|(n, i)| n.strip_prefix(&prefix).map(|r| (r.to_owned(), i)))
+        .filter(|(r, _)| ships(r))
+        .collect();
+    let size = chosen.iter().fold(0u64, |sum, (_, i)| sum.saturating_add(a.size(*i)));
+    if let Some(max) = max.filter(|&m| size > m) {
+        return Err(OpError::new("failed", format!("{}: more than {max} bytes", path.display())));
     }
-    files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    Ok(files)
-}
-
-/// A package read as a mod.
-pub fn read_package(bytes: &[u8]) -> Result<ModBundle, OpError> {
-    ModBundle::of(package_files(bytes)?)
+    std::fs::create_dir_all(scratch).map_err(|e| OpError::new("failed", format!("{}: {e}", scratch.display())))?;
+    let no_space = |free: u64| {
+        OpError::new(
+            "no_space",
+            format!("{}: unpacks to {size} bytes, {free} free on the cache's disk", path.display()),
+        )
+    };
+    if let Some(free) = game_files::disk::free_bytes(scratch).filter(|&f| f < size) {
+        return Err(no_space(free));
+    }
+    let mut files = Vec::with_capacity(chosen.len());
+    for (n, (rel, i)) in chosen.into_iter().enumerate() {
+        if cancelled() {
+            return Err(gone());
+        }
+        let to = scratch.join(format!("{n}.file"));
+        let mut out =
+            std::fs::File::create_new(&to).map_err(|e| OpError::new("failed", format!("{}: {e}", to.display())))?;
+        let mut full = false;
+        let got = a.extract(i, &mut |chunk| {
+            if cancelled() {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            std::io::Write::write_all(&mut out, chunk).inspect_err(|e| {
+                full = e.kind() == std::io::ErrorKind::StorageFull;
+            })
+        });
+        if let Err(e) = got {
+            return Err(if cancelled() {
+                gone()
+            } else if full {
+                no_space(game_files::disk::free_bytes(scratch).unwrap_or(0))
+            } else {
+                bad(&e)
+            });
+        }
+        files.push((rel, Data::File(to)));
+    }
+    drop(a);
+    ModBundle::of_watched(files, cancelled)
 }
 
 /// The sources' file, the listings beside it.
@@ -625,6 +774,21 @@ impl Place {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourcesFile { v: 1, sources: Vec::new() },
             Err(e) => return Err(OpError::new("failed", format!("{}: {e}", self.file().display()))),
         };
+        // (a default repo at a former URL: moved, fetched again there; the same source twice after, kept once, first)
+        for s in &mut f.sources {
+            let now = moved(&s.url, s.path.as_deref());
+            if now != s.url {
+                let old = self.dir_of(s);
+                s.url = now;
+                s.fetched = None;
+                s.error = None;
+                // (its last verified listing comes along, the same key's: it is what it offers until the new address
+                // answers, offline or if the first fetch there fails, and what `mod update` finds first)
+                self.carry_listing(&old, &self.dir_of(s));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        f.sources.retain(|s| seen.insert((s.url.clone(), s.path.clone())));
         let added = self.defaults_added()?;
         for d in defaults() {
             if added.iter().any(|u| u == d.url) || f.sources.iter().any(|s| s.url == d.url && s.path.is_none()) {
@@ -644,8 +808,47 @@ impl Place {
         Ok(f)
     }
 
-    /// The default repos added already.
+    /// A moved source's cached files (its listing) copied to its new folder, when that has no listing yet. The
+    /// listing goes last and whole (written to a temporary name, then linked in), so an interrupted copy leaves none
+    /// there and the next read copies again, and a listing another builder wrote there meanwhile is never replaced.
+    fn carry_listing(&self, from: &Path, to: &Path) {
+        if to.join(LISTING).exists() {
+            return;
+        }
+        let Ok(listing) = std::fs::read(from.join(LISTING)) else { return };
+        let Ok(entries) = std::fs::read_dir(from) else { return };
+        if std::fs::create_dir_all(to).is_err() {
+            return;
+        }
+        for e in entries.flatten() {
+            if e.file_name() != LISTING && e.file_name() != LEGACY_LISTING && e.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::copy(e.path(), to.join(e.file_name()));
+            }
+        }
+        // (never over a listing another builder has written meanwhile, a fresher one from the new address: written
+        // under a temporary name, then linked in, which fails if one is there already)
+        let tmp = build_core::fsx::temporary(&to.join(LISTING));
+        // (on a drive without hard links nothing is carried: the source is fetched again at its new address, as a
+        // rename could replace a listing written meanwhile)
+        if std::fs::write(&tmp, &listing).is_ok() {
+            let _ = std::fs::hard_link(&tmp, to.join(LISTING));
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// The default repos added already, each by its URL now (a former URL moved), once.
     fn defaults_added(&self) -> Result<Vec<String>, OpError> {
+        let mut added = self.defaults_recorded()?;
+        for u in &mut added {
+            *u = moved(u, None);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        added.retain(|u| seen.insert(u.clone()));
+        Ok(added)
+    }
+
+    /// `defaults.json`'s URLs as written.
+    fn defaults_recorded(&self) -> Result<Vec<String>, OpError> {
         let file = self.defaults_file();
         match std::fs::read(&file) {
             Ok(b) => {
@@ -658,20 +861,23 @@ impl Place {
         }
     }
 
-    /// The sources written whole, and every default repo remembered as added: [`Self::read`] added the ones it
-    /// lacked, so a default the player removes after stays removed.
+    /// The sources written whole, and every default repo remembered as added (by its URL now): [`Self::read`] added
+    /// the ones it lacked, so a default the player removes after stays removed.
     pub fn write(&self, f: &SourcesFile) -> Result<(), OpError> {
         let mut text = serde_json::to_vec_pretty(f).map_err(|e| OpError::new("failed", e.to_string()))?;
         text.push(b'\n');
         build_core::fsx::write_atomic(&self.file(), &text).map_err(|e| OpError::new("failed", e.to_string()))?;
-        let mut added = self.defaults_added()?;
-        let before = added.len();
+        // (as recorded, a former URL kept: a builder from before the move, run again, still finds the repo added, and
+        // a removed one stays removed for it too)
+        // (and every default repo by its URL now as well, written out, not only through a former one)
+        let recorded = self.defaults_recorded()?;
+        let mut added = recorded.clone();
         for d in defaults() {
             if !added.iter().any(|u| u == d.url) {
                 added.push(d.url.to_owned());
             }
         }
-        if added.len() == before {
+        if added == recorded {
             return Ok(());
         }
         let mut text = serde_json::to_vec_pretty(&DefaultsFile { v: 1, added })
@@ -683,17 +889,75 @@ impl Place {
     /// A source's last listing (an empty one when it has none).
     #[must_use]
     pub fn listing(&self, s: &Source) -> Listing {
-        std::fs::read(self.dir_of(s).join("listing.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let read = |dir: PathBuf| -> Option<Listing> {
+            let file = |name: &str| std::fs::read(dir.join(name)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            // (an older builder's: its mods until the next fetch, which reads its tags and its `.lsmod` again)
+            file(LISTING).or_else(|| {
+                file(LEGACY_LISTING).map(|l: Listing| Listing { commits: BTreeMap::new(), content: None, ..l })
+            })
+        };
+        if let Some(l) = read(self.dir_of(s)) {
+            return l;
+        }
+        // (a default repo that moved, its listing not carried to its new folder yet (a drive without hard links): the
+        // one last verified at a former URL, until its new address answers)
+        if s.path.is_none()
+            && let Some(d) = defaults().into_iter().find(|d| d.url == s.url)
+        {
+            for former in d.former {
+                let at = Source { url: (*former).to_owned(), ..s.clone() };
+                if let Some(l) = read(self.dir_of(&at)) {
+                    return l;
+                }
+            }
+        }
+        Listing::default()
     }
 
-    /// A source's listing written.
+    /// A source's listing written; and, when the source has none for the older builders (one this builder added),
+    /// one they read: its releases without what they need, never over one they wrote.
     pub fn write_listing(&self, s: &Source, l: &Listing) -> Result<(), OpError> {
-        let text = serde_json::to_vec(l).map_err(|e| OpError::new("failed", e.to_string()))?;
-        build_core::fsx::write_atomic(&self.dir_of(s).join("listing.json"), &text)
-            .map_err(|e| OpError::new("failed", e.to_string()))
+        let dir = self.dir_of(s);
+        let failed = |e: String| OpError::new("failed", e);
+        let text = serde_json::to_vec(l).map_err(|e| failed(e.to_string()))?;
+        build_core::fsx::write_atomic(&dir.join(LISTING), &text).map_err(|e| failed(e.to_string()))?;
+        if !dir.join(LEGACY_LISTING).exists() {
+            let mut older = serde_json::to_value(l).map_err(|e| failed(e.to_string()))?;
+            let mut releases: Vec<&mut serde_json::Value> = Vec::new();
+            if let Some(o) = older.as_object_mut() {
+                for (k, v) in o.iter_mut() {
+                    match (k.as_str(), v) {
+                        ("mods", serde_json::Value::Array(mods)) => releases
+                            .extend(mods.iter_mut().flat_map(|m| m["releases"].as_array_mut().into_iter().flatten())),
+                        ("commits", serde_json::Value::Object(c)) => releases.extend(c.values_mut()),
+                        _ => (),
+                    }
+                }
+            }
+            for r in releases.into_iter().filter_map(serde_json::Value::as_object_mut) {
+                r.remove("requires");
+                r.remove("game_builds");
+            }
+            // (written under a temporary name, then linked in: one an older builder wrote meanwhile stays; on a drive
+            // without hard links, made only where there is none, then written)
+            let to = dir.join(LEGACY_LISTING);
+            let tmp = build_core::fsx::temporary(&to);
+            let older = serde_json::to_vec(&older).map_err(|e| failed(e.to_string()))?;
+            let linked = std::fs::write(&tmp, &older).and_then(|()| std::fs::hard_link(&tmp, &to));
+            let _ = std::fs::remove_file(&tmp);
+            if let Err(e) = linked
+                && e.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                use std::io::Write as _;
+                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&to)
+                    && f.write_all(&older).is_err()
+                {
+                    // (a part written is no listing: the older builder fetches the source again)
+                    let _ = std::fs::remove_file(&to);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -749,18 +1013,6 @@ pub fn offered(place: &Place, sources: &[Source]) -> Vec<Offered> {
     out
 }
 
-/// The newest release of a mod, never a withdrawn one (pre-releases only when the source follows the branch, newest first then).
-#[must_use]
-pub fn newest<'a>(m: &'a RepoMod, s: &Source) -> Option<&'a Release> {
-    let parse = |r: &Release| api::manifest::Version::parse(&r.version, false);
-    if s.follow_branch
-        && let Some(r) = m.releases.iter().find(|r| r.prerelease && !r.withdrawn)
-    {
-        return Some(r);
-    }
-    m.releases.iter().filter(|r| !r.prerelease && !r.withdrawn).max_by_key(|r| parse(r))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -791,12 +1043,88 @@ mod tests {
     }
 
     #[test]
+    fn an_older_builders_listing_is_read_until_the_next_fetch_and_never_written() {
+        let dir = crate::testing::Scratch::new("sources-legacy-listing");
+        let place = Place { root: dir.path().to_path_buf() };
+        let s = Source {
+            url: "https://h/o/r".into(),
+            path: None,
+            kind: Kind::Mod,
+            name: "r".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        let at = place.dir_of(&s);
+        std::fs::create_dir_all(&at).unwrap();
+        let old = r#"{"mods":[{"id":"a/b","releases":[]}],"commits":{"abc":{"version":"1.0.0","api":0,"sha256":"x","size":1}},"content":"h"}"#;
+        std::fs::write(at.join(LEGACY_LISTING), old).unwrap();
+        let l = place.listing(&s);
+        assert_eq!(l.mods.len(), 1, "its mods, until the next fetch");
+        assert!(l.commits.is_empty() && l.content.is_none(), "its tags and its .lsmod read again by that fetch");
+        place.write_listing(&s, &Listing::default()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(at.join(LEGACY_LISTING)).unwrap(),
+            old,
+            "the older builder's own, untouched"
+        );
+        assert!(place.listing(&s).mods.is_empty(), "this builder's own, once written");
+    }
+
+    #[test]
+    fn a_source_this_builder_added_has_a_listing_older_builders_read() {
+        let dir = crate::testing::Scratch::new("sources-seeded-listing");
+        let place = Place { root: dir.path().to_path_buf() };
+        let s = Source {
+            url: "https://h/o/new".into(),
+            path: None,
+            kind: Kind::Mod,
+            name: "new".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        let needs = Release {
+            version: "1.0.0".into(),
+            requires: vec!["player.state.life".into()],
+            game_builds: vec!["e0f3ccfa".into()],
+            ..Release::default()
+        };
+        let l = Listing {
+            mods: vec![RepoMod { id: "a/b".into(), releases: vec![needs.clone()], ..RepoMod::default() }],
+            commits: [("abc".to_owned(), needs)].into_iter().collect(),
+            content: None,
+        };
+        place.write_listing(&s, &l).unwrap();
+        let older = std::fs::read_to_string(place.dir_of(&s).join(LEGACY_LISTING)).unwrap();
+        assert!(older.contains("a/b") && !older.contains("requires") && !older.contains("game_builds"), "{older}");
+        assert_eq!(place.listing(&s), l, "this builder reads its own, with what each release needs");
+    }
+
+    #[test]
     fn a_mod_of_the_older_format_is_told_so() {
-        let files = |names: &[&str]| names.iter().map(|n| ((*n).to_owned(), b"{}".to_vec())).collect::<Vec<_>>();
+        let files =
+            |names: &[&str]| names.iter().map(|n| ((*n).to_owned(), Data::Bytes(b"{}".to_vec()))).collect::<Vec<_>>();
         let e = ModBundle::of(files(&["mod.json", "src/main.ts"])).expect_err("refused");
         assert_eq!(e.text, api::manifest::file::OLD_FORMAT);
         let e = ModBundle::of(files(&["src/main.ts"])).expect_err("refused");
         assert!(e.text.contains("no mod.toml at the mod's root"), "{}", e.text);
+    }
+
+    #[test]
+    fn a_refused_package_leaves_no_scratch_folder() {
+        let tmp = crate::testing::Scratch::new("package-refused");
+        let net = crate::net::FakeNet::default();
+        let url = "https://h/huge-1.0.0.lsmod";
+        net.serve_sized(url, 0, Some(DOWNLOAD_MAX + 1));
+        let watch = Watch::none();
+        let scratch = tmp.path().join("fetch");
+        let fetcher = Fetcher { net: &net, scratch: scratch.clone(), watch: &watch };
+        let e = fetcher.fetch(&Origin::Package(url.into()), None, false, None).expect_err("refused");
+        assert_eq!(e.code, "network", "{}", e.text);
+        assert!(!scratch.exists(), "the scratch folder is left: {}", scratch.display());
     }
 
     #[test]

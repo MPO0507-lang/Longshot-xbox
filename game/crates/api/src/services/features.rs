@@ -32,6 +32,51 @@ fn player_has(bit: u32) -> bool {
 const SPEED_SITES: [&str; 4] =
     ["player.speedMove", "player.speedMoveOther", "player.speedSet", "player.speedSetComponent"];
 
+/// The map screen's core sites (`UIMapMenuScreen`'s page set-up, its page loaded into the icons, the icon update each
+/// drawn frame, `game/sites/sites.toml`): `longshot/map` works through them, and its members are absent when the
+/// build places none (then `game_core::map::available()` says whether all are).
+const MAP_SITES: [&str; 3] = ["map.pageSetup", "map.pageLoaded", "map.iconUpdate"];
+
+/// The marker layers' room in the game's place-icon pools, on top of [`MAP_SITES`].
+const MAP_LAYER_SITES: [&str; 11] = [
+    "map.pageSetup",
+    "map.pageLoaded",
+    "map.iconUpdate",
+    "map.placeListSize",
+    "map.placeListCount",
+    "map.placeSlotsSize",
+    "map.placeSlotsSizeOther",
+    "map.placeSlotsCount",
+    "map.slotNamesSize",
+    "map.slotNamesSizeOther",
+    "map.slotNamesCount",
+];
+
+/// The game icons' overrides, on top of [`MAP_SITES`].
+const MAP_OVERRIDE_SITES: [&str; 11] = [
+    "map.pageSetup",
+    "map.pageLoaded",
+    "map.iconUpdate",
+    "map.chestShown",
+    "map.chestDone",
+    "map.bossShown",
+    "map.tabletsShown",
+    "map.minimapTicks",
+    "map.totals",
+    "map.totalsOther",
+    "map.totalsThird",
+];
+
+/// `longshot/ui`'s map surface (`mount(el, { surface: "map" })`): over the pause map, over the minimap. Both ride on the
+/// map screen's engine, as `longshot/map` does.
+const UI_MAP_SURFACES: [&str; 2] = ["ui.surface.map", "ui.surface.minimap"];
+
+/// A member of `longshot/map` or `longshot/navi` (or one of the two namespaces), or the UI's map surfaces.
+fn is_map(name: &str) -> bool {
+    let member = |prefix: &str| name == prefix || name.starts_with(prefix) && name[prefix.len()..].starts_with('.');
+    member("map") || member("navi") || UI_MAP_SURFACES.contains(&name)
+}
+
 /// Whether this build places the site `site` ([`game_sites::placed`]); a unit test may stand a placement of its own in
 /// for this thread (`with_placed` in this file's tests), as no fake build places some of a feature's sites and not
 /// others.
@@ -123,12 +168,16 @@ fn drawn_for(name: &str, drawn: Drawn) -> bool {
 fn sites_of(name: &str) -> &'static [&'static str] {
     let member = |prefix: &str| name == prefix || name.starts_with(prefix) && name[prefix.len()..].starts_with('.');
     match name {
+        _ if member("map.layer") || member("map.add") => &MAP_LAYER_SITES,
+        _ if member("map.override") => &MAP_OVERRIDE_SITES,
+        _ if member("map") || UI_MAP_SURFACES.contains(&name) => &MAP_SITES,
+        _ if member("navi.say") => &["navi.voiceTick"],
         _ if member("rules.damageTaken") || member("rules.damageDealt") => &["rules.lifeHit"],
         _ if member("rules.actorLife") => &["rules.lifeInitMax", "rules.lifeInit"],
         _ if member("rules.heals") => &["rules.heal"],
         _ if member("rules.falls") => &["rules.fall"],
         _ if member("rules.rupees") => &["rules.rupees"],
-        _ if member("rules.rewards") => &["rewards.drop", "rewards.dropOther", "rewards.gift"],
+        _ if member("rules.rewards") => &["rewards.drop", "rewards.dropOther", "rewards.content", "rewards.gift"],
         _ if member("rules.prices") => &["rules.price", "rules.priceOther"],
         _ if member("rules.bottles") => &["rules.bottle"],
         "actors.setLife"
@@ -146,6 +195,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
             &["actors.pose", "actors.poseInline", "actors.poseLoop", "actors.poseCall", "actors.poseCallOther"]
         }
         "actors.freeze" => &["actors.hold"],
+        "actors.setMaterialVisible" => &["actors.material"],
         // (Link's speed rate scales the speeds the game sets on his controller at these sites, as Movement speed does:
         //  all four are needed, `named_with` checks that; any one here only lets that check run)
         "player.setSpeedRate" | "player.clearSpeedRate" => &SPEED_SITES,
@@ -181,9 +231,26 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     if (PREVIEW_ABSENT.contains(&name) && !previews.iter().any(|p| p == name)) || !drawn_for(name, drawn) {
         return false;
     }
+    // (a stand-in's map screens, the fake game's: here whatever the build places)
+    if drawn.map && is_map(name) {
+        return true;
+    }
+    // (a mod's PNG as a marker's picture: the host's textures bound on the game's panes, with the game's pictures)
+    if name == "map.layer.file" && !game_core::map::host_pictures_available() {
+        return false;
+    }
     let sites = sites_of(name);
     if !sites.is_empty() && !sites.iter().any(|s| placed(s)) {
         return false;
+    }
+    // (the map's and Navi's members need every site of theirs: a layer with no room in the pools, or an override
+    //  whose kind's site is missing, would be taken and never drawn)
+    if is_map(name) && !sites.iter().all(|s| placed(s)) {
+        return false;
+    }
+    // (the UI's map surfaces: the UI's own, but there only with the map screen's engine, before the UI's own prefix)
+    if UI_MAP_SURFACES.contains(&name) {
+        return game_core::map::available();
     }
     if let Some(own) = host_own(name) {
         return own;
@@ -197,15 +264,21 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     match name {
         // (all of its sites, not any of them)
         "game.pauseMenu" | "game.pauseMenu.addButton" => game_core::pause_buttons::available(),
+        "game.titleMenu" | "game.titleMenu.replaceButton" => game_core::title_menu::available(),
         "game.flags"
         | "game.flags.get"
         | "game.flags.has"
         | "game.flags.placement"
+        | "game.flags.getMany"
+        | "game.flags.placements"
         | "game.flags.evaluate"
         | "game.flags.enumValue"
         | "game.flags.enumValues"
         | "game.flags.text"
+        | "game.flags.exists"
+        | "game.flags.kind"
         | "game.flagChanged"
+        | "game.flagsChanged"
         | "game.paused"
         | "game.songPlayed" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
@@ -214,6 +287,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
         "player" | "player.state" => player_has(game_core::player::field::PRESENT),
+        "player.magic" => game_core::magic::read_available(),
+        "player.refillMagic" => game_core::magic::refill_available(),
+        "player.setFullMagicHighlight" => game_core::magic::highlight_available(),
         "player.state.position" => player_has(game_core::player::field::POS),
         "player.state.velocity" => player_has(game_core::player::field::VEL),
         "player.state.life" => player_has(game_core::player::field::LIFE),
@@ -256,11 +332,21 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "world.overlapSphere"
         | "world.overlapCapsule"
         | "world.overlapBox" => game_core::rays::features() & game_core::rays::SHAPES != 0,
+        // (the catalogue ships with Longshot; its states read flags every build has)
+        "progress" | "progress.catalogue" | "progress.lists" | "progress.details" | "progress.text"
+        | "progress.states" | "progress.changed" => true,
         "items" => items.checked || items.granted || items.give || items.held,
-        "items.checked" => items.checked,
+        "items.checked" | "items.checksReset" => items.checked,
         "items.granted" => items.granted,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,
+        "items.equipmentEligible" | "items.setEquipment" | "items.clearEquipment" => game_core::gear::available(),
+        "items.equipmentWorn" => game_core::gear::available(),
+        "items.setEquipmentWorn" | "items.setAccessoryWorn" => game_core::gear::wear_available(),
+        "items.nativeItemEligible" | "items.nativeItemSelected" | "items.selectNativeItem" => {
+            game_core::quick_select::selection_available()
+        }
+        "items.setQuickSelectHidden" => game_core::quick_select::filter_available(),
         "items.registerUsable" | "items.isSelected" | "items.setUsableCount" => game_core::equipment::available(),
         "content.item.independentSlot" => game_core::equipment::independent_slots_available(),
         "rules" | "rules.remove" => rules.damage || rules.spawn,
@@ -297,6 +383,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
             game_core::attach::features() && actors_have(Actors::LIST)
         }
         "actors.answer" => game_core::queries::features() != 0 && actors_have(Actors::LIST),
+        "actors.materials" | "actors.setMaterialVisible" => {
+            game_core::materials::features() && actors_have(Actors::LIST)
+        }
         "actors.pose" | "actors.poseBone" | "actors.setPose" | "actors.clearPose" => {
             game_core::pose::features().pose && actors_have(Actors::LIST)
         }
@@ -325,6 +414,10 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "camera.override.collide" => state_has(st::MODE) && game_core::rays::features() & game_core::rays::ON != 0,
         "camera.follow" => state_has(st::MODE) && actors_have(Actors::LIST),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
+        // (the map screen's engine: its sites placed and every offset it reads found in this build; the layers also
+        //  need the pools grown for their markers)
+        _ if is_map(name) && sites_of(name) == MAP_LAYER_SITES => game_core::map::markers_available(),
+        _ if is_map(name) => game_core::map::available(),
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
         "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),
         // (a namespace or a module the lists above do not name: here when one of its members is)
@@ -341,7 +434,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
 
 /// The host's own services, in every build: `Some(true)`; `None` for one the game decides.
 fn host_own(name: &str) -> Option<bool> {
-    const OWN: [&str; 25] = [
+    const OWN: [&str; 26] = [
         "log",
         "game",
         "game.frame",
@@ -367,8 +460,9 @@ fn host_own(name: &str) -> Option<bool> {
         "modsHost",
         "i18n",
         "stats",
+        "benchmark",
     ];
-    const OWN_PREFIXES: [&str; 19] = [
+    const OWN_PREFIXES: [&str; 20] = [
         "log.",
         "settings.",
         "permissions.",
@@ -388,6 +482,7 @@ fn host_own(name: &str) -> Option<bool> {
         "modsHost.",
         "i18n.",
         "stats.",
+        "benchmark.",
     ];
     if name == "has" || OWN.contains(&name) {
         return Some(true);
@@ -494,6 +589,34 @@ mod tests {
             assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
         }
         assert!(!named("actors.guarded", FeatureKind::Event, false, Drawn::default()), "no guard site placed");
+    }
+
+    /// `longshot/map` and `longshot/navi` are absent where the build places no map site (the stand-in's), and here
+    /// whatever it places once a stand-in draws the map screens (`mod test`'s fake map).
+    #[test]
+    fn the_map_is_here_with_its_sites_or_a_stand_in() {
+        assert_eq!(sites_of("map.layer"), MAP_LAYER_SITES);
+        assert_eq!(sites_of("map.override"), MAP_OVERRIDE_SITES);
+        assert_eq!(sites_of("map.cursor.enable"), MAP_SITES);
+        assert_eq!(sites_of("ui.surface.map"), MAP_SITES);
+        assert_eq!(sites_of("ui.surface.minimap"), MAP_SITES);
+        assert_eq!(sites_of("navi.say"), ["navi.voiceTick"]);
+        assert!(sites_of("navi.lines").is_empty() && sites_of("mapper").is_empty());
+        for name in [
+            "map",
+            "map.layer",
+            "map.layer.file",
+            "map.cursor",
+            "map.changed",
+            "navi.say",
+            "ui.surface.map",
+            "ui.surface.minimap",
+        ] {
+            let kind = Feature::ALL.iter().find(|f| f.name() == name).unwrap_or_else(|| panic!("{name}")).kind();
+            assert!(!named(name, kind, false, Drawn::default()), "{name}: no site, no engine");
+            assert!(named(name, kind, false, Drawn { map: true, ..Drawn::default() }), "{name}: a stand-in");
+        }
+        assert!(!named("actors.list", FeatureKind::Function, false, Drawn { map: true, ..Drawn::default() }));
     }
 
     #[test]

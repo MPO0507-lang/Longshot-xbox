@@ -198,8 +198,9 @@ unsafe extern "C" {
     /// host/nn_fs.c: lets go of what `hos_fs_save_root` held.
     pub fn hos_fs_save_end();
     /// host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
-    /// committed with its caption (0 none), and when that was (hos_now_ns).
-    pub fn hos_fs_save_progress(begun: *mut u32, done: *mut u32, done_ns: *mut i64);
+    /// committed with its caption (0 none), and when that was (hos_now_ns). Returns 1 while a progress.sav writer is open
+    /// or the host is processing its close, else 0.
+    pub fn hos_fs_save_progress(begun: *mut u32, done: *mut u32, done_ns: *mut i64) -> c_int;
     /// host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
     /// 3 the heap, 4 an address region), 0 when it is not wholly mapped.
     pub fn hos_mem_region(addr: u64, size: u64) -> c_int;
@@ -381,8 +382,9 @@ unsafe extern "C" {
     pub fn hos_input_movie_action(live: c_int, dropped: *mut c_int) -> c_int;
     /// The action the game took, recorded (0 none).
     pub fn hos_input_movie_action_taken(a: c_int);
-    /// Link's position after his update: 1 with `to` when he is to be put back there.
-    pub fn hos_input_movie_link(pos: *const f32, to: *mut f32) -> c_int;
+    /// Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with
+    /// `to` when he is to be put there, and `*to_face` the facing to turn him to (NaN: left as it is).
+    pub fn hos_input_movie_link(pos: *const f32, face: f32, vel: *const f32, to: *mut f32, to_face: *mut f32, to_vel: *mut f32, exact: *mut c_int) -> c_int;
     /// The game clock in 60ths while a recording runs, else -1 (hos.h).
     pub fn hos_input_movie_clock() -> c_double;
     /// Recording: a menu choice of the mouse's (kind 1 a focus change, `button`; 2 an item choice, `key`).
@@ -445,9 +447,10 @@ unsafe extern "C" {
     // ---- files (host/nn_fs.c, host/game_host.c) ----
     /// A file written whole or not at all (`<path>.hosnew` written, flushed and moved over `path`): 1, or 0.
     pub fn hos_write_whole(path: *const c_char, data: *const c_void, size: usize) -> c_int;
-    /// A change of the trust file asked of the builder (a confined game cannot write it): 1 kept, 0
-    /// refused or failed, -1 no builder.
-    pub fn hos_trust_set(id: *const c_char, key: *const c_char, value: *const c_char) -> c_int;
+    /// A change of the trust file asked of the builder (a confined game cannot write it), for the copy of the mod `from`
+    /// names (its "from"; NULL none, the builder's own): 1 kept, 0 refused or failed (also when the profile has no copy of
+    /// the mod), 2 not made, the builder finding another copy of the mod in the profile, -1 no builder.
+    pub fn hos_trust_set(id: *const c_char, key: *const c_char, value: *const c_char, from: *const c_char) -> c_int;
     /// host/control.h: a control bridge client the builder handed over (an fd or a handle), the bridge's: 1 taken.
     pub fn hos_control_adopt(h: isize) -> c_int;
     /// A host path's part under the RomFS folder (a pointer into `path`), null when it is not in it.
@@ -465,6 +468,15 @@ unsafe extern "C" {
     /// The entry the button prompts' font needs in a size table whose entry for the game's font is `entry`: `entry`
     /// when that fits, 0 when no prompts' font is served.
     pub fn hos_prompts_font_entry(entry: u32) -> u32;
+
+    // ---- textures the host makes for the game's own 2D UI to bind (host/nvn_native.c, beside its memory pools and textures): a mod's PNG as a map marker's picture (game_core::map) ----
+    /// Slot `slot`'s texture (256 slots, each one texture at a time) made again of `width` x `height` pixels (each side 1
+    /// to 256), rows top first: `format` 0 RGBA8 in sRGB (4 bytes a pixel), 1 one channel (R8, 1 byte: a shadow, as the
+    /// game's own are). Its storage is guest memory of the slot's own, which the renderer reads as any game texture's, and
+    /// it is registered in the game's texture pool past the game's own descriptors. The texture's id there (the handle the
+    /// game's UI binds) once made; 0 when it cannot be (no texture pool yet, a slot or a size out of range, no guest
+    /// memory). A slot made again keeps its id while the game's pool does; its texture before is released.
+    pub fn hos_ui_texture_make(slot: u32, format: u32, width: u32, height: u32, pixels: *const u8) -> u32;
     /// The item carousel ran a frame (host/nn_hid.c): the mouse's motion is no right stick meanwhile, but steps it.
     pub fn hos_mouse_item_choice_shown();
     /// The wheel's notches over the item carousel (host/nn_hid.c presses the row with them), positive away from the player.

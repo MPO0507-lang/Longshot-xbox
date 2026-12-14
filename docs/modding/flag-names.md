@@ -34,7 +34,13 @@ One flag a line, tab-separated, sorted by name; lines starting with `#` are note
 
 A name the player's game does not have (another build, or a line that is wrong) is refused with `UnknownNameError`.
 `flags.has(name)` tells first, for the kinds `get` reads (bool, int, uint, enum) only: it is false for a boolexp or a
-string the game has, so ask `evaluate` (null when it cannot answer) or `text` for those.
+string the game has, so ask `evaluate` (null when it cannot answer) or `text` for those. `flags.exists(name)` tells for
+any kind, and `flags.kind(name)` says which the game keeps, so which call reads it: `boolean`, `integer`, `natural`
+(uint), `enumeration`, `floatingPoint`, `text` (string) or `boolExp`; null for a name the game does not have, or
+before its flags are made (before the title screen; a boolexp is known once the game's list is read).
+
+`flagsChanged`'s `prefix` ([the game's moments](game-events.md#flagschanged)) watches the names of this list beginning
+with it (`"IsGet."`), the bool, int, uint and enum ones the game has.
 
 ## Categories
 
@@ -169,7 +175,7 @@ A name goes in when it hashes to an entry of the game's flag list: the name's Mu
 in name order, with its kind (the `kind` `mod data` gives that hash, in lower case), a category and what is known of
 it; not a name that carries a placement's id. A name found by trying many words against
 many hashes needs more than its hash (one 32-bit match in thousands of tries can be chance): its meaning has to fit
-what the flag holds, or a struct member has to match on its own too. `tests/test_flag_names.py` checks the file's form
+what the flag holds, or a struct member has to match on its own too. `game/crates/modtool/tests/flag_names.rs` checks the file's form
 and that no two names share a hash.
 
 ## Credits
