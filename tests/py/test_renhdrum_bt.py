@@ -179,12 +179,13 @@ fn main() {
 """
 
 
-def find_cc():
-    return os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc") or "cc"
+def find_cc(env):
+    path = env.get("PATH")
+    return env.get("CC") or shutil.which("clang", path=path) or shutil.which("gcc", path=path) or "cc"
 
 
-def find_rustc():
-    return shutil.which("rustc") or "rustc"
+def find_rustc(env):
+    return shutil.which("rustc", path=env.get("PATH")) or "rustc"
 
 
 def tool_env():
@@ -215,8 +216,8 @@ class BluetoothSpeaker(unittest.TestCase):
         #   1) host bt_write() + real RenHDrum DualSenseHapticsDsp/GameAudioMixer net gain == 1x base (L1)
         #   2) hd_encode_side() and HdAmFmEncoding::preset_code() saturate extreme inputs cleanly (L3)
         env = tool_env()
-        cc = find_cc()
-        rustc = find_rustc()
+        cc = find_cc(env)
+        rustc = find_rustc(env)
         target = rustc_target(rustc, env)
         switches = {k for k in env if k.startswith("HOS_PAD_SPEAKER")}
         clean_env = {k: v for k, v in env.items() if k not in switches}
