@@ -196,3 +196,4 @@ int main(void) {
     }
     return 0;
 }
+int hos_headset_pads(uint64_t *raw, int32_t stick[4]) { (void)raw; (void)stick; return 0; }   /* (host/headset_pad.c: no headset) */

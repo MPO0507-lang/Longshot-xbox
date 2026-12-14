@@ -46,3 +46,72 @@ source = "host/nn_hid.c"
 parts = [{between = ["static volatile LONG toggle_reset, hud_bind_generation;", "uint32_t hos_pad_raw("]}, {block = "uint32_t hos_pad_raw("},
          {between = ["static int mouse_vk_slot(", "static int bound_down("]}, {block = "static int bound_down("},
          {block = "static void oc_notes(void)"}, {block = "static uint64_t oc_pad_word("}, {block = "static uint64_t pad_right_stick_way("}]
+
+[headset_pad]
+source = "host/headset_pad.h"
+whole = true
+
+[[headset_pad.mutant]]
+name = "the right hand's A and B swapped"
+replace = [["upper[2] = {HOS_PAD_NORTH, HOS_PAD_EAST}", "upper[2] = {HOS_PAD_NORTH, HOS_PAD_SOUTH}"]]
+
+[[headset_pad.mutant]]
+name = "a pull with no give"
+replace = [["return pull >= (was ? HS_PULL_RELEASE : HS_PULL_PRESS);", "return pull >= HS_PULL_PRESS;"]]
+
+[[headset_pad.mutant]]
+name = "a hand with no controller still pressing"
+replace = [["        if (!x->active) continue;\n        if (x->buttons", "        if (x->buttons"]]
+
+[[headset_pad.mutant]]
+name = "the turn in the room's frame, not the controller's"
+replace = [["const float ax = -q_prev[0], ay = -q_prev[1], az = -q_prev[2], aw = q_prev[3];\n    const float bx = q_now[0], by = q_now[1], bz = q_now[2], bw = q_now[3];",
+            "const float bx = -q_prev[0], by = -q_prev[1], bz = -q_prev[2], bw = q_prev[3];\n    const float ax = q_now[0], ay = q_now[1], az = q_now[2], aw = q_now[3];"]]
+
+[[headset_pad.mutant]]
+name = "the long way round"
+replace = [["if (dw < 0) dx = -dx, dy = -dy, dz = -dz, dw = -dw;", ""]]
+
+[[headset_pad.mutant]]
+name = "Vibration strength not applied"
+replace = [["a *= (float)strength / 100.0f;", ""]]
+
+# (host/headset_pad.c: the controllers' glue, over a stubbed renderer and settings)
+[headset_pad_glue]
+source = "host/headset_pad.c"
+parts = [{block = "static int headset_on(void) {"}, {block = "int hos_headset_pads(uint64_t *raw"},
+         {block = "int hos_headset_live(void) {"}, {block = "int hos_headset_motion(int64_t now"},
+         {between = ["static volatile uint32_t side_amp[2];", "void hos_headset_rumble_side("]},
+         {block = "void hos_headset_rumble_side(int side"}, {block = "void hos_headset_rumble_poll(int64_t now"}]
+
+[[headset_pad_glue.mutant]]
+name = "a pose read again as a new turn"
+replace = [["if (have && (p.seq == last_seq || p.time_ns <= last_ns)) {", "if (0) {"]]
+
+[[headset_pad_glue.mutant]]
+name = "a clock stepping back waited on"
+replace = [["(p.time_ns - last_ns > 100000000 || p.time_ns < last_ns)", "(p.time_ns - last_ns > 100000000)"]]
+
+[[headset_pad_glue.mutant]]
+name = "a gap past 0.1 s read as a turn"
+replace = [["(p.time_ns - last_ns > 100000000 || p.time_ns < last_ns)", "(p.time_ns < last_ns)"]]
+
+[[headset_pad_glue.mutant]]
+name = "the pose's time not handed out"
+replace = [["    *dt_out = dt;\n", ""]]
+
+[[headset_pad_glue.mutant]]
+name = "a recentre read as a flick"
+replace = [["hand != last_hand || p.recentres != last_recentres ||", "hand != last_hand ||"]]
+
+[[headset_pad_glue.mutant]]
+name = "the poll's clock for the turn's time"
+replace = [["const float dt = have ? (float)((p.time_ns - last_ns) / 1e9) : 0;", "const float dt = have ? (float)((now - last_ns) / 1e9) : 0;"]]
+
+[[headset_pad_glue.mutant]]
+name = "the headset row off not tested"
+replace = [["static int headset_on(void) { return HOS_SETTING_START(headset, 0) != 0; }", "static int headset_on(void) { return 1; }"]]
+
+[[headset_pad_glue.mutant]]
+name = "a vibration never asked again"
+replace = [["(a[0] + a[1] <= 0 || now - sent_ns < 50000000)", "1"]]

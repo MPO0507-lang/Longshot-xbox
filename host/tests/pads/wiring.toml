@@ -27,3 +27,20 @@ why = "the host reads the speaker's rows from the game's snapshot (#2434 f)"
 file = "host/hos_sdl.c"
 has = ["pad_headphones_forget(pad);"]
 why = "closing a pad forgets its jack reader (host/tests/pads/headphones)"
+
+# (the VR controllers, host/headset_pad.c: a pad read before Button mapping, the game's vibration on each side, the poll that
+# plays it, and the Aim hand's turn over the poses' own time)
+[[rule]]
+file = "host/nn_hid.c"
+has = ["controlled += hos_headset_pads(&raw, s);", "return env ? !env_value_off(env) : menu != 0 || hos_headset_live();",
+       "hos_headset_rumble_side(dev, fmaxf(vibration_amp[dev][0], vibration_amp[dev][1]));",
+       "hos_headset_rumble_side(0, 0), hos_headset_rumble_side(1, 0);"]
+why = "the controllers are one more pad before the player's mapping, and play the game's vibration and its stop"
+
+[[rule]]
+file = "host/pad_sdl.c"
+has = ["hos_headset_rumble_poll(now, testing, modding ? mod_level / 65535.0f : -1.0f, strength, mode == VIB_MODE_OFF);",
+       "const int vr_read = vr_state >= 0 && vr_used >= other_used;",
+       "const float motion_dt = vr_read && vr_dt > 0 ? vr_dt : (float)(dt_ns / 1e9);",
+       "if (!hos_motion_update(&motion, ma, mg, motion_dt, "]
+why = "the controllers vibrate as the pads do, aim while they were used last, and their turn is integrated over its own time"

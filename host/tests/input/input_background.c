@@ -1100,3 +1100,4 @@ int input_case(const char *name) {
     CHECK(oc_consumed_pads == 0);   /* the note wait stays 0: the ocarina note layer took no pad button */
     return 0;
 }
+int hos_headset_live(void) { return 0; }   /* (host/headset_pad.c: no headset) */

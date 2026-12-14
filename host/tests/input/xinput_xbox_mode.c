@@ -153,3 +153,4 @@ static int no_api_case(void) {
     return LS_DONE();
 }
 int main(int argc, char **argv) { (void)argv; return argc > 1 ? no_api_case() : xbox_mode_case(); }
+int hos_headset_pads(uint64_t *raw, int32_t stick[4]) { (void)raw; (void)stick; return 0; }   /* (host/headset_pad.c: no headset) */

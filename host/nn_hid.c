@@ -1013,6 +1013,10 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     int xinput_pads = 0;
     if (!sdl_pads || poll_xinput_env || xbox_mode_on(now)) xinput_read(now, &raw, s, &xinput_pads);
     if (!sdl_pads && xinput_pads > 0) controlled = xinput_pads;   /* (XInput-only: no SDL pad to count it) */
+    {   /* (longshot) the headset's controllers, one more pad (host/headset_pad.c; the Headset row off: one test) */
+        int hos_headset_pads(uint64_t *raw, int32_t stick[4]);
+        controlled += hos_headset_pads(&raw, s);
+    }
     raw |= pad_right_stick_way(s);
     raw |= pad_left_stick_way(s[0], s[1], (uint64_t)(uint32_t)pad_raw_now & HOS_PAD_LS_MASK);
     /* (while the ocarina waits for a note and the stick plays them: the stick is the notes', not the camera's) */
@@ -1035,9 +1039,11 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
 }
 
 /* Whether the controllers count while another window is in front: HOS_INPUT_BACKGROUND=1 or 0 decides when it is set,
-   otherwise the Insert menu's "Controller in background" row */
+   otherwise the Insert menu's "Controller in background" row, or (longshot) the headset's controllers being there: the
+   player is in the headset, not at the desktop, so they count, with the pads (host/headset_pad.c) */
 static int pads_in_background(const char *env, int menu) {
-    return env ? !env_value_off(env) : menu != 0;
+    int hos_headset_live(void);
+    return env ? !env_value_off(env) : menu != 0 || hos_headset_live();
 }
 
 /* Fast-forward toggle's latch (gameplay's Fast-forward toggle row, on with any trigger): a press of the trigger turns
@@ -2089,6 +2095,8 @@ static void vibration_send(uint64_t handle, uint64_t value) {
     memcpy(v, GP(value), sizeof v);
     const int dev = (G32(handle) >> 16) & 1;
     rumble_map(v, vibration_amp[dev]);
+    void hos_headset_rumble_side(int side, float amp);   /* (longshot) the headset's controller in that hand: host/headset_pad.c */
+    hos_headset_rumble_side(dev, fmaxf(vibration_amp[dev][0], vibration_amp[dev][1]));
     {   /* (longshot) what the game asks for: the first values, then a count now and then */
         static long long n, strong;
         static float peak;
@@ -2122,6 +2130,8 @@ HLE(_ZN2nn3hid6detail15PermitVibrationEb) {
         void rh_push(int side, const float value[4]);
         memset(vibration_amp, 0, sizeof vibration_amp);
         hos_sdl_rumble(0, 0);
+        void hos_headset_rumble_side(int side, float amp);
+        hos_headset_rumble_side(0, 0), hos_headset_rumble_side(1, 0);
         for (int side = 0; side < 2; side++) {
             hos_sdl_rumble_hd(side, idle);
             rh_push(side, idle);

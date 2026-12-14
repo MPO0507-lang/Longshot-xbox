@@ -56,6 +56,8 @@ static SRWLOCK pad_poll_lock = SRWLOCK_INIT;
 static volatile LONG pads_stopped;
 
 #define MAX_PADS 8
+#define MOTION_SRC_HEADSET (-3)   /* (longshot) motion_pad's value while a headset's controller is the source (host/headset_pad.c) */
+int hos_headset_motion(int64_t now, float accel[3], float gyro[3], float *dt, int64_t *used_ns, int *hand);   /* host/headset_pad.c */
 #define MOTION_SRC_HID (-2)   /* (motion_pad's value while a controller read from its HID device is the source: no pad;
                                   its serial is the builder's reader's, game_builder_hid_imu) */
 /* (motion: whether it has the sensors, whether they are on, when to try again after they would not turn on; used_ns:
@@ -398,12 +400,23 @@ static void motion_poll(int64_t now, int count) {
         if (pads[i].gc && pads[i].motion_on && (uint32_t)pads[i].id == hid_pad) hid_sdl = 1;
     const int hid_same = pick >= 0 && hid_sdl;
     const int hid_newer = hid_imu_over_pad(hid_ok, pick >= 0, hid_same, hid_input_ns, pick >= 0 ? pads[pick].used_ns : 0);
+    /* (longshot) the Aim hand's VR controller stands for a pad's motion sensors (host/headset_pad.c), read over a pad or the
+       HID reader while the VR controllers were used last, as the pads take turns: every open pad counts, with a gyroscope
+       or not, so a pad in use without one keeps its own aim while the controllers rest */
+    float vr_a[3], vr_g[3], vr_dt = 0;
+    int64_t vr_used = 0;
+    int vr_hand = -1;
+    const int vr_state = want ? hos_headset_motion(now, vr_a, vr_g, &vr_dt, &vr_used, &vr_hand) : -1;
+    int64_t other_used = hid_ok ? hid_input_ns : 0;
+    for (int i = 0; vr_state >= 0 && i < MAX_PADS; i++)
+        if (pads[i].gc && pads[i].used_ns > other_used) other_used = pads[i].used_ns;
+    const int vr_read = vr_state >= 0 && vr_used >= other_used;
     float a[3], g[3];
-    const int read = pick >= 0 && !hid_newer && hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, a, 3) &&
+    const int read = !vr_read && pick >= 0 && !hid_newer && hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, a, 3) &&
                      hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_GYRO, g, 3);
-    const int hid_read = hid_ok && !read;
+    const int hid_read = !vr_read && hid_ok && !read;
     /* (the row's status follows a reading: no pad with sensors and no report read is still "the pad has no gyro") */
-    InterlockedExchange(&gyro_status, (any || hid_read) ? 2 : count ? 1 : 0);
+    InterlockedExchange(&gyro_status, (any || hid_read || vr_read) ? 2 : count ? 1 : 0);
     /* (a gyroscope reading the very same values for over a second has stopped when its accelerometer does too: a real
        accelerometer always moves a little, while a gyroscope may read exactly 0 at rest, as a Steam Deck's in its dock
        does. Seen with a Steam Controller under Steam after Alt+Tab, when Steam's layout switch left its sensors off while
@@ -432,7 +445,7 @@ static void motion_poll(int64_t now, int count) {
         memcpy(pads[motion_pad].bias, motion.bias, sizeof motion.bias);
         pads[motion_pad].bias_t = motion.learned_t, pads[motion_pad].has_bias = 1;
     }
-    if (!read && !hid_read) {
+    if (!read && !hid_read && !vr_read) {
         if (motion_pad == MOTION_SRC_HID) motion_keep_hid_bias();
         motion_pad = -1;
         AcquireSRWLockExclusive(&state_lock);
@@ -443,9 +456,11 @@ static void motion_poll(int64_t now, int count) {
     int fresh = 0;
     /* (motion_pad: the pad's index, or MOTION_SRC_HID while a controller's HID device is read: no pad, so the serial is
        the builder's reader's, which changes with each device it reads) */
-    const int src = hid_read ? MOTION_SRC_HID : pick;
-    const uint32_t src_serial = src >= 0 ? pads[src].serial : hid_serial;
-    const char *src_name = src >= 0 ? hos_sdl_pad_name(pads[src].gc) : hid_imu_family_name(hid_family);
+    const int src = vr_read ? MOTION_SRC_HEADSET : hid_read ? MOTION_SRC_HID : pick;
+    const uint32_t src_serial = src >= 0 ? pads[src].serial : vr_read ? (uint32_t)vr_hand + 1 : hid_serial;
+    const char *src_name = src >= 0 ? hos_sdl_pad_name(pads[src].gc)
+                         : vr_read ? (vr_hand ? "the right VR controller" : "the left VR controller")
+                                   : hid_imu_family_name(hid_family);
     if (src != motion_pad || src_serial != motion_serial) {   /* (another pad, or one reconnected: a fresh filter) */
         if (motion_pad == MOTION_SRC_HID) motion_keep_hid_bias();
         hos_motion_reset(&motion);
@@ -458,11 +473,16 @@ static void motion_poll(int64_t now, int count) {
         motion_pad = src, motion_serial = src_serial, motion_ns = now;
         fresh = 1;
         motion_start_ns = now, motion_warned = 0;
+        /* (a VR controller's readings have no drift to learn: learned already, so the "not set down" note is not given) */
+        if (vr_read) motion.learned_t = 1e6f;
         if (src >= 0)
             hos_log("hid: motion controls from \"%s\"", src_name);
+        else if (vr_read)
+            hos_log("hid: motion controls from %s (Aim hand)", src_name);
         else
             hos_log("hid: motion controls from %s, read from the controller", src_name);
     }
+    if (vr_read && vr_state == 0 && !fresh) return;   /* (a VR controller's pose comes once a headset frame: between, none) */
     /* the filter runs outside the lock (the game's input calls take it); a repeat of the last reading is no reading */
     const int64_t dt_ns = now - motion_ns;
     motion_ns = now;
@@ -471,11 +491,17 @@ static void motion_poll(int64_t now, int count) {
         const int z = HOS_SETTING(motion_deadzone, 1);
         motion.threshold = zone[z < 0 ? 0 : z > 2 ? 2 : z];
     }
-    const float *ma = hid_read ? hid_a : a, *mg = hid_read ? hid_g : g;
-    if (!hos_motion_update(&motion, ma, mg, (float)(dt_ns / 1e9), HOS_SETTING(motion_sensitivity_x, 100) / 100.0f,
+    const float *ma = vr_read ? vr_a : hid_read ? hid_a : a, *mg = vr_read ? vr_g : hid_read ? hid_g : g;
+    /* (a VR controller's readings have no resting rate: no bias is learned from them, or a slow steady turn would be taken
+       for one and faded out of the aim) */
+    if (vr_read) motion.bias[0] = motion.bias[1] = motion.bias[2] = 0;
+    /* (a VR controller's turn is over the poses' own time, which the aim integrates too: the poll's clock is coarser) */
+    const float motion_dt = vr_read && vr_dt > 0 ? vr_dt : (float)(dt_ns / 1e9);
+    if (!hos_motion_update(&motion, ma, mg, motion_dt, HOS_SETTING(motion_sensitivity_x, 100) / 100.0f,
                            HOS_SETTING(motion_sensitivity_y, 100) / 100.0f, HOS_SETTING(invert_motion_x, 0),
                            HOS_SETTING(invert_motion_y, 0)) && !fresh)
         return;
+    if (vr_read) motion.bias[0] = motion.bias[1] = motion.bias[2] = 0;
     if (!motion_warned && motion.learned_t <= 0 && now - motion_start_ns > 30000000000LL) {
         motion_warned = 1;   /* (a pad noisier than the stillness test allows: its drift is never taken off) */
         hos_log("hid: motion: \"%s\" has not been set down yet, so its gyroscope's drift is not learned: set it on a "
@@ -967,6 +993,10 @@ static void pads_poll(void) {
         const uint64_t mod_word = __atomic_load_n(&rumble_mod, __ATOMIC_RELAXED);
         const int modding = !testing && mod_word && now / 1000000LL < (int64_t)(mod_word >> 16);
         const uint16_t mod_level = (uint16_t)(mod_word & 0xffffu);
+        {   /* (longshot) the headset's controllers, as the pads: the game's vibration on each side (host/headset_pad.c) */
+            void hos_headset_rumble_poll(int64_t now, int testing, float mod, int strength, int off);
+            hos_headset_rumble_poll(now, testing, modding ? mod_level / 65535.0f : -1.0f, strength, mode == VIB_MODE_OFF);
+        }
         rh_tick(now, testing, modding ? mod_level / 65535.0f : -1.0f, strength,
                 strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,
                 HOS_SETTING(dualsense_hd_haptics, 1) != 0);

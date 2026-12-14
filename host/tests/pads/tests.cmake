@@ -19,3 +19,8 @@ foreach(mode off modes menu ride ride_other wrap reject bluetooth play legacy)
 endforeach()
 ls_test(pads_ocarina SOURCES ocarina.c NO_DOCTEST CUTS pads_ocarina INCLUDES "${REPO}/gpu/vk" "${REPO}/host" "${REPO}/gpu" "${REPO}/host/tests"
         FLAGS -std=gnu11 -Wall -Wno-unused-function)
+# (the headset's controllers as a pad, host/headset_pad.h)
+ls_test(pads_headset SOURCES headset_pad.c NO_DOCTEST CUTS headset_pad INCLUDES "${REPO}/host" LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m>
+        FLAGS -std=c11 -Wall -Wextra -Wno-unused-function)
+ls_test(pads_headset_glue SOURCES headset_pad_glue.c NO_DOCTEST CUTS headset_pad headset_pad_glue INCLUDES "${REPO}/host"
+        LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m> FLAGS -std=gnu11 -Wall -Wextra -Wno-unused-function)

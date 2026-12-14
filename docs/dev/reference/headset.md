@@ -38,6 +38,48 @@ What is drawn at the window is not in it: the Insert menu, mod overlays, the Win
 output effects (Colour vision, the CRT filter: they run in the window's scaling pass, at its size; one warn line says so). With
 the headset on there is no HDR surface (`hdr_sdr_headset`), no frame generation, and V-Sync Auto is Off.
 
+## The controllers
+
+The headset's controllers are one more controller, beside the pads SDL and XInput read. `gpu/vk/vk_headset_controls.cpp`
+makes one action set on the session: each hand's aim pose, trigger, grip, stick, stick click, the two face buttons and the
+left Menu button, and its vibration, with bindings suggested for every controller `gpu/vk/headset_controls.h` lists (Touch,
+Touch Plus and Pro, Index, Vive, Cosmos, Focus 3, Windows Mixed Reality, Reverb G2, Odyssey, Pico 4, the simple controller).
+A profile an extension brings is turned on at the instance's start only where the runtime lists that extension. The
+runtime binds the one in the player's hands; the log names it (`vk: headset: controllers: the left hand's is ...`). The
+thread reads them at each frame it runs and keeps a copy; with no frame for 200 ms (the headset taken off) there are none.
+
+`host/headset_pad.c` takes that copy as a pad's (`mkwvk_headset_pad`, looked up by name, `host/rx_backend.c`), in
+`host/nn_hid.c pads_read`, before the player's Button mapping, so its page binds them as any pad's:
+
+| Controller | Pad | The game, by default |
+|---|---|---|
+| Right lower (A), right upper (B) | bottom, right face button | A, B |
+| Left lower (X), left upper (Y) | left, top face button | X, Y |
+| Triggers | triggers | ZL, ZR |
+| Grips | shoulders | L, R |
+| Sticks, their clicks | sticks, their clicks | the sticks |
+| Left Menu | Start | Plus |
+
+The sticks take the Controls page's Stick dead zone, Stick range and Invert camera as a pad's do. They give no Back
+(Minus) and no D-pad, so not the Insert menu's Back and Start pair either: the Button mapping page puts the game's Minus
+or D-pad on one of their buttons, and the menu opens from the keyboard. While they are there the pads count with the
+game's window behind another one (unless `HOS_INPUT_BACKGROUND` says otherwise): the player is in the headset.
+
+**Aim hand** (Controls > Motion, key `headset_aim_hand`: Off, Left, Right) makes that controller's aim a pad's motion sensors
+(`host/pad_sdl.c motion_poll`, `host/headset_pad.h`): the turn between two of its poses as the gyroscope, the room's up in its
+frame as the accelerometer, over the poses' own times, smoothed, through the motion rows' filter, sensitivity and inversion.
+It takes turns with the pads as they do with each other: whichever was used last aims. A recenter starts it again rather
+than read as a flick.
+
+The game's vibration on each side goes to the controller in that hand (`mkwvk_headset_rumble`), with the Controls page's
+Vibration, Vibration strength and Test vibration as the pads have them. The headset's thread plays it, on every controller
+the runtime has, used or not: a player on a gamepad with the headset on feels it in the gamepad, and the VR controllers
+buzz where they lie. The Controls page's vibration line still tells only SDL's pads. The motion and the vibration go
+through SDL's pad poll (`host/pad_sdl.c`): with no SDL (`HOS_NO_SDL`, or SDL not starting) the controllers' buttons still
+play, but not those two.
+
+With the row off none of this is made, and each host call returns at one test.
+
 ## The thread
 
 It ends a frame each time the runtime asks for one, with one quad layer: the screen, 70 degrees wide from 3.5 m, level, set

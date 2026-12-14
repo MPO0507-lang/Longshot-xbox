@@ -62,7 +62,7 @@ replace = [["if (vk == 0x20 && pause_space_reserved) continue;", "if (i != HOS_K
 
 [[input_hid_read.mutant]]
 name = "the pads are read behind another window without Controller in background"
-replace = [["return env ? !env_value_off(env) : menu != 0;", "return 1;"]]
+replace = [["return env ? !env_value_off(env) : menu != 0 || hos_headset_live();", "return 1;"]]
 
 [input_hid_npad]
 source = "host/nn_hid.c"

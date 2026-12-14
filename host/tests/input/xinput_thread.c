@@ -118,3 +118,4 @@ int main(void) {
     CHECK(__atomic_load_n(&pad_count_now, __ATOMIC_RELAXED) == 0);
     return LS_DONE();
 }
+int hos_headset_pads(uint64_t *raw, int32_t stick[4]) { (void)raw; (void)stick; return 0; }   /* (host/headset_pad.c: no headset) */
