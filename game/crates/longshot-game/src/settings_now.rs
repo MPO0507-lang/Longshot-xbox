@@ -584,7 +584,7 @@ impl DocOptions {
                     return changed;
                 }
                 changed |= fog_profiles::discard_previous(doc, &prefix, key);
-                if fog_profiles::area_value(&doc, &prefix, field) != text {
+                if fog_profiles::area_value(doc, &prefix, field) != text {
                     doc.set(&format!("{prefix}{key}"), text);
                     changed = true;
                 }
@@ -836,19 +836,18 @@ impl DocOptions {
         let (mut next, _) = binds::Table::from_lines(|k| {
             if k == "key_layout" { Some(layout.clone()) } else { doc.value_text(k).map(str::to_owned) }
         });
-        let auto = self
-            .run_line_in(&doc, "layout_preset")
-            .map_or(AUTO_LAYOUT, |t| options_store::atoi(&t))
-            == AUTO_LAYOUT;
+        let auto =
+            self.run_line_in(&doc, "layout_preset").map_or(AUTO_LAYOUT, |t| options_store::atoi(&t)) == AUTO_LAYOUT;
         if auto {
             next.apply_preset(controller_preset());
         }
         let mut changed = false;
         for ((k, v), (_, read)) in held.lines().into_iter().zip(next.lines()) {
-            if (k == "key_layout" || v != read) && (!v.is_empty() || doc.value_text(&k).is_some()) {
-                if let Some(c) = self.put_overrides(&k, &v) {
-                    changed |= self.put_in(&mut doc, &k, &v, c);
-                }
+            if (k == "key_layout" || v != read)
+                && (!v.is_empty() || doc.value_text(&k).is_some())
+                && let Some(c) = self.put_overrides(&k, &v)
+            {
+                changed |= self.put_in(&mut doc, &k, &v, c);
             }
         }
         changed

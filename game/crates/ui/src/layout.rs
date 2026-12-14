@@ -357,7 +357,8 @@ impl Build<'_, '_, '_, '_> {
                 let w = if crate::paint::playstation_button(p.action, self.cx.glyphs).is_some() {
                     mine.font_size
                 } else {
-                    let t = crate::paint::prompt_text(p.action, p.key_name.as_deref(), self.cx.tab_keys, self.cx.glyphs);
+                    let t =
+                        crate::paint::prompt_text(p.action, p.key_name.as_deref(), self.cx.tab_keys, self.cx.glyphs);
                     let ts = TextStyle { size: mine.font_size, weight: 700.0, wrap: false, ..TextStyle::default() };
                     let tw = text::layout(self.cx.fonts, t, &ts, 1.0).size().0;
                     (tw + 0.5 * mine.font_size).max(mine.font_size)
