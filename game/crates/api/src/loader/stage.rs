@@ -638,8 +638,18 @@ impl Loader {
         if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {
             return Some((dir, None));
         }
-        if !notes.is_empty() && !(disk.make_dirs(&dir) && disk.write_atomic(&notes_path, notes.join("
-").as_bytes())) {
+        if !notes.is_empty()
+            && !(disk.make_dirs(&dir)
+                && disk.write_atomic(
+                    &notes_path,
+                    notes
+                        .join(
+                            "
+",
+                        )
+                        .as_bytes(),
+                ))
+        {
             warn(&format!("mods: {id}: content: {} cannot be written", notes_path.display()));
         }
         let mut written = 0;

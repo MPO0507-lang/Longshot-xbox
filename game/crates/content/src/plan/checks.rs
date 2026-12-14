@@ -223,10 +223,13 @@ mod tests {
         c.declare("change", def.as_bytes()).unwrap();
         assert_eq!(
             notes(&c, &Small),
-            ["content.change: the game has no actor Obj_Pto (change of 00a1b2c3d4e5f607 in Banc/M/M_Child_Dynamic.bcett.byml.zs): nothing is there"]
+            [
+                "content.change: the game has no actor Obj_Pto (change of 00a1b2c3d4e5f607 in Banc/M/M_Child_Dynamic.bcett.byml.zs): nothing is there"
+            ]
         );
         // (a later change of the same placement that sets an actor the game has is the final one: nothing is said)
-        let later = r#"{"file": "Banc/M/M_Child_Dynamic.bcett.byml.zs", "placement": "00a1b2c3d4e5f607", "actor": "Obj_Pot"}"#;
+        let later =
+            r#"{"file": "Banc/M/M_Child_Dynamic.bcett.byml.zs", "placement": "00a1b2c3d4e5f607", "actor": "Obj_Pot"}"#;
         c.declare("change", later.as_bytes()).unwrap();
         assert_eq!(notes(&c, &Small), [""; 0]);
     }
@@ -308,7 +311,11 @@ mod tests {
         schedule(&mut c, "0x0000000000000078", "adult");
         let said = notes(&c, &game);
         assert_eq!(said.len(), 1, "{said:#?}");
-        assert!(said[0].contains("its home's door 0x0000000000000078 is not in the game's Banc/M/M_Adult_Static"), "{}", said[0]);
+        assert!(
+            said[0].contains("its home's door 0x0000000000000078 is not in the game's Banc/M/M_Adult_Static"),
+            "{}",
+            said[0]
+        );
         // (a file the game does not have is not read, and says nothing: the child's)
         let mut c = Content::new("a/b", "");
         schedule(&mut c, "0x0000000000000078", "child");
@@ -405,15 +412,21 @@ mod tests {
         // (a placement for both ages: its id is the child's file's, and the adult's schedule needs the adult's)
         let mut c = Content::new("a/b", "");
         let door = c
-            .declare("place", br#"{"id": "Door", "map": "M", "layer": "static", "actor": "Obj_Door", "position": [9, 0, 9]}"#)
+            .declare(
+                "place",
+                br#"{"id": "Door", "map": "M", "layer": "static", "actor": "Obj_Door", "position": [9, 0, 9]}"#,
+            )
             .unwrap();
         schedule(&mut c, &door);
         let said = notes(&c, &Narrow);
         assert_eq!(said.len(), 1, "the child's id is not the adult file's: {said:#?}");
         assert!(said[0].contains("is the placement Door of this mod's, which is not in"), "{}", said[0]);
         let mut c = Content::new("a/b", "");
-        c.declare("place", br#"{"id": "Door", "map": "M", "layer": "static", "actor": "Obj_Door", "position": [9, 0, 9]}"#)
-            .unwrap();
+        c.declare(
+            "place",
+            br#"{"id": "Door", "map": "M", "layer": "static", "actor": "Obj_Door", "position": [9, 0, 9]}"#,
+        )
+        .unwrap();
         let hash = place_hash("a/b", &place_file("M", true, Some("static")), "Door");
         schedule(&mut c, &format!("0x{hash:016x}"));
         assert_eq!(notes(&c, &Narrow), [""; 0], "the adult file's own id is the door");
