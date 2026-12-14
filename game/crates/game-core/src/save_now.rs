@@ -372,15 +372,28 @@ fn pause_menu_up(types: Option<u32>, recent_menu: impl FnOnce() -> bool) -> bool
     types.map_or_else(recent_menu, |held| held & crate::pause::GAME_MENU != 0)
 }
 
-/// The game asked to save: false when this build or this moment has no save manager.
-fn request(caller: &mut impl Caller) -> bool {
-    let holder = mem::read_ptr(Location::saves_managerHolder.addr(), 0).and_then(|p| mem::read_ptr(p, 0));
-    let Some(holder) = holder else { return false };
-    let manager = match call::at(caller, Location::saves_managerOf, &[holder, MANAGER]) {
-        Ok(m) if m != 0 => m,
-        _ => return false,
-    };
-    call::at(caller, Location::saves_request, &[manager, REASON, 0]).is_ok()
+/// A delayed native request can outlive its mod snapshot. Check the manager itself before
+/// accepting a new request, even when the host has no open file.
+pub fn ready_manager(caller: &mut impl Caller) -> Result<u64, &'static str> {
+    let holder = mem::read_ptr(Location::saves_managerHolder.addr(), 0)
+        .and_then(|p| mem::read_ptr(p, 0))
+        .ok_or("no manager holder")?;
+    let manager = call::at(caller, Location::saves_managerOf, &[holder, MANAGER]).map_err(|_| "manager unavailable")?;
+    if manager == 0
+        || call::at(caller, Location::saves_pausedReady, &[manager]).map_err(|_| "readiness unavailable")? & 1 == 0
+    {
+        return Err("native writer busy");
+    }
+    Ok(manager)
+}
+
+fn request(caller: &mut impl Caller) -> Result<(), Why> {
+    let manager = ready_manager(caller).map_err(transaction::unavailable)?;
+    let accepted = call::at(caller, Location::saves_request, &[manager, REASON, 0]).map_err(|_| Why::Other)?;
+    if accepted & 1 == 0 {
+        return Err(Why::Other);
+    }
+    Ok(())
 }
 
 /// A frame's end, on the main thread.
@@ -438,6 +451,38 @@ mod tests {
 
     fn look(s: &mut SaveRequest, now: i64, p: SaveProgress) {
         s.step(now, p, || unreachable!(), || unreachable!());
+    }
+
+    #[test]
+    fn ordinary_saves_require_an_idle_manager_and_native_acceptance() {
+        use crate::locations::fake as locations;
+        use host_sys::{call::CallResult, fake};
+
+        const PTR: u64 = 0x8600_0000;
+        fake::reset();
+        locations::reset();
+        fake::map(PTR, 64);
+        fake::set_own_sp(Some(0x7000));
+        locations::set(Location::saves_managerHolder, PTR);
+        fake::write_u64(PTR, PTR + 8);
+        fake::write_u64(PTR + 8, PTR + 16);
+        locations::set(Location::saves_managerOf, PTR + 128);
+        fake::add_function(PTR + 128, |_| CallResult { x0: PTR + 32, ..CallResult::default() });
+        for (i, (idle, accepted, result)) in
+            [(0, 1, Err(Why::Pending)), (1, 0, Err(Why::Other)), (1, 2, Err(Why::Other)), (1, 1, Ok(()))]
+                .into_iter()
+                .enumerate()
+        {
+            let ready = PTR + 256 + i as u64 * 32;
+            locations::set(Location::saves_pausedReady, ready);
+            locations::set(Location::saves_request, ready + 16);
+            fake::add_function(ready, move |_| CallResult { x0: idle, ..CallResult::default() });
+            fake::add_function(ready + 16, move |_| {
+                assert_eq!(idle, 1);
+                CallResult { x0: accepted, ..CallResult::default() }
+            });
+            assert_eq!(request(&mut call::OwnThread), result);
+        }
     }
 
     #[test]

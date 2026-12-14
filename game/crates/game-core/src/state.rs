@@ -179,7 +179,7 @@ fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, m
         && !crate::menus::title_up()
         && crate::menus::pause_kept_map();
     match since_seen {
-        Some(since) if has_map && since < IN_MAP_NS => {
+        Some(since) if has_map && (since < IN_MAP_NS || paused_map) => {
             if loading {
                 Mode::Loading
             } else if event {
@@ -192,7 +192,6 @@ fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, m
                 Mode::Paused
             }
         }
-        Some(_) if paused_map => Mode::Paused,
         _ => Mode::Title,
     }
 }

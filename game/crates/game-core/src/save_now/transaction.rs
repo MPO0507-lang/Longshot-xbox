@@ -27,7 +27,7 @@ pub struct StorageReceipt {
     pub slot: i32,
     /// All jobs handed to the storage worker have finished.
     pub idle: bool,
-    /// Number of failed per-save writes.
+    /// Number of failed per-save writes and removals.
     pub failures: u32,
     /// An earlier native request still owns the pending snapshot.
     pub pending: bool,
@@ -60,6 +60,8 @@ enum Stage {
     Mapped,
     Rejected,
     Ambiguous,
+    /// The dialog ended while the game was still waiting to choose a slot.
+    Delayed,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -104,7 +106,9 @@ fn watch() -> MutexGuard<'static, Option<Watch>> {
 pub(crate) fn requested() {
     let mut guard = watch();
     REQUESTS.fetch_add(1, Ordering::Release);
-    if let Some(w) = guard.as_mut() {
+    if let Some(w) = guard.as_mut()
+        && w.stage != Stage::Delayed
+    {
         w.transition(if SUBMITTING.get() && w.stage == Stage::Request { Stage::Choosing } else { Stage::Ambiguous });
     }
 }
@@ -112,7 +116,9 @@ pub(crate) fn requested() {
 /// Whether the native chooser needs to validate a requested destination.
 #[must_use]
 pub fn choosing() -> bool {
-    watch().as_ref().is_some_and(|w| !w.paused && w.stage == Stage::Choosing)
+    watch()
+        .as_ref()
+        .is_some_and(|w| !w.paused && matches!(w.stage, Stage::Choosing | Stage::Ambiguous | Stage::Delayed))
 }
 
 /// The chooser could not safely name a slot. Never pass a negative slot to the writer.
@@ -127,8 +133,14 @@ pub fn rejected() {
 pub fn chosen(target: Target) -> bool {
     let mut guard = watch();
     let Some(w) = guard.as_mut() else { return false };
+    if !w.paused && matches!(w.stage, Stage::Ambiguous | Stage::Delayed) {
+        // A late or competing write still needs a safe destination. It cannot confirm an exit.
+        let same_quest = target.master == w.target.master;
+        *guard = None;
+        return same_quest;
+    }
     if w.paused || w.stage != Stage::Choosing || target.master != w.target.master {
-        w.transition(Stage::Ambiguous);
+        w.transition(Stage::Rejected);
         return false;
     }
     // Only the live request supplies the reuse window. A recent autosave can win over a free slot.
@@ -180,9 +192,10 @@ pub(super) struct Ticket {
     observed: Option<&'static str>,
 }
 
-fn unavailable(reason: &str) -> Why {
+pub(super) fn unavailable(reason: &str) -> Why {
     host_sys::log::info(&format!("save now: {reason}"));
     match reason {
+        "native writer busy" => Why::Pending,
         "no eligible slot" | "manual or ambiguous slot" | "slot reserved for a manual save" | "no caption heap" => {
             Why::NoSlot
         }
@@ -222,13 +235,7 @@ impl Ticket {
             *guard = Some(owner);
         }
         SUBMITTING.set(true);
-        let result = if paused {
-            (slots.submit)(caller, target).map_err(unavailable)
-        } else if request(caller) {
-            Ok(())
-        } else {
-            Err(Why::Other)
-        };
+        let result = if paused { (slots.submit)(caller, target).map_err(unavailable) } else { request(caller) };
         SUBMITTING.set(false);
         result?;
         Ok(Self { before, storage, refreshing: false, observed: None })
@@ -316,7 +323,21 @@ impl Ticket {
 }
 
 pub(super) fn finish(run: u32, result: At) {
-    let owner = watch().take();
+    let owner = {
+        let mut guard = watch();
+        let owner = *guard;
+        // Expiring the dialog cannot withdraw a request already held by the scheduler.
+        if let Some(w) = guard.as_mut()
+            && !w.paused
+            && matches!(w.stage, Stage::Choosing | Stage::Ambiguous | Stage::Delayed)
+        {
+            w.trace = None;
+            w.stage = Stage::Delayed;
+        } else {
+            *guard = None;
+        }
+        owner
+    };
     if crate::session::trace_saves() {
         let outcome = format!("outcome={result:?}");
         if let Some(owner) = owner {
@@ -331,6 +352,7 @@ pub(super) fn finish(run: u32, result: At) {
 mod tests {
     use super::*;
 
+    static SERIAL: Mutex<()> = Mutex::new(());
     const TARGET: Target = Target { logical: 7, file: 15, master: true, record: 1 };
 
     fn ticket() -> Ticket {
@@ -344,6 +366,7 @@ mod tests {
 
     #[test]
     fn a_delayed_native_choice_still_requires_a_safe_slot_after_the_exit_expires() {
+        let _serial = SERIAL.lock().unwrap();
         for competing in [false, true] {
             *watch() = Some(Watch { trace: None, target: TARGET, paused: false, stage: Stage::Choosing });
             if competing {
@@ -361,6 +384,7 @@ mod tests {
 
     #[test]
     fn live_chooser_can_bind_once_to_a_recent_autosave_in_the_same_quest() {
+        let _serial = SERIAL.lock().unwrap();
         let reused = Target { logical: 6, file: 14, record: 2, ..TARGET };
         for (paused, choice, accepted) in
             [(false, reused, true), (false, Target { master: false, ..reused }, false), (true, reused, false)]
