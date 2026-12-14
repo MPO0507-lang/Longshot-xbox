@@ -485,7 +485,8 @@ static void host_output_picture(uint32_t *width, uint32_t *height) {
     int sw = 0, sh = 0;
     if (!host_screen_size(&sw, &sh)) sw = sh = 0;
     unsigned w = 0, h = 0;
-    hos_wide_shown(ow, oh, HOS_SETTING_START(ultrawide, 1) != 0, sw, sh, hos_wide_max_px(), &w, &h);
+    hos_wide_shown(ow, oh, HOS_SETTING_START(ultrawide, 1) != 0, HOS_SETTING_START(headset, 0) != 0, sw, sh, hos_wide_max_px(),
+                   &w, &h);
     *width = w, *height = h;
 }
 static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: the widescreen system mod's) */

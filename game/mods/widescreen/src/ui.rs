@@ -258,6 +258,8 @@ pub struct TickIn {
     pub keep_forced: bool,
     /// The custom placements, packed: the hearts and magic, the buttons, the minimap.
     pub placements: [i32; 3],
+    /// The part of the picture the HUD's sides and corners keep inside ([`crate::picture::HudArea`]).
+    pub hud_area: crate::picture::HudArea,
 }
 
 /// What the tick hands back.
@@ -353,7 +355,7 @@ pub struct Ui {
     pub(crate) group_plan: [HudTransform; 3],
     /// The minimap's placement, packed.
     pub(crate) minimap_placement: i32,
-    last: Option<[u32; 15]>,
+    last: Option<[u32; 17]>,
     /// The [`Rule::Squeeze`] panes of the layouts built, with their layout's address (noted at the build).
     pub(crate) squeezed: Vec<(u64, u64)>,
     /// The lists kept at the screen's width whose engines were set up at [`Shape::list_wx`] ([`Ui::list_setup`]).
@@ -470,12 +472,14 @@ impl Ui {
 
     // ---- each present ----
 
-    /// One present (`hos_wide_ui_tick`): the scales and moves for the picture's shape, and the plan.
+    /// One present (`hos_wide_ui_tick`): the scales and moves for the picture's shape, and the plan; the HUD's sides
+    /// and corners kept inside its area.
     pub fn tick(&mut self, inp: &TickIn, mem: &impl PaneMem) -> TickOut {
         let r = inp.ratio;
+        let area = inp.hud_area;
         let custom = inp.hud_layout == crate::settings::HUD_LAYOUT_CUSTOM;
         let moves = inp.hud_layout != crate::settings::HUD_LAYOUT_MIDDLE;
-        let ui = UiShape::of(r, moves, HUD_MAX, HUD_FULL, inp.menus_extended);
+        let ui = UiShape::of(r, moves, HUD_MAX, HUD_FULL, inp.menus_extended).in_area(area.w, area.h);
         let mut keep_mask = inp.keep_mask;
         // (the system overlay's screen is squeezed with the others where the menus are placed; a mask forced by the
         // switch stands, and the overlay's layout is planned as its bit says)
@@ -525,6 +529,8 @@ impl Ui {
             flag(overlay),
             title_ex,
             whole_squeeze,
+            area.w,
+            area.h,
         ]
         .map(f32::to_bits);
         // (the menus' prompt clicks: the system overlay's units span the whole picture while it is kept whole)
@@ -574,9 +580,14 @@ impl Ui {
             self.force = 3;
             let hud = if ui.qy > 0.0 { ui.qy * 100.0 } else { 100.0 };
             let menus = if ui.qy > 0.0 { ui.qy * ui.fit * 100.0 } else { 100.0 };
+            let area_note = if area.whole() {
+                String::new()
+            } else {
+                format!(" in a HUD area of {:.0}% x {:.0}%", area.w * 100.0, area.h * 100.0)
+            };
             line = Some(format!(
                 "wide ui: picture {r:.4}: the HUD at {hud:.0}% of its 16:9 size, its sides moved {:.0} and its top and \
-                 bottom {:.0} canvas units; the menus at {menus:.0}%",
+                 bottom {:.0} canvas units{area_note}; the menus at {menus:.0}%",
                 ui.ex, ui.ey
             ));
             self.last = Some(now);

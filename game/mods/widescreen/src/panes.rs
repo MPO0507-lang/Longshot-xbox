@@ -681,6 +681,8 @@ mod tests {
     use super::fake::FakeMem;
     use super::*;
     use crate::hud::DEFAULT_PLACEMENT;
+    use crate::layout::{CANVAS_HALF, CANVAS_HALF_Y};
+    use crate::picture::HudArea;
     use crate::ui::{TYPE_NULL, TYPE_PART, TickIn};
 
     const HUD: u64 = 0x1000;
@@ -697,6 +699,7 @@ mod tests {
             keep_mask: 0x1f,
             keep_forced: false,
             placements: [DEFAULT_PLACEMENT; 3],
+            hud_area: HudArea::WHOLE,
         };
         ui.tick(&inp, mem);
     }
@@ -784,6 +787,75 @@ mod tests {
         assert_eq!(mem.get(HEARTS).y, 950.0 + ey, "the hearts up to its top");
     }
 
+    /// A present with a HUD area: `ratio` the picture's, the HUD layout Screen's edges, Ultrawide menus Centred.
+    fn tick_in(ui: &mut Ui, mem: &FakeMem, ratio: f32, hud_area: HudArea) -> crate::ui::TickOut {
+        let inp = TickIn {
+            ratio,
+            hud_layout: 0,
+            menus_extended: false,
+            keep_mask: 0x1f,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+            hud_area,
+        };
+        ui.tick(&inp, mem)
+    }
+
+    #[test]
+    fn in_a_headsets_hud_area_the_corners_stop_at_its_edges() {
+        // (an eye's picture, 0.9: the hearts and the minimap move out to its edges, where the lenses blur; with a HUD
+        // area of 60% x 50% they stop at the area's, drawn as before: the projection is the picture's)
+        let corners = |hud_area: HudArea| {
+            let mut ui = Ui::new();
+            let mut mem = hud();
+            tick_in(&mut ui, &mem, 0.9, hud_area);
+            place(&mut ui, &mut mem, &[]);
+            let out = tick_in(&mut ui, &mem, 0.9, hud_area);
+            place(&mut ui, &mut mem, &[(HEARTS, -1700.0, 950.0), (MAP, 1600.0, -800.0), (MIDDLE, 0.0, 0.0)]);
+            let (ex, ey) = (ui.shape().ex, ui.shape().ey);
+            assert_eq!((mem.get(HEARTS).x, mem.get(HEARTS).y), (-1700.0 - ex, 950.0 + ey), "the hearts by ex and ey");
+            assert_eq!((mem.get(MAP).x, mem.get(MAP).y), (1600.0 + ex, -800.0 - ey), "the minimap by ex and ey");
+            assert_eq!(mem.get(MIDDLE).x, 0.0, "the middle stays");
+            // (where each lands on the picture: -1 to 1 its edges)
+            let on = |p: u64| (mem.get(p).x / CANVAS_HALF * out.qx, mem.get(p).y / CANVAS_HALF_Y * out.qy);
+            ((out.qx, out.qy), on(HEARTS), on(MAP))
+        };
+        let area = HudArea::new(0.6, 0.5);
+        let (scales, hearts, map) = corners(area);
+        let (whole_scales, whole_hearts, whole_map) = corners(HudArea::WHOLE);
+        assert_eq!(scales, whole_scales, "the projection is the picture's");
+        for (what, (x, y)) in [("hearts", hearts), ("minimap", map)] {
+            assert!(x.abs() < area.w && y.abs() < area.h, "{what} inside the area: {x} x {y}");
+        }
+        assert!(whole_hearts.0 < -area.w && whole_hearts.1 > area.h, "the whole eye: {whole_hearts:?}");
+        assert!(whole_map.0 > area.w && whole_map.1 < -area.h, "the whole eye: {whole_map:?}");
+    }
+
+    #[test]
+    fn a_hud_area_on_a_16_9_picture_moves_the_corners_in_and_nothing_else() {
+        let mem = hud();
+        // (90% x 90%, as a TV's safe area: the sides 192 and the top and bottom 108 canvas units in, the projection and
+        // the screens kept whole the game's)
+        let mut ui = Ui::new();
+        let out = tick_in(&mut ui, &mem, 0.0, HudArea::new(0.9, 0.9));
+        assert_eq!((out.qx, out.qy, out.keep_mask), (0.0, 0.0, 0x1f));
+        let shape = ui.shape();
+        assert!(shape.on && (shape.ex - -192.0).abs() < 1e-3 && (shape.ey - -108.0).abs() < 1e-3, "{shape:?}");
+        assert!(out.line.is_some_and(|l| l.contains("canvas units in a HUD area of 90% x 90%; the menus at 100%")));
+        // (the whole picture: the game's, as before)
+        let mut ui = Ui::new();
+        let out = tick_in(&mut ui, &mem, 0.0, HudArea::WHOLE);
+        assert_eq!((out.qx, out.qy, out.keep_mask), (0.0, 0.0, 0x1f));
+        assert!(!ui.shape().on);
+        assert_eq!(
+            out.line.as_deref(),
+            Some(
+                "wide ui: picture 0.0000: the HUD at 100% of its 16:9 size, its sides moved 0 and its top and bottom 0 \
+                 canvas units; the menus at 100%"
+            )
+        );
+    }
+
     #[test]
     fn a_pane_of_a_menu_is_not_noted_and_a_layout_let_go_frees_its_panes() {
         let mut ui = Ui::new();
@@ -824,6 +896,7 @@ mod tests {
                 keep_mask,
                 keep_forced: false,
                 placements: [DEFAULT_PLACEMENT; 3],
+                hud_area: HudArea::WHOLE,
             };
             ui.tick(&inp, &mem);
             for pane in [FOOTER, BACKGROUND] {
@@ -864,6 +937,7 @@ mod tests {
             keep_mask: 0x15,
             keep_forced: false,
             placements: [DEFAULT_PLACEMENT; 3],
+            hud_area: HudArea::WHOLE,
         };
         ui.tick(&inp, &mem);
         ui.placed(&mut mem, ROOT, 0, Scope::default());
@@ -903,6 +977,7 @@ mod tests {
             keep_mask: 0x15,
             keep_forced: false,
             placements: [DEFAULT_PLACEMENT; 3],
+            hud_area: HudArea::WHOLE,
         };
         ui.tick(&inp, &mem);
         ui.note_squeezed(&mem, OVERLAY);
@@ -944,6 +1019,7 @@ mod tests {
             keep_mask: 0x15,
             keep_forced: false,
             placements: [DEFAULT_PLACEMENT; 3],
+            hud_area: HudArea::WHOLE,
         };
         assert!(ui.tick(&inp(false), &mem).changed, "the first shape");
         for root in [HUD_ROOT, MENU_ROOT, GONE_ROOT] {
@@ -1047,6 +1123,7 @@ mod tests {
             keep_mask: 0x1f,
             keep_forced: false,
             placements: [DEFAULT_PLACEMENT; 3],
+            hud_area: HudArea::WHOLE,
         };
         ui.tick(&inp, &mem);
         ui.built(&mut mem, HUD);
@@ -1074,6 +1151,7 @@ mod tests {
             keep_mask: 0x1f,
             keep_forced: false,
             placements: [DEFAULT_PLACEMENT; 3],
+            hud_area: HudArea::WHOLE,
         };
         ui.tick(&inp, &mem);
         ui.list_setup(&mut mem, HUD, ROOT);
@@ -1101,6 +1179,7 @@ mod tests {
             keep_mask: if menus_extended { 0x5 } else { 0x15 },
             keep_forced: false,
             placements: [DEFAULT_PLACEMENT; 3],
+            hud_area: HudArea::WHOLE,
         };
         ui.tick(&inp, mem).changed
     }
@@ -1199,6 +1278,7 @@ mod tests {
                 keep_mask: if menus_extended { 0x5 } else { 0x15 },
                 keep_forced: false,
                 placements: [DEFAULT_PLACEMENT; 3],
+                hud_area: HudArea::WHOLE,
             };
             ui.tick(&inp, mem);
         };
