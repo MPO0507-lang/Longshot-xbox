@@ -1632,6 +1632,100 @@ mod tests {
     }
 
     #[test]
+    fn manual_save_as_does_not_repeat_delivered_grants_after_restart() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = Services::for_tests(disk.clone());
+        let path = std::path::PathBuf::from("/u/modstore").join(JOURNAL_NAME);
+        *s.items.get_mut() = ItemsService::with_path(Some(path.clone()));
+        s.storage.get_mut().watch(&main);
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Read(2));
+        s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+        let it = s.items.get_mut();
+        it.load(disk.as_ref());
+        for key in ["", "once"] {
+            it.grants.push(keyed(key, GrantState::Queued, Some(2)));
+            it.taken(it.grants.len() - 1, 1, false);
+        }
+        // The pause menu closes and commits the slot without a request notification.
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        let mut reopened = ItemsService::with_path(Some(path));
+        reopened.load(disk.as_ref());
+        let state = rows(&reopened);
+        assert_eq!(state.iter().filter(|r| r.2 == Some(1) && r.1 == 'q').count(), 0, "saved rewards queued again");
+        assert_eq!(state, [("", 'q', Some(2)), ("once", 'q', Some(2)), ("once", 's', Some(1))]);
+    }
+
+    #[test]
+    fn manual_save_as_only_commits_the_snapshot_and_keeps_later_rewards_pending() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        for requested in [false, true] {
+            let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+            s.storage.get_mut().watch(&main);
+            let notes = s.storage.get_mut().notes();
+            notes.note(Note::Read(2));
+            s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+            let it = s.items.get_mut();
+            it.grants.push(keyed("early", GrantState::Queued, Some(2)));
+            it.taken(0, 1, false);
+            if requested {
+                notes.note(Note::Request);
+            } else {
+                notes.note(Note::Staged(2));
+            }
+            it.grants.push(keyed("late", GrantState::Queued, Some(2)));
+            it.taken(1, 1, false);
+            if requested {
+                notes.note(Note::Staged(2));
+            }
+            s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+            s.items_step(&main, &mut Told::default());
+            assert_eq!(rows(s.items.get_mut()), [("early", 'g', Some(2)), ("late", 'g', Some(2))]);
+            notes.note(Note::Written(2));
+            s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+            s.items_step(&main, &mut Told::default());
+            assert_eq!(rows(s.items.get_mut()), [("early", 's', Some(2)), ("late", 'g', Some(2))]);
+        }
+    }
+
+    #[test]
+    fn manual_save_as_cancelled_write_does_not_retire_or_reuse_its_snapshot() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        s.storage.get_mut().watch(&main);
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Read(2));
+        s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+        let it = s.items.get_mut();
+        it.grants.push(keyed("one", GrantState::Queued, Some(2)));
+        it.taken(0, 1, false);
+        notes.note(Note::Request);
+        notes.note(Note::Staged(1));
+        notes.note(Note::Unstaged(1));
+        s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(rows(s.items.get_mut()), [("one", 'g', Some(2))]);
+        let it = s.items.get_mut();
+        it.grants.push(keyed("two", GrantState::Queued, Some(2)));
+        it.taken(1, 2, false);
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(
+            rows(s.items.get_mut()),
+            [("one", 'q', Some(2)), ("two", 'q', Some(2)), ("one", 's', Some(1)), ("two", 's', Some(1))]
+        );
+    }
+
+    #[test]
     fn a_playthrough_saved_into_another_slot_takes_its_keys_there() {
         let mut it = ItemsService::default();
         it.grants.push(keyed("s", GrantState::Saved, Some(1)));
