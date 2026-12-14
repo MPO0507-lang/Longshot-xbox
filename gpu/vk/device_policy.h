@@ -527,6 +527,10 @@ struct DevicePolicy {
     bool null_emulation = false;
     // The grid walk's culling answers "hidden" for models in view: the known program left unculled. RX_VK_MESH_NOCULL
     bool mesh_nocull_list = false;
+    // "Game's own" upscaling as FSR 3.1 (vk_temporal.cpp temporal_row): the fixed shares' networks are left out here, and their
+    // stand-in sparkles. AMD's and Intel's drivers leave those networks out too (networks_left_out) but keep the game's own
+    // until FSR 3.1 is measured as their default there: Metal's drivers alone
+    bool game_row_fsr3 = false;
     // MoltenVK only: a typeless storage image's integer stores through an integer view (bits kept)
     bool typeless_int_view = false;
     // MoltenVK only: mesh fallback draws batched (RX_VK_MESH_BATCH), the records census (RX_VK_MESH_CENSUS), draw-index draws as
@@ -874,7 +878,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK || f.driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP;
     {
         const bool metal = p.compiler_service, mvk = f.driver_id == VK_DRIVER_ID_MOLTENVK;
-        p.gp_split_loads = p.demote_guard = p.texel_codecs_auto = p.null_emulation = p.mesh_nocull_list = metal;
+        p.gp_split_loads = p.demote_guard = p.texel_codecs_auto = p.null_emulation = p.mesh_nocull_list = p.game_row_fsr3 = metal;
         p.typeless_int_view = p.mesh_batch = p.mesh_census = p.drawid_indirect = p.fan_indirect = p.update_via_stream = mvk;
         p.driver_census = mvk;
     }
@@ -1236,6 +1240,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("texel_codecs_auto", p.texel_codecs_auto);
         l.flag("null_emulation", p.null_emulation);
         l.flag("mesh_nocull_list", p.mesh_nocull_list);
+        l.flag("game_row_fsr3", p.game_row_fsr3);
         l.flag("typeless_int_view", p.typeless_int_view);
         l.flag("mesh_batch", p.mesh_batch);
         l.flag("mesh_census", p.mesh_census);

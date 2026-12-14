@@ -134,16 +134,15 @@ bool temporal_env_chosen() {
     return env_xess() > 0 && xess_why() == XESS_OK;
 }
 
-// (longshot, macOS: the row's "Game's own" is FSR 3.1. The game's upscale networks are left out on Apple's GPUs (no
-// cooperative matrices: vk_shader.cpp network_left_out), and without them the game's own was a typed stand-in (upscale_stub),
+// (longshot, dev.policy.game_row_fsr3: the row's "Game's own" is FSR 3.1. The fixed shares' upscale networks are left out where
+// they would run as software multiplies or networks_left_out holds (vk_shader.cpp network_left_out, vk_draw.cpp
+// fixed_share_network), and without them the game's own was a typed stand-in (upscale_stub),
 // each frame on its own: the 50% scene's one-pixel highlights (sun glints in the water, leaf edges) stayed single white pixels
 // stretched to the output, a sparkle over the picture that the console's temporal network smooths away. FSR 3.1 runs on any
 // GPU and is temporal, as the console's is. The row keeps its value: a saved "Game's own" is still that on another PC)
 int temporal_row() {
     const int v = dlssg_upscaler(opts.dlss);
-#ifdef __APPLE__
-    if (v == ur::GAME) return ur::FSR3;
-#endif
+    if (v == ur::GAME && dev.policy.game_row_fsr3) return ur::FSR3;
     return v;
 }
 
