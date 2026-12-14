@@ -459,9 +459,9 @@ options = [
   { label = "Custom", hint = "Each row as you set it. Changing most rows yourself comes back to Custom." },
   { label = "Minimum (4GB)", hint = "Resolution 50%, Lanczos, Sharpness 30%, the Handheld Profile." },
   { label = "Low (6GB)", hint = "Resolution 75%, Lanczos, Sharpness 30%." },
-  { label = "Balanced (8GB)", hint = "Resolution 100% (92% with DLSS, FSR 4 or XeSS), Catmull-Rom, Sharpness 30%." },
-  { label = "High (12GB)", hint = "Resolution 100% (92% with DLSS, FSR 4 or XeSS), Lanczos, Sharpness 40%." },
-  { label = "Ultra (16GB+)", hint = "Resolution 100% (92% with DLSS, FSR 4 or XeSS), Lanczos, Sharpness 50%." },
+  { label = "Balanced (8GB)", hint = "Resolution 100%, Catmull-Rom, Sharpness 30%." },
+  { label = "High (12GB)", hint = "Resolution 100%, Lanczos, Sharpness 40%." },
+  { label = "Ultra (16GB+)", hint = "Resolution 100%, Lanczos, Sharpness 50%." },
   { label = "Auto (this PC)", hint = "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's \"Auto (this PC)\" line says why." },
 ]
 label = "Quality preset"
@@ -556,6 +556,7 @@ hintWhen = [
 ]
 type = "choice"
 options = [
+<<<<<<< HEAD
   { label = "Game's own", hint = "The game's own network." },
   { label = "NVIDIA DLSS", hint = "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 50–80%. Things that move by themselves can trail for now.", needs = "dlss" },
   { label = "NVIDIA DLAA", hint = "NVIDIA's, the 3D at full size with its edges smoothed; the slowest. Softer than the game's own: set Sharpness to around 50–80%. Things that move by themselves can trail for now.", needs = "dlaa" },
@@ -568,9 +569,32 @@ options = [
   { label = "Snapdragon GSR 2", hint = "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.", needs = "sgsr2" },
   { label = "MAKO Scaler", hint = "MAKO's lightweight spatial upscaler, from a smaller 3D, on any GPU. Each frame on its own: edges are smoothed only as the Anti-aliasing row says. Sharpness sets how crisp it is." },
 ]
+=======
+  "Game's own",
+  "NVIDIA DLSS",
+  "AMD FSR 3.1",
+  "AMD FSR 4",
+  "Intel XeSS",
+  "Snapdragon GSR 2",
+  "MAKO Scaler",
+  "Off (no upscaling)",
+]
+hints = [
+  "The game's own network.",
+  "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 50–80%. Things that move by themselves can trail for now.",
+  "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.",
+  "AMD's machine-learned upscaler, from a smaller 3D, with AMD's files beside the game. Things that move by themselves can trail for now.",
+  "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by themselves can trail for now.",
+  "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.",
+  "MAKO's lightweight spatial upscaler, from a smaller 3D, on any GPU. Each frame on its own: edges are smoothed only as the Anti-aliasing row says. Sharpness sets how crisp it is.",
+  "No upscaler, not even the game's network: the 3D is stretched to the output with a plain linear filter. The fastest choice and the roughest picture, softer below 100%: edges are smoothed only as the Anti-aliasing row says.",
+]
+choiceNeeds = ["", "dlss", "fsr3", "fsr4", "xess", "sgsr2", "", ""]
+>>>>>>> 797f2faea (refactor(upscaler): unify 100% Native AA, start DRS at 100%, and shrink status ABI)
 label = "Upscaler"
 help = "What scales the 3D up to the Output resolution. DLSS, FSR, XeSS and GSR 2 also do anti-aliasing: for it at full size (DLAA, native AA), turn Dynamic resolution off and set Render resolution to 100%."
 store = "options"
+codec = "upscaler"
 abi = ["renderer"]
 place = { tab = "graphics", section = "resolution", order = 10 }
 
@@ -595,7 +619,7 @@ options = [
 ]
 needs = "dlss"
 shownIf = "dlss"
-shownIn = [1, 2]
+shownIn = [1]
 label = "DLSS model"
 help = "Which of NVIDIA's DLSS networks draws the picture."
 store = "options"
@@ -625,13 +649,12 @@ hintWhen = [
   { when = "value == 0", text = "Off: DLAA smooths the finished picture, after the game's bloom and tone map." },
 ]
 type = "toggle"
-shownIf = "dlss"
-shownIn = [2]
+hideWhen = "dlss != 1 || dynamic_resolution != 0 || resolution != 12"
 label = "DLAA before the bloom"
 help = "Where NVIDIA DLAA smooths the picture: after the game's bloom and tone map, or before them. Changes at once."
 store = "options"
 presetExempt = true
-needs = "dlaa"
+needs = "dlss"
 abi = ["renderer"]
 place = { tab = "graphics", section = "resolution", order = 30 }
 
@@ -643,7 +666,7 @@ options = [
   { label = "Off", hint = "The game's smoothing pass is left out: crisper detail, harder edges. The Upscaler's own anti-aliasing stays." },
 ]
 hintWhen = [
-  { when = "status.dlssWhy == 0 && value == 0 && (dlss == 1 || (dlss == 2 && dlss_pre_bloom == 0))", text = "NVIDIA's anti-aliasing smooths the picture itself, so the game's is left out while it draws: both choices look the same." },
+  { when = "status.dlssWhy == 0 && value == 0 && dlss == 1 && (dynamic_resolution != 0 || resolution != 12 || dlss_pre_bloom == 0)", text = "NVIDIA's anti-aliasing smooths the picture itself, so the game's is left out while it draws: both choices look the same." },
 ]
 label = "Anti-aliasing"
 help = "The game's own smoothing of jagged edges. For stronger anti-aliasing, pick DLSS, FSR, XeSS or GSR 2 on the Upscaler row, whose help says how to run them at full size."
@@ -657,9 +680,8 @@ id = "skip_upscaler_wait"
 switch = "HOS_FRAME_SKIP_TAIL"
 type = "toggle"
 default = true
-# (every upscaler but Off, 6: with none there is no upscale to leave behind; "Game's own", 0, is one)
-shownIf = "dlss"
-shownIn = [1, 2, 3, 4, 5, 7, 8, 9, 10, 0]
+# (every upscaler but Off, 7: with none there is no upscale to leave behind; "Game's own", 0, is one)
+hideWhen = "dlss == 7"
 label = "Skip Upscaler Wait"
 help = "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers."
 store = "options"
@@ -684,7 +706,7 @@ textWhen = [
 type = "toggle"
 default = true
 label = "Dynamic resolution"
-help = "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% (92% with DLSS, FSR 4 and XeSS, whose 100% is their Native AA) when the GPU is busy, including with frame generation."
+help = "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% when the GPU is busy, including with frame generation."
 store = "run"
 codec = "view"
 place = { tab = "graphics", section = "resolution", order = 35 }
@@ -775,41 +797,39 @@ place = { tab = "graphics", section = "resolution", order = 36 }
 id = "resolution"
 hintWhen = [
   { when = "value < 4 || value > 12" },
-  { when = "dlss == 1 && (value == 12)" },
+  { when = "dlss == 1 && (value == 12)", text = "DLAA: the 3D at the picture's full size, anti-aliased by DLSS. The sharpest, and the heaviest." },
   { when = "dlss == 1 && (value >= 9 && value <= 11)", text = "Between Native and Quality: sharper than Quality, a little slower." },
   { when = "dlss == 1 && (value == 8)", text = "DLSS's Quality mode: its sharpest from a smaller 3D. Set Sharpness to around 50–80%." },
   { when = "dlss == 1 && (value == 6)", text = "Faster, and softer. Set Sharpness to around 50–80%." },
   { when = "dlss == 1 && (value == 7)", text = "Between Quality and Performance. Set Sharpness to around 50–80%." },
   { when = "dlss == 1 && (value == 4)", text = "DLSS's fastest mode, and its softest. Set Sharpness to around 50–80%." },
   { when = "dlss == 1 && (value == 5)", text = "Between Performance and Ultra Performance." },
-  { when = "dlss == 2", text = "DLAA: the 3D at the picture's full size, anti-aliased by DLSS. The sharpest, and the heaviest." },
-  { when = "dlss == 3 && (value == 12)", text = "FSR 3.1's native AA: the 3D at the picture's full size, anti-aliased by FSR. The sharpest, and the heaviest." },
+  { when = "dlss == 2 && (value == 12)", text = "FSR 3.1's native AA: the 3D at the picture's full size, anti-aliased by FSR. The sharpest, and the heaviest." },
+  { when = "dlss == 2 && (value >= 9 && value <= 11)", text = "Between native AA and Quality: sharper than Quality, a little slower." },
+  { when = "dlss == 2 && (value == 8)", text = "FSR's Quality mode, 1.5x: the sharpest of AMD's upscaling modes." },
+  { when = "dlss == 2 && (value == 6)", text = "FSR's Performance mode, 2x: faster, and softer." },
+  { when = "dlss == 2 && (value == 7)", text = "FSR's Balanced mode, 1.7x." },
+  { when = "dlss == 2 && (value == 4)", text = "FSR's Ultra Performance mode, 3x: its fastest, and its softest." },
+  { when = "dlss == 2 && (value == 5)" },
+  { when = "dlss == 3 && (value == 12)", text = "FSR 4's native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
   { when = "dlss == 3 && (value >= 9 && value <= 11)", text = "Between native AA and Quality: sharper than Quality, a little slower." },
   { when = "dlss == 3 && (value == 8)", text = "FSR's Quality mode, 1.5x: the sharpest of AMD's upscaling modes." },
   { when = "dlss == 3 && (value == 6)", text = "FSR's Performance mode, 2x: faster, and softer." },
   { when = "dlss == 3 && (value == 7)", text = "FSR's Balanced mode, 1.7x." },
   { when = "dlss == 3 && (value == 4)", text = "FSR's Ultra Performance mode, 3x: its fastest, and its softest." },
   { when = "dlss == 3 && (value == 5)" },
-  { when = "dlss == 4 && (value == 12)", text = "FSR 4's native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
-  { when = "dlss == 4 && (value >= 9 && value <= 11)", text = "Between native AA and Quality: sharper than Quality, a little slower." },
-  { when = "dlss == 4 && (value == 8)", text = "FSR's Quality mode, 1.5x: the sharpest of AMD's upscaling modes." },
-  { when = "dlss == 4 && (value == 6)", text = "FSR's Performance mode, 2x: faster, and softer." },
-  { when = "dlss == 4 && (value == 7)", text = "FSR's Balanced mode, 1.7x." },
-  { when = "dlss == 4 && (value == 4)", text = "FSR's Ultra Performance mode, 3x: its fastest, and its softest." },
+  { when = "dlss == 4 && (value == 12)", text = "XeSS's Native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
   { when = "dlss == 4 && (value == 5)" },
-  { when = "dlss == 5", text = "FSR 4's native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
-  { when = "dlss == 6 && (value == 12)", text = "The 3D at the output's full size, not stretched: the sharpest, its edges smoothed only as the Anti-aliasing row says." },
-  { when = "dlss == 6 && (value >= 4 && value <= 11)", text = "A steady size, stretched to the output: lower is faster, and blurrier." },
-  { when = "dlss == 7 && (value == 12 || value == 5)" },
-  { when = "dlss == 7 && (value == 9)", text = "Between Ultra Quality Plus and Ultra Quality, under XeSS's Ultra Quality mode." },
-  { when = "dlss == 7 && (value == 8)", text = "XeSS's Ultra Quality mode, 1.5x." },
-  { when = "dlss == 7 && (value == 6)", text = "XeSS's Balanced mode, 2x: faster, and softer." },
-  { when = "dlss == 7 && (value == 7)", text = "Between XeSS's Quality and Balanced, under its Balanced mode." },
-  { when = "dlss == 7 && (value == 4)", text = "XeSS's Ultra Performance mode, 3x: its fastest, and its softest." },
-  { when = "dlss == 7 && (value == 10 || value == 11)", text = "XeSS's Ultra Quality Plus mode, 1.3x: sharper than Ultra Quality, a little slower." },
-  { when = "dlss == 8", text = "XeSS's Native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
-  { when = "dlss == 9 && (value == 12)", text = "GSR 2's native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
-  { when = "dlss == 10 && (value == 12)", text = "The 3D at the output's full size: MAKO only sharpens it, its edges smoothed only as the Anti-aliasing row says." },
+  { when = "dlss == 4 && (value == 9)", text = "Between Ultra Quality Plus and Ultra Quality, under XeSS's Ultra Quality mode." },
+  { when = "dlss == 4 && (value == 8)", text = "XeSS's Ultra Quality mode, 1.5x." },
+  { when = "dlss == 4 && (value == 6)", text = "XeSS's Balanced mode, 2x: faster, and softer." },
+  { when = "dlss == 4 && (value == 7)", text = "Between XeSS's Quality and Balanced, under its Balanced mode." },
+  { when = "dlss == 4 && (value == 4)", text = "XeSS's Ultra Performance mode, 3x: its fastest, and its softest." },
+  { when = "dlss == 4 && (value == 10 || value == 11)", text = "XeSS's Ultra Quality Plus mode, 1.3x: sharper than Ultra Quality, a little slower." },
+  { when = "dlss == 5 && (value == 12)", text = "GSR 2's native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
+  { when = "dlss == 6 && (value == 12)", text = "The 3D at the output's full size: MAKO only sharpens it, its edges smoothed only as the Anti-aliasing row says." },
+  { when = "dlss == 7 && (value == 12)", text = "The 3D at the output's full size, not stretched: the sharpest, its edges smoothed only as the Anti-aliasing row says." },
+  { when = "dlss == 7 && (value >= 4 && value <= 11)", text = "A steady size, stretched to the output: lower is faster, and blurrier." },
   { when = "value == 12", text = "The 3D at the output's full size: the sharpest, and the slowest." },
   { when = "value >= 4 && value <= 11", text = "A steady size: lower is faster, and softer." },
 ]
@@ -874,7 +894,7 @@ place = { tab = "display", section = "output", after = "output_res", order = 25 
 
 [[settings]]
 id = "dlss5"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "toggle"
 label = "DLSS 5"
 help = "[EXPERIMENTAL] NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD. Costs a lot of GPU time. Needs NVIDIA's nvngx_dlssnr.dll in the game's ngx folder (RTX 50), or the community FP16 one in its fp16 folder (RTX 20, 30, 40 and 50): Longshot does not include or download them. Applies at once."
@@ -886,7 +906,7 @@ place = { tab = "graphics", section = "neural" }
 
 [[settings]]
 id = "dlss5_preset"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 valueFrom = "dlss5.preset"
 textWhen = [
   { when = "value == 0", text = "Default" },
@@ -908,7 +928,7 @@ place = { tab = "dlss5_settings", order = 5 }
 
 [[settings]]
 id = "dlss5_custom"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "text"
 maxLength = 256
 default = ""
@@ -920,7 +940,7 @@ hidden = true
 
 [[settings]]
 id = "dlss5_resolution"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "slider"
 min = 25
 max = 100
@@ -939,7 +959,7 @@ place = { tab = "dlss5_settings", order = 10 }
 
 [[settings]]
 id = "dlss5_detail"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "slider"
 min = 0
 max = 200
@@ -957,7 +977,7 @@ place = { tab = "dlss5_settings", order = 20 }
 
 [[settings]]
 id = "dlss5_colour"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "slider"
 min = 0
 max = 200
@@ -975,7 +995,7 @@ place = { tab = "dlss5_settings", order = 30 }
 
 [[settings]]
 id = "dlss5_style"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "choice"
 options = ["Standard", "Natural", "Cinematic"]
 default = 2
@@ -990,7 +1010,7 @@ place = { tab = "dlss5_settings", order = 40 }
 
 [[settings]]
 id = "dlss5_strengths"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "choice"
 options = ["As in OptiScaler", "Model defaults", "Applied"]
 default = 2
@@ -1005,7 +1025,7 @@ place = { tab = "dlss5_settings", order = 50 }
 
 [[settings]]
 id = "dlss5_intensity"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 lockedWhen = [
   { when = "dlss5_strengths != 2", text = "Sent to the model only with Model strengths at Applied." },
 ]
@@ -1027,7 +1047,7 @@ place = { tab = "dlss5_settings", order = 60 }
 
 [[settings]]
 id = "dlss5_local_structure"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 lockedWhen = [
   { when = "dlss5_strengths != 2", text = "Sent to the model only with Model strengths at Applied." },
 ]
@@ -1049,7 +1069,7 @@ place = { tab = "dlss5_settings", order = 70 }
 
 [[settings]]
 id = "dlss5_local_tone"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 lockedWhen = [
   { when = "dlss5_strengths != 2", text = "Sent to the model only with Model strengths at Applied." },
 ]
@@ -1073,7 +1093,7 @@ place = { tab = "dlss5_settings", order = 80 }
 # any value below 0 so, as main's -100), then 0 to 2 in hundredths)
 [[settings]]
 id = "dlss5_skin"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 lockedWhen = [
   { when = "dlss5_strengths != 2", text = "Sent to the model only with Model strengths at Applied." },
 ]
@@ -1098,7 +1118,7 @@ place = { tab = "dlss5_settings", order = 90 }
 
 [[settings]]
 id = "dlss5_auto_mask"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "choice"
 options = ["Off", "On"]
 default = 1
@@ -1113,7 +1133,7 @@ place = { tab = "dlss5_settings", order = 100 }
 
 [[settings]]
 id = "dlss5_highlight"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "slider"
 min = 10
 max = 80
@@ -1132,7 +1152,7 @@ place = { tab = "dlss5_settings", order = 110 }
 
 [[settings]]
 id = "dlss5_model"
-hideWhen = "dlss < 1 || dlss > 5"
+hideWhen = "upscaler.supportsNr == 0"
 type = "choice"
 options = ["Auto", "NVIDIA", "FP16"]
 default = 0

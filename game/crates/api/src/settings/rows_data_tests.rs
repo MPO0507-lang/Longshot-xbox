@@ -452,13 +452,13 @@ fn the_rows_lines_by_value_are_the_old_renderers() {
     assert_eq!(mult2["key"], "%s\n%s");
     assert_eq!(mult2["vars"][0], t("1 generated frame between each real frame (AMD FSR 3.1)."));
     assert_eq!(mult2["vars"][1], json!("[Real]  +  [Real]"));
-    a.settings.insert("dlss", 3);
+    a.settings.insert("dlss", 2);
     assert_eq!(
         a.hint(&d, "resolution", 8),
         Some(t("FSR's Quality mode, 1.5x: the sharpest of AMD's upscaling modes."))
     );
     assert_eq!(a.hint(&d, "resolution", 5), None, "42% is no FSR step");
-    a.settings.insert("dlss", 6);
+    a.settings.insert("dlss", 7);
     assert_eq!(
         a.hint(&d, "resolution", 9),
         Some(t("A steady size, stretched to the output: lower is faster, and blurrier."))
@@ -542,7 +542,7 @@ fn dlss5s_rows_hide_lock_and_show_their_preset_from_the_data() {
     let d = declared();
     let mut a = At::new();
     let hidden = |a: &At, k: &str| a.ctx(0, |c| d[k].hide_when.as_ref().is_some_and(|e| e.eval(c).truth()));
-    for (dlss, hide) in [(0, true), (1, false), (5, false), (6, true), (7, true)] {
+    for (dlss, hide) in [(0, true), (1, false), (2, false), (3, false), (4, true), (5, true), (6, true), (7, true)] {
         a.settings.insert("dlss", dlss);
         assert_eq!(hidden(&a, "dlss5_preset"), hide, "Upscaler {dlss}");
         assert_eq!(hidden(&a, "dlss5_skin"), hide);
@@ -609,12 +609,12 @@ fn every_sentence_still_has_its_translation() {
     assert!(gone.is_empty(), "off UNTRANSLATED (said no more, or translated now): {gone:?}");
 }
 
-/// The Render resolution row's notes: each twelfth's 3D size computed from `LsRendererStatus.render_size[0]`, none at Auto.
+/// The Render resolution row's notes: each twelfth's 3D size computed from `LsRendererStatus.picture_size`, none at Auto.
 #[test]
 fn render_resolution_says_each_shares_size() {
     let d = declared();
     let mut a = At::new();
-    a.s.render_size[0] = [3840, 2160];
+    a.s.picture_size = [3840, 2160];
     assert_eq!(a.note(&d, "resolution", 6), Some(with("%dx%d", vec![json!(1920), json!(1080)])), "4K 16:9 at 50%");
     assert_eq!(a.note(&d, "resolution", 12), Some(with("%dx%d", vec![json!(3840), json!(2160)])), "100%");
     assert_eq!(a.note(&d, "resolution", 0), None, "Auto: its size moves as it runs");
@@ -634,11 +634,8 @@ fn render_resolution_says_each_shares_size() {
 fn drs_min_says_each_floors_size() {
     let d = declared();
     let mut a = At::new();
-    for (v, p) in [(1, 12), (2, 9), (3, 8), (4, 6), (5, 7), (6, 4), (7, 5), (8, 10), (9, 11)] {
-        a.s.render_size[v] = [u16::try_from((3840 * p + 11) / 12).unwrap(), u16::try_from(2160 * p / 12).unwrap()];
-    }
-    a.s.render_size[0] = [3840, 2160]; // (the picture's whole size, as the renderer gives it at Auto)
-    a.settings.insert("dlss", 3); // (AMD FSR 3.1: every floor)
+    a.s.picture_size = [3840, 2160]; // (the picture's whole size)
+    a.settings.insert("dlss", 2); // (AMD FSR 3.1: every floor)
     for (choice, w, h) in
         [(0, 1280, 720), (1, 1600, 900), (2, 1920, 1080), (3, 2240, 1260), (4, 2560, 1440), (5, 2880, 1620)]
     {
@@ -651,9 +648,6 @@ fn drs_min_says_each_floors_size() {
     assert_eq!(a.note(&d, "drs_min_scale", 6), None, "past the row");
     // (Game's own: the fixed ladder has no 58%, Dynamic resolution has; its floor is 50%)
     a.settings.insert("dlss", 0);
-    for v in [5, 7, 8, 9] {
-        a.s.render_size[v] = a.s.render_size[if v == 5 { 4 } else { 1 }]; // (snapped as the fixed ladder snaps them)
-    }
     for (choice, w, h) in [(0, 1920, 1080), (1, 1920, 1080), (3, 2240, 1260), (4, 2560, 1440)] {
         assert_eq!(
             a.note(&d, "drs_min_scale", choice),
@@ -661,9 +655,8 @@ fn drs_min_says_each_floors_size() {
             "Game's own {choice}"
         );
     }
-    // (DLSS skips 42%: 50%; its fixed 100% is 92% (3520x1980), and the floors are cut from the whole picture all the same)
+    // (DLSS skips 42%: 50%; floors are cut from the whole picture)
     a.settings.insert("dlss", 1);
-    a.s.render_size[1] = [3520, 1980];
     assert_eq!(a.note(&d, "drs_min_scale", 3), Some(with("%dx%d", vec![json!(2240), json!(1260)])), "DLSS 58%");
     assert_eq!(a.note(&d, "drs_min_scale", 1), Some(with("%dx%d", vec![json!(1920), json!(1080)])), "DLSS 42%");
 }
@@ -723,8 +716,8 @@ fn framegen_rows_wire_live_ux_and_display_hz_hints() {
 fn drs_min_rounds_height_up_and_resolution_options_are_ascending() {
     let d = declared();
     let mut a = At::new();
-    a.s.render_size[0] = [4416, 1864];
-    a.settings.insert("dlss", 3); // AMD FSR 3.1
+    a.s.picture_size = [4416, 1864];
+    a.settings.insert("dlss", 2); // AMD FSR 3.1
     assert_eq!(
         a.note(&d, "drs_min_scale", 0),
         Some(with("%dx%d", vec![json!(1472), json!(622)])),

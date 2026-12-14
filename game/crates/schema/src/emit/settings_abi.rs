@@ -179,7 +179,7 @@ pub fn header(fields: &[Field]) -> String {
         &mut o,
         "Every setting held as its whole number",
         "LS_SETTINGS_INTS",
-        &["int", "aspect", "preset", "theme", "resolution"],
+        &["int", "aspect", "preset", "theme", "resolution", "upscaler"],
     );
     list(&mut o, "Every size, its fields <name>_w and <name>_h", "LS_SETTINGS_SIZES", &["size"]);
     list(

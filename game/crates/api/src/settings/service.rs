@@ -403,7 +403,7 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
             }
             J::from(twelfth.checked_sub(n.first)?)
         }
-        Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
+        Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu | Codec::Upscaler if choice => {
             J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
         }
         // (the game's language by its code, its place in the row's list: 0, Auto, none chosen or one no mod on adds)
@@ -522,7 +522,7 @@ fn options_lines(
         Codec::Resolution if choice => {
             vec![(s.id.clone(), index().saturating_add(n.first).to_string())]
         }
-        Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
+        Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu | Codec::Upscaler if choice => {
             let mut out = vec![(s.id.clone(), index().saturating_add(n.first).to_string())];
             // (a card or a microphone kept by its id too, so it is found again wherever this PC lists it: gpu_choice.h)
             let caps = || sampled.cloned().or_else(host_sys::settings_link::capabilities);

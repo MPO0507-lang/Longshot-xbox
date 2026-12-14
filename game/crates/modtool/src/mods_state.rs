@@ -580,6 +580,10 @@ fn encode(d: &api::settings::SettingDecl, text: &str) -> Option<toml::Value> {
     if d.native.codec == Codec::Resolution {
         return Some(toml::Value::Integer(host_sys::upscaler_legacy_codec::legacy_resolution_from_twelfth(atoi(text))));
     }
+    if d.native.codec == Codec::Upscaler {
+        let u = host_sys::upscaler_legacy_codec::upscaler_from_runtime(atoi(text));
+        return Some(toml::Value::String(host_sys::upscaler_spec::spec_of(u).legacy_toml_name.to_owned()));
+    }
     if matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding {
         return Some(toml::Value::Boolean(atoi(text) != 0));
     }
@@ -602,6 +606,17 @@ fn decode_name(d: &api::settings::SettingDecl, v: &toml::Value) -> Option<String
             toml::Value::String(s) => {
                 host_sys::upscaler_legacy_codec::parse_resolution_override(s).ok().map(|t| t.to_string())
             }
+            _ => None,
+        };
+    }
+    if d.native.codec == api::settings::Codec::Upscaler {
+        return match v {
+            toml::Value::String(s) => {
+                host_sys::upscaler_legacy_codec::parse_upscaler_override(s).ok().map(|(u, _)| (u as u8).to_string())
+            }
+            toml::Value::Integer(n) => host_sys::upscaler_legacy_codec::parse_upscaler_override(&n.to_string())
+                .ok()
+                .map(|(u, _)| (u as u8).to_string()),
             _ => None,
         };
     }
@@ -806,5 +821,26 @@ mod tests {
         assert!(f.save().unwrap());
         let t: toml::Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
         assert_eq!(t["system/graphics"]["resolution"].as_integer(), Some(3), "twelfth 8 writes legacy 3");
+    }
+
+    #[test]
+    fn upscaler_round_trips_between_dense_runtime_ids_and_toml_names() {
+        let s = Scratch::new("toml-upscaler");
+        let p = s.write("settings.toml", "[\"system/graphics\"]\ndlss = \"nvidia-dlaa\"\n");
+        let f = TomlFile::open(&p, None);
+        assert_eq!(f.line("dlss").as_deref(), Some("1"), "legacy nvidia-dlaa decodes to dense Dlss (1)");
+
+        let p_fsr4 = s.write("settings_fsr4.toml", "[\"system/graphics\"]\ndlss = \"amd-fsr-4-native-aa\"\n");
+        assert_eq!(
+            TomlFile::open(&p_fsr4, None).line("dlss").as_deref(),
+            Some("3"),
+            "legacy amd-fsr-4-native-aa decodes to dense Fsr4 (3)",
+        );
+
+        f.set_line("dlss", "4");
+        assert_eq!(f.line("dlss").as_deref(), Some("4"), "dense Xess (4) reads back as 4");
+        assert!(f.save().unwrap());
+        let t: toml::Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+        assert_eq!(t["system/graphics"]["dlss"].as_str(), Some("intel-xess"), "dense Xess writes legacy toml name");
     }
 }

@@ -29,7 +29,7 @@ const PRESETS: [(&str, &str); 4] =
 fn preset_entries(size: &str) -> Vec<String> {
     [
         format!("output_res={size}"),
-        "dlss=6".into(),
+        "dlss=off-no-upscaling".into(),
         "dynamic_resolution=0".into(),
         "resolution=1".into(),
         "frame_generation=0".into(),

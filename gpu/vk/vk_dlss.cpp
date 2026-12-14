@@ -1388,9 +1388,12 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     }
     s.full_frames_held = 0;
     const unsigned retained_preset = preset_for_mode(feature_quality.load(std::memory_order_relaxed));
+    const bool full = rw == ow && rh == oh;
+    const bool prefer_scaled = temporal_prewarm_on() || effective_resolution_auto() || drs_active_now();
+    const bool aa = dlss_checks::dlaa_feature(full, native_aa, prefer_scaled);
     if (s.feature && s.feature_ow == ow && s.feature_oh == oh && rw <= s.feature_rw && rh <= s.feature_rh &&
         rw >= s.min_rw && rh >= s.min_rh && s.feature_preset == retained_preset &&
-        s.feature_hdr == hdr && (!native_aa || s.feature_aa) && !other_mode && !other_size) {
+        s.feature_hdr == hdr && s.feature_aa == aa && !other_mode && !other_size) {
         s.feature_model = model;
         return *in_w = s.feature_rw, *in_h = s.feature_rh, 1;
     }
@@ -1406,7 +1409,8 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     else if (s.feature_preset != retained_preset)
         snprintf(why, sizeof why, "preset %c, was %c (the DLSS model row)", upscaler_rows::preset_letter(retained_preset),
                  upscaler_rows::preset_letter(s.feature_preset));
-    else if (native_aa && !s.feature_aa) snprintf(why, sizeof why, "the native anti-aliasing mode was selected");
+    else if (aa && !s.feature_aa) snprintf(why, sizeof why, "the native anti-aliasing mode was selected");
+    else if (!aa && s.feature_aa) snprintf(why, sizeof why, "leaving native anti-aliasing for scaled mode");
     else if (other_mode) snprintf(why, sizeof why, "the Render resolution row asks for another quality mode");
     else if (other_size)
         snprintf(why, sizeof why, "the largest render size is %ux%u now, was %ux%u (the Render resolution row)", largest_w,
@@ -1420,12 +1424,9 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     static const NVSDK_NGX_PerfQuality_Value scaled[] = {NVSDK_NGX_PerfQuality_Value_MaxQuality, NVSDK_NGX_PerfQuality_Value_DLAA,
                                                         NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxPerf,
                                                         NVSDK_NGX_PerfQuality_Value_UltraPerformance};
-    // (longshot, RX_VK_DLSS_PREWARM, on by default) DLSS, not DLAA (native_aa false), at a full-size frame: the scaled mode whose range holds
-    // the full size too (MaxQuality's, 1280x720 to 2560x1440 at a 2560x1440 output), DLAA's only where none does. The first
-    // frames after a load are full size at the Render resolution's Auto, and a DLAA-mode feature made for them was made again
-    // 17 frames later once the game's size dropped ("the render size 2382x1340 left its range": 119 ms, then 29.5 ms more)
-    const bool full = rw == ow && rh == oh;
-    const bool aa = dlss_checks::dlaa_feature(full, native_aa, temporal_prewarm_on());
+    // (longshot, RX_VK_DLSS_PREWARM, on by default) DLSS, not fixed 100% Native AA (native_aa false), at a full-size frame:
+    // the scaled mode whose range holds the full size too (MaxQuality's, 1280x720 to 2560x1440 at a 2560x1440 output),
+    // DLAA's only where none does. Under host DRS, drs_active_now() forces prefer_scaled even if RX_VK_DLSS_PREWARM=0.
     NVSDK_NGX_PerfQuality_Value mode = NVSDK_NGX_PerfQuality_Value_DLAA;
     unsigned max_w = ow, max_h = oh, min_w = ow, min_h = oh;   // (DLAA: the render size is the output's, one size)
     unsigned create_w = ow, create_h = oh;

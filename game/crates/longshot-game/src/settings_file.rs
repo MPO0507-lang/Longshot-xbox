@@ -202,6 +202,10 @@ pub fn encode(d: &SettingDecl, text: &str) -> Value {
             text,
         )));
     }
+    if d.native.codec == Codec::Upscaler {
+        let u = host_sys::upscaler_legacy_codec::upscaler_from_runtime(options_store::atoi(text));
+        return Value::String(host_sys::upscaler_spec::spec_of(u).legacy_toml_name.to_owned());
+    }
     if d.native.codec == Codec::Preset {
         return Value::String(api::reshade::canonical(text));
     }
@@ -240,6 +244,15 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
             }
             Value::String(s) => host_sys::upscaler_legacy_codec::parse_resolution_override(s).map(|t| t.to_string()),
             _ => Err("not a resolution (auto, 33%..100%, or legacy 0..9)".to_owned()),
+        };
+    }
+    if d.native.codec == Codec::Upscaler {
+        return match v {
+            Value::String(s) => {
+                host_sys::upscaler_legacy_codec::parse_upscaler_name(s).map(|(u, _)| (u as u8).to_string())
+            }
+            Value::Integer(_) => Err("a number for a choice (its name)".to_owned()),
+            _ => Err("not an upscaler choice name".to_owned()),
         };
     }
     if d.native.codec == Codec::Preset {
@@ -393,6 +406,11 @@ pub(crate) fn write_preserving(
     inactive: &Table,
 ) -> String {
     let fill = preset_fill(doc);
+    let canonical_dlss = doc.value_text("dlss").map_or(0, options_store::atoi);
+    let canonical_res = doc.value_text("resolution").map_or(0, options_store::atoi);
+    let upscaler = host_sys::upscaler_legacy_codec::upscaler_from_runtime(canonical_dlss);
+    let res_u8 = u8::try_from(canonical_res.clamp(0, 12)).unwrap_or(0);
+    let dlss_toml_name = host_sys::upscaler_legacy_codec::legacy_toml_name_for(upscaler, res_u8);
     let mut tables: BTreeMap<String, Table> = BTreeMap::new();
     for key in doc.keys() {
         let Some(text) = doc.value_text(key) else { continue };
@@ -410,7 +428,12 @@ pub(crate) fn write_preserving(
                 if !keep_auto && !fill.contains_key(key) && is_default(key, d, text) {
                     continue;
                 }
-                (mod_id.clone(), encode(d, text))
+                let encoded = if d.native.codec == Codec::Upscaler {
+                    Value::String(dlss_toml_name.to_owned())
+                } else {
+                    encode(d, text)
+                };
+                (mod_id.clone(), encoded)
             }
             // (Auto chosen: no line, as none chosen, so the next build puts its own language there)
             Some(_) if key == options_store::GAME_LANGUAGE_LINE && text.trim().is_empty() => continue,
@@ -482,6 +505,7 @@ pub(crate) fn read_profile(text: &str, schema: &Schema, inactive: Option<&mut Ta
     }
     let mut out = Read::default();
     let mut lines = String::new();
+    let mut forced_native_aa = false;
     for (table, v) in &all {
         let Value::Table(t) = v else {
             out.dropped.push(format!("{table}: a value outside a mod's table"));
@@ -512,6 +536,28 @@ pub(crate) fn read_profile(text: &str, schema: &Schema, inactive: Option<&mut Ta
                 continue;
             }
             let text = match schema.owner(key) {
+                Some(Owner { decl: Some(d), .. }) if d.native.codec == Codec::Upscaler => match v {
+                    Value::String(s) => match host_sys::upscaler_legacy_codec::parse_upscaler_name(s) {
+                        Ok((u, is_aa)) => {
+                            if is_aa {
+                                forced_native_aa = true;
+                            }
+                            (u as u8).to_string()
+                        }
+                        Err(why) => {
+                            out.dropped.push(format!("{table}.{key}: {why}"));
+                            continue;
+                        }
+                    },
+                    Value::Integer(_) => {
+                        out.dropped.push(format!("{table}.{key}: a number for a choice (its name)"));
+                        continue;
+                    }
+                    _ => {
+                        out.dropped.push(format!("{table}.{key}: not an upscaler choice name"));
+                        continue;
+                    }
+                },
                 Some(Owner { decl: Some(d), .. }) => match decode(d, v) {
                     Ok(t) => t,
                     Err(why) => {
@@ -547,6 +593,9 @@ pub(crate) fn read_profile(text: &str, schema: &Schema, inactive: Option<&mut Ta
         }
     }
     out.doc = OptionsDoc::parse(&lines);
+    if forced_native_aa {
+        out.doc.set("resolution", &host_sys::scale_twelfth::MAX_TWELFTH.to_string());
+    }
     for (k, v) in preset_fill(&out.doc) {
         if out.doc.value_text(&k).is_none() {
             out.doc.set(&k, &v);
@@ -575,10 +624,18 @@ pub fn overrides(
             out.push((line.to_owned(), text));
         }
     };
+    let mut deferred_cli: Vec<(String, String)> = Vec::new();
     for ((id, key), value) in cli {
-        if let Some((l, t)) = one_value(schema, id, key, value, bad) {
-            put(&mut out, &l, t);
+        for (i, (l, t)) in one_value(schema, id, key, value, bad).into_iter().enumerate() {
+            if i == 0 {
+                put(&mut out, &l, t);
+            } else {
+                deferred_cli.push((l, t));
+            }
         }
+    }
+    for (l, t) in deferred_cli {
+        put(&mut out, &l, t);
     }
     for f in files {
         match std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| read(&t, schema)) {
@@ -597,17 +654,26 @@ pub fn overrides(
             Err(e) => bad.push(format!("{f}: {e}")),
         }
     }
+    let mut deferred_env: Vec<(String, String)> = Vec::new();
     for ((id, key), value) in env {
-        if let Some((l, t)) = one_value(schema, id, key, value, bad) {
-            put(&mut out, &l, t);
+        for (i, (l, t)) in one_value(schema, id, key, value, bad).into_iter().enumerate() {
+            if i == 0 {
+                put(&mut out, &l, t);
+            } else {
+                deferred_env.push((l, t));
+            }
         }
+    }
+    for (l, t) in deferred_env {
+        put(&mut out, &l, t);
     }
     out
 }
 
-/// Mod `id`'s setting `key` at `value` as its line, `None` when it is none the file keeps (a script mod's: the
-/// service's) or `value` is none of its values (said in `bad`).
-fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<String>) -> Option<(String, String)> {
+/// Mod `id`'s setting `key` at `value` as its line(s), empty when it is none the file keeps (a script mod's: the
+/// service's) or `value` is none of its values (said in `bad`). Legacy Native AA upscaler overrides emit both
+/// `("dlss", engine)` and `("resolution", "12")`.
+fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<String>) -> Vec<(String, String)> {
     // (the key of a slider that was a choice, as a run's `--set` or LONGSHOT_SET still names it: an option's index or name,
     // as the number that option meant, set on the slider)
     if schema.find(id, key).is_none()
@@ -632,12 +698,27 @@ fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<St
             Some((_, number)) => one_value(schema, id, d.key.as_ref(), &number.to_string(), bad),
             None => {
                 bad.push(format!("{id}:{key}={value}: not one of its old choices (now {})", d.key));
-                None
+                Vec::new()
             }
         };
     }
-    let (line, Owner { decl: Some(d), .. }) = schema.find(id, key)? else { return None };
+    let Some((line, Owner { decl: Some(d), .. })) = schema.find(id, key) else { return Vec::new() };
     let value = value.trim();
+    if d.native.codec == Codec::Upscaler {
+        return match host_sys::upscaler_legacy_codec::parse_upscaler_override(value.trim_matches('"')) {
+            Ok((u, is_aa)) => {
+                let mut pairs = vec![(line.to_owned(), (u as u8).to_string())];
+                if is_aa {
+                    pairs.push(("resolution".to_owned(), host_sys::scale_twelfth::MAX_TWELFTH.to_string()));
+                }
+                pairs
+            }
+            Err(why) => {
+                bad.push(format!("{id}:{key}={value}: {why}"));
+                Vec::new()
+            }
+        };
+    }
     let v = value.parse::<i64>().map_or_else(
         |_| match value {
             "true" => Value::Boolean(true),
@@ -650,23 +731,25 @@ fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<St
         // (a number for a toggle: 1 on, 0 off)
         (Value::Integer(n), SettingKind::Toggle) => Value::Boolean(*n != 0),
         // (a choice's index, as LONGSHOT_SET has always taken it: its line is the setting's first plus it;
-        // Codec::Resolution bypasses first so legacy integers 0..=9 and "67%" both decode via decode())
-        (Value::Integer(n), SettingKind::Choice { .. }) if d.native.codec != Codec::Resolution => {
+        // Codec::Resolution and Codec::Upscaler bypass first so legacy integers decode via their codecs)
+        (Value::Integer(n), SettingKind::Choice { .. })
+            if !matches!(d.native.codec, Codec::Resolution | Codec::Upscaler) =>
+        {
             return match in_range(d, d.native.first.saturating_add(*n)) {
-                Ok(t) => Some((line.to_owned(), t)),
+                Ok(t) => vec![(line.to_owned(), t)],
                 Err(why) => {
                     bad.push(format!("{id}:{key}={value}: {why}"));
-                    None
+                    Vec::new()
                 }
             };
         }
         _ => v,
     };
     match decode(d, &v) {
-        Ok(t) => Some((line.to_owned(), t)),
+        Ok(t) => vec![(line.to_owned(), t)],
         Err(why) => {
             bad.push(format!("{id}:{key}={value}: {why}"));
-            None
+            Vec::new()
         }
     }
 }

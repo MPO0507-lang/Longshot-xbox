@@ -2765,7 +2765,7 @@ mod tests {
         let mut r = choice("nvidia_reflex", &["Off", "On"], None, 0);
         r.native.needs = Some("reflex".into());
         assert_eq!(service_state_json(&r, None, false)["shown"], false);
-        let caps = LsCapabilities { has: 1 << 12, ..LsCapabilities::default() };
+        let caps = LsCapabilities { has: 1 << 9, ..LsCapabilities::default() };
         assert_eq!(service_state_json(&r, Some(&caps), false)["shown"], true, "Reflex here");
     }
 

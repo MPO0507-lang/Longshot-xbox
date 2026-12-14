@@ -12,8 +12,8 @@ import { keptRow, useDecls, useRow, useRows, useStatus, useStatusOf } from "long
 import { t } from "longshot/i18n";
 import { BIND, CHOICES, CHOICE_OPTIONS, choiceMost, CUSTOM_OUTPUT_SIZE, FIXED_RESOLUTION_DEFAULT, OUTPUT_RES, RECORDING_ROWS, UPSCALER, askingOf,
   bindValue,
-  countPageOf, fitHelp, helpOf, isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage,
-  resolutionChoices, resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf, upscalerEngine,
+  countPageOf, fitHelp, helpOf, micTexts, ownedOf, pageKeys, pageLines, pickPage,
+  resolutionChoices, resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf,
   upscalerEngines, upscalerLabels, valueKeyOf, valuesOf } from "./view.ts";
 import { lay, set, settle, st, textsOf, withNote } from "./shared.ts";
 import type { Go } from "./shared.ts";
@@ -66,59 +66,43 @@ function ResolutionRow({ d, s, style, focus }: RowProps) {
   if (!dlssRow)
     return <ChoiceRow d={d} s={s} style={style} focus={focus} go={() => {}} />;
   const upscaler = dlssRow.value;
-  const fullScale = isFullScaleUpscaler(upscaler);
-  const dlssLocked = dlssRow.fixed || dlssRow.locked !== "";
-  const stops = fullScale && dlssLocked ? [] : resolutionStopValues(d, upscaler, s.value);
-  const rawLabels = stops.length ? textsOf(d, stops) : [];
-  const labels = fullScale ? rawLabels : rawLabels.map((text, i) => withNote(d, s, stops[i]!, text));
-  const { choices, index } = resolutionChoices(d, upscaler, s.value, t, labels, !dlssLocked);
-  const options = choices.map((c) => fullScale && c.resolution === null ? withNote(d, s, 12, c.label) : c.label);
+  const stops = resolutionStopValues(d, upscaler, s.value);
+  const labels = textsOf(d, stops).map((text, i) => withNote(d, s, stops[i]!, text));
+  const { choices, index } = resolutionChoices(d, upscaler, s.value, t, labels);
+  const options = choices.map((c) => c.label);
   const help = helpOf(d, s);
-  const disabled = s.fixed || s.locked !== "" || (fullScale && dlssLocked);
+  const disabled = s.fixed || s.locked !== "";
   const fixedReset = snapRenderResolution(upscaler, FIXED_RESOLUTION_DEFAULT);
   return (
     <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
         options={options} value={index}
-        onReset={() => {
-          if (fullScale && dlssLocked)
-            return;
-          set(d, fixedReset);
-          if (fullScale)
-            settle("dlss", host.set("dlss", upscalerEngine(upscaler)));
-        }}
+        onReset={() => set(d, fixedReset)}
         onChange={(i) => {
           const picked = choices[i];
-          if (!picked)
-            return;
-          if (picked.resolution !== null)
+          if (picked)
             set(d, picked.resolution);
-          if (picked.upscaler !== null && picked.upscaler !== upscaler && !dlssLocked)
-            settle("dlss", host.set("dlss", picked.upscaler));
         }} />
     </Field>
   );
 }
 
-/** The Upscaler row: the engines alone (upscalerEngines), the engine shown while its native AA runs (DLAA shows NVIDIA
- *  DLSS: its 100% is on the Render resolution row). Choosing the engine that runs keeps its native AA; another engine
- *  is set as it is (its own, scaled from a smaller 3D), or its native AA where that alone runs here. */
+/** The Upscaler row: Off first, then the engines (`upscalerEngines`). Native AA at 100% is simply `{engine, 12}` on
+ *  the Render resolution row. */
 function UpscalerRow({ d, s, style, focus }: RowProps) {
   const values = upscalerEngines(d, s.value);
-  const engine = upscalerEngine(s.value);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
   return (
     <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
-        options={upscalerLabels(d, values, textsOf(d, values), t)} value={Math.max(values.indexOf(engine), 0)}
+        options={upscalerLabels(d, values, textsOf(d, values), t)} value={Math.max(values.indexOf(s.value), 0)}
         onReset={() => resetRow(d)}
         onChange={(i) => {
           const v = values[i];
-          if (v === undefined || v === engine)
+          if (v === undefined || v === s.value)
             return;
-          const native = nativeUpscalerOf(v);
-          set(d, d.notPickable.includes(v) && native !== null && !d.notPickable.includes(native) ? native : v);
+          set(d, v);
         }} />
     </Field>
   );

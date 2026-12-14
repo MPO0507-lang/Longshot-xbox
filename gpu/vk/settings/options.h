@@ -113,6 +113,7 @@ int framegen_target_row();   // (the Visual FPS target: the game's frame_generat
 /// 240, 0 Uncapped. Frame generation's Auto by DLSS FG reads it (vk_framegen.cpp), and the performance summary. Any thread
 int frame_rate_cap_now();
 bool render_resolution_auto();   // (the selected Auto row, before host DRS; any thread)
+bool drs_active_now();           // (host DRS active now; any thread)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 bool effective_resolution_auto();   // (runtime resolution Auto after host DRS)
 int effective_resolution_scale();   // (runtime scale in 1/10000 after host DRS, RX_VK_DRS=0 restores resolution_scale())

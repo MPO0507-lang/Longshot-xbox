@@ -116,12 +116,12 @@ double vram_total_gb() {
     return most / 1073741824.0;
 }
 
-const char* upscaler_name(int v) {
+const char* upscaler_name(int v, bool native_aa = false) {
     if (v < 0 || v >= upscaler_rows::kUpscalers) return "other";
     if (v == upscaler_rows::GAME) return "Game network";
     if (v == upscaler_rows::OFF) return "Off";
-    const auto& sp = upscaler_spec::spec_of_legacy(v);
-    if (sp.legacy_native_aa_ini_id == v && sp.native_aa_label) return sp.native_aa_label;
+    const auto& sp = upscaler_rows::spec_for(v);
+    if (native_aa && sp.native_aa_label) return sp.native_aa_label;
     return sp.short_name;
 }
 const char* preset_name(int v) {
