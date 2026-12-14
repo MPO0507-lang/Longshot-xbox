@@ -1346,7 +1346,11 @@ impl Storage {
         let inner = self.lock();
         let failures = self.writer.save_failures.load(Ordering::Acquire);
         let notes = self.notes.shared.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pending = inner.saving || notes.0.iter().any(|q| matches!(q.note, Note::Request));
+        // A request suppressed after loading leaves `saving` set for a possible late slot creation.
+        // Only a live snapshot or a request still in the queue can compete with the next snapshot.
+        let now = host_sys::time::now_ns();
+        let pending = (inner.saving && inner.asked_ns.is_some_and(|t| now.saturating_sub(t) <= REQUEST_WAIT_NS))
+            || notes.0.iter().any(|q| matches!(q.note, Note::Request));
         game_core::save_now::StorageReceipt {
             serial: inner.receipt_serial,
             slot: inner.receipt_slot,
@@ -2000,6 +2004,28 @@ mod tests {
         s.flush_handle().flush(SECOND, Some(&mut j));
         let saved = disk.text("/u/modstore/save/0001/slot_06/a~b.json").unwrap();
         assert!(saved.contains("\"k\":3"), "the data as it was at the request: {saved}");
+    }
+
+    #[test]
+    fn a_suppressed_request_cannot_block_the_power_menu_after_its_snapshot_expires() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(4));
+        notes.note(Note::Request);
+        assert!(s.save_receipt().pending);
+        at(&mut s, &main, &mut j, 0);
+        host_sys::fake::set_now(REQUEST_WAIT_NS);
+        assert!(s.save_receipt().pending);
+        host_sys::fake::set_now(REQUEST_WAIT_NS + 1);
+        assert!(!s.save_receipt().pending);
+        assert!(s.lock().saving, "a late slot creation still belongs to this playthrough");
+        notes.note(Note::Request);
+        assert!(s.save_receipt().pending);
     }
 
     #[test]
