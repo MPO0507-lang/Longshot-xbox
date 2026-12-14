@@ -3,7 +3,7 @@
 //! offers (its display modes and its own size, each side rounded down to 8, those the game takes, with the common sizes
 //! of their shapes), then the Custom entry: the player's own size when it is none of them (the one the run started
 //! with, or one typed since), else empty (no size: the menu asks for one). Each with the picture it makes (a size of a
-//! shape of its own takes that shape, a 16:9 one the screen's where the Aspect ratio follows it) and whether that is
+//! shape of its own takes that shape, a 16:9 one its own: the Aspect ratio's monitor's shape moves it to a wider size) and whether that is
 //! the screen's own size. The shapes are those of the sizes, and of the sizes met while running (another monitor's, a
 //! size previewed). The Aspect ratio offers the one the host widened to among them (the saved fullscreen monitor's,
 //! when Fullscreen is on, else the main one's), its value 1 (`ultrawide=1`), after the game's 16:9, then the others
@@ -335,9 +335,7 @@ pub struct Screens {
 pub struct Start {
     /// The Profile is Handheld: the game's own picture.
     pub handheld: bool,
-    /// The VR Headset row is on: the picture may be narrower than 5:4.
-    pub headset: bool,
-    /// The saved Aspect ratio follows the monitor (`ultrawide=1`).
+    /// The saved Aspect ratio follows the monitor (`ultrawide` not 0: 1, or a shape's 2 on, the host's same picture).
     pub ultrawide: bool,
     /// The Output resolution it started with (`(0, 0)` the game's own).
     pub size: Size,

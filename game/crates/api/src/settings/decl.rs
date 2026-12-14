@@ -648,7 +648,7 @@ impl SettingDecl {
     #[must_use]
     pub fn choice_names(&self) -> Option<Vec<String>> {
         let SettingKind::Choice { choices, .. } = &self.kind else { return None };
-        // (the Aspect ratio's value is the host's number: a saved 2 or more, an older build's shape, reads as 1)
+        // (the Aspect ratio's value is the host's number, 0 or not: its shapes, 2 on, are the list's of the moment)
         if self.native.choices_from.is_some() || matches!(self.native.codec, Codec::Aspect) {
             return None;
         }

@@ -280,8 +280,8 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
 }
 
 /// A choice's or a slider's line value `n` as its text, `Err` when it is past the choices (the setting's first and
-/// one a choice; a choice whose options the PC fills in has no end known here; the Aspect ratio's older shapes are its
-/// monitor's shape) or the slider's ends.
+/// one a choice; a choice whose options the PC fills in has no end known here; the Aspect ratio's shapes, 2 on, are the
+/// monitor's shape to the host) or the slider's ends.
 fn in_range(d: &SettingDecl, n: i64) -> Result<String, String> {
     if matches!(d.kind, SettingKind::Slider { .. })
         && let Some(field) = crate::fog_profiles::get(&d.key)
@@ -297,8 +297,8 @@ fn in_range(d: &SettingDecl, n: i64) -> Result<String, String> {
         SettingKind::Choice { choices, .. } => {
             let count = i64::try_from(choices.len()).unwrap_or(i64::MAX);
             let first = d.native.first;
-            // (the Aspect ratio: an older build's shape, 2 or more, reads as the monitor's shape, its 1, as the host
-            // reads it)
+            // (the Aspect ratio: a shape, 2 or more, is the monitor's shape to the host, which reads `!= 0`; the
+            // Output resolution of its own shape draws it)
             let n = if d.native.codec == Codec::Aspect && n > first { first + 1 } else { n };
             // (its own options are the list's start alone when it goes on with the PC's: the Menu language's is "Auto")
             let ends = count > 0 && d.native.choices_from.is_none();

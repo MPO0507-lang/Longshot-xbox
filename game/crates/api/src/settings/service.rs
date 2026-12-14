@@ -2123,6 +2123,61 @@ mod tests {
         host_sys::settings_link::fake_set(None, None);
     }
 
+    /// The Aspect ratio and the Output resolution move each other through the menu (`pair_follows`), at a 16:9
+    /// monitor: a shape moves the size to it at the same height and the way back returns it; the monitor's shape picked
+    /// while the line already says so, at a 4:3 size the row shows as 4:3, still moves (the change is the shown
+    /// value's); and a 16:9 size typed after a shape puts the line back to the monitor's shape.
+    #[test]
+    fn the_aspect_ratio_and_the_output_resolution_move_each_other_from_the_menu() {
+        use crate::services::{devices, output};
+        host_sys::fake::reset();
+        let screen = (1920, 1080);
+        let modes = vec![screen, (1440, 1080), (2560, 1080), (1920, 1200), (1280, 1024)];
+        let o = output::Output::new(
+            output::Start { ultrawide: true, ..output::Start::default() },
+            output::Screens { modes, window: Some(screen), main: Some(screen) },
+        );
+        let four_three = 2 + i64::try_from(o.aspect_shapes().iter().position(|s| s == "4:3").expect("4:3")).unwrap();
+        // (the capabilities the host hands the game from it: the row's values to check a write against)
+        let mut caps = host_sys::settings_link::LsCapabilities::default();
+        o.capabilities(&mut caps);
+        host_sys::settings_link::fake_set(Some(caps), None);
+        devices::set_output_for_tests(Some(o));
+        devices::forget_move();
+
+        let path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man =
+            crate::manifest::parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("graphics");
+        let decls: Vec<SettingDecl> = man.settings.iter().map(crate::settings::decl::decl_of).collect();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::with(&[("output_res", "1920x1080"), ("ultrawide", "1")]));
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        s.declare_native("system/graphics", Version::new(1, 0, 0), &decls);
+        s.fire(&main, &mut st, &[]);
+        let mut pick = |key: &str, v: SettingValue| {
+            s.menu().set("system/graphics", key, v);
+            s.fire(&main, &mut st, &[]);
+            (opts.line("output_res").unwrap_or_default(), opts.line("ultrawide").unwrap_or_default())
+        };
+
+        // (4:3 from 1920x1080: 1440x1080, and back with the monitor's shape)
+        assert_eq!(pick("ultrawide", SettingValue::Int(four_three)), ("1440x1080".into(), four_three.to_string()));
+        assert_eq!(pick("ultrawide", SettingValue::Int(1)), ("1920x1080".into(), "1".into()));
+        // (a 4:3 size with the line at 1: the row shows 4:3, so the monitor's shape picked is a change, and moves it)
+        opts.set_line("output_res", "1440x1080");
+        devices::forget_move();
+        assert_eq!(pick("ultrawide", SettingValue::Int(1)), ("1920x1080".into(), "1".into()));
+        // (a shape, then a 16:9 size typed: the line back to the monitor's shape, the row's default here)
+        assert_eq!(pick("ultrawide", SettingValue::Int(four_three)).1, four_three.to_string());
+        assert_eq!(
+            pick("custom_output_size", SettingValue::Text("2560x1440".into())),
+            ("2560x1440".into(), "1".into())
+        );
+        devices::set_output_for_tests(None);
+        host_sys::settings_link::fake_set(None, None);
+    }
+
     #[test]
     fn a_script_mods_setting_kept_in_the_options_file_is_a_row_of_the_menu() {
         host_sys::fake::reset();

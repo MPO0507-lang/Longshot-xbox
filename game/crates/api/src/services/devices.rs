@@ -447,6 +447,12 @@ fn with_output<R>(f: impl FnOnce(&mut Option<output::Output>) -> R) -> R {
     f(&mut OUTPUT.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// (a test) The run's Output, as the first snapshot makes it (process-wide: nextest runs each test in its own process).
+#[cfg(test)]
+pub(crate) fn set_output_for_tests(o: Option<output::Output>) {
+    with_output(|now| *now = o);
+}
+
 /// A snapshot handed to the renderer: the output sizes made with the first, a size chosen since added to the shapes.
 fn applied_part(now: &LsSettings, at_start: &LsSettings) {
     let side = |v: i32| u32::try_from(v).unwrap_or(0);

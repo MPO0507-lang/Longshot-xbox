@@ -1488,10 +1488,15 @@ static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 static OUTPUT_HANDED: OnceLock<(i32, i32)> = OnceLock::new();
 
 /// A setting's value as a restart compares it: two that run the same are one (the renderer's speaker_restart_value:
-/// Speaker layout's Mono, 3, changes live from Stereo, 1, so it is Stereo's).
+/// Speaker layout's Mono, 3, changes live from Stereo, 1, so it is Stereo's; the Aspect ratio's shapes, 2 on, are the
+/// monitor's shape to the host, which reads `ultrawide != 0`: a shape's size draws that shape whatever the line says).
 #[must_use]
 pub fn restart_value(key: &str, v: i32) -> i32 {
-    if key == "audio_output" && v == 3 { 1 } else { v }
+    match key {
+        "audio_output" if v == 3 => 1,
+        "ultrawide" => i32::from(v != 0),
+        _ => v,
+    }
 }
 
 /// Whether `key` holds another value than at the start, as a restart sees it: a field of the snapshot by its value
@@ -1585,7 +1590,8 @@ impl api::services::host::SettingsAtStart for AtStart {
             .filter(|k| match **k {
                 "output_res" => (now.output_res_w, now.output_res_h) != started_output(start),
                 "ultrawide" if PAIR_HANDED.get().is_some_and(|p| p.ultrawide.is_some()) => {
-                    Some(now.ultrawide) != PAIR_HANDED.get().and_then(|p| p.ultrawide)
+                    Some(restart_value(k, now.ultrawide))
+                        != PAIR_HANDED.get().and_then(|p| p.ultrawide).map(|u| restart_value(k, u))
                 }
                 k => {
                     let line_now = doc.as_ref().and_then(|d| d.file_line(k));
@@ -1696,6 +1702,9 @@ mod tests {
         assert!(!changed_from_start("audio_output", (Some(3), Some(1)), (None, None)), "Mono from Stereo");
         assert!(!changed_from_start("audio_output", (Some(1), Some(3)), (None, None)), "Stereo from Mono");
         assert!(changed_from_start("audio_output", (Some(2), Some(1)), (None, None)), "5.1 from Stereo");
+        // (the Aspect ratio's shapes are the monitor's shape to the host: from 2 to 1 and back is no restart)
+        assert!(!changed_from_start("ultrawide", (Some(1), Some(3)), (None, None)), "the monitor's shape from a shape");
+        assert!(changed_from_start("ultrawide", (Some(0), Some(2)), (None, None)), "the game's 16:9 from a shape");
         assert!(!changed_from_start("gpu_device", (Some(1), Some(1)), (None, None)));
         // (a mod's setting the snapshot has no field of, Skip title screen: by its line)
         assert!(changed_from_start("skip_title_screen", (None, None), (Some("true"), None)));
