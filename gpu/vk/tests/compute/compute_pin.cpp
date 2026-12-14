@@ -82,7 +82,5 @@ TEST_CASE("every game compute pipeline pins through the rule, from the program's
     const std::string refuse = "if (gate && compute_refused(compute_described, compute_pinned(ci))) gate = nullptr, stopped = true;";
     CHECK(src_at(turn, refuse) < src_at(turn, "gate->enter("));
     CHECK(src_has(src_block(draw, "VkResult cached_compute("), "if (!turn.ok()) return *pl = VK_NULL_HANDLE,"));
-    // (the port's worker caches: create_watched / create_cached call the same guarded create inside the turn)
-    CHECK(src_has(prepare, "if (turn.ok()) {"));
-    CHECK(src_has(prepare, ": guarded_compute_held(pcache, &ci, &pl);"));
+    CHECK(src_has(prepare, "if (turn.ok() && guarded_compute_held("));
 }

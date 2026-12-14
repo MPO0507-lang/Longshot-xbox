@@ -18141,7 +18141,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         // (the pipeline cache's files dropped at this start, pcache_drop_stale, or its file refused as another driver's,
         // pcache_init: what the marker says is in them is gone. The file read first, so the marker is judged on what it holds)
         pcache_init();
-        if (pcache_drop_stale() || pcache_file_rejected) remove(precompile_built_path().c_str());
+        if (pcache_drop_stale() || pcache_file_rejected || pcache_files_unused()) remove(precompile_built_path().c_str());
         // (and where the driver's own cache lost what the marker says was built: notes_lost_by_driver)
         if (precompile_covers_notes() && !env_on("LONGSHOT_PREPARE_ONLY") && notes_lost_by_driver())
             remove(precompile_built_path().c_str());
