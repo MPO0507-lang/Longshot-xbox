@@ -2570,8 +2570,9 @@ mod tests {
         assert_eq!(d["choices"][4], text_json("Custom"));
     }
 
-    /// The Output resolution's closed row: the size and its shape, "Native" left to the list (a narrow row cut it to
-    /// "1920x1080 (16:9, Nat..."); the game's 2560x1440 as the list names it; Custom's field says its size.
+    /// The Output resolution's closed row: the list's picture and its shape, "Native" left to the list (a narrow row cut
+    /// it to "1920x1080 (16:9, Nat..."); the game's 2560x1440 as the list names it; Custom's field says its size; a
+    /// 16:9 size with the monitor's shape the picture the host draws on a 21:9 monitor.
     #[test]
     fn the_closed_output_row_is_its_size_and_shape_native_in_the_list() {
         use host_sys::settings_link::LsSize;
@@ -2597,6 +2598,17 @@ mod tests {
         let closed = |v: i64| output_closed_text(&r, v, 0, &caps);
         assert_eq!(closed(1), Some(json!({ "key": "%ux%u (%s)", "vars": [2560, 1440, "16:9"] })));
         assert_eq!(closed(2), Some(json!({ "key": "%ux%u (%s)", "vars": [6256, 1760, "32:9"] })));
+        // (the run's Output known, a 3440x1440 monitor: 1920x1080 with the monitor's shape is the picture drawn)
+        caps.sizes[0] = LsSize { native: 1, ..own(1920, 1080) };
+        let closed_at = |ultrawide: i64| output_closed_text(&r, 1, ultrawide, &caps);
+        let screen = Some((3440, 1440));
+        let start = crate::services::output::Start { ultrawide: true, size: (1920, 1080), ..Default::default() };
+        let screens =
+            crate::services::output::Screens { modes: vec![(1920, 1080), (3440, 1440)], window: screen, main: screen };
+        crate::services::devices::set_output_for_tests(Some(crate::services::output::Output::new(start, screens)));
+        assert_eq!(closed_at(1), Some(json!({ "key": "%ux%u (%s)", "vars": [2584, 1080, "21:9"] })), "widened");
+        assert_eq!(closed_at(0), Some(json!({ "key": "%ux%u (%s)", "vars": [1920, 1080, "16:9"] })), "the game's 16:9");
+        crate::services::devices::set_output_for_tests(None);
     }
 
     /// [`pickable`] with these capabilities.

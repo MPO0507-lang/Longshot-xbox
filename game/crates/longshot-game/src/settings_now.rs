@@ -1506,14 +1506,6 @@ fn started_size(start: (i32, i32), handed: Option<(i32, i32)>) -> (i32, i32) {
     }
 }
 
-/// The picture an Output resolution draws with the Aspect ratio's `ultrawide` (`api::services::devices::widened_picture`:
-/// a 16:9 size the host widens; else the size): a size changed to the picture drawn already (a file's 1920x1080 kept
-/// with the monitor's shape, 2584x1080 picked on a 21:9 monitor) asks no restart.
-fn drawn((w, h): (i32, i32), ultrawide: i32) -> (u32, u32) {
-    let size = (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
-    if ultrawide == 0 { size } else { api::services::devices::widened_picture(size).unwrap_or(size) }
-}
-
 /// The start's Output resolution as [`started_size`] takes it, from [`AT_START`] and [`OUTPUT_HANDED`].
 fn started_output(start: &LsSettings) -> (i32, i32) {
     started_size((start.output_res_w, start.output_res_h), OUTPUT_HANDED.get().copied())
@@ -1567,12 +1559,7 @@ impl api::services::host::SettingsAtStart for AtStart {
         let lines = LINES_AT_START.get();
         keys.iter()
             .filter(|k| match **k {
-                "output_res" => {
-                    let start_size = started_output(start);
-                    (now.output_res_w, now.output_res_h) != start_size
-                        && drawn(start_size, start.ultrawide)
-                            != drawn((now.output_res_w, now.output_res_h), now.ultrawide)
-                }
+                "output_res" => (now.output_res_w, now.output_res_h) != started_output(start),
                 "ultrawide" if PAIR_HANDED.get().is_some() => {
                     Some(restart_value(k, now.ultrawide)) != PAIR_HANDED.get().map(|&u| restart_value(k, u))
                 }
