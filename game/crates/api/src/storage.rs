@@ -136,6 +136,16 @@ pub enum Note {
 /// What became of a save slot's playthrough, for the items' grant queue (`services::items`), in the notes' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotChange {
+    /// A load or a return to title ended the previous playthrough.
+    Loaded,
+    /// A successful write, after any change of slot. Only grants delivered
+    /// before the snapshot belong to the file that was committed.
+    Committed {
+        /// Destination slot.
+        slot: i32,
+        /// Order of the request, or of the file close for a manual save.
+        through: u64,
+    },
     /// The slot was deleted.
     Gone(i32),
     /// A new playthrough is in the slot: a new game made there, or a new game not yet saved saved into it.
@@ -233,6 +243,16 @@ impl StorageNotes {
             g.1 += 1;
         }
         g.0.push_back(Queued { note: n, order: game_core::items::observation(), at_ns: host_sys::time::now_ns() });
+    }
+
+    /// Process completed writes against the outgoing playthrough before
+    /// title clears its slot and staged snapshots. Later reads stay queued.
+    fn through_last_write(&self) -> Vec<Queued> {
+        let mut g = self.shared.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(end) = g.0.iter().rposition(|q| matches!(q.note, Note::Written(_))) else {
+            return Vec::new();
+        };
+        g.0.drain(..=end).collect()
     }
 
     fn take(&self) -> (Vec<Queued>, usize) {
@@ -701,6 +721,9 @@ struct Inner {
     /// When the latest request's note was queued (the host's clock; its snapshot is taken as the note is acted on):
     /// the start of its snapshot's wait. Read only while a snapshot is pending.
     asked_ns: Option<i64>,
+    /// Grant cutoffs, using the same observation order as item deliveries.
+    grant_request: Option<u64>,
+    staged_grants: Vec<(i32, u64)>,
     /// The latest request's save in the undo journal ([`Journal::save_asked`]'s number), while its snapshot waits.
     asked_save: Option<u32>,
     /// Each slot closed and not yet committed: its save in the undo journal, whose snapshot its commit saves (a request
@@ -982,6 +1005,7 @@ impl Inner {
     fn request_expired(&mut self, at_ns: i64) {
         if self.asked_ns.is_some_and(|t| at_ns.saturating_sub(t) > REQUEST_WAIT_NS) {
             self.asked_ns = None;
+            self.grant_request = None;
             self.asked_save = None;
             for s in &mut self.stores {
                 s.pending = None;
@@ -1002,6 +1026,7 @@ impl Inner {
             Note::Request => {
                 self.saving = true;
                 self.asked_ns = Some(at_ns);
+                self.grant_request = Some(observed_at);
                 let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
                 self.asked_save = journal.map(|j| j.save_asked_keeping(&closed));
                 for s in &mut self.stores {
@@ -1011,6 +1036,8 @@ impl Inner {
             Note::Read(slot) => {
                 self.asked_save = None;
                 self.closed_saves.clear();
+                self.grant_request = None;
+                self.staged_grants.clear();
                 if let Some(j) = journal {
                     j.loaded(slot);
                 }
@@ -1020,6 +1047,7 @@ impl Inner {
                 self.cur_slot = Some(slot);
                 self.saving = false;
                 self.asked_ns = None;
+                self.slot_changed(SlotChange::Loaded);
                 self.loaded(Some(slot), observed_at);
             }
             Note::Written(slot) => {
@@ -1040,12 +1068,22 @@ impl Inner {
                     Some(c) if c != slot => self.slot_changed(SlotChange::Copied { from: c, to: slot }),
                     Some(_) => (),
                 }
+                let through = self
+                    .staged_grants
+                    .iter()
+                    .position(|&(s, _)| s == slot)
+                    .map(|i| self.staged_grants.remove(i).1)
+                    .or_else(|| self.grant_request.take())
+                    .unwrap_or(observed_at);
+                self.slot_changed(SlotChange::Committed { slot, through });
                 self.cur_slot = Some(slot);
                 self.saving = false;
                 // (the wait is left as it is: this may be an earlier staged save's Commit, and a newer request's
                 // snapshot still waits for its own save)
             }
             Note::Staged(slot) => {
+                self.staged_grants.retain(|&(s, _)| s != slot);
+                self.staged_grants.push((slot, self.grant_request.take().unwrap_or(observed_at)));
                 // (the save's snapshot in the undo journal: its request's; with no request waiting (the pause menu's
                 // Save) the game as it is at its file's close, every write made so far marked as a request now would)
                 if let Some(j) = journal {
@@ -1059,6 +1097,7 @@ impl Inner {
                 }
             }
             Note::Unstaged(slot) => {
+                self.staged_grants.retain(|&(s, _)| s != slot);
                 for s in &mut self.stores {
                     s.staged.retain(|x| x.slot != slot);
                 }
@@ -1074,14 +1113,18 @@ impl Inner {
                 if let Some(j) = journal {
                     j.playthrough_gone();
                 }
+                self.staged_grants.clear();
+                self.grant_request = None;
                 self.slot_changed(SlotChange::New(slot));
                 for k in 0..self.stores.len() {
                     self.work_empty(k);
                 }
                 self.cur_slot = None;
+                self.slot_changed(SlotChange::Loaded);
                 self.loaded(None, observed_at);
             }
             Note::Deleted(slot) => {
+                self.staged_grants.retain(|&(s, _)| s != slot);
                 self.slot_changed(SlotChange::Gone(slot));
                 writer.enqueue(Job::DeleteDir(self.cfg.slot_dir(slot)));
                 for s in &mut self.stores {
@@ -1221,6 +1264,8 @@ impl Storage {
             cur_slot: None,
             saving: false,
             asked_ns: None,
+            grant_request: None,
+            staged_grants: Vec::new(),
             asked_save: None,
             closed_saves: Vec::new(),
             title_was: false,
@@ -1284,6 +1329,9 @@ impl Storage {
         let mut inner = self.lock();
         if let Some(title) = on_title {
             if title && !inner.title_was {
+                for q in self.notes.through_last_write() {
+                    inner.act(&self.writer, q.note, q.order, q.at_ns, Some(journal));
+                }
                 journal.playthrough_gone();
                 for k in 0..inner.stores.len() {
                     inner.work_empty(k);
@@ -1293,6 +1341,9 @@ impl Storage {
                 inner.asked_ns = None;
                 inner.asked_save = None;
                 inner.closed_saves.clear();
+                inner.grant_request = None;
+                inner.staged_grants.clear();
+                inner.slot_changed(SlotChange::Loaded);
                 inner.loaded(None, game_core::items::observation());
             }
             inner.title_was = title;
@@ -1738,10 +1789,19 @@ mod tests {
         notes.note(Note::Deleted(1));
         s.frame(&main, 0, None, &mut j);
         let got = s.take_slot_changes(&main);
-        assert_eq!(
-            got,
-            [SlotChange::New(1), SlotChange::Copied { from: 1, to: 2 }, SlotChange::New(4), SlotChange::Gone(1)]
-        );
+        assert!(matches!(
+            got.as_slice(),
+            [
+                SlotChange::New(1),
+                SlotChange::Committed { slot: 1, .. },
+                SlotChange::Committed { slot: 1, .. },
+                SlotChange::Copied { from: 1, to: 2 },
+                SlotChange::Committed { slot: 2, .. },
+                SlotChange::New(4),
+                SlotChange::Loaded,
+                SlotChange::Gone(1)
+            ]
+        ));
         assert!(s.take_slot_changes(&main).is_empty());
     }
 
@@ -1769,7 +1829,10 @@ mod tests {
         assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap().as_deref(), Some("1"), "the data kept");
         assert_eq!(s.take_loaded(&main), None, "no new playthrough told");
         assert_eq!(s.slot(&main), Some(1));
-        assert_eq!(s.take_slot_changes(&main), [SlotChange::Copied { from: 0, to: 1 }]);
+        assert!(matches!(
+            s.take_slot_changes(&main).as_slice(),
+            [SlotChange::Loaded, SlotChange::Copied { from: 0, to: 1 }, SlotChange::Committed { slot: 1, .. }]
+        ));
         assert!(disk.text("/u/modstore/save/0001/slot_01/a~b.json").unwrap().contains("\"k\":1"));
         // (a slot made with no save asked for is still a new game there)
         notes.note(Note::Created(2));
