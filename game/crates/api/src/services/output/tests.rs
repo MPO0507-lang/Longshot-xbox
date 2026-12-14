@@ -707,4 +707,11 @@ fn a_16_9_size_with_the_monitors_shape_draws_the_widened_picture() {
     assert_eq!(o.widened_picture(GAME), None, "the game's own, never widened");
     let tv = run("", (1920, 1080), (1920, 1080), false, true, (1920, 1080));
     assert_eq!(tv.widened_picture((1920, 1080)), None, "a 16:9 monitor");
+    let screens = || Screens { modes: Vec::new(), window: Some((3440, 1440)), main: Some((3440, 1440)) };
+    for (start, why) in [
+        (Start { handheld: true, ultrawide: true, ..Start::default() }, "the Handheld profile: 16:9"),
+        (Start { aspect_set: true, ultrawide: true, ..Start::default() }, "HOS_ASPECT's shape"),
+    ] {
+        assert_eq!(Output::new(start, screens()).widened_picture((1920, 1080)), None, "{why}");
+    }
 }

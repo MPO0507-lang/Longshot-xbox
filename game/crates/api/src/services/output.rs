@@ -463,10 +463,11 @@ impl Output {
 
     /// The picture a 16:9 Output resolution `size` draws with the Aspect ratio at the monitor's shape: the host's
     /// widening to the widened-to monitor ([`monitor_size`]: 2584x1080 from 1920x1080 on a 21:9 monitor); `None` where
-    /// it draws itself (a size of its own shape, the game's own 2048x1152, a 16:9 monitor or one not known).
+    /// it draws itself (a size of its own shape, the game's own 2048x1152, a 16:9 monitor or one not known) or something
+    /// else chooses the picture (the Handheld profile's 16:9, `HOS_ASPECT`'s shape).
     #[must_use]
     pub fn widened_picture(&self, size: Size) -> Option<Size> {
-        if own_shape(size) || size == GAME {
+        if own_shape(size) || size == GAME || self.start.handheld || self.start.aspect_set {
             return None;
         }
         let (max, set) = self.budget();

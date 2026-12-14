@@ -2807,7 +2807,8 @@ export default {
     assert.deepEqual(options(), ["Custom", "5120x2160 (21:9, Native)", "2048x1152 (16:9)", "1712x720 (21:9)"],
       `3840x2160's entry for its picture, once: ${JSON.stringify(options())}`);
     const chosen = () => game.ui.text(input(game, "output_res"));
-    assert.equal(chosen(), "5120x2160 (21:9, Native)", "the value's entry chosen");
+    // (the closed row: the value's picture and its shape, "Native" only in the list)
+    assert.equal(chosen(), "5120x2160 (21:9)", "the value's entry chosen, short");
     // (Custom with no size: its field under the row, nothing set)
     const before = game.menu.asked.length;
     game.ui.change(input(game, "output_res"), 0);

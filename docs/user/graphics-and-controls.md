@@ -407,8 +407,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   listed one where there is one (4:3 from 1920x1080: 1440x1080, with bars at the sides on a 16:9 monitor; 21:9:
   2560x1080), and the game's 16:9 brings it back. Choosing a size of your monitor's shape sets the Aspect ratio to it,
   a 16:9 size to the game's 16:9, and a size of another shape shows that shape. It is locked with the Handheld profile,
-  which draws the game's 16:9. A shape with no size the game draws at that height (past 7680x2160's pixels) leaves both
-  as they were.
+  which draws the game's 16:9. From a size too tall for a 16:9 size the game draws at its height (4400x3304), the
+  game's 16:9 moves it to the largest listed 16:9 size under it.
   A settings file from before (an older Longshot's, a launcher's) with a 16:9 size and your monitor's shape keeps
   them: the game widens that size to the monitor it starts on (1920x1080 draws 2584x1080 on a 21:9 monitor and
   1920x1080 on a 16:9 one), and the closed Output resolution shows the picture drawn. Only your own change in the menu

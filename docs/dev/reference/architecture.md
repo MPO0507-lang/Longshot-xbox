@@ -1097,11 +1097,12 @@ time, and the game's and the control bridge's threads read it or ask it to hold 
   one), then the sizes' other shapes. The Aspect ratio and the Output resolution move each other, one picture
   (`settings/service.rs` `pair_follows`: the player's change from the menu, its Reset or the control bridge; a shape
   moves the size to that shape at the same height, and a size of a shape of its own shows that shape:
-  `options_value`; a shape with no size the game takes there sets the Aspect ratio back, `Output::aspect_kept`), and a
+  `options_value`; a shape with no size the game takes there, should one come, sets the Aspect ratio back,
+  `Output::aspect_kept`), and a
   file where they part takes the Aspect ratio its size draws once the monitor is known (`longshot-game`
   `settings_now.rs` `pair_aspect_output`): a 16:9 size with the monitor's shape is never rewritten, so it follows the
   monitor each run starts on, and the closed Output resolution row shows the picture drawn (`settings_host.rs`
-  `output_closed_text`, the list's own label with "Native"). The renderer asks the host for the run's picture size (`MkwVkHost.output_picture`).
+  `output_closed_text`: the list's label less "Native", which stays in the open list). The renderer asks the host for the run's picture size (`MkwVkHost.output_picture`).
 - **The renderer says why in codes.** A setting it locks (`RENDERER_LOCK`) and an upscaler it does not offer come back as a
   reason code (`not_dlss`, `fsr4:3`), which the game turns into the menu's text (`api` `services/renderer_reasons.rs`).
 - **What only the renderer knows goes back** as its capabilities (`LsCapabilities`: the GPUs, the upscalers that run,

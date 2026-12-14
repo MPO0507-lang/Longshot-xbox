@@ -374,8 +374,8 @@ fn size_json(z: &host_sys::settings_link::LsSize) -> J {
     }
 }
 
-/// The Output resolution's own text, as its closed row shows it (`value` the row's, `ultrawide` the Aspect ratio's): its
-/// size and shape, `Native` left to the list (a narrow row cuts it); for a 16:9 size the host widens with the Aspect
+/// The Output resolution's own text, as its closed row shows it (`value` the row's, `ultrawide` the Aspect ratio's): the
+/// list's ([`size_json`]: the picture and its shape) less `Native` (a narrow row cuts it); for a 16:9 size the host widens with the Aspect
 /// ratio at the monitor's shape (a file that follows the monitor it starts on), the picture drawn, 2584x1080 (21:9)
 /// for 1920x1080 on a 21:9 monitor. `None` for Custom (its field says the size) or a value past the sizes.
 fn output_closed_text(r: &MenuRow, value: i64, ultrawide: i64, caps: &LsCapabilities) -> Option<J> {
@@ -385,12 +385,16 @@ fn output_closed_text(r: &MenuRow, value: i64, ultrawide: i64, caps: &LsCapabili
     if z.custom != 0 || z.w == 0 {
         return None;
     }
+    // (the list's text less "Native"; a 16:9 size the host widens, the picture it draws)
     let size = (u32::from(z.w), u32::from(z.h));
-    let (w, h) = if ultrawide != 0 { super::devices::widened_picture(size).unwrap_or(size) } else { size };
-    Some(if (w, h) == (2560, 1440) {
-        json!({ "key": "%ux%u (Game's)", "vars": [w, h] })
-    } else {
-        json!({ "key": "%ux%u (%s)", "vars": [w, h, super::output::shape((w, h))] })
+    let widened = if ultrawide != 0 { super::devices::widened_picture(size) } else { None };
+    Some(match widened {
+        Some((w, h)) => json!({ "key": "%ux%u (%s)", "vars": [w, h, super::output::shape((w, h))] }),
+        None if z.native != 0 => {
+            let (w, h) = if z.picture_w != 0 { (z.picture_w, z.picture_h) } else { (z.w, z.h) };
+            json!({ "key": "%ux%u (%s)", "vars": [w, h, super::output::shape((u32::from(w), u32::from(h)))] })
+        }
+        None => size_json(&z),
     })
 }
 
@@ -2587,6 +2591,12 @@ mod tests {
         assert_eq!(closed(9), None, "past the sizes");
         // (the Aspect ratio at the monitor's shape with no run's Output known: the size as it is)
         assert_eq!(output_closed_text(&r, 1, 1, &caps), closed(1));
+        // (a native 2560x1440, and a size whose picture is another past the budget: the list's picture and shape)
+        caps.sizes[0] = LsSize { native: 1, ..own(2560, 1440) };
+        caps.sizes[1] = LsSize { picture_w: 6256, picture_h: 1760, ..own(7680, 2160) };
+        let closed = |v: i64| output_closed_text(&r, v, 0, &caps);
+        assert_eq!(closed(1), Some(json!({ "key": "%ux%u (%s)", "vars": [2560, 1440, "16:9"] })));
+        assert_eq!(closed(2), Some(json!({ "key": "%ux%u (%s)", "vars": [6256, 1760, "32:9"] })));
     }
 
     /// [`pickable`] with these capabilities.
