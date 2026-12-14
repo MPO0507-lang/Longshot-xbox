@@ -69,6 +69,7 @@ static int backtrace(void **pcs, int n) { (void)pcs, (void)n; return 0; }
 static int dladdr(const void *p, Dl_info *d) { (void)p, (void)d; return 0; }
 #endif
 
+#include "hos_crash_host.h"
 #include "cut/report_crash.inc"
 
 /* two pages of known bytes (byte i of the pair holds i & 0xff), rip somewhere in them */

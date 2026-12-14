@@ -6,6 +6,7 @@
 #endif
 #include "hos.h"
 #include "hos_crash_record.h"
+#include "hos_crash_host.h"
 #include "hos_paths.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -448,6 +449,16 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
     }
 #endif
     Ctx *c = hos_ctx();
+    {   /* the host registers the fault left and the code around rip (hos_crash_host.h: Linux's record keeps none) */
+        const CONTEXT *x = info->ContextRecord;
+        const HosCrashHost h = {{x->Rax, x->Rcx, x->Rdx, x->Rbx, x->Rsp, x->Rbp, x->Rsi, x->Rdi, x->R8, x->R9, x->R10,
+                                 x->R11, x->R12, x->R13, x->R14, x->R15}, x->Rip, x->EFlags, (uint64_t)(uintptr_t)c};
+        uint64_t from, to;
+        hos_crash_code_window(rip, addr, &from, &to);
+        char lines[HOS_CRASH_HOST_LINES][HOS_CRASH_HOST_LINE];
+        const int n = hos_crash_host_lines(&h, (const uint8_t *)(uintptr_t)from, from, to, lines);
+        for (int i = 0; i < n; i++) hos_log("%s", lines[i]);
+    }
     if (c) {
         hos_log("CRASH: thread %s, sp %#llx", hos_thread_name(hos_self()), (unsigned long long)c->x[31]);
         for (int i = 0; i < 31; i += 4)

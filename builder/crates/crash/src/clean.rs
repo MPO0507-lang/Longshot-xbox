@@ -13,10 +13,18 @@ pub fn starts(line: &str) -> bool {
     })
 }
 
-/// A row of the game's memory: the registers ("CRASH:   x0 ..."), and what they point to ("CRASH: [x19+0x10] ...").
+/// A row of the game's memory: the registers ("CRASH:   x0 ..."), and what they point to ("CRASH: [x19+0x10] ..."); and
+/// the host's at the fault (host/hos_crash_host.h: "CRASH: host rax ...", "CRASH: host rip ...", and "CRASH: host code at
+/// rip-16: ...", the lifted game code's own bytes), whose registers hold the game's values too. Not "CRASH: host
+/// backtrace:", which is module offsets.
 pub fn memory_row(crash: &str) -> bool {
     crash.match_indices("CRASH:").any(|(at, _)| {
         let p = &crash.as_bytes()[at + 6..];
+        if let Some(h) = p.strip_prefix(b" host ")
+            && ["rax ", "rsp ", "r8 ", "r12 ", "rip ", "code at rip-"].iter().any(|w| h.starts_with(w.as_bytes()))
+        {
+            return true;
+        }
         if p.len() > 3 && p[0] == b' ' && p[1] == b'[' && p[2] == b'x' && p[3].is_ascii_digit() {
             let n = p[3..].iter().take_while(|c| c.is_ascii_digit()).count();
             if p.get(3 + n) == Some(&b'+') {
