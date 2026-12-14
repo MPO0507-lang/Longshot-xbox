@@ -326,5 +326,5 @@ TEST_CASE("the turf's programs are the two kinds' pre-pass, and the chain and th
     CHECK(src_has(chain, "const int turfed = turf_motion(cmd, cam, previous, rw, rh, dview, motion, seen);"));
     CHECK(src_at(chain, "const int captured = capture_motion(cmd, cam, rw, rh, dview, motion, seen);") <
           src_at(chain, "const int turfed = turf_motion(cmd, cam, previous, rw, rh, dview, motion, seen);"));
-    CHECK(src_has(chain, "if (show_motion && (actors || captured || turfed)) {"));
+    CHECK(src_has(chain, "if (show_motion && (actors || captured || turfed || meshed)) {"));
 }

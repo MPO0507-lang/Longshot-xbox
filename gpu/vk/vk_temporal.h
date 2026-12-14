@@ -172,6 +172,20 @@ struct TurfDraw {
 bool temporal_turf_on();
 void temporal_turf_note(const TurfDraw& t);
 
+/// (longshot, #1449) The mesh capture (gpu/vk/dlss_meshcap.h, mesh_capture_spirv.h): a mesh program whose corners move
+/// by its own rule each frame (the decorative short blades) is drawn twice more after the game's draw by a patched copy,
+/// nothing rasterized: run A with this frame's c4 and c5, run B with the frame before's. Whether any is (RX_VK_DLSS_MESHCAP,
+/// a temporal upscaler or frame generation's inputs), and whether this program is
+bool temporal_meshcap_on();
+bool temporal_meshcap_program(uint64_t program);
+/// The set 1 of the patched copies (null: none can be made)
+VkDescriptorSetLayout temporal_meshcap_set_layout();
+/// At the program's draw: this frame's c4 and c5 as the draw reads them, kept for the next frame. True: the runs can be
+/// recorded now, run A with set *a and run B with set *b (the frame before had this program's copies, and this
+/// frame's arena is clean); one program's draw a frame
+bool temporal_meshcap_runs(uint64_t key, const void* c4, uint32_t c4_bytes, const void* c5, uint32_t c5_bytes, VkDescriptorSet* a,
+                           VkDescriptorSet* b);
+
 /// (longshot) The hidden-mesh rule's switches (vk_draw.cpp hidden_depth_draw, gpu/vk/hidden_mesh.h). Bit 0: the depth
 /// draws of hidden meshes are left out (unless RX_VK_DLSS_FADED=0); bit 1: the detailed log (RX_VK_DLSS_FADED_LOG=1). 0:
 /// nothing runs. Read once; the first call logs what it is

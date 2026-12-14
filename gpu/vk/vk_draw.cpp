@@ -62,6 +62,9 @@
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
 #include "dlss_turf.h"   // (longshot, #1449: the simulated turf's motion, turf_motion_note)
+#include "dlss_meshcap.h"   // (longshot, #1449: the mesh capture, mesh_capture_after)
+#include "mesh_capture_spirv.h"
+#include "vk_progcache.h"
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_rt.h"
 #include "vk_temporal.h"
@@ -1064,6 +1067,8 @@ void ensure_layout(Program& p) {
     VkDescriptorSetLayout rt_sets[3] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t rt_set_count = p.rt_gi ? 2 : 1;
     if (p.rt_refl) rt_sets[rt_set_count++] = rt::refl_set_layout();
+    // (longshot, #1449: the mesh capture's copy samples set 1 of its own, mesh_capture_spirv.h)
+    if (p.mesh_cap) rt_sets[rt_set_count++] = temporal_meshcap_set_layout();
     if (rt_set_count > 1 && rt_sets[1] && rt_sets[rt_set_count - 1]) {
         pi.setLayoutCount = rt_set_count, pi.pSetLayouts = rt_sets;
     } else if (rt_set_count > 1) {   // (rt::gi_patch_fragment / refl_patch_fragment patch no module without their layout: not reached)
@@ -12434,6 +12439,127 @@ static void turf_motion_note(const dlss_turf::Known& known, const Program& p, co
     temporal_turf_note(t);
 }
 
+/// (longshot, #1449) The mesh capture's patched copy of a program (mesh_capture_spirv.h: its task stage keeps its
+/// workgroup's number in the payload, its mesh stage reads c4 and c5 from set 1 and writes what it draws into the arena),
+/// made once from the SPIR-V the program cache keeps, as vk_rt_lit.cpp makes its lit variants. Null: not to be had (said
+/// once a program)
+static Program* mesh_capture_variant(const Program& plain) {
+    static std::mutex mu;
+    static std::unordered_map<uint64_t, std::unique_ptr<Program>> made;   // (by key and variant; a null: refused for good)
+    const uint64_t id = (plain.key * 0x9e3779b97f4a7c15ull) ^ (plain.variant + 0x6d65736863617031ull);
+    std::lock_guard lk(mu);
+    if (const auto it = made.find(id); it != made.end()) return it->second.get();
+    std::unique_ptr<Program>& slot = made[id];
+    const char* why = nullptr;
+    auto v = std::make_unique<Program>();
+    if (plain.failed || plain.compute || plain.fallback || !plain.mesh || !temporal_meshcap_set_layout()) why = "not a mesh program, or no set 1";
+    bool task = false, mesh = false;
+    for (size_t k = 0; k < plain.stages.size() && !why; k++) {
+        const Stage& st = plain.stages[k];
+        std::vector<uint32_t> code, patched;
+        if (!program_cache_stage_code(plain, k, code)) {
+            why = "a stage's SPIR-V not in the program cache";
+            break;
+        }
+        const char* no = nullptr;
+        if (st.vk_stage == VK_SHADER_STAGE_TASK_BIT_EXT) {
+            if (!mesh_capture_spirv::patch_task(code, patched, &no)) why = no;
+            else code.swap(patched), task = true;
+        } else if (st.vk_stage == VK_SHADER_STAGE_MESH_BIT_EXT) {
+            if (!mesh_capture_spirv::patch_mesh(code, patched, &no)) why = no;
+            else code.swap(patched), mesh = true;
+        }
+        if (why) break;
+        v->stages.push_back(st);
+        v->stages.back().module = make_module(code, plain.key, nullptr);
+        v->stages.back().code_at = 0, v->stages.back().code_words = 0;   // (its module stays: nothing lets it go)
+        if (!v->stages.back().module) why = "a module not made";
+    }
+    if (!why && (!task || !mesh)) why = "no task or no mesh stage";
+    if (why) {
+        for (Stage& st : v->stages)
+            if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
+        logf("vk: upscaler: mesh capture: program %016llx not captured: %s", (unsigned long long)plain.key, why);
+        return nullptr;
+    }
+    v->key = plain.key;
+    v->workgroup = plain.workgroup, v->shared_memory = plain.shared_memory;
+    v->mesh = plain.mesh, v->curve = plain.curve;
+    v->answers = plain.answers, v->questions = plain.questions;
+    std::copy(std::begin(plain.codes), std::end(plain.codes), std::begin(v->codes));
+    v->mesh_cap = true;
+    v->variant = plain.variant ^ 0x4d43000000000000ull;   // (a number of its own: its pipelines are keyed by it)
+    ensure_layout(*v);
+    if (!v->layout || v->failed) {
+        logf("vk: upscaler: mesh capture: program %016llx not captured: its layout with set 1 not made", (unsigned long long)plain.key);
+        return nullptr;
+    }
+    v->ready.store(true, std::memory_order_release);
+    logf("vk: upscaler: mesh capture: program %016llx's patched copy made", (unsigned long long)plain.key);
+    slot = std::move(v);
+    return slot.get();
+}
+
+/// Its pipeline for the draw's state (the draw's own targets and state, its stages the patched copy's), once a state
+static VkPipeline mesh_capture_pipeline(const Program& v, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
+    static std::mutex mu;
+    static std::unordered_map<uint64_t, VkPipeline> made;   // (a null: not made, not tried again)
+    const uint64_t key = pipeline_key(v, s, at, topo);
+    std::lock_guard lk(mu);
+    if (const auto it = made.find(key); it != made.end()) return it->second;
+    const auto t0 = std::chrono::steady_clock::now();
+    const VkPipeline pl = build_graphics(v, s, at, topo);
+    static int timed = 0;
+    if (timed++ < 8)
+        logf("vk: upscaler: mesh capture: a pipeline of program %016llx %s in %.2f ms", (unsigned long long)v.key, pl ? "made" : "not made",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    made[key] = pl;
+    return pl;
+}
+
+/// (longshot, #1449) After a listed mesh program's draw (temporal_meshcap_program, RX_VK_DLSS_MESHCAP), its two runs:
+/// the patched copy drawn again with the same arguments (issue), nothing rasterized, run A with this frame's c4 and c5
+/// and run B with the frame before's (vk_temporal.h temporal_meshcap_runs, which keeps this frame's for the next). Only
+/// into the scene's depth target, one draw, with native mesh shaders. The draw's own state stays bound but its pipeline:
+/// the next draw binds its own
+template <class Issue>
+static void mesh_capture_after(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
+                               const DrawArgs& d, Issue issue) {
+    if (!temporal_meshcap_on() || !temporal_meshcap_program(p.key)) return;
+    if (!dlss_meshcap::wanted(true, p.fallback, d.max <= 1 && !d.count_addr, at.depth && temporal_scene_depth_is(at.depth))) {
+        static std::atomic<int> told{0};
+        if (told++ < 4)
+            logf("vk: upscaler: mesh capture: program %016llx's draw not captured (fallback %d, %d draws, count %d, scene depth %d)",
+                 (unsigned long long)p.key, (int)p.fallback, d.max, d.count_addr ? 1 : 0, at.depth && temporal_scene_depth_is(at.depth));
+        return;
+    }
+    // (the mesh stage's c4 and c5 as the draw reads them: NVN bindings 4 and 5 of stage 7)
+    constexpr int kMesh = 7;
+    std::vector<uint8_t> c[2];
+    for (int i = 0; i < 2; i++) {
+        const nvn_p_bind_buf& u = s.ubo[kMesh][1 + i];
+        const uint32_t n = (uint32_t)std::min<uint64_t>(u.size ? u.size : dlss_meshcap::kCopyBytes, dlss_meshcap::kCopyBytes);
+        if (!u.addr || !n) return;
+        c[i].resize(n);
+        if (!ub_read(u.addr, c[i].data(), n)) return;
+    }
+    Program* v = mesh_capture_variant(p);
+    if (!v) return;
+    VkDescriptorSet a = VK_NULL_HANDLE, b = VK_NULL_HANDLE;
+    if (!temporal_meshcap_runs(p.key, c[0].data(), (uint32_t)c[0].size(), c[1].data(), (uint32_t)c[1].size(), &a, &b)) return;
+    const VkPipeline pl = mesh_capture_pipeline(*v, s, at, topo);
+    if (!pl) return;
+    CmdBound& cb = bound();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), cb.pipeline = pl;
+    vkCmdSetRasterizerDiscardEnable(cmd, VK_TRUE);
+    cb.dyn_valid = false;   // (the rasterizer's state is not the draws' any more: the next one sets its own)
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v->layout, mesh_capture_spirv::kSet, 1, &a, 0, nullptr);
+    issue(cmd);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v->layout, mesh_capture_spirv::kSet, 1, &b, 0, nullptr);
+    issue(cmd);
+    vkCmdSetRasterizerDiscardEnable(cmd, VK_FALSE);
+}
+
 template <class Query>
 static void motion_capture_after(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
                                  const DrawArgs& d, uint32_t first_index, bool stats, Query& occ) {
@@ -13588,6 +13714,17 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                     vkCmdDrawMeshTasksIndirectCountEXT(cmd, mesh_conv_buf, mesh_conv_off, cnt.buffer, cnt.offset, conv_n, 12);
                 else
                     vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_conv_buf, mesh_conv_off, conv_n, 12);
+                // (longshot, #1449: a listed program's two runs for its motion, the same arguments)
+                if (temporal_meshcap_program(p.key)) [[unlikely]] {
+                    const VkBuffer cb_ = mesh_conv_buf;
+                    const VkDeviceSize co = mesh_conv_off;
+                    mesh_capture_after(cmd, p, s, at, topo, d, [&](VkCommandBuffer c) {
+                        if (cnt && vkCmdDrawMeshTasksIndirectCountEXT)
+                            vkCmdDrawMeshTasksIndirectCountEXT(c, cb_, co, cnt.buffer, cnt.offset, conv_n, 12);
+                        else
+                            vkCmdDrawMeshTasksIndirectEXT(c, cb_, co, conv_n, 12);
+                    });
+                }
                 mesh_conv_buf = VK_NULL_HANDLE;
                 st_mesh++;
                 st_draws++, ps.draws++;
@@ -13609,6 +13746,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 vkCmdDrawMeshTasksIndirectCountEXT(cmd, mesh_args.buffer, mesh_args.offset, cnt.buffer, cnt.offset, d.max, step);
             else
                 vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_args.buffer, mesh_args.offset, (uint32_t)std::max(d.max, 1), step);
+            // (longshot, #1449: a listed program's two runs for its motion, the same arguments)
+            if (temporal_meshcap_program(p.key)) [[unlikely]]
+                mesh_capture_after(cmd, p, s, at, topo, d, [&](VkCommandBuffer c) {
+                    if (cnt && vkCmdDrawMeshTasksIndirectCountEXT)
+                        vkCmdDrawMeshTasksIndirectCountEXT(c, mesh_args.buffer, mesh_args.offset, cnt.buffer, cnt.offset, d.max, step);
+                    else
+                        vkCmdDrawMeshTasksIndirectEXT(c, mesh_args.buffer, mesh_args.offset, (uint32_t)std::max(d.max, 1), step);
+                });
         } else {
             if (mesh_args_ready()) {   // (a direct draw's first: in an entry of its own, or entry 0's 0)
                 uint32_t at = 0;

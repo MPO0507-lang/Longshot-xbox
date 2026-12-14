@@ -1,0 +1,45 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+// (longshot, #1449) The mesh capture (vk_temporal.cpp meshcap_motion; gpu/vk/dlss_meshcap.h): a captured mesh program's
+// triangles drawn again into the motion image, no vertex buffer: instance i is run A's slot i (a mesh workgroup of the
+// game's draw with this frame's constants), vertex v its triangle v / 3's corner v % 3. The same workgroup of run B (the
+// frame before's constants, this frame's camera and list) is found by the key in the map; a slot with no partner, or whose
+// counts differ, draws nothing. The corners are the game's clip positions as its mesh stage wrote them: y up, z already
+// Vulkan's ((z + w) / 2). A's are drawn as they are (y turned down); B's go back to the game's depth and through the
+// reprojection (this frame's jittered clip space to the frame before's without its jitter) to where they were.
+layout(std430, binding = 0) readonly buffer Data { uint w[]; } data;   // (the cameras' block: the fragment stage's jitter, size)
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
+layout(push_constant) uniform P {
+    mat4 reproject;
+    uint64_t arena;
+    uint slots_a, slots_b, map, tolerance;
+    uint show, pad;
+} pc;
+layout(location = 0) out vec4 before;
+
+const uint kHead = 4u, kCorners = 96u, kSlotWordsA = kHead + kCorners * 5u, kSlotWordsB = kHead + kCorners * 4u;
+
+vec4 corner(Words a, uint at, uint c) {
+    const uint q = at + kHead + c * 4u;
+    return uintBitsToFloat(uvec4(a.w[q], a.w[q + 1u], a.w[q + 2u], a.w[q + 3u]));
+}
+
+void main() {
+    gl_Position = vec4(0.0, 0.0, 0.0, -1.0);   // (nothing: its triangle dropped)
+    before = vec4(0.0);
+    Words a = Words(pc.arena);
+    const uint sa = pc.slots_a + uint(gl_InstanceIndex) * kSlotWordsA;
+    const uint key = a.w[sa], vertices = a.w[sa + 1u], primitives = a.w[sa + 2u];
+    const uint tri = uint(gl_VertexIndex) / 3u, k = uint(gl_VertexIndex) % 3u;
+    if (tri >= min(primitives, kCorners)) return;
+    const uint b1 = a.w[pc.map + key];
+    if (b1 == 0u) return;
+    const uint sb = pc.slots_b + (b1 - 1u) * kSlotWordsB;
+    if (a.w[sb] != key || a.w[sb + 1u] != vertices || a.w[sb + 2u] != primitives) return;
+    const uint c = (a.w[sa + kHead + kCorners * 4u + tri] >> (8u * k)) & 255u;
+    if (c >= min(vertices, kCorners)) return;
+    const vec4 now = corner(a, sa, c), then = corner(a, sb, c);
+    before = pc.reproject * vec4(then.xy, then.z * 2.0 - then.w, then.w);
+    gl_Position = vec4(now.x, -now.y, now.z, now.w);
+}

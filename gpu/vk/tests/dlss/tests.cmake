@@ -20,6 +20,8 @@ ls_test(dlss_capture_flow SOURCES capture_flow.cpp CUTS capture_flow_phase_step 
 # (#1449, the simulated turf's motion: where a blade's corners are, run from the shader's own text; its push constants;
 # which of a frame's draws are taken; the switch)
 ls_test(dlss_turf SOURCES turf.cpp INCLUDES "${REPO}/gpu/vk" WARN)
+# (#1449, the mesh capture: the arena's layout, the runs' parameters, the upscale's push constants)
+ls_test(dlss_meshcap SOURCES meshcap.cpp INCLUDES "${REPO}/gpu/vk" WARN)
 # DLSS Frame Generation (NGX)
 ls_test(dlss_fg_exit SOURCES fg_exit.cpp CUTS fg_image fg_hint fg_struct fg_fgs fg_release fg_frames fg_idle fg_let_go fg_close
         fg_exit_temporal temporal_idle_start FLAGS -Wno-unused-parameter -Wno-unused-function WARN)
