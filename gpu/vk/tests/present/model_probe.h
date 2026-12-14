@@ -190,3 +190,5 @@ void vkDestroyQueryPool(VkDevice, VkQueryPool h, const VkAllocationCallbacks*) {
 using namespace vkx;
 void queue_flush_locked() { ++flushes; }
 void present_gate_release_locked() {}   // (the present gate, #3298: none made here)
+struct QueueCall { explicit QueueCall(const char*) {} };   // (vk_internal.h: a long hold's line names the call)
+std::unique_lock<std::mutex> headset_queue_for_idle() { return {}; }   // (vk_replay.cpp: no headset session here)

@@ -408,13 +408,13 @@ inline void (*g_test_producer_waits)() = nullptr;   // (tests: called in wait_id
 /// (THREAD) the recorder thread itself: the calls a part's packet makes (its ends, the queue's lock, its submit) are the ring's
 /// own, made in its order, and wait for nothing (boundary())
 inline constinit thread_local bool t_recorder = false;
-/// (THREAD) the queue locks this thread holds (QueueMutex, vk_internal.h: dev.present_mu and the presents' queues' locks). With
-/// RX_VK_RECORDER_PARTS the recorder takes dev.present_mu for a part's submit: a thread holding one of them never waits for a
-/// recorder stopped at that lock (queue_escaped)
+/// (THREAD) the queue locks this thread holds (QueueMutex, vk_internal.h: dev.present_mu, the presents' and the headset's
+/// queues' locks). With RX_VK_RECORDER_PARTS the recorder takes dev.present_mu for a part's submit: a thread holding one of them
+/// never waits for a recorder stopped at that lock (queue_escaped)
 inline constinit thread_local int t_queue_held = 0;
 /// (THREAD, parts) of those, dev.present_mu (the one the recorder takes); and whether this thread, holding it, is blocked on
-/// another queue lock (device_wait_idle_locked's present_queue_mu, presenter_queue_mu): a holder of that one may then not wait
-/// for the recorder either (Recorder::chain_waiters)
+/// another queue lock (device_wait_idle_locked's present_queue_mu, presenter_queue_mu, headset_queue_mu): a holder of that one
+/// may then not wait for the recorder either (Recorder::chain_waiters)
 inline constinit thread_local int t_present_held = 0;
 inline constinit thread_local bool t_chain_wait = false;
 /// (THREAD, parts) Settled scopes: this thread has waited for what it needs of the recorder itself (a slot's own part, a
