@@ -26,14 +26,14 @@ pub const IN_MAP_NS: i64 = 90_000_000_000;
 /// What the game is doing, as the host can tell it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Mode {
-    /// The title screen: no map, or Link never updated or not for [`IN_MAP_NS`].
+    /// The title screen: no map, or Link never updated or his last update expired outside the pause menu.
     #[default]
     Title,
     /// A map loads.
     Loading,
     /// Link plays.
     Play,
-    /// Link's update stopped, within [`IN_MAP_NS`], nothing loading or playing: inferred (the pause menu stops Link's
+    /// Link's update stopped, nothing loading or playing: inferred (the pause menu stops Link's
     /// update; any other stop of it reads paused too, and back at the title it reads paused until [`IN_MAP_NS`] has
     /// passed).
     Paused,
@@ -169,8 +169,8 @@ pub fn in_play(mgr: GameData) -> bool {
     )
 }
 
-/// The mode by the host's rules, in this order: the title (no map, Link never updated or not for [`IN_MAP_NS`]), a
-/// load, an event, play (Link updated within [`PLAYER_PRESENT_NS`]), a movie, else paused.
+/// Link stops updating in the pause menu. A held menu keeps the current map alive past [`IN_MAP_NS`]
+/// until play resumes or the title screen appears.
 fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool) -> Mode {
     match since_seen {
         Some(since) if has_map && since < IN_MAP_NS => {
@@ -185,6 +185,13 @@ fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, m
             } else {
                 Mode::Paused
             }
+        }
+        Some(_)
+            if has_map
+                && !crate::menus::title_up()
+                && crate::pause::types().is_some_and(|held| held & crate::pause::GAME_MENU != 0) =>
+        {
+            Mode::Paused
         }
         _ => Mode::Title,
     }

@@ -140,8 +140,10 @@ impl PauseType {
 }
 
 /// The types that are the game's own pause as a player sees one: the pause menu's three and the game over screen's.
-pub const MENU_TYPES: u32 =
-    PauseType::PreGame.bit() | PauseType::Game.bit() | PauseType::PostGame.bit() | PauseType::GameOver.bit();
+pub const MENU_TYPES: u32 = GAME_MENU | PauseType::GameOver.bit();
+
+/// The pause menu and its transitions. Game over also stops Link, but ends normal play.
+pub(crate) const GAME_MENU: u32 = PauseType::PreGame.bit() | PauseType::Game.bit() | PauseType::PostGame.bit();
 
 /// A type's name (`game_pause_type_name`).
 #[must_use]
