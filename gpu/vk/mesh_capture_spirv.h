@@ -20,6 +20,11 @@
 // full) writes into the arena's trash words instead. Run B also writes key -> slot + 1 into the map, which the upscale
 // reads (dlss_meshcap.h, shaders/dlss_meshcap.vert). Where things go is in the run's parameters (set kSet, binding
 // kParams: dlss_meshcap.h Params), so one module serves both runs.
+// The copies must not write the game's memory a second and a third time: the short blades' mesh stage adds to a counter
+// of the game's (an atomic on a storage buffer), and with the two runs counting too the moss on the rocks was drawn three
+// times (PM, 2026-12-13: "the rocks and dividers duped"). So every atomic of the game's on a storage buffer or memory by
+// its address gets the value that leaves the memory as it is (0 for an add, all ones for an and ...), and a module whose
+// code that runs stores into the game's memory, or has an atomic that cannot be made harmless, is not patched.
 #pragma once
 
 #include <cstdint>
@@ -46,11 +51,16 @@ enum : uint32_t {
     OpCompositeExtract = 81, OpBitcast = 124, OpIAdd = 128, OpIMul = 132, OpLogicalAnd = 167, OpSelect = 169, OpIEqual = 170,
     OpINotEqual = 171, OpULessThan = 176, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpAtomicIAdd = 234,
     OpGroupNonUniformBroadcast = 337, OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295,
+    OpFunctionEnd = 56, OpFunctionCall = 57, OpInBoundsAccessChain = 66, OpPtrAccessChain = 67, OpImageWrite = 99,
+    OpConvertUToPtr = 120, OpCopyMemory = 63, OpAtomicStore = 228, OpAtomicExchange = 229, OpAtomicCompareExchange = 230,
+    OpAtomicCompareExchangeWeak = 231, OpAtomicIIncrement = 232, OpAtomicIDecrement = 233, OpAtomicISub = 235,
+    OpAtomicSMin = 236, OpAtomicUMin = 237, OpAtomicSMax = 238, OpAtomicUMax = 239, OpAtomicAnd = 240, OpAtomicOr = 241,
+    OpAtomicXor = 242,
 };
 constexpr uint32_t kMagic = 0x07230203, kMeshExt = 5365, kTaskExt = 5364, kBuiltIn = 11, kBinding = 33, kDescriptorSet = 34,
                    kBlock = 2, kArrayStride = 6, kOffset = 35, kPosition = 0, kWorkgroupId = 26, kLocalInvocationId = 27,
                    kTriangleIndices = 5296, kInput = 1, kUniform = 2, kStorageBuffer = 12, kPayload = 5402, kScopeDevice = 1,
-                   kScopeSubgroup = 3;
+                   kScopeSubgroup = 3, kPhysicalStorageBuffer = 5349, kImage = 11;
 
 struct Out {
     std::vector<uint32_t>& w;
@@ -75,6 +85,11 @@ struct Scan {
     struct Chain { uint32_t base; std::vector<uint32_t> indices; };
     std::unordered_map<uint32_t, Chain> chains;
     std::vector<size_t> set_mesh_outputs, emit_mesh_tasks;
+    // (the game's writes to memory: the atomics on it, by place, and whether code that runs stores into it otherwise)
+    std::unordered_map<size_t, uint32_t> harmless;   // (an atomic's place -> the value operand's place's new value; ~0u: 0)
+    std::vector<std::pair<uint32_t, size_t>> writes; // (a store or an atomic that cannot be made harmless: its function, place)
+    std::unordered_map<uint32_t, std::vector<uint32_t>> calls;   // (function -> the functions it calls)
+    uint32_t main = 0;
 };
 
 inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
@@ -82,6 +97,16 @@ inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
     if (n < 6 || in[0] != kMagic) return why = "not SPIR-V", false;
     s.bound = in[3];
     std::unordered_map<uint32_t, uint32_t> variable_type;   // (variable -> its pointer type)
+    std::unordered_map<uint32_t, uint32_t> ptr_type;        // (a pointer's id -> its type: variables, chains, by address)
+    std::unordered_map<uint32_t, uint32_t> int_width;       // (an integer type -> its width; signed in bit 8)
+    uint32_t function = 0;
+    std::vector<std::tuple<size_t, uint32_t, uint32_t, uint32_t>> atomics;   // (place, opcode, function, pointer)
+    const auto memory_class = [&](uint32_t pointer) {
+        const auto t = ptr_type.find(pointer);
+        if (t == ptr_type.end()) return false;
+        const auto c = s.pointer_class.find(t->second);
+        return c != s.pointer_class.end() && (c->second == kStorageBuffer || c->second == kPhysicalStorageBuffer || c->second == kImage);
+    };
     for (size_t at = 5; at < n;) {
         const uint32_t count = in[at] >> 16, code = in[at] & 0xffff;
         if (!count || at + count > n) return why = "a broken instruction", false;
@@ -92,7 +117,7 @@ inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
             break;
         case OpEntryPoint:
             if (s.entry_at) return why = "more than one entry point", false;
-            s.entry_at = at, s.model = a[1];
+            s.entry_at = at, s.model = a[1], s.main = a[2];
             break;
         case OpDecorate:
             if (count == 4 && a[2] == kBuiltIn) s.builtins[a[1]] = a[3];
@@ -102,6 +127,7 @@ inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
         case OpTypeBool: s.boolean = a[1]; break;
         case OpTypeInt:
             if (a[2] == 32 && a[3] == 0 && !s.u32) s.u32 = a[1];
+            int_width[a[1]] = a[2] | (a[3] ? 0x100u : 0u);
             break;
         case OpTypeFloat:
             if (a[2] == 32 && !s.f32) s.f32 = a[1];
@@ -117,14 +143,34 @@ inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
             if (count == 4 && s.u32 && a[1] == s.u32 && !s.u32_constant.count(a[3])) s.u32_constant[a[3]] = a[2];
             break;
         case OpVariable:
-            variable_type[a[2]] = a[1];
+            variable_type[a[2]] = a[1], ptr_type[a[2]] = a[1];
             if (a[3] == kPayload) s.payload = a[2];
             break;
         case OpFunction:
             if (!s.first_function) s.first_function = at;
+            function = a[2];
             break;
+        case OpFunctionEnd: function = 0; break;
+        case OpFunctionCall: s.calls[function].push_back(a[3]); break;
         case OpAccessChain:
             if (count >= 5) s.chains[a[2]] = {a[3], std::vector<uint32_t>(a + 4, a + count)};
+            ptr_type[a[2]] = a[1];
+            break;
+        case OpInBoundsAccessChain:
+        case OpPtrAccessChain:
+        case OpConvertUToPtr: ptr_type[a[2]] = a[1]; break;
+        case OpStore:
+        case OpAtomicStore:
+            if (memory_class(a[1])) s.writes.push_back({function, at});
+            break;
+        case OpCopyMemory:
+            if (memory_class(a[1])) s.writes.push_back({function, at});
+            break;
+        case OpImageWrite: s.writes.push_back({function, at}); break;
+        case OpAtomicExchange: case OpAtomicCompareExchange: case OpAtomicCompareExchangeWeak: case OpAtomicIIncrement:
+        case OpAtomicIDecrement: case OpAtomicIAdd: case OpAtomicISub: case OpAtomicSMin: case OpAtomicUMin: case OpAtomicSMax:
+        case OpAtomicUMax: case OpAtomicAnd: case OpAtomicOr: case OpAtomicXor:
+            if (memory_class(a[3])) atomics.push_back({at, code, function, a[1]});
             break;
         case OpSetMeshOutputsEXT: s.set_mesh_outputs.push_back(at); break;
         case OpEmitMeshTasksEXT: s.emit_mesh_tasks.push_back(at); break;
@@ -139,7 +185,51 @@ inline bool scan(const std::vector<uint32_t>& in, Scan& s, const char*& why) {
     }
     if (!s.entry_at || !s.first_function || !s.last_decorate_end) return why = "no entry point, function or decoration", false;
     if (!s.u32 || !s.u32x3) return why = "no 32-bit unsigned type", false;
+    // (an atomic of the game's on its memory: the value that leaves it as it is, as a 32-bit constant; one with none (an
+    // exchange, a compare, an increment, a 64-bit one) is a write that cannot be made harmless)
+    for (const auto& [at, code, fn, type] : atomics) {
+        const auto w = int_width.find(type);
+        const bool is32 = w != int_width.end() && (w->second & 0xff) == 32, sgn = w != int_width.end() && (w->second & 0x100);
+        uint32_t v = 0;
+        bool ok = is32;
+        switch (code) {
+        case OpAtomicIAdd: case OpAtomicISub: case OpAtomicOr: case OpAtomicXor: case OpAtomicUMax: v = 0; break;
+        case OpAtomicAnd: case OpAtomicUMin: v = ~0u; break;
+        case OpAtomicSMax: v = 0x80000000u; break;
+        case OpAtomicSMin: v = 0x7fffffffu; break;
+        default: ok = false;
+        }
+        (void)sgn;
+        if (ok) s.harmless[at] = v;
+        else s.writes.push_back({fn, at});
+    }
     return true;
+}
+
+inline uint32_t constant(Scan& s, Out& types, uint32_t v);
+
+/// Whether code that runs (the entry point and the functions it calls) has a write of the game's memory left
+inline bool writes_left(const Scan& s) {
+    std::unordered_set<uint32_t> runs{s.main};
+    std::vector<uint32_t> todo{s.main};
+    while (!todo.empty()) {
+        const uint32_t f = todo.back();
+        todo.pop_back();
+        if (const auto c = s.calls.find(f); c != s.calls.end())
+            for (const uint32_t g : c->second)
+                if (runs.insert(g).second) todo.push_back(g);
+    }
+    for (const auto& [fn, at] : s.writes)
+        if (runs.count(fn)) return true;
+    return false;
+}
+
+/// An instruction as it is, or (an atomic of the game's on its memory) with the value that leaves the memory as it is
+inline void copy_instruction(const std::vector<uint32_t>& in, size_t at, Scan& s, Out& types, std::vector<uint32_t>& out) {
+    const uint32_t count = in[at] >> 16;
+    const size_t first = out.size();
+    out.insert(out.end(), in.begin() + at, in.begin() + at + count);
+    if (const auto h = s.harmless.find(at); h != s.harmless.end()) out[first + 6] = constant(s, types, h->second);
 }
 
 /// The id of a u32 constant, made in `types` when the module has none
@@ -163,10 +253,12 @@ inline bool patch_task(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
     if (s.model != kTaskExt) return reason = "not a task module", false;
     if (s.emit_mesh_tasks.size() != 1) return reason = "not one OpEmitMeshTasksEXT", false;
     if (!s.payload || !s.payload_u32 || !s.workgroup_id) return reason = "no payload or no workgroup id", false;
+    if (writes_left(s)) return reason = "its code writes the game's memory otherwise than by a harmless atomic", false;
     std::vector<uint32_t> types;
     Out ty{types};
-    const uint32_t word = constant(s, ty, kTaskWord), zero = constant(s, ty, 0);
-    (void)zero;
+    const uint32_t word = constant(s, ty, kTaskWord), zero = constant(s, ty, 0), ones = constant(s, ty, ~0u);
+    const uint32_t smin = constant(s, ty, 0x80000000u), smax = constant(s, ty, 0x7fffffffu);
+    (void)zero, (void)ones, (void)smin, (void)smax;
     out.clear();
     out.reserve(in.size() + types.size() + 32);
     Out o{out};
@@ -182,7 +274,7 @@ inline bool patch_task(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
             o.op(OpAccessChain, {s.payload_u32, p, s.payload, word});
             o.op(OpStore, {p, x});
         }
-        out.insert(out.end(), in.begin() + at, in.begin() + at + count);
+        copy_instruction(in, at, s, ty, out);
         at += count;
     }
     out[3] = s.bound;
@@ -208,6 +300,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
         if (name == "c5") c5.insert(id);
     }
     if (c4.empty() || c5.empty()) return reason = "no constant buffers named c4 and c5", false;
+    if (writes_left(s)) return reason = "its code writes the game's memory otherwise than by a harmless atomic", false;
     const size_t after = s.set_mesh_outputs[0] + (in[s.set_mesh_outputs[0]] >> 16);
     const uint32_t vertices = in[s.set_mesh_outputs[0] + 1], primitives = in[s.set_mesh_outputs[0] + 2];
     // (every store of a corner or a triangle after the outputs are set, none before)
@@ -237,6 +330,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
                    cindices = constant(s, ty, kSlotHead + kCorners * 4);
     uint32_t cparam[9];
     for (uint32_t i = 0; i < 9; i++) cparam[i] = constant(s, ty, i);
+    for (const uint32_t v : {~0u, 0x80000000u, 0x7fffffffu}) constant(s, ty, v);   // (the harmless atomics' values)
     const uint32_t runtime = s.bound++, arena_struct = s.bound++, arena_ptr = s.bound++, sb_u32 = s.bound++, arena = s.bound++;
     ty.op(OpTypeRuntimeArray, {runtime, s.u32});
     ty.op(OpTypeStruct, {arena_struct, runtime});
@@ -269,7 +363,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
             const uint32_t v = in[at + 2] == kDescriptorSet ? kSet : c4.count(in[at + 1]) ? kC4 : kC5;
             o.op(OpDecorate, {in[at + 1], in[at + 2], v});
         } else {
-            out.insert(out.end(), in.begin() + at, in.begin() + at + count);
+            copy_instruction(in, at, s, ty, out);
         }
         const auto copy = copies.find(at);
         at += count;
