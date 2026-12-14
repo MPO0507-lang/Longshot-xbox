@@ -9,7 +9,6 @@ format = 1
 # and third are within it, each checked by its guards where it is.
 [[site]]
 name = "lod.modelCoefRead1"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x25 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -21,10 +20,10 @@ guards = [
     { offset = 0x34b8, signature = "37000008/fff8001f aa1b03f8" },   # (tbnz w8, #0, *; mov x24, x27)
 ]
 builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x34a0 }
+builds.33fa6c2c = { fn = "f_80080e20", within = "lod.modelCoefRead2", offset = 0x2ca4, args = ["x28:ptr:model", "s4:f32:coef"], guards = [{ offset = 0x2ca4, signature = "bd4d92c4 bd404385 bd4d8ec0 39422f88" }, { offset = 0x2cbc, signature = "37000008/fff8001f 1f0420a4" }] }
 
 [[site]]
 name = "lod.modelCoefRead2"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x24 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -38,10 +37,10 @@ guards = [
     { offset = 0x91d4, signature = "37000008/fff8001f 1f0420a4" },   # (tbnz w8, #0, *; fmadd s4, s5, s4, s8)
 ]
 builds.e0f3ccfa = { fn = "f_8009bb80", offset = 0x91bc }
+builds.33fa6c2c = { fn = "f_80080e20", offset = 0x92e8, args = ["x26:ptr:model", "s4:f32:coef"], signature_offset = 0x92e8, signature = "bd4d92c4 bd404345", guards = [{ offset = 0x92ec, signature = "bd404345 bd4d8ec0 39422f48" }, { offset = 0x9300, signature = "37000008/fff8001f 1f0420a4" }] }
 
 [[site]]
 name = "lod.modelCoefRead3"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x25 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -53,10 +52,10 @@ guards = [
     { offset = 0xb9dc, signature = "37000008/fff8001f aa1b03f8" },   # (tbnz w8, #0, *; mov x24, x27)
 ]
 builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0xb9c4 }
+builds.33fa6c2c = { fn = "f_80080e20", within = "lod.modelCoefRead2", offset = 0xac4c, args = ["x28:ptr:model", "s4:f32:coef"], guards = [{ offset = 0xac4c, signature = "bd4d92c4 bd404385 bd4d8ec0 39422f88" }, { offset = 0xac64, signature = "37000008/fff8001f 1f0420a4" }] }
 
 [[site]]
 name = "lod.modelCoefRead4"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s10; x22 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -70,10 +69,10 @@ guards = [
     { offset = 0x1148, signature = "37000008/fff8001f 1f0a2160" },   # (tbnz w8, #0, *; fmadd s0, s11, s10, s8)
 ]
 builds.e0f3ccfa = { fn = "f_812342c0", offset = 0x112c }
+builds.33fa6c2c = { fn = "f_811efd60", offset = 0xff4, args = ["x19:ptr:model", "s10:f32:coef"], signature_offset = 0xff4, guards = [{ offset = 0xff8, signature = "bd40426b 1e213921 1e202008 1e214d2e bd4d8f8c 39422e68" }, { offset = 0x1010, signature = "37000008/fff8001f 1f0a2160" }] }
 
 [[site]]
 name = "lod.modelCoefRead5"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s5; x8 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -87,10 +86,10 @@ guards = [
     { offset = 0x228, signature = "37000009/fff8001f 1e212000" },   # (tbnz w9, #0, *; fcmp s0, s1)
 ]
 builds.e0f3ccfa = { fn = "f_831f48b0", offset = 0x1e4 }
+builds.33fa6c2c = { fn = "f_8319d240", offset = 0x1e4, guards = [{ offset = 0x1e8, signature = "bd404106 bd400120 90000009/9f00001f bd4cdd21 39422d09" }, { offset = 0x228, signature = "37000009/fff8001f 1e212000" }] }
 
 [[site]]
 name = "lod.modelCoefRead6"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s5; x20 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -104,10 +103,10 @@ guards = [
     { offset = 0x2e8, signature = "37000008/fff8001f 1e212000" },   # (tbnz w8, #0, *; fcmp s0, s1)
 ]
 builds.e0f3ccfa = { fn = "f_831f4d80", offset = 0x2a4 }
+builds.33fa6c2c = { fn = "f_8319d710", offset = 0x2a4, guards = [{ offset = 0x2a8, signature = "bd404286 bd400100 90000008/9f00001f bd4cdd01 39422e88" }, { offset = 0x2e8, signature = "37000008/fff8001f 1e212000" }] }
 
 [[site]]
 name = "lod.modelCoefRead7"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s4; x20 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -121,10 +120,10 @@ guards = [
     { offset = 0xff0, signature = "37000008/fff8001f 1f0420a4" },   # (tbnz w8, #0, *; fmadd s4, s5, s4, s8)
 ]
 builds.e0f3ccfa = { fn = "f_83647b20", offset = 0xfd8 }
+builds.33fa6c2c = { fn = "f_835e6060", offset = 0x105c, args = ["x28:ptr:model", "s4:f32:coef"], signature_offset = 0x105c, guards = [{ offset = 0x1060, signature = "bd404385 bd4d8f60 39422f88" }, { offset = 0x1074, signature = "37000008/fff8001f 1f0420a4" }] }
 
 [[site]]
 name = "lod.modelCoefRead8"
-require = false  # (33fa6c2c entry pending)
 doc = "A model's LOD calc has read the scene's model LOD coefficient (scene+0xd90) into s5; x23 is the model, whose +0x8b bit 0 (a progressive transition: the trees) it tests next"
 at = "after"
 shape = "data"
@@ -138,6 +137,7 @@ guards = [
     { offset = 0x4b4, signature = "37000008/fff8001f 1e292100" },   # (tbnz w8, #0, *; fcmp s8, s9)
 ]
 builds.e0f3ccfa = { fn = "f_836b82e0", offset = 0x480 }
+builds.33fa6c2c = { fn = "f_83656360", offset = 0x480 }
 
 # Tree and bush distance (mods/detail): the foliage view's LOD distances, before they reach its constants.
 [[site]]
