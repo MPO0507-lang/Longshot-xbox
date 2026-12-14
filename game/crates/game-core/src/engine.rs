@@ -208,6 +208,7 @@ fn features() -> Vec<EngineCallback> {
         crate::action_prompt::ENGINE_CALLBACKS,
         crate::render::ENGINE_CALLBACKS,
         crate::output::ENGINE_CALLBACKS,
+        crate::map::ENGINE_CALLBACKS,
     ] {
         v.extend(list.iter().map(|&(site, f)| rust(site, f)));
     }
@@ -633,6 +634,7 @@ mod tests {
 pub const MOD_OUTCOME_SITES: &[&str] = &[
     "options.voiceWritten",
     "camera.followYaw",
+    "player.heartAlert",
     "save.captionMgrSize",
     "save.captionMgrMade",
     "save.captionHeap",

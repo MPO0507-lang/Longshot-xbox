@@ -49,10 +49,15 @@ pub enum Kind {
     Compare,
     /// A place other mods' roots (and the mod's own) fill, by its name: its own children first, then theirs.
     Slot,
+    /// On a map root: its children over a spot of the map (a page's place, or a marker of a layer), moved there each
+    /// frame by the main thread's placing ([`crate::map`]).
+    MapAnchor,
+    /// On a map root: its children docked beside the pause map, not cut to it.
+    MapSide,
 }
 
 impl Kind {
-    const ALL: [(&'static str, Kind); 18] = [
+    const ALL: [(&'static str, Kind); 20] = [
         ("Box", Kind::Box),
         ("Text", Kind::Text),
         ("Image", Kind::Image),
@@ -71,6 +76,8 @@ impl Kind {
         ("World", Kind::World),
         ("Compare", Kind::Compare),
         ("Slot", Kind::Slot),
+        ("MapAnchor", Kind::MapAnchor),
+        ("MapSide", Kind::MapSide),
     ];
 
     /// By its name in a `create` op.
@@ -101,6 +108,8 @@ impl Kind {
                 | Kind::Tabs
                 | Kind::World
                 | Kind::Compare
+                | Kind::MapAnchor
+                | Kind::MapSide
         )
     }
 
@@ -208,6 +217,12 @@ pub enum Surface {
     /// The whole screen as `Screen`, but drawn by the host over the page it hosts (the Insert menu's prompts, which its
     /// page scrolls under): the engine's alone, as `Screen`.
     ScreenOverHost,
+    /// Over the game's map screens while one of `maps` ([`crate::map::maps`]) is up: laid out over the whole screen,
+    /// cut to the map, faded with it; its `MapAnchor`s over their spots, its `MapSide`s beside the pause map.
+    Map {
+        /// [`crate::map::maps`]: the pause map, the minimap, or both.
+        maps: u8,
+    },
 }
 
 impl Surface {
@@ -215,7 +230,7 @@ impl Surface {
     #[must_use]
     pub fn permission(self) -> &'static str {
         match self {
-            Surface::Hud { .. } | Surface::Slot { .. } => "ui.hud",
+            Surface::Hud { .. } | Surface::Slot { .. } | Surface::Map { .. } => "ui.hud",
             Surface::World => "gfx.world",
             Surface::Window { .. } => "ui.window",
             Surface::Settings | Surface::Debug => "ui.settings",
@@ -408,6 +423,10 @@ pub struct NodeProps {
     /// A Box's `focusRow`: it is the row of the control inside it, the focus's highlight drawn on it in the keys' and
     /// the pad's mode (a settings row: its label and its control), no hover highlight with the pointer.
     pub focus_row: bool,
+    /// A Box's `focusEnter` (with `focusRow`): its controls are one stop of the focus (Up and Down go to the first and on
+    /// to the next row). Confirm enters it: the directions go between them alone then (but those that change a
+    /// Slider, a Compare, a Tabs or a List), Confirm is the control's, and Back leaves it.
+    pub focus_enter: bool,
     /// A Box's `reorderSplit` (with `onReorder`): its children before this index and those from it on are ordered
     /// apart, no item crossing between the two.
     pub reorder_split: Option<u32>,
@@ -420,12 +439,20 @@ pub struct NodeProps {
     pub hints: Option<Arc<[Hint]>>,
     pub max_lines: Option<u32>,
     pub src: Option<Arc<str>>,
+    /// The prop that gave `src` (`src`, `item`, `map` or `mapIcon`): a null takes `src` off only when it is that one's.
+    pub src_from: Option<&'static str>,
+    /// An Icon's `mapIconFrame`: the map icon whose drawn box its `mapIcon` is cut to as well (in its `src`).
+    pub map_icon_frame: Option<Arc<str>>,
+    /// An Icon's `grey`: its `mapIcon` shown in grey (in its `src`).
+    pub map_icon_grey: bool,
     pub fit: Fit,
     pub icon: Option<u16>,
     /// An Image's or an Icon's pixels multiplied by this colour (none: as they are; an Icon's built-in shape: its ink).
     pub tint: Option<crate::style::Color>,
     /// A World's.
     pub world: WorldProps,
+    /// A MapAnchor's and a MapSide's.
+    pub map: MapProps,
     /// A Slot's name.
     pub slot: Option<Arc<str>>,
     /// A ModPage's: the mod whose settings page fills it (a Slot with `of`).
@@ -572,6 +599,32 @@ pub const MAX_ID: u32 = 0x7FFF_FFFF;
 /// An Icon's `src` for the game's icon of an item: this, then the item's name (no path of a mod's file has a ':').
 pub const ITEM_PREFIX: &str = "item:";
 
+/// An Image's `src` for the game's map picture of an area (`<Image map>`): this, then the picture's name.
+pub const MAP_PREFIX: &str = "map:";
+
+/// An Icon's `src` for one of the game's map icons (`<Icon mapIcon>`): this, then the icon's name, then `/` and its
+/// `mapIconFrame`'s when it has one, then [`MAP_ICON_GREY`] when it is `grey`.
+pub const MAP_ICON_PREFIX: &str = "mapIcon:";
+
+/// The end of a map icon's `src` shown in grey (`<Icon mapIcon grey>`).
+pub const MAP_ICON_GREY: &str = "?grey";
+
+/// A map icon's `src`: [`MAP_ICON_PREFIX`], `icon`, `/` and `frame` when given, [`MAP_ICON_GREY`] when `grey`.
+fn map_icon_src(icon: &str, frame: Option<&str>, grey: bool) -> Arc<str> {
+    let grey = if grey { MAP_ICON_GREY } else { "" };
+    Arc::from(match frame {
+        Some(f) => format!("{MAP_ICON_PREFIX}{icon}/{f}{grey}"),
+        None => format!("{MAP_ICON_PREFIX}{icon}{grey}"),
+    })
+}
+
+/// The map icon's name a `src` shows (none: not a map icon's).
+fn map_icon_of(src: Option<&str>) -> Option<&str> {
+    let s = src?.strip_prefix(MAP_ICON_PREFIX)?;
+    let s = s.strip_suffix(MAP_ICON_GREY).unwrap_or(s);
+    Some(s.split_once('/').map_or(s, |(i, _)| i))
+}
+
 /// A slot's hash: its owner's mod id and its name (FNV-1a over both, a 0 between), what a slot's filler and the slot
 /// itself are matched by.
 #[must_use]
@@ -614,6 +667,30 @@ pub struct WorldProps {
     pub metres: f32,
 }
 
+/// A MapAnchor's spot (`mapPage`, `mapXz` or `mapPos`, `mapFloor`; or `mapLayer` and `mapMarker`), its `mapOffset`;
+/// a MapSide's `side` and `gap`. The main thread reads the spot each frame; the UI thread the rest.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MapProps {
+    /// The MapParam page its spot is on (`"Field"`, a dungeon's); none with `pos`: the page the point is on.
+    pub page: Option<Arc<str>>,
+    /// Its spot in the page's map space (`x`, `z`, metres on the game's map).
+    pub xz: Option<[f32; 2]>,
+    /// Its spot as a point of the world, metres: made the page's place by the main thread.
+    pub pos: Option<[f32; 3]>,
+    /// The floor it is on (none: every floor).
+    pub floor: Option<i32>,
+    /// A marker of one of its mod's own map layers it follows instead: the layer's name.
+    pub layer: Option<Arc<str>>,
+    /// That marker's id in the layer.
+    pub marker: Option<Arc<str>>,
+    /// Virtual px it is moved by from its spot (its box is centred on the spot).
+    pub offset: [f32; 2],
+    /// A MapSide's side of the map ([`crate::map::side`]).
+    pub side: u8,
+    /// A MapSide's room from the map's edge, virtual px (none: 24).
+    pub gap: Option<f32>,
+}
+
 impl Default for WorldProps {
     fn default() -> Self {
         Self { at: None, offset: [0.0; 3], max_distance: 30.0, fade: None, occlude: occlude::HIDE, metres: 0.0 }
@@ -639,6 +716,26 @@ fn vec3(v: &Value, what: &str) -> R<[f64; 3]> {
         out[i] = o.get(*k).map_or(Err(format!("{what} is {{ x, y, z }}, metres")), |x| number(x, what, -1e7, 1e7))?;
     }
     Ok(out)
+}
+
+/// Two numbers from `lo` to `hi`: `[a, b]`.
+fn pair(v: &Value, what: &str, lo: f64, hi: f64) -> R<[f32; 2]> {
+    let bad = || format!("{what} is [x, y]: two numbers from {lo} to {hi}");
+    let a = v.as_array().filter(|a| a.len() == 2).ok_or_else(bad)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let n = |x: &Value| number(x, what, lo, hi).map(|n| n as f32).map_err(|_| bad());
+    Ok([n(&a[0])?, n(&a[1])?])
+}
+
+/// A place in a map page's space: `[x, z]` or `{ x, z }`, metres on the game's map.
+fn xz(v: &Value, what: &str) -> R<[f32; 2]> {
+    if let Some(o) = v.as_object() {
+        let bad = || format!("{what} is [x, z] or {{ x, z }}, metres on the map");
+        #[allow(clippy::cast_possible_truncation)]
+        let n = |k: &str| o.get(k).ok_or_else(bad).and_then(|x| number(x, what, -1e7, 1e7)).map(|n| n as f32);
+        return Ok([n("x")?, n("z")?]);
+    }
+    pair(v, what, -1e7, 1e7)
 }
 
 /// Each `on*` prop's [`want`] bit and the kinds that take it (`None`: every kind).
@@ -672,6 +769,20 @@ fn handler(k: &str) -> Option<(u32, Option<&'static [Kind]>)> {
 }
 
 impl NodeProps {
+    /// `src` as the prop `from` gives it: `None` (`from` taken off) takes `src` off only when it is `from`'s, since the
+    /// new prop of a switch (`src` to `map`, `item` to `mapIcon`, and back) may come before the old one's null.
+    fn set_src(&mut self, from: &'static str, s: Option<Arc<str>>) {
+        if s.is_some() || self.src_from == Some(from) {
+            self.src_from = s.is_some().then_some(from);
+            self.src = s;
+        }
+    }
+
+    /// The map icon's name `src` shows when its `mapIcon` gave it.
+    fn map_icon(&self) -> Option<&str> {
+        if self.src_from == Some("mapIcon") { map_icon_of(self.src.as_deref()) } else { None }
+    }
+
     /// `obj`'s props over these, for a node of `kind`: a prop set to null is taken off. `src` checks an Image's path
     /// (the caller's rule: a path of the mod's folder).
     #[allow(clippy::too_many_lines)]
@@ -785,6 +896,10 @@ impl NodeProps {
                     only(&[K::Box, K::Pressable])?;
                     self.focus_row = !off && boolean(v, k)?;
                 }
+                "focusEnter" => {
+                    only(&[K::Box])?;
+                    self.focus_enter = !off && boolean(v, k)?;
+                }
                 "selected" => {
                     only(&[K::Pressable, K::List, K::Tabs, K::Scroll])?;
                     if kind == K::Pressable {
@@ -799,13 +914,14 @@ impl NodeProps {
                 }
                 "src" => {
                     only(&[K::Image])?;
-                    self.src = if off {
+                    let s = if off {
                         None
                     } else {
                         let s = text(v, k, 256)?;
                         src(&s).map_err(|e| format!("src: {e}"))?;
                         Some(s)
                     };
+                    self.set_src("src", s);
                 }
                 "fit" => {
                     only(&[K::Image])?;
@@ -874,6 +990,59 @@ impl NodeProps {
                     let m = if off { 0.0 } else { number(v, k, 0.05, 100.0)? as f32 };
                     self.world.metres = m;
                 }
+                "mapPage" => {
+                    only(&[K::MapAnchor])?;
+                    self.map.page = if off { None } else { Some(text(v, k, 64)?) };
+                }
+                "mapXz" => {
+                    only(&[K::MapAnchor])?;
+                    self.map.xz = if off { None } else { Some(xz(v, k)?) };
+                }
+                "mapPos" => {
+                    only(&[K::MapAnchor])?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let p = if off { None } else { Some(vec3(v, k)?.map(|x| x as f32)) };
+                    self.map.pos = p;
+                }
+                "mapFloor" => {
+                    only(&[K::MapAnchor])?;
+                    self.map.floor = if off {
+                        None
+                    } else {
+                        let f = number(v, k, -64.0, 64.0)?;
+                        if f.fract() != 0.0 {
+                            return Err(format!("{k} is a whole number from -64 to 64"));
+                        }
+                        #[allow(clippy::cast_possible_truncation)]
+                        Some(f as i32)
+                    };
+                }
+                "mapLayer" => {
+                    only(&[K::MapAnchor])?;
+                    self.map.layer = if off { None } else { Some(text(v, k, 64)?) };
+                }
+                "mapMarker" => {
+                    only(&[K::MapAnchor])?;
+                    self.map.marker = if off { None } else { Some(text(v, k, 128)?) };
+                }
+                "mapOffset" => {
+                    only(&[K::MapAnchor])?;
+                    self.map.offset = if off { [0.0; 2] } else { pair(v, k, -4096.0, 4096.0)? };
+                }
+                "side" => {
+                    only(&[K::MapSide])?;
+                    self.map.side = if off || word(v, k, &["right", "left"])? == "right" {
+                        crate::map::side::RIGHT
+                    } else {
+                        crate::map::side::LEFT
+                    };
+                }
+                "gap" => {
+                    only(&[K::MapSide])?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let g = if off { None } else { Some(number(v, k, 0.0, 512.0)? as f32) };
+                    self.map.gap = g;
+                }
                 "name" if kind == K::Slot => {
                     self.slot = if off { None } else { Some(text(v, k, 64)?) };
                 }
@@ -892,13 +1061,61 @@ impl NodeProps {
                 "item" => {
                     // (the game's own icon of an item, an image the main thread reads: its src is "item:" and the name)
                     only(&[K::Icon])?;
-                    self.src = if off {
+                    let s = if off {
                         None
                     } else {
                         let s: Arc<str> = Arc::from(format!("{ITEM_PREFIX}{}", text(v, k, 63)?));
                         src(&s).map_err(|e| format!("item: {e}"))?;
                         Some(s)
                     };
+                    self.set_src("item", s);
+                }
+                "map" => {
+                    // (the game's map picture of an area, read as an item's icon is: its src is "map:" and the name)
+                    only(&[K::Image])?;
+                    let s = if off {
+                        None
+                    } else {
+                        let s: Arc<str> = Arc::from(format!("{MAP_PREFIX}{}", text(v, k, 63)?));
+                        src(&s).map_err(|e| format!("map: {e}"))?;
+                        Some(s)
+                    };
+                    self.set_src("map", s);
+                }
+                "mapIcon" => {
+                    // (one of the game's map icons, read as an item's icon is: its src is "mapIcon:" and the name,
+                    // then "/" and its mapIconFrame's when it has one)
+                    only(&[K::Icon])?;
+                    let s = if off {
+                        None
+                    } else {
+                        let s = map_icon_src(&text(v, k, 63)?, self.map_icon_frame.as_deref(), self.map_icon_grey);
+                        src(&s).map_err(|e| format!("mapIcon: {e}"))?;
+                        Some(s)
+                    };
+                    self.set_src("mapIcon", s);
+                }
+                "mapIconFrame" => {
+                    // (kept, and put in the src of the mapIcon given before or after it, in this batch or a later one)
+                    only(&[K::Icon])?;
+                    let frame = if off { None } else { Some(text(v, k, 63)?) };
+                    if let Some(icon) = self.map_icon() {
+                        let s = map_icon_src(icon, frame.as_deref(), self.map_icon_grey);
+                        src(&s).map_err(|e| format!("mapIconFrame: {e}"))?;
+                        self.src = Some(s);
+                    }
+                    self.map_icon_frame = frame;
+                }
+                "grey" => {
+                    // (kept as mapIconFrame is: the mapIcon's src then ends "?grey", an image of its own)
+                    only(&[K::Icon])?;
+                    let grey = !off && boolean(v, k)?;
+                    if let Some(icon) = self.map_icon() {
+                        let s = map_icon_src(icon, self.map_icon_frame.as_deref(), grey);
+                        src(&s).map_err(|e| format!("grey: {e}"))?;
+                        self.src = Some(s);
+                    }
+                    self.map_icon_grey = grey;
                 }
                 "tint" => {
                     only(&[K::Image, K::Icon])?;
@@ -1211,7 +1428,12 @@ fn surface(name: &Value, opts: Option<&Value>) -> R<Surface> {
         Some("window") => &["focus"],
         Some("settings" | "debug" | "world") => &[],
         Some("slot") => &["hash"],
-        _ => return Err("its surface is \"hud\", \"window\", \"settings\", \"debug\", \"world\" or \"slot\"".into()),
+        Some("map") => &["map"],
+        _ => {
+            return Err(
+                "its surface is \"hud\", \"window\", \"settings\", \"debug\", \"world\", \"slot\" or \"map\"".into()
+            );
+        }
     };
     if let Some(o) = o {
         for k in o.keys() {
@@ -1245,6 +1467,16 @@ fn surface(name: &Value, opts: Option<&Value>) -> R<Surface> {
             },
         },
         Some("world") => Surface::World,
+        Some("map") => Surface::Map {
+            maps: match get("map") {
+                None | Some(Value::Null) => crate::map::maps::PAUSE,
+                Some(m) => match word(m, "map", &["pause", "minimap", "both"])? {
+                    "pause" => crate::map::maps::PAUSE,
+                    "minimap" => crate::map::maps::MINIMAP,
+                    _ => crate::map::maps::BOTH,
+                },
+            },
+        },
         Some("slot") => Surface::Slot {
             // (the main thread's: the slot's owner and name made one number before the batch is checked)
             hash: get("hash")
@@ -1488,6 +1720,117 @@ mod tests {
         assert!(!p.disabled);
         let mut s = NodeProps::default();
         assert!(s.apply(Kind::Slider, json!({"min": 5, "max": 1}).as_object().unwrap(), &no_src).is_err());
+    }
+
+    #[test]
+    fn an_images_map_and_an_icons_map_icon_are_srcs_checked_whole_with_their_prefix() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let check = |s: &str| -> R {
+            seen.borrow_mut().push(s.to_owned());
+            if s.contains(' ') { Err("not a name".into()) } else { Ok(()) }
+        };
+        let mut p = NodeProps::default();
+        p.apply(Kind::Image, json!({"map": "Meadow_Child_00"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(p.src.as_deref(), Some("map:Meadow_Child_00"));
+        assert_eq!(seen.borrow().as_slice(), ["map:Meadow_Child_00"], "the src is checked whole, its prefix with it");
+        let e = p.apply(Kind::Image, json!({"map": "a b"}).as_object().unwrap(), &check).unwrap_err();
+        assert!(e.starts_with("map: not a name"), "{e}");
+        assert!(p.apply(Kind::Image, json!({"map": "x".repeat(64)}).as_object().unwrap(), &check).is_err());
+        p.apply(Kind::Image, json!({"map": null}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(p.src, None);
+        let e = NodeProps::default().apply(Kind::Icon, json!({"map": "M"}).as_object().unwrap(), &check).unwrap_err();
+        assert!(e.contains("takes no \"map\""), "{e}");
+        // (a map icon: an Icon's, with its own prefix)
+        let mut i = NodeProps::default();
+        i.apply(Kind::Icon, json!({"mapIcon": "MapIconChest_00"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(i.src.as_deref(), Some("mapIcon:MapIconChest_00"));
+        assert!(
+            i.apply(Kind::Icon, json!({"mapIcon": "a b"}).as_object().unwrap(), &check)
+                .unwrap_err()
+                .starts_with("mapIcon: ")
+        );
+        let e =
+            NodeProps::default().apply(Kind::Image, json!({"mapIcon": "M"}).as_object().unwrap(), &check).unwrap_err();
+        assert!(e.contains("takes no \"mapIcon\""), "{e}");
+        // (its frame: in the src after a "/", whichever of the two comes first, and in a later batch alone)
+        let both = |props: [(&str, &str); 2]| {
+            let mut p = NodeProps::default();
+            for (k, v) in props {
+                let one: serde_json::Map<String, serde_json::Value> = [(k.to_owned(), json!(v))].into_iter().collect();
+                p.apply(Kind::Icon, &one, &check).unwrap();
+            }
+            p
+        };
+        let mut f = both([("mapIconFrame", "MapIconChest_00"), ("mapIcon", "MapIconChest_01")]);
+        assert_eq!(f.src.as_deref(), Some("mapIcon:MapIconChest_01/MapIconChest_00"));
+        let g = both([("mapIcon", "MapIconChest_01"), ("mapIconFrame", "MapIconChest_00")]);
+        assert_eq!(g.src, f.src);
+        f.apply(Kind::Icon, json!({"mapIcon": "MapIconChest_00"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(f.src.as_deref(), Some("mapIcon:MapIconChest_00/MapIconChest_00"), "a new icon keeps its frame");
+        f.apply(Kind::Icon, json!({"mapIconFrame": null}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(f.src.as_deref(), Some("mapIcon:MapIconChest_00"));
+        let e = f.apply(Kind::Icon, json!({"mapIconFrame": "a b"}).as_object().unwrap(), &check).unwrap_err();
+        assert!(e.starts_with("mapIconFrame: not a name"), "{e}");
+        assert_eq!(
+            (f.src.as_deref(), f.map_icon_frame.as_deref()),
+            (Some("mapIcon:MapIconChest_00"), None),
+            "refused whole"
+        );
+        // (grey: "?grey" at the src's end, given before or after the icon and its frame, kept by a new icon)
+        let mut g = NodeProps::default();
+        g.apply(Kind::Icon, json!({"grey": true}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src, None, "no icon yet");
+        g.apply(Kind::Icon, json!({"mapIcon": "MapIconChest_01"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_01?grey"));
+        g.apply(Kind::Icon, json!({"mapIconFrame": "MapIconChest_00"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_01/MapIconChest_00?grey"));
+        g.apply(Kind::Icon, json!({"mapIcon": "MapIconChest_00"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_00/MapIconChest_00?grey"));
+        g.apply(Kind::Icon, json!({"grey": false}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_00/MapIconChest_00"));
+        g.apply(Kind::Icon, json!({"grey": true}).as_object().unwrap(), &check).unwrap();
+        g.apply(Kind::Icon, json!({"grey": null}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_00/MapIconChest_00"), "off when taken away");
+        assert!(g.apply(Kind::Icon, json!({"grey": "yes"}).as_object().unwrap(), &check).is_err());
+        let e =
+            NodeProps::default().apply(Kind::Image, json!({"grey": true}).as_object().unwrap(), &check).unwrap_err();
+        assert!(e.contains("takes no \"grey\""), "{e}");
+    }
+
+    #[test]
+    fn switching_a_mounted_source_prop_keeps_the_new_src_whatever_the_order_of_the_old_ones_null() {
+        let ok = |_: &str| -> R { Ok(()) };
+        let up =
+            |p: &mut NodeProps, kind: Kind, o: serde_json::Value| p.apply(kind, o.as_object().unwrap(), &ok).unwrap();
+        // (one update holds the new prop and a null for the old, in either order: a Map's keys are in no order a test
+        // can lean on; a src may itself start as a map's does, which says nothing of the prop that gave it)
+        for (kind, from, to) in [
+            (Kind::Image, ("src", "a.png"), ("map", "Meadow")),
+            (Kind::Image, ("map", "Meadow"), ("src", "a.png")),
+            (Kind::Image, ("src", "map:Meadow"), ("map", "Other")),
+            (Kind::Image, ("map", "Meadow"), ("src", "map:Other")),
+            (Kind::Icon, ("item", "Sword"), ("mapIcon", "MapIconChest_00")),
+            (Kind::Icon, ("mapIcon", "MapIconChest_00"), ("item", "Sword")),
+        ] {
+            for new_first in [false, true] {
+                let mut p = NodeProps::default();
+                up(&mut p, kind, json!({ from.0: from.1 }));
+                let before = p.src.clone();
+                if new_first {
+                    up(&mut p, kind, json!({ to.0: to.1 }));
+                    up(&mut p, kind, json!({ from.0: null }));
+                } else {
+                    up(&mut p, kind, json!({ from.0: null }));
+                    up(&mut p, kind, json!({ to.0: to.1 }));
+                }
+                let mut want = NodeProps::default();
+                up(&mut want, kind, json!({ to.0: to.1 }));
+                assert_eq!(p.src, want.src, "{} to {}, the new one first: {new_first}", from.0, to.0);
+                assert_ne!(p.src, before);
+                up(&mut p, kind, json!({ to.0: null }));
+                assert_eq!(p.src, None, "{} taken off", to.0);
+            }
+        }
     }
 
     #[test]

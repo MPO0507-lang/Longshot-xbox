@@ -64,6 +64,10 @@ locations! {
     items_pickUpWindow = "items.pickUpWindow",
     /// The manager's look-up of one of its screens by its key (the manager, the key).
     items_uiScreen = "items.uiScreen",
+    /// Screen manager lookup by the screen name hash.
+    minimap_find = "minimap.find",
+    /// The map screen vtable shared by the minimap and the pause map.
+    minimap_class = "minimap.class",
     /// Gets the native array of usable-item or equipment candidate groups.
     items_shortcutGroups = "items.shortcutGroups",
     /// Resolves a candidate group in the native list for the current player.
@@ -130,6 +134,8 @@ locations! {
     anim_graphParts = "anim.graphParts",
     /// GameActor's vtable: an actor is a GameActor when its first word is this.
     actors_vtable = "actors.vtable",
+    /// A model unit's material visibility setter (its virtual +0x1c8): the unit, the material's index, shown.
+    actors_materialSetVisible = "actors.materialSetVisible",
     /// The character controller's position change.
     actors_cctChangePosition = "actors.cctChangePosition",
     /// The actor's own position set (SeqOneShotSetPlayerPos's), direct with flag 0.
@@ -422,6 +428,26 @@ locations! {
     saves_managerOf = "saves.managerOf",
     /// An autosave asked of the save manager.
     saves_request = "saves.request",
+    // ---- the map screens (crate::map) ----
+    /// Plays one of Navi's voice lines (her voice object, a cell holding the line's name, the mode; x8 a 16-byte
+    /// handle back).
+    navi_voicePlay = "navi.voicePlay",
+    /// A layout part's root pane (the map markers' pictures).
+    map_paneRoot = "map.paneRoot",
+    /// A pane under a pane, by name.
+    map_paneFind = "map.paneFind",
+    /// A picture pane's textures' holder.
+    map_paneTextures = "map.paneTextures",
+    /// A texture bound to a picture pane's textures.
+    map_paneBind = "map.paneBind",
+    /// A pane's scale set.
+    map_paneScale = "map.paneScale",
+    /// A pane shown or hidden.
+    map_paneVisible = "map.paneVisible",
+    /// The pause map's floor change asked (the floor's picture loaded, then the icons, the tabs and the picture moved).
+    map_floorRequest = "map.floorRequest",
+    /// A floor tab of the pause map shown chosen or not.
+    map_floorTab = "map.floorTab",
 }
 
 /// How many named locations there are.

@@ -87,6 +87,7 @@ impl UiThread {
             hand_in(&mut g, msgs, input, width, height);
             let mut out = g.out.clone();
             out.copy = g.out.copy.take(); // (a copy asked for once)
+            out.map_cursor = g.out.map_cursor.take(); // (the map cursor fed once)
             (g.done.take(), out)
         };
         cv.notify_one();
@@ -189,6 +190,11 @@ fn run(shared: &Arc<(Mutex<Shared>, Condvar)>) {
         if out.copy.is_none() {
             out.copy = g.out.copy.take(); // (one not taken yet by a present is kept)
         }
+        // (the map cursor's feed of ticks no present took yet, this tick's after it)
+        out.map_cursor = match (g.out.map_cursor.take(), out.map_cursor) {
+            (Some(a), Some(b)) => Some(a.then(b)),
+            (a, b) => b.or(a),
+        };
         g.out = out;
     }
 }
@@ -440,6 +446,24 @@ mod tests {
             ([0.0, 1.0], [10.0, 10.0], [800.0, 600.0], 4)
         );
         assert!(take_work(&mut g).1.is_none());
+    }
+
+    /// The mouse moved in one present and still in the next, both before the thread takes them: moved, so the focus ring
+    /// goes. Still in both: still.
+    #[test]
+    fn a_mouse_that_moved_in_an_earlier_present_is_not_still() {
+        use crate::input::{Input, flag};
+        let at = |x: f32, flags: u32| Input { pointer: [x, 10.0], flags: flag::POINTER_IN | flags, ..Input::default() };
+        let mut g = Shared::default();
+        hand_in(&mut g, Vec::new(), at(500.0, 0), 1920, 1080);
+        hand_in(&mut g, Vec::new(), at(500.0, flag::POINTER_STILL), 1920, 1080);
+        let (one, ..) = take_work(&mut g).1.expect("one tick");
+        assert!(!one.has(flag::POINTER_STILL), "it moved");
+        assert!(one.has(flag::POINTER_IN));
+        hand_in(&mut g, Vec::new(), at(500.0, flag::POINTER_STILL), 1920, 1080);
+        hand_in(&mut g, Vec::new(), at(800.0, flag::POINTER_STILL), 1920, 1080);
+        let (one, ..) = take_work(&mut g).1.expect("one tick");
+        assert!(one.has(flag::POINTER_STILL), "the window moved, the mouse did not");
     }
 
     /// The menu closed while the thread is behind: the frame's Gone, sent with the present that closes it, is applied
