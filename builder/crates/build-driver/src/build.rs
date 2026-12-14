@@ -331,6 +331,11 @@ fn finished_files(
             }
         }
     }
+    // (the Rust crates' notices, of the game's Rust and of the builder: scripts/rust_notices.py)
+    let crates = p.root.join("assets/licenses/rust-crates.txt");
+    if crates.is_file() {
+        files.push((crates, p.out.join("data/licenses/rust-crates.txt")));
+    }
     let display_font = p.root.join("builder/crates/ui/fonts");
     for name in ["LongshotDisplay-OFL.txt", "LongshotDisplay-SOURCE.md"] {
         files.push((display_font.join(name), p.out.join("data/licenses/longshot-display").join(name)));

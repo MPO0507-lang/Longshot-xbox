@@ -343,6 +343,13 @@ jobs:
         run: scripts/linux/ci_setup.sh --github-env --image checks
       - name: rustfmt
         run: cargo fmt --all --check
+      # (scripts/rust_notices.py: every crate Longshot ships has a licence it may ship and its text in
+      # assets/licenses/rust-crates.txt, which is what Cargo.lock makes now; the crates' sources fetched to read their texts)
+      - name: The Rust crates' licence notices
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fetch --locked --quiet
+          python3 -I scripts/rust_notices.py
       # (a pull request: what its files can affect, from the merge base, before any cache is restored (cargo's metadata
       # --no-deps: nothing downloaded; as much as the full metadata selects, or more). The workspace's clippy when any
       # package but modtool is affected (whole=true or packages named), modtool's when modtool is. main, a run by hand,
