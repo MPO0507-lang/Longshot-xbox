@@ -55,6 +55,16 @@ impl Value {
     pub fn as_f64(&self) -> Option<f64> {
         if let Value::Num(n) = self { Some(n.value) } else { None }
     }
+    /// Its size as a patch writes it, in bytes: 8 a value (a number, bool, null, string, array or object), and each
+    /// string's and key's bytes. What [`super::WRITES`] counts.
+    pub fn size(&self) -> usize {
+        8 + match self {
+            Value::Null | Value::Bool(_) | Value::Num(_) => 0,
+            Value::Str(s) => s.len(),
+            Value::Arr(v) => v.iter().map(Value::size).sum::<usize>(),
+            Value::Obj(m) => m.iter().map(|(k, v)| k.len() + v.size()).sum::<usize>(),
+        }
+    }
     /// The same value as plain JSON.
     pub fn to_json(&self) -> Json {
         match self {

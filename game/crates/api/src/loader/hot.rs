@@ -11,10 +11,12 @@
 //! 3. each path whose served file differs ([`content::layers::Builder::changes`]) is served anew from its next load,
 //!    unless it needs a larger entry in the resource size table than the table the game read at the start (it reads it
 //!    once): that path keeps its old file until the next start ([`content::layers::Builder::keep`]);
-//! 4. a content module staged anew that read a path held back (it read the new file, the old one stays served) is put
-//!    back to its outputs and declarations from before, and so is every one below it that read: the layers are built
-//!    again without their new outputs ([`Restaged`]), so what is served and what is declared agree; their new content
-//!    applies at the next start;
+//! 4. a content module staged anew that read a path held back (it read the new file, the old one stays served), or whose
+//!    outputs changed where a path is held back that they may serve (a file of its outputs' folders, old or new, or a
+//!    file merged of several layers), is put back to its outputs and declarations from before, and so is every one
+//!    below it that read: the layers are built again without their new outputs ([`Restaged`]), so what is served and
+//!    what is declared agree; their new content applies at the next start. A module that read more files than a plan
+//!    keeps (`content::plan::READS`) counts as having read every one;
 //! 5. the new table is published, and when a path served anew was opened by the game since it started, the change is
 //!    noted as one that may need a restart to show ([`crate::services::restart_note`]).
 //!
@@ -23,7 +25,8 @@
 //! path whose served file left, with only a larger one under it, is served as the game's own until then. A switch
 //! that changes a file a content module below the mod read waits for the next start ([`Wait::Reads`]): a mod turned on
 //! is not served, and a mod turned off stays served (the layers stay as they are, other switches waiting with it),
-//! since that module's declarations were made of the file as it was. No module is run again for a switch.
+//! since that module's declarations were made of the file as it was; a module that read more files than a plan keeps
+//! counts as having read every one, so every switch above it waits. No module is run again for a switch.
 //!
 //! Otherwise the layers are the start's order and switches: once the Mods tab moved a mod, or switched one that waits
 //! for a start (the menu's restart question), a change waits for the next start. The game's parts (its layers, RomFS, size table and content stage)
@@ -34,7 +37,7 @@
 //! the rows ([`Job`]), runs a changed content module's stage itself, and takes in the outcome at a later frame's
 //! [`Loader::rebuild_poll`]. One rebuild runs at a time: what changes meanwhile is looked at once it is in.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -92,12 +95,16 @@ enum Rebuild {
     Leaving,
 }
 
-/// A content module staged anew for an edit, and what it was before: put back to that when what it read is not what
-/// the layers serve (`Inputs::put_back`).
+/// A content module staged anew for an edit, and what it was before: put back to that when what it read, or what it
+/// made, is not what the layers serve (`Inputs::put_back`).
 struct Restaged {
     id: String,
     /// The paths its module read (its plan's, as staged now).
     reads: Vec<String>,
+    /// Its module read more files than a plan keeps: it counts as having read every one.
+    reads_all: bool,
+    /// Its outputs' folder as staged now, `None` when its stage failed (nothing of its content served any more).
+    new_out: Option<PathBuf>,
     /// Its outputs' folder and declarations from before.
     old_out: Option<PathBuf>,
     old: Option<content::plan::Content>,
@@ -304,7 +311,7 @@ impl Inputs {
                     Held { key, file }
                 })
                 .collect();
-            if !Inputs::put_back(readers, &held, &mut sources) {
+            if !Inputs::put_back(readers, &held, &changes, &mut sources) {
                 break (b, changes, held, archives);
             }
         };
@@ -383,20 +390,65 @@ impl Inputs {
 
     /// The modules staged anew whose new outputs do not agree with what the layers serve, put back to their outputs
     /// from before in `sources` (their declarations, the session's, stay): one that read a path `held` back (it read
-    /// the new file, the old one stays served), and, below one put back, each that read anything (it may have read that
-    /// one's new outputs). Whether one was put back now (the layers are built again).
-    fn put_back(readers: &mut [Restaged], held: &[Held], sources: &mut [LayerSource]) -> bool {
+    /// the new file, the old one stays served); one whose outputs changed, and a held path may be one of them, old or
+    /// new (its file in either outputs' folder, or a file merged of several layers, whose parts are not told apart
+    /// here): the path keeps its old file, which its old declarations name; and, below one put back, each that read
+    /// anything (it may have read that one's new outputs). A module that read more files than a plan keeps counts as
+    /// having read every one. Whether one was put back now (the layers are built again).
+    fn put_back(
+        readers: &mut [Restaged],
+        held: &[Held],
+        changes: &[content::layers::Change],
+        sources: &mut [LayerSource],
+    ) -> bool {
+        // (the host files of a held path: served before, and now)
+        let held_files: Vec<(&str, Option<&Path>, Option<&Path>)> = held
+            .iter()
+            .map(|h| {
+                let c = changes.iter().find(|c| c.key == h.key);
+                (h.key.as_str(), c.and_then(|c| c.was.as_deref()), c.and_then(|c| c.now.as_deref()))
+            })
+            .collect();
+        // (the folders a mod's own file is in: its folder, its outputs' as served and as staged now or before. A file in
+        // none is made of several layers)
+        let mut folders: Vec<PathBuf> =
+            sources.iter().flat_map(|s| [s.base.clone(), s.content.clone()]).flatten().collect();
+        folders.extend(readers.iter().flat_map(|r| [r.old_out.clone(), r.new_out.clone()]).flatten());
         let mut any = false;
         let mut above: Option<String> = None;
         for r in readers.iter_mut() {
             if r.back.is_none() {
-                let held_read = r.reads.iter().find(|t| {
-                    let k = content::layers::key(t);
-                    held.iter().any(|h| read_held(&k, &h.key))
-                });
-                let why = match (held_read, &above) {
-                    (Some(t), _) => Some(format!("{t}, which its module read, is held to the next start")),
-                    (None, Some(a)) if !r.reads.is_empty() => {
+                let held_read = if r.reads_all {
+                    held.first().map(|h| h.key.clone())
+                } else {
+                    r.reads
+                        .iter()
+                        .find(|t| {
+                            let k = content::layers::key(t);
+                            held.iter().any(|h| read_held(&k, &h.key))
+                        })
+                        .cloned()
+                };
+                // (its outputs changed, and a held file is of them, or merged of layers it may be among)
+                let outs: Vec<&Path> = [&r.old_out, &r.new_out].into_iter().flatten().map(PathBuf::as_path).collect();
+                let held_out = (r.new_out != r.old_out)
+                    .then(|| {
+                        held_files.iter().find(|(_, was, now)| {
+                            [was, now].into_iter().flatten().any(|f| {
+                                outs.iter().any(|o| f.starts_with(o)) || !folders.iter().any(|d| f.starts_with(d))
+                            })
+                        })
+                    })
+                    .flatten();
+                let why = match (held_read, held_out, &above) {
+                    (Some(t), ..) if r.reads_all => {
+                        Some(format!("its module read more files than a plan keeps, and {t} is held to the next start"))
+                    }
+                    (Some(t), ..) => Some(format!("{t}, which its module read, is held to the next start")),
+                    (None, Some((k, ..)), _) => {
+                        Some(format!("{k}, which its outputs may serve, is held to the next start"))
+                    }
+                    (None, None, Some(a)) if !r.reads.is_empty() || r.reads_all => {
                         Some(format!("its module read the game's files, and {a} above it waits for the next start"))
                     }
                     _ => None,
@@ -512,11 +564,25 @@ impl Loader {
             if host.stage(self, &id) {
                 let kept = self.content_kept.iter().find(|(k, _)| k == &mid).map(|(_, c)| c.clone());
                 let reads = kept.iter().flat_map(|c| c.reads()).map(|r| r.target.clone()).collect();
-                readers.push(Restaged { id: id.to_string(), reads, old_out, old, back: None });
+                let reads_all = kept.as_ref().is_some_and(content::plan::Content::reads_over);
+                let new_out = self.rows[i].content_out.clone();
+                readers.push(Restaged { id: id.to_string(), reads, reads_all, new_out, old_out, old, back: None });
                 declared.push((mid, kept));
             } else {
-                // (its module failed, or its outputs cannot be made: nothing of its content is served any more)
+                // (its module failed, or its outputs cannot be made: nothing of its content is served any more, unless
+                // it is put back: a path its old outputs served is held)
                 self.rows[i].content_out = None;
+                self.content_kept.retain(|(k, _)| k != &mid);
+                let restaged = Restaged {
+                    id: id.to_string(),
+                    reads: Vec::new(),
+                    reads_all: false,
+                    new_out: None,
+                    old_out,
+                    old,
+                    back: None,
+                };
+                readers.push(restaged);
                 declared.push((mid, None));
             }
         }
@@ -626,16 +692,22 @@ impl Loader {
     }
 
     /// A content module below the mod `id` in the list that read a file `id`'s files change (a whole copy, an asset or
-    /// a typed patch of it, or a new entry of a folder it listed), and that file: its read set's hashes over the game
-    /// with `id`'s layer alone and with none ([`StageView::identity`]: sizes, listings, patch texts, no game file read).
-    /// The layers between them are not looked at: a mod between that serves the path over `id`'s still counts.
+    /// a typed patch of it, or a new entry of a folder it listed), and what it read: its read set's hashes over the
+    /// game with `id`'s layer alone and with none ([`StageView::identity`]: sizes, listings, patch texts, no game file
+    /// read). One that read more files than a plan keeps has no read set: it counts as having read every file, so any
+    /// mod above it changes what it read. The layers between them are not looked at: a mod between that serves the
+    /// path over `id`'s still counts.
     fn read_below(&mut self, host: &dyn LayersHost, id: &str) -> Option<(String, String)> {
         let at = self.row(id)?;
+        let below = |m: &ModId| self.row(m.as_str()).is_some_and(|k| k > at) && self.loads(m.as_str());
+        if let Some((m, _)) = self.content_kept.iter().find(|(m, c)| c.reads_over() && below(m)) {
+            let what = format!("more files than a plan keeps ({})", content::plan::READS);
+            return Some((m.as_str().to_owned(), what));
+        }
         let readers: Vec<(String, Vec<String>)> = self
             .content_kept
             .iter()
-            .filter(|(m, c)| !c.reads().is_empty() && self.row(m.as_str()).is_some_and(|k| k > at))
-            .filter(|(m, _)| self.loads(m.as_str()))
+            .filter(|(m, c)| !c.reads().is_empty() && below(m))
             .map(|(m, c)| (m.as_str().to_owned(), c.reads().iter().map(|r| r.target.clone()).collect()))
             .collect();
         if readers.is_empty() {

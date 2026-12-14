@@ -255,22 +255,27 @@ the list were on.
   After the module ran, the stage keeps them in its plan (`content::plan::Content::reads`, `"reads": [{ target, view
   }]`, the hash as 16 hex digits; at most `content::plan::READS`, past which no plan is kept). Before a kept plan with
   reads is taken, each is hashed again over the layers above now (`StageView::changed`): one that differs runs the
-  module again, and the log names it. That reads no game file: sizes, listings and the small patch files. The patch
-  folders are read once a staging pass (`view::PassPatches`, the start's stage or hot reload's), indexed by target in
-  each view: a module's view reads only the folders new to the pass (the outputs of a module staged in it).
+  module again, and the log names it. That reads no game file: sizes, listings and the small patch files' texts. The
+  patch folders are read once a staging pass (`view::PassPatches`, the start's stage or hot reload's), each indexed by
+  its patches' targets as it is read (`content::patch::target_of`, the target alone): a module's view reads only the
+  folders new to the pass (the outputs of a module staged in it, then shared with every module below it), and a patch
+  is parsed only when a file it changes is made, once a pass; a kept plan's check parses none.
 - **Hot reload.** `Loader::hot_layers` runs the stage again from the first changed mod down, in the list's order: each
   changed mod's and every content module's below it, so each reads the outputs of those above it as staged anew. A
   plan whose reads all hash the same is kept, a check of sizes, listings and patch texts. The rebuild then holds back
   the paths the size table has no room for; a module staged anew that read one (the file, or its folder's listing) is
-  put back to its outputs and declarations from before (`hot::Restaged`), and so is every reading module below it,
-  and the layers are built again without their new outputs, so the declarations agree with what is served. A mod
-  switched on or off while the game runs is checked against the read sets of the modules below it
-  (`Loader::read_below`: each read's hash over the game with that mod's layer alone and with none): one that changes a
-  read waits for the next start (`Wait::Reads`; switched off, the layers stay as they are). No module runs for a
-  switch.
+  put back to its outputs and declarations from before (`hot::Restaged`), and so is one whose outputs changed where a
+  held path may be one of them (its file in the module's outputs' folders, old or new, or a merged file, whose parts
+  are not told apart), and every reading module below one put back; the layers are built again without their new
+  outputs, so the declarations agree with what is served. A mod switched on or off while the game runs is checked
+  against the read sets of the modules below it (`Loader::read_below`: each read's hash over the game with that mod's
+  layer alone and with none): one that changes a read waits for the next start (`Wait::Reads`; switched off, the
+  layers stay as they are). A module past `content::plan::READS` keeps no read set (`Content::reads_over`): it counts
+  as having read every file, both for a held path and for a switch above it. No module runs for a switch.
 - **Checks.** `api::loader::tests` holds the view of every layer to the merged file, a reader below a changed mod run
   again, hot reload's order with two changed mods and a reader between, a reader put back when its read is held, a
-  switch that changes a read waiting, a plan kept while nothing it read changed nor the `content.read` grant nor the
+  module put back when its new outputs are held, a switch that changes a read waiting, a switch above a reader past
+  the read limit waiting, a pass parsing only the patches a read needs, a plan kept while nothing it read changed nor the `content.read` grant nor the
   game's build, a many-maps read noting each folder once, an asset patch that serves nothing not hiding a map, a pass
   reading each patch file once, and a newer or new table of a mod above read (the new one by the game's reader too,
   `longshot-game::reader`'s tests); `script::content` the permission; the fake game

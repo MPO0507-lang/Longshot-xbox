@@ -372,6 +372,8 @@ pub struct Content {
     decls: Vec<Decl>,
     /// The files its module read, in the order of their paths.
     reads: Vec<Read>,
+    /// Its module read more files than [`READS`]: none is kept in `reads`, and it counts as having read every one.
+    reads_over: bool,
     /// Whether a saved flag may be declared (the mod holds save.flags).
     saved_allowed: bool,
 }
@@ -387,6 +389,7 @@ impl Content {
             word: word(mod_id),
             decls: Vec::new(),
             reads: Vec::new(),
+            reads_over: false,
             saved_allowed: true,
         }
     }
@@ -499,13 +502,18 @@ impl Content {
         &self.reads
     }
 
-    /// The files its module read (at most [`READS`]: more, and `false`, none kept).
+    /// The files its module read (at most [`READS`]: more, and `false`, none kept, and [`Content::reads_over`]).
     pub fn set_reads(&mut self, reads: Vec<Read>) -> bool {
-        if reads.len() > READS {
-            return false;
-        }
-        self.reads = reads;
-        true
+        self.reads_over = reads.len() > READS;
+        self.reads = if self.reads_over { Vec::new() } else { reads };
+        !self.reads_over
+    }
+
+    /// Whether its module read more files than [`READS`]: none is kept in [`Content::reads`], so whatever changes may
+    /// change what it read (no plan of it is kept either).
+    #[must_use]
+    pub fn reads_over(&self) -> bool {
+        self.reads_over
     }
 
     /// How many declarations.

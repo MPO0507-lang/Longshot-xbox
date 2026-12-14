@@ -121,7 +121,8 @@ waits, one switched off or removed is still served (the tab says so), and both a
 A switch that changes a file a content module below the mod read ([ordered
 reads](content.md#in-the-content-module-ordered-reads)) waits for the next start too, as what that module declared was
 made of the file as it was: a mod switched on is not served, and a mod switched off keeps the layers as they are (other
-switches wait with it). The log names the module and the file; the tab offers **Restart now**.
+switches wait with it). A module that read more files than a plan keeps (8192) counts as having read every file:
+every such switch above it waits. The log names the module and the file; the tab offers **Restart now**.
 
 ## Texture packs
 

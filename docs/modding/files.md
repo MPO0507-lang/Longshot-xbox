@@ -363,11 +363,13 @@ A value matches by its value (`2` matches a float 2.0), text by its text, an arr
 it gives. An int matches the whole number written exactly, however it is written: `9007199254740993.0` matches that
 int64 only, never its neighbour a double rounds it to. The op applies to each match, in the file's order, as if it were
 written out with that row's key or that placement's or rail's hash; the ops before it (of the same patch, and of the
-mods above) are applied already, so it sees a placement an earlier op added. Only what such an op reaches can match:
-the first row of a key, the first placement or rail of a hash (a placement of hash 0 too; a rail's is never 0). Each
-match counts as one op toward the file's 10000: an op whose matches would take the file past that applies to none of
-them, and the log says so. A `where` that matches nothing is no error, nor is one on a map without `Actors` or `Rails`:
-the log names it (`op 1's "where" matches nothing in <file>`).
+mods above) are applied already, so it sees a placement an earlier op added. Only what such an op reaches can match: the
+first row of a key, the first placement or rail of a hash (a placement of hash 0 too; a rail's is never 0). Each match
+counts as one op toward the file's 10000: an op whose matches would take the file past that applies to none of them, and
+the log says so. A `set` writes its value to each match, and the `where` ops of one file write at most 16 MiB in all (a
+value's size: its strings' and keys' bytes, and 8 bytes a value inside it, times its matches; a relative value or a
+`remove` writes nothing): an op past that applies to none of its matches either. A `where` that matches nothing is no
+error, nor is one on a map without `Actors` or `Rails`: the log names it (`op 1's "where" matches nothing in <file>`).
 
 **Relative values**: a `set`'s value `{ "$add": n }` or `{ "$mul": n }` (one of them, `n` a number) changes the number
 at the path: plus `n`, or times `n`. It works in `ops`, `rows` (also in a copied row's `"set"`), `placements` and

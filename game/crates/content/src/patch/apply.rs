@@ -6,7 +6,7 @@ use super::parse::{POINT_NUMBERS, POINT_VECTORS, hash_text, split_path};
 use super::value::{Num, Value};
 use super::{
     Applied, FLAG_TEXT, FlagKind, OPS, OpFailure, OpKind, Patch, PatchKind, PatchOp, PatchUse, Relative, Select,
-    flag_hash,
+    WRITES, flag_hash,
 };
 use crate::byml::{Dict, Document, Node, kind};
 
@@ -23,8 +23,8 @@ const NO_RAIL: Why = "the file has no rail of that hash";
 /// The ops of `uses` applied to `doc`, in order. An op that does not apply (its path is not there, a value that does
 /// not fit) is left out, and said in [`Applied::failures`]. A `"where"` op is resolved on the document as the ops before
 /// it left it, each match applied as an op of its own ([`Applied::resolved`], which keeps the matches that applied);
-/// one that matches nothing is said in [`Applied::unmatched`], one whose matches would take its patch past [`OPS`] ops
-/// is a failure, none of it applied.
+/// one that matches nothing is said in [`Applied::unmatched`], one whose matches would take its patch past [`OPS`] ops,
+/// or its value written to them past [`WRITES`] bytes, is a failure, none of it applied.
 pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
     let mut out = Applied::default();
     for (u, used) in uses.iter().enumerate() {
@@ -41,6 +41,7 @@ pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
         }
         // (the ops written out count toward the cap, then each match of a "where")
         let mut room = OPS.saturating_sub(p.ops.iter().filter(|o| o.select.is_none()).count());
+        let mut write_room = WRITES;
         let mut ops = Vec::with_capacity(p.ops.len());
         for (k, op) in p.ops.iter().enumerate() {
             if op.select.is_none() {
@@ -69,6 +70,23 @@ pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
                 out.failures.push(OpFailure { patch: u, op: k, why });
                 continue;
             }
+            // (a set's value is written to each match: a relative changes a number in place, a remove writes nothing)
+            let size = if op.op == OpKind::Set && op.relative.is_none() {
+                op.raw.as_deref().map_or(0, Value::size)
+            } else {
+                0
+            };
+            let writes = size.saturating_mul(found.len());
+            if writes > write_room {
+                let why = format!(
+                    "its \"where\" would write its value ({size} bytes) to {} matches, more than the {write_room} bytes left: \
+                     a patch's \"where\" ops write at most {WRITES} bytes",
+                    found.len()
+                );
+                out.failures.push(OpFailure { patch: u, op: k, why });
+                continue;
+            }
+            write_room -= writes;
             room -= found.len();
             // (one op keyed in turn as each match; its value shared by every match that applies)
             let mut one = bare(op);
@@ -1649,6 +1667,50 @@ mod tests {
             "its \"where\" matches more than the 2 ops left: the patch would be over 10000 ops"
         );
         assert_eq!(y(&actors(&d)[0]), &Node::Float(0.0), "none of it applied");
+    }
+
+    #[test]
+    fn where_bounds_what_its_value_writes() {
+        let pots = |n: u64| {
+            let pots = (1..=n).map(|h| pot(h, "Obj_Pot", 0.0, None)).collect();
+            doc(dict(vec![("Actors", Node::Array(pots))]))
+        };
+        // (a 64 KiB string set on each match: 8 + 65536 bytes a match)
+        let big = "x".repeat(1 << 16);
+        let patch = format!(
+            r#"{{"target": "m", "placements": [{{"op": "set", "where": {{"actor": "*"}}, "path": "Gyaml", "value": "{big}"}}]}}"#
+        );
+        let mut d = pots(200);
+        let a = run(&mut d, &patch);
+        assert_eq!(a.applied, 200, "13 MiB is in");
+        let mut d = pots(300);
+        let a = run(&mut d, &patch);
+        assert_eq!(a.applied, 0);
+        assert_eq!(
+            whys(&a),
+            [format!(
+                "its \"where\" would write its value (65544 bytes) to 300 matches, more than the {WRITES} bytes left: \
+                 a patch's \"where\" ops write at most {WRITES} bytes"
+            )]
+        );
+        assert!(actors(&d).iter().all(|a| a.get("Gyaml") == Some(&Node::string("Obj_Pot"))), "none of it written");
+        // (the budget is the patch's: a second "where" has what the first left)
+        let two = format!(
+            r#"{{"target": "m", "placements": [{{"op": "set", "where": {{"actor": "*"}}, "path": "Gyaml", "value": "{big}"}},
+                {{"op": "set", "where": {{"actor": "*"}}, "path": "Gyaml", "value": "{big}"}}]}}"#
+        );
+        let mut d = pots(200);
+        let a = run(&mut d, &two);
+        assert_eq!(a.applied, 200);
+        assert_eq!(a.failures.len(), 1);
+        assert_eq!(a.failures[0].op, 1);
+        // (a relative value writes nothing new: no budget spent however many it matches)
+        let mut d = pots(300);
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "placements": [{"op": "set", "where": {"actor": "Obj_Pot"}, "path": "Translate/1", "value": {"$add": 1}}]}"#,
+        );
+        assert_eq!(a.applied, 300);
     }
 
     #[test]

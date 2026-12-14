@@ -59,7 +59,8 @@
 //! **Deferred ops.** A `set` or `remove` of `"rows"`, `"placements"` or `"rails"` may name `"where"` (a [`Select`]) in
 //! place of its key or hash: the rows, placements or rails it matches, found as the op is applied, on the file as the
 //! ops before it (this patch's, and the patches of the mods above) left it. Each match is an op of its own, keyed as if
-//! written out (the one a keyed op reaches: the first of its key or hash), and counts toward [`OPS`];
+//! written out (the one a keyed op reaches: the first of its key or hash), and counts toward [`OPS`] (its value,
+//! once a match, toward [`WRITES`]);
 //! [`Applied::resolved`] gives the patch so, with the matches that applied, which is what [`conflicts`] compares. A map
 //! without `Actors` or `Rails` has none to match. A number of a `"where"` equals an integer by the whole number its
 //! text is exactly (`value::Num::whole`).
@@ -89,6 +90,11 @@ use value::Value;
 pub const MAX: usize = 1 << 20;
 /// Ops in one file, at most.
 pub const OPS: usize = 10000;
+/// Bytes the `"where"` ops of one file may write in all, at most: each `set`'s value (`value::Value::size`) times the
+/// matches it is written to. The ops written out are bounded by the file's own size ([`MAX`]); a `"where"` repeats its
+/// value for each match, so without this a large value set on thousands of matches would grow the document without
+/// bound.
+pub const WRITES: usize = 16 << 20;
 /// Arrays and objects inside each other, at most.
 pub const DEPTH: usize = 64;
 /// Parts of one path, at most.
@@ -370,6 +376,34 @@ impl Patch {
 fn path_over(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim_start_matches('/'), b.trim_start_matches('/'));
     b.strip_prefix(a).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// A patch file's `"target"` alone, read without the rest of [`Patch::parse`]'s work (its ops are skipped as JSON, not
+/// read nor checked): which file it changes, for an index of patches by target that parses only those a read needs.
+/// `None` when the text is no JSON object with a string `"target"`; a file with one may still be no patch.
+#[must_use]
+pub fn target_of(text: &[u8]) -> Option<String> {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+    struct Target;
+    impl<'de> Visitor<'de> for Target {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a patch file's object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<String>, A::Error> {
+            let mut target = None;
+            while let Some(k) = map.next_key::<String>()? {
+                if k == "target" && target.is_none() {
+                    target = Some(map.next_value::<String>()?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(target)
+        }
+    }
+    let mut d = serde_json::Deserializer::from_slice(text);
+    d.deserialize_map(Target).ok().flatten()
 }
 
 /// A patch file read and let go: `Ok` when it is one.
@@ -741,6 +775,18 @@ pub fn short_name(target: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_patch_files_target_is_read_alone() {
+        let text = br#"{"description": "x", "ops": [{"op": "set", "path": "A", "value": [1, {"target": "no"}]}],
+            "target": "A\/b.bgyml"}"#;
+        assert_eq!(target_of(text).as_deref(), Some("A/b.bgyml"));
+        assert_eq!(target_of(br#"{"target": "a", "ops": "not ops"}"#).as_deref(), Some("a"), "the rest is not checked");
+        assert_eq!(target_of(br#"{"target": 1, "ops": []}"#), None);
+        assert_eq!(target_of(br#"{"ops": []}"#), None);
+        assert_eq!(target_of(b"[1]"), None);
+        assert_eq!(target_of(br#"{"target": "a", "ops": [}"#), None, "no JSON");
+    }
 
     #[test]
     fn hashes_flags_as_the_game() {

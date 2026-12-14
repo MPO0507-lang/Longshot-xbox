@@ -12,8 +12,10 @@
 //! of it, each with its mod. A file looked for and not there is noted by its folder's listing, once for every file
 //! looked for in it (a map looked for in each of `Banc/`'s folders notes each folder, not each map in each), and a
 //! folder listed (`Banc/`, `RSDB/`) by its listing. The patch folders of the layers above are read once a staging
-//! pass ([`PassPatches`]): each module's view takes them from there, and reads only the folders new to the pass (the
-//! outputs of a module staged in it). The stage keeps those with the module's plan ([`content::plan::Content::reads`]) and takes
+//! pass ([`PassPatches`]), each indexed by its patches' targets (read from each file alone, `content::patch::target_of`):
+//! each module's view takes them from there, and reads only the folders new to the pass (the outputs of a module
+//! staged in it, indexed as it first needs them, for every module below it). A patch is parsed only when a file it
+//! changes is made, once a pass; a file's inputs hash its patches' texts, so a kept plan's check parses none. The stage keeps those with the module's plan ([`content::plan::Content::reads`]) and takes
 //! the plan at a later start only while every one hashes the same ([`StageView::changed`]), which reads no game file.
 //!
 //! Not in the view: an emulator mod's `romfs_ext/` (IPS patches and stubs), and member files, archives several mods
@@ -23,7 +25,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use content::merge::{Rom, is_zs};
 use content::patch::{Patch, PatchUse};
@@ -47,8 +49,8 @@ const RECENT: usize = 8;
 /// A folder's entries: each name and kind, by name.
 type Listing = Vec<(String, EntryKind)>;
 
-/// Every patch of the layers above, by its target's key, in the layers' order.
-type ByTarget = BTreeMap<String, Vec<PatchRead>>;
+/// The patch folders of the layers above one module, each with its layer, in the layers' order.
+type Folders = Rc<Vec<(usize, Arc<Folder>)>>;
 
 /// A file made, by key (`None`: none served, or it cannot be read).
 type Made = (String, Option<Rc<Vec<u8>>>);
@@ -64,14 +66,37 @@ struct Above {
     patches: Vec<(PathBuf, &'static str)>,
 }
 
-/// A typed patch of a patch folder, read.
+/// A typed patch of a patch folder, read: its text, and the patch parsed at its first need.
 struct FolderPatch {
     /// Its path in the mod's folder, which orders a layer's patches.
     name: String,
-    /// Its target's key.
-    key: String,
     text: Vec<u8>,
-    patch: Patch,
+    /// The patch, parsed once (`None`: it is no patch, and is left out as the merge leaves it).
+    patch: OnceLock<Option<Patch>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The patches parsed on this thread: what the tests count.
+    pub(super) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl FolderPatch {
+    fn patch(&self) -> Option<&Patch> {
+        self.patch
+            .get_or_init(|| {
+                #[cfg(test)]
+                PARSED.with(|n| n.set(n.get() + 1));
+                Patch::parse(&self.text).ok()
+            })
+            .as_ref()
+    }
+}
+
+/// A patch folder's typed patches, in the merge's order, and which of them change each target (by its key).
+struct Folder {
+    patches: Vec<FolderPatch>,
+    by_key: BTreeMap<String, Vec<usize>>,
 }
 
 /// The typed patches of the patch folders read in one staging pass (the start's stage, or hot reload's from the first
@@ -79,12 +104,12 @@ struct FolderPatch {
 /// every patch file once, not once for each module below it. A folder new to the pass (a module's outputs, staged in
 /// it) is read at its first need. Made for one pass: a mod's own folder edited after it is read again by the next.
 #[derive(Default)]
-pub(super) struct PassPatches(Mutex<BTreeMap<PathBuf, Arc<Vec<FolderPatch>>>>);
+pub(super) struct PassPatches(Mutex<BTreeMap<PathBuf, Arc<Folder>>>);
 
 impl PassPatches {
-    /// The patches of the folder `dir`, named under `name` in its mod's folder (as the merge reads them: one that
-    /// cannot be read or is no patch is left out).
-    fn folder(&self, rom: &dyn Rom, disk: &dyn Disk, dir: &Path, name: &str) -> Arc<Vec<FolderPatch>> {
+    /// The patches of the folder `dir`, named under `name` in its mod's folder, by target (as the merge reads them:
+    /// one that cannot be read or names no target is left out; one that is no patch, once it is parsed).
+    fn folder(&self, rom: &dyn Rom, disk: &dyn Disk, dir: &Path, name: &str) -> Arc<Folder> {
         if let Some(f) = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(dir) {
             return Arc::clone(f);
         }
@@ -92,14 +117,13 @@ impl PassPatches {
         if disk.kind(dir) == Some(EntryKind::Dir) {
             super::add_patches(disk, dir, name, 0, 0, &mut files);
         }
-        let read = files
-            .into_iter()
-            .filter_map(|f| {
-                let text = rom.host(&f.host, false).filter(|t| t.len() < content::patch::MAX)?;
-                let patch = Patch::parse(&text).ok()?;
-                Some(FolderPatch { name: f.name, key: content::layers::key(&patch.target), text, patch })
-            })
-            .collect();
+        let mut read = Folder { patches: Vec::new(), by_key: BTreeMap::new() };
+        for f in files {
+            let Some(text) = rom.host(&f.host, false).filter(|t| t.len() < content::patch::MAX) else { continue };
+            let Some(target) = content::patch::target_of(&text) else { continue };
+            read.by_key.entry(content::layers::key(&target)).or_default().push(read.patches.len());
+            read.patches.push(FolderPatch { name: f.name, text, patch: OnceLock::new() });
+        }
         let read = Arc::new(read);
         self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(dir.to_owned(), Arc::clone(&read));
         read
@@ -111,13 +135,13 @@ struct PatchRead {
     /// Its layer, from 1 (the first above in the list).
     layer: usize,
     /// Its folder's patches, and which.
-    folder: Arc<Vec<FolderPatch>>,
+    folder: Arc<Folder>,
     at: usize,
 }
 
 impl PatchRead {
     fn get(&self) -> &FolderPatch {
-        &self.folder[self.at]
+        &self.folder.patches[self.at]
     }
 }
 
@@ -146,9 +170,9 @@ pub(super) struct StageView {
     build: String,
     /// The staging pass's patch folders.
     pass: Arc<PassPatches>,
-    /// Every patch of the layers above, by its target's key, in the layers' order: taken from the pass at the first
-    /// need.
-    patches: RefCell<Option<Rc<ByTarget>>>,
+    /// The patch folders of the layers above, each with its layer, in the layers' order: taken from the pass at the
+    /// first need.
+    folders: RefCell<Option<Folders>>,
     /// The folders listed, by host path.
     lists: RefCell<BTreeMap<PathBuf, Option<Listing>>>,
     /// The files made last, by key, the latest last (at most [`RECENT`]).
@@ -198,7 +222,7 @@ impl StageView {
             disk,
             above,
             pass,
-            patches: RefCell::default(),
+            folders: RefCell::default(),
             lists: RefCell::default(),
             recent: RefCell::default(),
             tables: RefCell::default(),
@@ -266,27 +290,29 @@ impl StageView {
         out
     }
 
-    /// Every patch of the layers above, by its target's key, from the pass's folders.
-    fn patches(&self) -> Rc<ByTarget> {
-        if let Some(p) = self.patches.borrow().as_ref() {
-            return Rc::clone(p);
-        }
-        let mut out = ByTarget::new();
-        for (i, a) in self.above.iter().enumerate() {
-            for (dir, name) in &a.patches {
-                let folder = self.pass.folder(self.rom.as_ref(), self.disk.as_ref(), dir, name);
-                for (at, p) in folder.iter().enumerate() {
-                    out.entry(p.key.clone()).or_default().push(PatchRead {
-                        layer: i + 1,
-                        folder: Arc::clone(&folder),
-                        at,
-                    });
+    /// The patches of the layers above whose target is `key`, in the layers' order (then each folder's), from the
+    /// pass's folders by target: no other patch is looked at.
+    fn patches(&self, key: &str) -> Vec<PatchRead> {
+        let folders = match self.folders.borrow().as_ref() {
+            Some(f) => Rc::clone(f),
+            None => {
+                let mut out = Vec::new();
+                for (i, a) in self.above.iter().enumerate() {
+                    for (dir, name) in &a.patches {
+                        out.push((i + 1, self.pass.folder(self.rom.as_ref(), self.disk.as_ref(), dir, name)));
+                    }
                 }
+                Rc::new(out)
             }
-        }
-        let out = Rc::new(out);
-        *self.patches.borrow_mut() = Some(Rc::clone(&out));
-        out
+        };
+        self.folders.borrow_mut().get_or_insert_with(|| Rc::clone(&folders));
+        folders
+            .iter()
+            .flat_map(|(layer, f)| {
+                let at = f.by_key.get(key).map(Vec::as_slice).unwrap_or_default();
+                at.iter().map(|&at| PatchRead { layer: *layer, folder: Arc::clone(f), at })
+            })
+            .collect()
     }
 
     /// A host file's size and last write, or its bytes' hash where the last write is not known.
@@ -324,7 +350,7 @@ impl StageView {
             Some(n) => mix(mix_str(h, "game"), &n.to_le_bytes()),
             None => mix_str(h, "no game file"),
         };
-        for p in self.patches().get(&key).into_iter().flatten() {
+        for p in self.patches(&key) {
             let f = p.get();
             h = mix(mix_str(mix_str(h, &self.above[p.layer - 1].id), &f.name), &f.text);
         }
@@ -396,13 +422,13 @@ impl StageView {
         let made = base.map(|base| {
             // (the patches of the layer that serves the file and of those below it: a copy lower in the list wins over
             // the patches above it, as in the merge)
-            let patches = self.patches();
-            let mut kept: Vec<&PatchRead> =
-                patches.get(&key).into_iter().flatten().filter(|p| p.layer >= from).collect();
+            let mut kept: Vec<PatchRead> = self.patches(&key).into_iter().filter(|p| p.layer >= from).collect();
             kept.sort_by(|a, b| (a.layer, &a.get().name).cmp(&(b.layer, &b.get().name)));
             let uses: Vec<PatchUse<'_>> = kept
                 .iter()
-                .map(|p| PatchUse { patch: &p.get().patch, layer: i32::try_from(p.layer).unwrap_or(i32::MAX) })
+                .filter_map(|p| {
+                    Some(PatchUse { patch: p.get().patch()?, layer: i32::try_from(p.layer).unwrap_or(i32::MAX) })
+                })
                 .collect();
             let made = if uses.is_empty() { None } else { content::merge::apply_patches(&base, &uses) };
             Rc::new(made.unwrap_or(base))
