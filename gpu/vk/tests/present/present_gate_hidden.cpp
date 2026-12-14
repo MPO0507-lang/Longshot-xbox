@@ -64,6 +64,7 @@ namespace mkwvk {
 static std::mutex stage_mu;
 static std::string stage_said;   // (the presenter's line for a slow stage, the last one)
 static bool stage_said_locked = false;   // (and whether presenter.mu was held while it was written)
+static std::condition_variable stage_cv;   // (told once a stage line is said: it comes after the presenter lets go)
 static bool presenter_mu_free();
 static void logf(const char* f, ...) {   // (the watch's thread and the presenter's: each its own buffer)
   char line[512];
@@ -74,8 +75,11 @@ static void logf(const char* f, ...) {   // (the watch's thread and the presente
   std::printf("log: %s\n", line);
   if (std::strstr(line, "presenter thread: a present's stage took")) {
     const bool locked = !presenter_mu_free();
-    std::lock_guard g(stage_mu);
-    stage_said = line, stage_said_locked = locked;
+    {
+      std::lock_guard g(stage_mu);
+      stage_said = line, stage_said_locked = locked;
+    }
+    stage_cv.notify_all();
   }
 }
 struct QueueCall { explicit QueueCall(const char*) {} };   // (vk_internal.h: names the call for a long hold's line)
@@ -209,7 +213,10 @@ int main() {
   check(idle_within(1000), "hidden: once the window shows, the present comes back and the presenter is idle", true);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));   // (the watch's next look: nothing more from it)
   {
-    std::lock_guard g(stage_mu);
+    // (the line is written after presenter.mu is let go, so it may come after the presenter is idle: wait for it)
+    std::unique_lock lk(stage_mu);
+    stage_cv.wait_for(lk, std::chrono::milliseconds(2000),
+                      [] { return std::strstr(stage_said.c_str(), "vkQueuePresentKHR ") != nullptr; });
     double call_ms = 0;
     const char* at = std::strstr(stage_said.c_str(), "vkQueuePresentKHR ");
     if (at) call_ms = std::atof(at + std::strlen("vkQueuePresentKHR "));
