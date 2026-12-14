@@ -32,6 +32,26 @@ use crate::widgets::{Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, 
 const HOVER_FOCUSES: bool = false;
 /// How far past a row the pointer keeps its help, virtual px: the gap to the next row.
 const HELP_GAP: f32 = 16.0;
+/// The least a popped-out window is laid out at when the player resizes its system window, virtual px of its own: its
+/// title bar's two boxes (the host keeps its system window bigger: host/posix/display_sdl.c's `POP_MIN_W`).
+const POP_MIN: [f32; 2] = [2.0 * TITLE_BAR, TITLE_BAR];
+/// How long a popped-out window's size stays still before its `onResize` is told, seconds: the desktop resizes its
+/// system window step by step while the player drags its edge, and the mod hears the size the player let go at.
+const POP_SETTLE: f64 = 0.3;
+
+/// A popped-out window's size as the player gave its system window (the desktop's edges, Alt+drag).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PopSized {
+    /// The number of the player's resize its host said last (`Popout::size_gen`): another one is the player's new
+    /// size, even one they gave before, and the ask says it ([`PopoutAsk::size_gen`]).
+    size_gen: u32,
+    /// The size it is laid out at, virtual px of its own (at least [`POP_MIN`]); none: its own, as its props say.
+    size: Option<[f32; 2]>,
+    /// Its `width` and `height` props when the player sized it: when its mod gives others, those win again.
+    against: [Option<f32>; 2],
+    /// When its `onResize` is told, on the clock: once the player's resize has settled ([`POP_SETTLE`]).
+    tell_at: Option<f64>,
+}
 
 /// What the main thread sends the UI thread.
 #[derive(Debug, Clone)]
@@ -505,6 +525,8 @@ pub struct Core {
     pop_want: HashMap<Key, [f32; 2]>,
     /// Those the host shows popped out now (`Input::popouts`), each at its system window's scale.
     popped: HashMap<Key, f32>,
+    /// Those of them whose system window the player resized: laid out at that size, and asked it back.
+    pop_sized: HashMap<Key, PopSized>,
     /// The popped-out window the pointer is in this tick (`Input::pointer_in`): its pixels are the pointer's.
     pointer_in: Option<Key>,
     /// The pointer is in a system window that is no popped-out window of ours this tick (one just brought back): its
@@ -542,8 +564,13 @@ impl Default for Core {
 pub fn screen_for(w: u32, h: u32) -> (f32, [f32; 2]) {
     #[allow(clippy::cast_precision_loss)]
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-    let scale = if w / h >= 16.0 / 9.0 { h / 1080.0 } else { w / 1920.0 };
+    let scale = screen_scale(w, h);
     (scale, [w / scale, h / scale])
+}
+
+/// Target pixels per virtual pixel, for the screen and its hosted menu banner.
+pub(crate) fn screen_scale(w: f32, h: f32) -> f32 {
+    if w / h >= 16.0 / 9.0 { h / 1080.0 } else { w / 1920.0 }
 }
 
 /// The picture the UI was last laid out for, pixels (width in the high half, height in the low; 0: none yet): what
@@ -716,6 +743,7 @@ impl Core {
             expired: HashSet::new(),
             pop_want: HashMap::new(),
             popped: HashMap::new(),
+            pop_sized: HashMap::new(),
             pointer_in: None,
             stray_pointer: false,
             stray_focus: false,
@@ -967,6 +995,13 @@ impl Core {
                 self.dirty_root_of(k);
             }
             changed = true;
+        }
+        // Refresh the hosted titles and hitboxes during the slide without laying out the page again.
+        if let Some((host, _)) = self.hosted
+            && self.widgets.banner.as_mut().is_some_and(|b| b.step(dt))
+            && let Some(root) = self.roots.get_mut(&host)
+        {
+            root.repaint = true;
         }
         // (the open dropdown's list easing to its cursor)
         if let Some(pp) = self.widgets.popup.as_mut()
@@ -1266,6 +1301,7 @@ impl Core {
         self.expired.retain(|k| k.0 != s);
         self.pop_want.retain(|k, _| k.0 != s);
         self.popped.retain(|k, _| k.0 != s);
+        self.pop_sized.retain(|k, _| k.0 != s);
         self.world.retain(|k, _| k.0 != s);
         self.hud_places.retain(|k, _| k.0 != s);
         self.slot_at.retain(|k, _| k.0 != s);
@@ -1938,6 +1974,11 @@ impl Core {
                 self.dirty_root_of(h);
             }
         }
+        // This tick's input still sees the previous paint, even on a resize.
+        // The next paint refits the strip when its room or scale changes.
+        if hosted != was_hosted || bar.is_none() {
+            self.widgets.banner = None;
+        }
         if bar != self.hosted_bar {
             self.hosted_bar = bar;
             if let Some(h) = hosted {
@@ -2090,6 +2131,7 @@ impl Core {
         for k in kept_in {
             self.pop_want.remove(&k);
         }
+        self.pop_resized(input);
         self.pointer_in = Some(key(input.pointer_in)).filter(|k| input.pointer_in != 0 && self.popped.contains_key(k));
         // (the pointer in a system window that is no popped-out window of ours now, as one just brought back: its
         //  points are that window's pixels, not the game picture's, so this tick takes none of its buttons or wheel, and
@@ -2113,6 +2155,101 @@ impl Core {
             self.z.extend(focus_in);
         } else if focus_in.is_none() && self.window_focus.is_some_and(|w| self.popped.contains_key(&w)) {
             self.window_focus = None;
+        }
+    }
+
+    /// The sizes the player gave the popped-out windows' system windows this present: a new one is laid out at (no less
+    /// than [`POP_MIN`]) and asked back, so the host keeps it, and its `onResize` told once it has settled; its mod's
+    /// `width` or `height` changed since wins again. A window brought back forgets it: back in the picture, and popped
+    /// out again, it has its own size.
+    fn pop_resized(&mut self, input: &Input) {
+        #[allow(clippy::cast_possible_truncation, reason = "a key's two halves")]
+        let key = |k: u64| -> Key { ((k >> 32) as u32, k as u32) };
+        let popped = &self.popped;
+        self.pop_sized.retain(|k, _| popped.contains_key(k));
+        // (this present's time: the clock steps by its dt later in the tick)
+        let clock = self.clock + f64::from(input.dt.max(0.0));
+        let mods = &self.mods;
+        let props = |k: Key| {
+            mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map_or([None; 2], |n| [n.props.width, n.props.height])
+        };
+        // (its mod's own size given again: it wins, the window laid out at it)
+        let mut back: Vec<Key> = Vec::new();
+        for (k, e) in &mut self.pop_sized {
+            let now = props(*k);
+            if e.size.is_some() && now != e.against {
+                e.size = None;
+                e.tell_at = None;
+                back.push(*k);
+            }
+            e.against = now;
+        }
+        for p in input.popouts.iter().filter(|p| !p.close) {
+            let k = key(p.key);
+            if !self.popped.contains_key(&k) {
+                continue;
+            }
+            let against = props(k);
+            let laid = self.pop_laid_size(k);
+            let e = self.pop_sized.entry(k).or_insert(PopSized { size_gen: 0, size: None, against, tell_at: None });
+            // (a resize of the player's it has not seen: by its number, so the same size given again, after its mod's,
+            //  is one too)
+            if e.size_gen == p.size_gen {
+                continue;
+            }
+            e.size_gen = p.size_gen;
+            let Some(told) = p.size.filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0)) else { continue };
+            // (the size it is laid out at already, as a system window just made says: nothing the player did)
+            if laid.is_some_and(|l| (l[0] - told[0]).abs() < 0.5 && (l[1] - told[1]).abs() < 0.5) {
+                continue;
+            }
+            e.size = Some([told[0].max(POP_MIN[0]), told[1].max(POP_MIN[1])]);
+            e.against = against;
+            e.tell_at = Some(clock + POP_SETTLE);
+            back.push(k);
+        }
+        for k in back {
+            if let Some(r) = self.roots.get_mut(&k) {
+                r.dirty = true;
+            }
+        }
+        // (settled: its mod told the size the player let go at)
+        let due: Vec<Key> =
+            self.pop_sized.iter().filter(|(_, e)| e.tell_at.is_some_and(|t| clock >= t)).map(|(k, _)| *k).collect();
+        for k in due {
+            if let Some(e) = self.pop_sized.get_mut(&k) {
+                e.tell_at = None;
+            }
+            self.tell_resize(k);
+        }
+    }
+
+    /// Popped-out window `k`'s own density: what it is laid out at, over its system window's scale (its virtual px are
+    /// its layout's units times this).
+    fn pop_own(&self, k: Key) -> f32 {
+        self.roots.get(&k).map_or(1.0, |r| r.density) / self.popped.get(&k).map_or(1.0, |s| s / self.scale.max(1e-3))
+    }
+
+    /// Popped-out window `k`'s size as laid out now, virtual px of its own (none: not laid out yet).
+    fn pop_laid_size(&self, k: Key) -> Option<[f32; 2]> {
+        let own = self.pop_own(k);
+        self.roots.get(&k).filter(|r| r.layout.size != [0.0; 2]).map(|r| r.layout.size.map(|v| v * own))
+    }
+
+    /// The size popped-out window `k` is laid out at, its layout's units, where the player resized its system window.
+    fn pop_size_of(&self, k: Key) -> Option<[f32; 2]> {
+        let size = self.pop_sized.get(&k)?.size.filter(|_| self.popped_out(k))?;
+        let own = self.pop_own(k).max(1e-3);
+        Some(size.map(|v| v / own))
+    }
+
+    /// Window `k`'s `onResize`: its size now, its height under its title bar as its `height` prop says it (all of it with
+    /// no title bar).
+    fn tell_resize(&mut self, k: Key) {
+        if let Some(r) = self.roots.get(&k) {
+            let size = r.layout.size;
+            let bar = if r.titled { TITLE_BAR } else { 0.0 };
+            self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - bar));
         }
     }
 
@@ -2603,7 +2740,9 @@ impl Core {
                 r.dirty = true;
             }
         } else if self.popped_out(k) {
-            // (popped out: its top-left at its system window's, laid out as it was and nowhere moved)
+            // (popped out: its top-left at its system window's, laid out as it was and nowhere moved; at the size the
+            //  player gave its system window when they resized it, `pop_resized` marking it dirty, `relayout_avail`
+            //  laying it out at `pop_size_of`)
             let r = self.roots.entry(k).or_default();
             if was_dirty || r.at != [0.0, 0.0] {
                 self.relayout_in(k, surface, [None, None]);
@@ -3170,11 +3309,13 @@ impl Core {
         if self.widgets.drag.is_some()
             || self.reorder_moving()
             || self.bar_in != self.bar_to
+            || self.widgets.banner.as_ref().is_some_and(paint::BannerTabs::moving)
             || !self.widgets.easing.is_empty()
             || !self.animating.is_empty()
             || !self.ghosts.is_empty()
             || !self.lifetimes.is_empty()
             || self.dense.is_some()
+            || self.pop_sized.values().any(|e| e.tell_at.is_some())
         {
             f |= out::ANIMATING;
         }
@@ -3253,7 +3394,7 @@ impl Core {
                 let r = self.roots.get(k).filter(|_| !self.widgets.closed.get(k).copied().unwrap_or(false))?;
                 let d = self.mods.get(&k.0)?;
                 // (its own density, not the system window's scale: what it is laid out at, over that scale)
-                let own = r.density / self.popped.get(k).map_or(1.0, |s| s / self.scale.max(1e-3));
+                let own = self.pop_own(*k);
                 let size = r.layout.size.map(|v| v * own);
                 let node = d.nodes.get(&k.1);
                 let title = node.and_then(|n| n.props.title.clone());
@@ -3266,6 +3407,7 @@ impl Core {
                     size,
                     drag: [0.0, 0.0, (size[0] - 2.0 * TITLE_BAR * own).max(0.0), TITLE_BAR * own],
                     on_top: node.is_some_and(|n| n.props.pop_out_on_top),
+                    size_gen: self.pop_sized.get(k).map_or(0, |e| e.size_gen),
                 })
             })
             .collect();
@@ -3344,6 +3486,8 @@ impl Core {
     fn relayout_avail(&mut self, k: Key, surface: Option<Surface>, cascade: &mut u32, avail: [Option<f32>; 2]) {
         let bar_tabs = self.bar_of(k).map(|b| b.0);
         let density = self.roots.get(&k).map_or(1.0, |r| r.density);
+        // (a popped-out window the player resized: at its system window's size)
+        let root_size = self.pop_size_of(k);
         self.fonts.set_density(density);
         let Some(doc) = self.mods.get_mut(&k.0) else { return };
         let serial = doc.serial;
@@ -3394,6 +3538,7 @@ impl Core {
             sizing: &sizing,
             glyphs: self.glyphs,
             pending: &pending,
+            root_size,
         };
         let rt = &mut self.roots.entry(k).or_default().tree;
         let lay = layout::layout_root(doc, k.1, avail, &mut cx, rt);
@@ -3563,6 +3708,7 @@ impl Core {
             looks: &self.anims,
             hover: Self::visual_hover(doc, self.hover).map(|h| (h.1, self.hover_tab)),
             pointer: !self.ring,
+            pointer_at: self.pointer_at,
             field_hover: self.hover.filter(|h| h.0 == k.0).map(|h| (h.1, self.hover_part)),
             popup: self.widgets.popup.filter(|pp| pp.key.0 == k.0).map(|pp| paint::PopupPaint {
                 id: pp.key.1,
@@ -3572,7 +3718,10 @@ impl Core {
             }),
             map,
         };
-        let painted = paint::paint_root(&r.layout, doc, &mut cx);
+        let mut painted = paint::paint_root(&r.layout, doc, &mut cx);
+        if self.hosted.is_some_and(|h| h.0 == k) {
+            self.widgets.banner = painted.banner.take();
+        }
         self.work.paints += 1;
         // (a List takes the focus as the window's first does: an autoFocus table drawn a flush after the window opened)
         let auto_of =
@@ -3811,7 +3960,7 @@ impl Core {
         }
         let hosted = self.hosted.map(|h| h.0).filter(|&h| {
             self.window_frame(h).is_some_and(|f| inside(f, p))
-                || self.hosted_bar.is_some_and(|b| inside(b, p) && self.bar_of(h).is_some())
+                || self.widgets.banner.as_ref().is_some_and(|b| inside(b.bounds, p))
                 || self.hosted_action.is_some_and(|a| inside(a, p))
         });
         if self.pause_body.is_none() && self.hosted.is_some() && self.last.has(flag::HOSTED) {
@@ -4502,9 +4651,12 @@ impl Core {
             }
             h.span.filter(|[l, r]| (*l..=*r).contains(&p[0])).map(|_| paint::FieldPart::Track)
         });
-        if part != self.hover_part {
+        // A title sliding under the pointer changes only the banner's paint,
+        // just like crossing between the parts of a slider.
+        let banner_hover =
+            hover_tab != self.hover_tab && self.widgets.banner.as_ref().is_some_and(|b| Some(b.key) == hover);
+        if part != self.hover_part || banner_hover {
             self.hover_part = part;
-            // Crossing between parts of one control changes paint alone.
             if let Some((serial, id)) = hover
                 && let Some(doc) = self.mods.get(&serial)
                 && let Some(root) = self.roots.get_mut(&(serial, doc.root_of(id)))
@@ -4514,7 +4666,7 @@ impl Core {
         }
         if hover_tab != self.hover_tab {
             self.hover_tab = hover_tab;
-            if let Some(k) = hover {
+            if !banner_hover && let Some(k) = hover {
                 self.dirty_root_of(k);
             }
         }
@@ -4531,6 +4683,10 @@ impl Core {
         self.canvas_pointer(inp, over_window.filter(|_| !over_popup));
         // (the wheel scrolls what it turned over: a move or a press since, in this present or one the thread took with it,
         //  does not carry it elsewhere; looked up before this present's press, which may raise another window over it)
+        let took_wheel = took_wheel
+            || (inp.wheel[1] != 0.0
+                && !wheel_footer
+                && wheel_window.is_some_and(|w| self.wheel_banner(w, wp, -inp.wheel[1])));
         let wheel_to = if inp.wheel[1] != 0.0 && !took_wheel && !wheel_footer {
             // A fitting view on a pause page leaves the wheel to its parent or the tab strip.
             wheel_window
@@ -4884,13 +5040,40 @@ impl Core {
         }
     }
 
-    /// The tab title of Tabs `h` at `p` (target px): along its strip (the banner's titles, for the hosted page's
-    /// top Tabs), none below it; its cells as painted ([`paint::tab_cells`]).
+    /// The wheel on a hosted title chooses a tab like a click. Consume fractions
+    /// and end stops too, so no part of the gesture scrolls the panel underneath.
+    fn wheel_banner(&mut self, w: Key, p: [f32; 2], delta: f32) -> bool {
+        if self.hosted.is_none_or(|h| h.0 != w) || self.widgets.banner.as_ref().is_none_or(|b| !inside(b.bounds, p)) {
+            return false;
+        }
+        let Some(hit) = self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled) else {
+            return false;
+        };
+        let k = (hit.serial, hit.id);
+        let Some(banner) = self.widgets.banner.as_mut().filter(|b| b.key == k && b.hit(hit.visible, p).is_some())
+        else {
+            return false;
+        };
+        // A listening Keybind owns the next key or click. Keep it on screen.
+        if self.widgets.popup.is_none()
+            && self.widgets.listening.is_none()
+            && let Some(next) = banner.wheel(delta)
+        {
+            self.end_edit(true);
+            self.set_focus(Some(k));
+            self.apply_tab(k, &hit, next, false);
+        }
+        true
+    }
+
+    /// The hosted strip uses the exact cells of the last paint, clipped to its title hit.
     fn tab_at(&mut self, h: &Hit, p: [f32; 2]) -> Option<usize> {
-        let in_bar = self.hosted.is_some_and(|x| self.bar_of(x.0).is_some_and(|b| b.0 == h.id));
+        if let Some(banner) = self.widgets.banner.as_ref().filter(|b| b.key == (h.serial, h.id)) {
+            return banner.hit(h.visible, p);
+        }
         let s = self.scale_of((h.serial, h.id));
         self.fonts.set_density(s / self.scale.max(1e-3));
-        let strip = if in_bar { h.rect[3] - h.rect[1] } else { crate::layout::TAB_STRIP * s };
+        let strip = crate::layout::TAB_STRIP * s;
         if h.props.options.is_empty() || p[1] < h.rect[1] || p[1] >= h.rect[1] + strip {
             return None;
         }
@@ -4900,10 +5083,7 @@ impl Core {
             .filter(|(k, _)| k.0 == h.serial)
             .find_map(|(_, r)| r.layout.index.get(&h.id).and_then(|i| r.layout.nodes.get(*i)))
             .is_some_and(|l| l.inh.direction == Direction::Rtl);
-        let span = match self.hosted_bar.filter(|_| in_bar) {
-            Some(b) => paint::bar_room(b, s),
-            None => [h.rect[0], h.rect[2]],
-        };
+        let span = [h.rect[0], h.rect[2]];
         let sel = usize::try_from(self.widgets.tab_of((h.serial, h.id), &h.props)).unwrap_or(0);
         let prev = self.widgets.tab_off.get(&(h.serial, h.id)).copied().unwrap_or(0.0);
         let (cells, _) = paint::tab_cells(
@@ -4912,7 +5092,7 @@ impl Core {
             sel,
             span,
             s,
-            in_bar,
+            false,
             rtl,
             prev,
             self.theme.text_scale(),
@@ -5243,14 +5423,7 @@ impl Core {
                     self.post_if(k, want::MOVE, Ev::Move, Payload::Point(pl.x, pl.y));
                 }
             }
-            Some(Drag::Resize(k, _)) => {
-                if let Some(r) = self.roots.get(&k) {
-                    let size = r.layout.size;
-                    // (its height under its title bar, as its `height` prop says it: all of it with no title bar)
-                    let bar = if r.titled { TITLE_BAR } else { 0.0 };
-                    self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - bar));
-                }
-            }
+            Some(Drag::Resize(k, _)) => self.tell_resize(k),
             Some(Drag::Slider(k)) => {
                 if let Some(v) = self.widgets.pending.remove(&k) {
                     let n = self
@@ -5807,6 +5980,14 @@ impl Core {
     /// A tab chosen by the player; `to_panel`: its panel's first control takes the focus once it shows (the tab keys and
     /// shoulder buttons), else the focus stays on the tab bar (Left and Right on it, a click).
     fn choose_tab(&mut self, k: Key, h: &Hit, t: u32, to_panel: bool) {
+        // A click or a navigation key supersedes any queued wheel turns.
+        if let Some(banner) = self.widgets.banner.as_mut().filter(|b| b.key == k) {
+            banner.clear_wheel();
+        }
+        self.apply_tab(k, h, t, to_panel);
+    }
+
+    fn apply_tab(&mut self, k: Key, h: &Hit, t: u32, to_panel: bool) {
         let n = u32::try_from(h.props.options.len()).unwrap_or(0);
         if t >= n {
             return;

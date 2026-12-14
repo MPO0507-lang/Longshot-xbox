@@ -58,6 +58,17 @@ TEST_CASE("no list is an empty table") {
     T(table({})->empty());
 }
 
+TEST_CASE("draw skips follow the current hooks") {
+    const auto t = table({hook(GAME_HOOK_SKIP_DRAWS, 20), hook(GAME_HOOK_SKIP_DRAWS, 10),
+                          hook(GAME_HOOK_SKIP_DRAWS, 20), hook(GAME_HOOK_SKIP_DRAWS, 0)});
+    T(!t->empty());
+    T(t->skipped_draws == std::vector<uint64_t>{10, 20});
+    T(t->skips_draws(10) && t->skips_draws(20) && !t->skips_draws(15));
+    T(t->refused.size() == 1);
+    const auto next = table({hook(GAME_HOOK_SKIP_DRAWS, 20)}, 2);
+    T(!next->skips_draws(10) && next->skips_draws(20));
+}
+
 TEST_CASE("a constant word is scaled where it is positive") {
     constexpr uint64_t radius = 0x1111, fade = 0x2222, other = 0x3333;
     const auto t = table({constant(radius, 3, 75, 4.0f, 1), constant(fade, 3, 46, 4.0f, -1), constant(fade, 3, 47, 4.0f, -1)});
@@ -272,7 +283,8 @@ TEST_CASE("a signed curve extends the stock operations without changing the stoc
     const auto fragment = hook(GAME_HOOK_SIGNED_SCENE_FRAGMENT, 12);
     const auto aa = hook(GAME_HOOK_SIGNED_SCENE_AA, 13);
     const auto upscale = hook(GAME_HOOK_SIGNED_SCENE_UPSCALE, 14);
-    T(table({stock, wide, vertex, fragment, aa, upscale})->signed_scene_ready());
+    const auto mixed = table({stock, wide, vertex, fragment, aa, upscale, hook(GAME_HOOK_SKIP_DRAWS, 20)});
+    T(mixed->signed_scene_ready() && mixed->skips_draws(20) && !mixed->skips_draws(vertex.program));
     T(!table({stock, wide, vertex, fragment, aa})->signed_scene_ready());
     ++wide.id;
     const auto wrong_id = table({stock, wide});
@@ -377,7 +389,7 @@ TEST_CASE("the ABI and the draw path ask the table") {
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
     std::smatch m;
     REQUIRE(std::regex_search(api, m, std::regex(R"(#define MKWVK_API_VERSION (\d+))")));
-    CHECK(std::stoi(m[1]) >= 73);
+    CHECK(std::stoi(m[1]) >= 107);   // (the renderer must know the draw-skip kind)
     const std::string host = src_block(api, "typedef struct MkwVkHost {");
     size_t at = 0;   // (the four members together, in order: nothing between them)
     for (const char* n : {"(*clipboard_put)", "(*game_program_hooks)", "(*game_programs_seen)", "(*scene_rgba16f)"}) {

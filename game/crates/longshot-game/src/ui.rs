@@ -117,6 +117,15 @@ unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(p, n as usize) }
 }
 
+/// `MkwUiPopoutIn` before `MKW_UI_VERSION` 18 (16 bytes: no `size`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PopoutC16 {
+    key: u64,
+    scale: f32,
+    close: u32,
+}
+
 /// The renderer's input as the UI reads it.
 ///
 /// # Safety
@@ -152,11 +161,30 @@ unsafe fn input_of(c: &InputC) -> Input {
         pause_overlay: Default::default(),
         taken: (c.flags & game_ui::input::flag::TAKEN != 0).then_some(c.taken),
         // (version 12: the windows the host shows popped out, the one the pointer is in, the one with the focus)
-        popouts: if c.version >= 12 {
+        //  (version 18: each with the size the player gave its system window and its number; 16 bytes each before it)
+        popouts: if c.version >= 18 {
             // SAFETY: the caller's: `npopouts` of them.
             unsafe { slice(c.popouts, c.npopouts) }
                 .iter()
-                .map(|p| game_ui::input::Popout { key: p.key, scale: p.scale, close: p.close != 0 })
+                .map(|p| game_ui::input::Popout {
+                    key: p.key,
+                    scale: p.scale,
+                    close: p.close != 0,
+                    size: (p.size.iter().all(|v| v.is_finite() && *v > 0.0)).then_some(p.size),
+                    size_gen: p.size_gen,
+                })
+                .collect()
+        } else if c.version >= 12 {
+            // SAFETY: the caller's: `npopouts` of them, in the layout of their version.
+            unsafe { slice(c.popouts.cast::<PopoutC16>(), c.npopouts) }
+                .iter()
+                .map(|p| game_ui::input::Popout {
+                    key: p.key,
+                    scale: p.scale,
+                    close: p.close != 0,
+                    size: None,
+                    size_gen: 0,
+                })
                 .collect()
         } else {
             Vec::new()
@@ -222,18 +250,6 @@ pub unsafe extern "C" fn game_ui_present(
         if input.is_null() { (0.0, 0.0, 1.0) } else { crate::menu_input::input(&mut inp, width, height) };
     let settings = host_sys::settings_link::now();
     let compact = settings.as_ref().is_some_and(|s| s.compact_menu != 0);
-    if let Some(h) = inp.host.as_mut().filter(|h| h.surface == 1 && unit > 0.0) {
-        #[allow(clippy::cast_precision_loss, reason = "a window's size")]
-        let m = game_ui::menu_layout::Screen { w: width as f32, h: height as f32, unit, safe, compact, bar: false };
-        h.rect = m.page();
-        h.bar = Some(m.tabs());
-        h.action = Some(m.action());
-        h.hint_bar = m.hint_bar();
-        // (compact: the bar pushes the page up with its card, the frame's, instead of ending it)
-        h.lift = compact;
-        // (the Menu size: the page's rows at its share of Medium, as the frame around them)
-        h.density = m.density() * share;
-    }
     // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
     let open = inp.host.as_ref().is_some_and(|h| h.surface == 1 && unit > 0.0);
     let pointer = p.asked.flags & game_ui::input::out::POINTER != 0;
@@ -282,6 +298,10 @@ pub unsafe extern "C" fn game_ui_present(
                 .collect(),
         }
     });
+    // Place the page and its interactive header slots from this present's frame.
+    if let (Some(h), Some(frame)) = (&mut inp.host, &menu) {
+        frame.screen().place_page(h, share);
+    }
     p.menu_frame.tick(menu, &mut |x| msgs.push(x));
     let pause_display = inp.host.as_ref().map_or(0, |h| h.pause_display);
     let pause_visit = inp.host.as_ref().and_then(|host| host.pause_input_page);

@@ -220,20 +220,23 @@ struct MkwUiOutput;
 // opaque world is lit.
 #define GAME_HOOK_WORLD 6
 
+// A program's graphics draws omitted.
+#define GAME_HOOK_SKIP_DRAWS 7
+
 // The signed scene producer's vertex stage key and the pipeline binding of its vertex uniform (buffer).
-#define GAME_HOOK_SIGNED_SCENE_VERTEX 7
+#define GAME_HOOK_SIGNED_SCENE_VERTEX 8
 
 // The signed scene producer's fragment stage key.
-#define GAME_HOOK_SIGNED_SCENE_FRAGMENT 8
+#define GAME_HOOK_SIGNED_SCENE_FRAGMENT 9
 
 // The signed scene AA program's key.
-#define GAME_HOOK_SIGNED_SCENE_AA 9
+#define GAME_HOOK_SIGNED_SCENE_AA 10
 
 // The signed scene upscale program's key.
-#define GAME_HOOK_SIGNED_SCENE_UPSCALE 10
+#define GAME_HOOK_SIGNED_SCENE_UPSCALE 11
 
 // Immediately after its CURVE, with the same id: stock operations followed by the operations for a second colour.
-#define GAME_HOOK_SIGNED_SCENE_CURVE 11
+#define GAME_HOOK_SIGNED_SCENE_CURVE 12
 
 // A `GameTargetShape` field that matches anything.
 #define GAME_HOOK_ANY 4294967295

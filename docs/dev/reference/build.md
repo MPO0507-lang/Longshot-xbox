@@ -11,7 +11,8 @@ A release's `longshot-builder` is one self-contained file per platform (`longsho
 `longshot-builder-<v>-windows-x64.exe`): the sources, assets, prebuilt objects and build tools are packed inside and
 unpacked into its cache at the first use ([what a release carries](builder.md#what-a-release-carries)). A developer's
 is `target/release/longshot-builder` once built (`cargo build --release -p longshot-builder`) and builds from the checkout it
-is in. The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) is, in order: `--root`,
+is in. (A checkout has no Rust crates' licence notices, which only a release makes: its game folders get no
+`data/licenses/rust-crates.txt`, and the build's log says so.) The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) is, in order: `--root`,
 `LONGSHOT_ROOT`, the pack it carries, the checkout above the program.
 
 ```sh
@@ -417,6 +418,9 @@ API's game side reads it (no mod starts, and the Mods tab says why); this releas
 With `--set <mod id>:<key>=<value>` (before a `--`, as many as wanted), the game of that play is given **`LONGSHOT_SET`**
 (`build_driver::play::SET_VAR`), those settings joined with `,` (a comma of a value as `\,`): each holds for that play
 alone, over the player's, and is never written ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)).
+A restart the game asks for drops them, but for the VR Headset row's entry (`system/graphics:headset`), which it keeps
+as `0` or `1` when the game takes its value as a toggle, so a play started in the headset comes back in it
+(`build_driver::play::set_kept_on_restart`).
 
 With `--benchmark [--passes N] [--preset 720p|1080p|1440p|4k] [--benchmark-out FILE]` (before a `--`), the game of
 that play runs the built-in benchmark (#2501, [game/mods/benchmark](../../../game/mods/benchmark/README.md)): its first
