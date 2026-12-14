@@ -2567,8 +2567,8 @@ pub(crate) mod tests {
         );
         assert!(start["params"].is_null());
         let fork = by("Fork");
-        // (the check placed before A: the fork's first branch goes to it, event 9, after the action, 8)
-        assert_eq!((fork["forks"].clone(), fork["join"].clone()), (serde_json::json!([9, 3]), serde_json::json!(4)));
+        // (the check placed before A: the fork's first branch goes to it, event 10, after the action, 9)
+        assert_eq!((fork["forks"].clone(), fork["join"].clone()), (serde_json::json!([10, 3]), serde_json::json!(4)));
         let choice = by("Choice");
         assert_eq!(choice["query"], "EventQueryIsGameDataBool");
         assert_eq!(choice["cases"], serde_json::json!([{"value": 0, "next": 6}, {"value": 1, "next": 7}]));
@@ -2583,7 +2583,7 @@ pub(crate) mod tests {
         assert_eq!(check["params"]["GameDataName"], "SomeFlag");
         let mut to: Vec<u64> = check["cases"].as_array().unwrap().iter().filter_map(|c| c["next"].as_u64()).collect();
         to.sort_unstable();
-        assert_eq!(to, [2, 8], "the check goes on to A, or to the action");
+        assert_eq!(to, [2, 9], "the check goes on to A, or to the action");
         // (an entry point the flow has not: none)
         assert_eq!(flow_json(&made_up_flow(), Some("NoSuchEntry")).unwrap(), None);
         assert!(matches!(flow_json(b"not a flow, over and over", None), Err(AnswerError::Unreadable(_))));

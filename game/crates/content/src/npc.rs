@@ -655,7 +655,7 @@ mod tests {
         ]));
         let j = json(&rails_json(&[("static", &st)]).unwrap());
         let r = &j[0];
-        assert_eq!(r["points"][0]["position"], serde_json::json!([1.0, 2.0, 3.0]));
+        assert_eq!(r["points"][0]["position"], serde_json::json!([1, 2, 3]));
         assert_eq!(r["points"][0]["params"]["Kind"], act);
         assert!(r["points"][1]["position"].is_null() && r["points"][2]["position"].is_null());
         let users = r["users"].as_array().unwrap();
