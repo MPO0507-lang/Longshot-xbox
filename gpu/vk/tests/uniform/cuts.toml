@@ -28,7 +28,7 @@ replace = [["|| w.page != memory_page_stamp(addr)) return false;", ") return fal
 source = "gpu/vk/vk_replay.cpp"
 parts = [{block = "BufferRef gpu_piece_bind(uint64_t gpu, uint64_t& n) {"}, {block = "bool gpu_put(VkCommandBuffer cmd, const BufferRef& b, const uint8_t* d, uint64_t k) {"},
          {between = ["struct UbBatch {", "/// Whether k bytes"]}, {block = "bool ub_batch_add(UbBatch& b,"},
-         {block = "void ub_batch_emit(VkCommandBuffer cmd, UbBatch& b) {"}, {block = "void flush_ub_updates(VkCommandBuffer cmd) {"}]
+         {block = "void ub_transfer_barrier("}, {block = "void ub_batch_emit(VkCommandBuffer cmd, UbBatch& b) {"}, {block = "void flush_ub_updates(VkCommandBuffer cmd) {"}]
 
 [[ub_batch.mutant]]
 name = "no overlap rule"
@@ -40,7 +40,19 @@ replace = [["    if (!b.regions.empty() && (b.src != src || b.dst != dst)) retur
 
 [[ub_batch.mutant]]
 name = "no batch barrier"
-replace = [["if (b.regions.empty()) return;\n    full_barrier(cmd);", "if (b.regions.empty()) return;"]]
+replace = [["    ub_transfer_barrier(cmd, b.emitted ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,\n                        b.emitted ? VK_ACCESS_2_TRANSFER_WRITE_BIT : VK_ACCESS_2_MEMORY_WRITE_BIT,\n                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);", ""]]
+
+[[ub_batch.mutant]]
+name = "the first batch's barrier waits on transfers only, not the commands before it"
+replace = [["b.emitted ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,", "VK_PIPELINE_STAGE_2_TRANSFER_BIT,"]]
+
+[[ub_batch.mutant]]
+name = "no full barrier after the flush"
+replace = [["if (batch.emitted) full_barrier(cmd);", ""]]
+
+[[ub_batch.mutant]]
+name = "a flush that writes nothing on the GPU still ends in a full barrier"
+replace = [["if (batch.emitted) full_barrier(cmd);", "full_barrier(cmd);"]]
 
 [ub_gpu_write_guard]
 source = "gpu/vk/vk_memory.cpp"

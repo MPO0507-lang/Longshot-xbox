@@ -44,6 +44,8 @@ void guest_cpu_write(uint64_t, const void*, uint64_t) { ++cpu_writes; }
 struct Range { int pool; uint64_t lo, hi; };
 std::vector<Range> pending;   // (written since the last full barrier)
 std::vector<unsigned> copy_regions;
+struct Barrier { VkPipelineStageFlags2 src_stage; VkAccessFlags2 src_access; VkPipelineStageFlags2 dst_stage; VkAccessFlags2 dst_access; };
+std::vector<Barrier> seen;   // (the barriers, in order)
 void wrote(int pool, uint64_t lo, uint64_t hi) {
   for (const Range& r : pending) hazards += r.pool == pool && lo < r.hi && r.lo < hi;
   pending.push_back({pool, lo, hi});
@@ -52,8 +54,11 @@ namespace rec {
 void rx_vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {
   REQUIRE((cmd == cb && d->memoryBarrierCount == 1));
   const auto& b = *d->pMemoryBarriers;
-  if ((b.srcStageMask & b.dstStageMask & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) &&
-      (b.srcAccessMask & b.dstAccessMask & VK_ACCESS_2_MEMORY_WRITE_BIT)) pending.clear();
+  constexpr VkPipelineStageFlags2 kStages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+  constexpr VkAccessFlags2 kWrites = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;   // (what the copies and updates do)
+  if ((b.srcStageMask & kStages) && (b.dstStageMask & kStages) && (b.srcAccessMask & kWrites) && (b.dstAccessMask & kWrites))
+    pending.clear();
+  seen.push_back({b.srcStageMask, b.srcAccessMask, b.dstStageMask, b.dstAccessMask});
   ++barriers;
 }
 void rx_vkCmdUpdateBuffer(VkCommandBuffer cmd, VkBuffer target, VkDeviceSize offset, VkDeviceSize n, const void* data) {
@@ -103,7 +108,7 @@ void u8_writes_note_gpu(uint64_t, uint64_t, const uint8_t* = nullptr) {}
 
 uint8_t seed;
 void reset() {
-  pending.clear(), copy_regions.clear(), ub_updates.clear();
+  pending.clear(), copy_regions.clear(), seen.clear(), ub_updates.clear();
   barriers = updates = hazards = region_overlaps = cpu_writes = 0;
   stream_now = 0, stream_used = stream_move_at = 0, stream_full = false;
   ub_first_of_recording = 0, last_barrier_cmd = VK_NULL_HANDLE, seed = 0;
@@ -168,4 +173,23 @@ TEST_CASE("uniform updates: one copy behind one barrier, split in stream order")
   ub_first_of_recording = 2, stream_full = true;
   update(0, 0x48, 16), update(0, 0x40, 16);
   flush("a full stream", {2}, 2);
+}
+
+TEST_CASE("uniform updates: each batch's barrier waits on what it must, a flush ends in a full barrier only after a GPU write") {
+  using namespace mkwvk;
+  constexpr VkPipelineStageFlags2 kAll = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, kTransfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+  constexpr VkAccessFlags2 kMemoryWrite = VK_ACCESS_2_MEMORY_WRITE_BIT, kTransferWrite = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+  reset();
+  update(0, 0x100, 64), update(0, 0x100, 64), update(1, 0x100, 64);
+  flush("overlapping, then another buffer", {1, 1, 1});
+  REQUIRE(seen.size() == 4);   // (three batches, then the full barrier)
+  CHECK((seen[0].src_stage == kAll && seen[0].src_access == kMemoryWrite && seen[0].dst_stage == kTransfer && seen[0].dst_access == kTransferWrite));
+  for (size_t i = 1; i <= 2; i++)   // (a batch after one: only the copies before it)
+    CHECK((seen[i].src_stage == kTransfer && seen[i].src_access == kTransferWrite && seen[i].dst_stage == kTransfer && seen[i].dst_access == kTransferWrite));
+  CHECK((seen[3].src_stage == kAll && seen[3].dst_stage == kAll && (seen[3].src_access & kMemoryWrite) && (seen[3].dst_access & kMemoryWrite)));
+  reset();
+  update(2, 0x100, 16);
+  flush_ub_updates(cb);
+  CHECK(cpu_writes == 1);
+  CHECK(seen.empty());   // (nothing on the GPU, nothing to wait for)
 }
