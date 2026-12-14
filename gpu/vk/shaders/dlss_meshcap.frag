@@ -6,7 +6,7 @@
 // them. pc.show: every such pixel one fixed motion instead (RX_VK_DLSS_MESHCAP_SHOW, a picture of what is drawn)
 layout(std430, binding = 0) readonly buffer Data { uint w[]; } data;
 layout(binding = 1) uniform sampler2D scene_depth;
-layout(push_constant) uniform P {
+layout(push_constant, row_major) uniform P {   // (dlss_meshcap.vert's block)
     mat4 reproject;
     uint64_t arena;
     uint slots_a, slots_b, map, tolerance;

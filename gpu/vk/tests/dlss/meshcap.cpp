@@ -81,6 +81,12 @@ TEST_CASE("the upscale's push constants are dlss_meshcap::Push's, and its slots 
         CHECK(declarations(read_repo_file(std::string("gpu/vk/shaders/") + name), "uniform P {", "} pc;") == want);
     }
     const std::string vert = read_repo_file("gpu/vk/shaders/dlss_meshcap.vert");
+    // (the reprojection is written by rows, dlss_math.h reprojection: the shaders read it so, as dlss_prep.comp does. Read
+    // by columns the moss's motion pointed to the wrong place: PM, 2026-12-13, "shifted to the wrong spot and stuck there")
+    for (const char* name : {"dlss_meshcap.vert", "dlss_meshcap.frag", "dlss_prep.comp"}) {
+        CAPTURE(name);
+        CHECK(src_has(read_repo_file(std::string("gpu/vk/shaders/") + name), "layout(push_constant, row_major) uniform P {"));
+    }
     CHECK(src_has(vert, "const uint kHead = 4u, kCorners = 96u, kSlotWordsA = kHead + kCorners * 5u, kSlotWordsB = kHead + kCorners * 4u;"));
     CHECK(kSlotWordsA == kHead + kCorners * 5);
     // (run B's corner back to the game's depth before the reprojection: the mesh stage wrote (z + w) / 2)

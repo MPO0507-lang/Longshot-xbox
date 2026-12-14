@@ -10,7 +10,9 @@
 // reprojection (this frame's jittered clip space to the frame before's without its jitter) to where they were.
 layout(std430, binding = 0) readonly buffer Data { uint w[]; } data;   // (the cameras' block: the fragment stage's jitter, size)
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
-layout(push_constant) uniform P {
+// (row major: dlss_math.h reprojection writes it by rows, as dlss_prep.comp takes it. Read by columns it was the
+// transpose, and the moss got a motion to the wrong place, which the upscaler's history kept there)
+layout(push_constant, row_major) uniform P {
     mat4 reproject;
     uint64_t arena;
     uint slots_a, slots_b, map, tolerance;
