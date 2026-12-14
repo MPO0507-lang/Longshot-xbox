@@ -2988,7 +2988,7 @@ fn a_contents_notes_are_written_as_it_is_made_and_kept_with_it() {
     let start = |run: &mut Declares| {
         let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
         let mut l = Loader::new(config(&disk, &[]));
-        assert_eq!(l.content_stage(&mut stage, run, &rom), 1);
+        assert_eq!(l.content_stage(&mut stage, run, rom.stage()), 1);
         l.rows()[l.row("mooki/walker").unwrap()].content_out.clone().unwrap()
     };
     let out = start(&mut run);
