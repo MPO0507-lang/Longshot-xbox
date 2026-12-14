@@ -1330,6 +1330,22 @@ export default {
     await drawn(game);
     assert.equal(focusedKey(game), "@back", "Up returns to Back");
     assert.ok(!shows(game, "Live HDR preview"), "Live HDR preview bar hidden when leaving HDR sliders");
+    // Leaving hdr_custom while focused on an HDR slider clears Live HDR preview;
+    // re-entering restores slider focus and moving to @back hides it cleanly
+    await focusOn(game, "hdr_paper_white");
+    await drawn(game);
+    assert.ok(shows(game, "Live HDR preview"), "Live HDR preview bar shown again on slider focus");
+    game.ui.nav("back");
+    await drawn(game);
+    assert.ok(drawnKeys(game).includes("hdr_custom"), "Back returns to Display tab");
+    assert.ok(!shows(game, "Live HDR preview"), "Live HDR preview bar cleared after navigating out of hdr_custom");
+    await press(game, "hdr_custom");
+    assert.equal(focusedKey(game), "hdr_paper_white", "re-entering hdr_custom restores slider focus");
+    assert.ok(shows(game, "Live HDR preview"), "Live HDR preview bar shown for restored slider focus");
+    game.ui.nav("up");
+    await drawn(game);
+    assert.equal(focusedKey(game), "@back", "Up returns to Back after re-entry");
+    assert.ok(!shows(game, "Live HDR preview"), "Live HDR preview bar hidden on @back after re-entry");
   },
 
   "Gameplay: the HUD's groups on a page its link shows from Middle 16:9 on": async (game: Game, assert: Assert) => {

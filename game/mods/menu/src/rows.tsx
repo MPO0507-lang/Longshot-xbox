@@ -1,7 +1,7 @@
 // A page's rows, each drawn as the game declares it (longshot/settings-host), from the store's rows
 // (longshot/settings-host/store): a line reads its own row (useRow) and is drawn again only when that row changes.
 
-import { Box, Text, memo, styles, useMemo, useState } from "longshot/ui";
+import { Box, Text, memo, styles, useEffect, useMemo, useState } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
 import { Button, Checkbox, Checklist, Choice, Column, Field, Keybind, Link, Note, PickList, Progress, Row, Section, Slider,
   TextInput } from "longshot/ui/kit";
@@ -673,6 +673,10 @@ function PageRowsOf({ decls, page, go, bind, target }: { decls: readonly Setting
   const hasDlss = decls.some((d) => d.key === "dlss");
   const isHdrPage = page === "hdr_custom";
   const [hdrFocused, setHdrFocused] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isHdrPage)
+      setHdrFocused(null);
+  }, [isHdrPage]);
   const onHdrTune = useMemo(() => (isHdrPage
     ? (key: string, on: boolean) => setHdrFocused((cur) => (on ? key : cur === key ? null : cur))
     : undefined), [isHdrPage]);
