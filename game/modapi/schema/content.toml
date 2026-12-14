@@ -106,6 +106,9 @@ export type ContentTree = {
   readonly patch?: readonly ContentTreeChange[];
 };
 export type ContentItem = ContentActor & {
+  /** For a copy of an Obj_ actor, use Zed_ in its game name so its rows sort after Pouch_ rows.
+   *  Changing this option changes the name saved by the game. Defaults to false. */
+  readonly lateName?: boolean;
   readonly name?: ContentLocalized;
   /** The pause menu's and the get box's description (its `_Caption` and `_GetCaption`): its name when left out, else
    * its get message. An item with none of the three has no texts, and a chest giving it may wait for them. */

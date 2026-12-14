@@ -106,6 +106,11 @@ actor's name is the one of the actor it copies (`Obj`, `Enemy`, `Npc`...), as th
 most 63 bytes: a long category leaves less room for your id. No game file and no other mod has your names, and they are
 the same at every start, on every PC: a save keeps them, and a placement's check is the same check every session.
 
+For an `item` copied from an `Obj_` actor, `lateName: true` gives it a name like `Zed_M37444242_Rupee7`. Its rows sort
+after `Pouch_` rows, so adding the item leaves their indices unchanged. Its pack and rows still copy the actor in
+`from`. Check that the pickup works with the new name since the game can use the prefix to identify actors. Keep this
+option consistent across saves. The default is `false`.
+
 Each declaration returns its game name, to use in the next: an item placed by a pot's `Drop__DropActor`, a model given to
 an actor. The runtime takes your ids too: `items.grant(":Rupee7")` (`:` and an id: your own mod's), or
 `items.grant("local/seven-rupee:Rupee7")` from another mod; `items.held` and `actors.list({ type })` the same, and so do
