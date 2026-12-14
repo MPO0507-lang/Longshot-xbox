@@ -6,9 +6,14 @@ source = "gpu/vk/vk_shader.cpp"
 parts = [
   {between = ["constexpr uint32_t kControlMagic", "/// A stage's package"]},
   {between = ["struct Code {", "/// Whether this is a control section"]},
-  {block = "uint64_t code_key("},
-  {block = "Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t key) {"},
-  {block = "Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area) {"},
+  {block = "bool control_end("}, {block = "uint64_t code_key("},
+  {block = "nvn_stage_info stage_info("}, {block = "Code read_code_head("},
+  {block = "Code parse_code(const uint8_t* ctl, std::span<const uint8_t> area, uint64_t key) {"},
+  {between = ["struct SeedStage {", "/// (longshot) A seed stage that does not parse"]},
+]
+replace = [
+  ["if (const auto decode = transfer_code_key())", "++hashes; if (const auto decode = transfer_code_key())"],
+  ["    c.key = key;", "    parsed_area = area.data(); c.key = key;"],
 ]
 
 [[shader_parse_code.mutant]]
@@ -47,7 +52,7 @@ parts = [{between = ["constexpr uint32_t kControlSize", "\n"]}, {block = "struct
 
 [shader_early_head]
 source = "gpu/vk/vk_shader.cpp"
-between = ["Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t key) {", "    const bool graphics = st != 5;"]
+between = ["nvn_stage_info stage_info(", "    const bool graphics = st != 5;"]
 end_first = true
 replace = [["Code parse_code(", "Code parse_head("]]
 

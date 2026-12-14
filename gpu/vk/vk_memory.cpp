@@ -6701,29 +6701,24 @@ bool guest_span_cached(uint64_t gpu, uint64_t* lo, uint64_t* hi) {
 void guest_span_store(uint64_t lo, uint64_t hi) {   // (pools_mu held: the generation matches the table just read)
     guest_span = {lo, hi, guest_pools_gen.load(std::memory_order_relaxed)};
 }
-uint64_t gpu_pool_end(uint64_t gpu) {
+nvn_pool_bounds gpu_pool_bounds(uint64_t gpu) {
     uint64_t lo, hi;
     // (storage-buffer tables ask this per entry, and the entries of one table sit in one pool: the locked lookup of a
     // pool was ~8% of replay time before buffer binds cached it)
-    if (guest_span_cached(gpu, &lo, &hi)) return hi;
+    if (guest_span_cached(gpu, &lo, &hi)) return {lo, hi};
     std::lock_guard lk(pools_mu);
     if (game_pool_of(gpu, lo, hi)) {
         guest_span_store(lo, hi);
-        return hi;
+        return {lo, hi};
     }
     const Pool* p = pool_of(gpu, 1);
-    return p ? p->hi : 0;
+    return p ? nvn_pool_bounds{p->lo, p->hi} : nvn_pool_bounds{};
+}
+uint64_t gpu_pool_end(uint64_t gpu) {
+    return gpu_pool_bounds(gpu).hi;
 }
 uint64_t gpu_pool_start(uint64_t gpu) {   // (EvilOOT) where it begins
-    uint64_t lo, hi;
-    if (guest_span_cached(gpu, &lo, &hi)) return lo;
-    std::lock_guard lk(pools_mu);
-    if (game_pool_of(gpu, lo, hi)) {
-        guest_span_store(lo, hi);
-        return lo;
-    }
-    const Pool* p = pool_of(gpu, 1);
-    return p ? p->lo : 0;
+    return gpu_pool_bounds(gpu).lo;
 }
 /// (longshot) How much of [gpu, gpu + n) from gpu on one import can hold: up to the end of the game pool holding gpu, since
 /// pool_lookup takes a range inside one pool only (and for a virtual pool's address, from 1 TB, only as far as the host maps it

@@ -1,7 +1,7 @@
 //! Event and counter commands normally take effect at replay. HOS_COND_RECORD can
 //! instead snapshot a condition or clear its report word during recording.
 
-use super::Record;
+use super::{Record, replay::read_payload};
 use crate::event::{ADD, hos_nvn_event_value};
 use crate::{Read, Write};
 use core::ffi::c_void;
@@ -15,6 +15,7 @@ const REPORT_COUNTER: u32 = 5;
 const CLEAR_BUF: u32 = 50;
 const RENDER_COND: u32 = 42;
 const COUNTER_WRITTEN: u64 = 1 << 32;
+const SAMPLES_PASSED: u64 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -72,6 +73,89 @@ extern "C" fn hos_nvn_transfer(dst: &mut MaybeUninit<Record<[u64; 3]>>, op: u32,
     // A clear ends with a 32-bit value and a zero pad. A copy ends with a 64-bit size.
     let last = if op == CLEAR_BUF { u64::from(x[3] as u32) } else { x[3] };
     dst.write(Record::new(op, [x[1], x[2], last]));
+}
+
+/// # Safety
+/// The synchronous reader initializes the whole requested range on success.
+/// Neither guest callback retains the scratch pointer. Keep forward chunk order
+/// even for overlapping addresses and stop after the first failed operation.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_replay_copy_cpu(src: u64, dst: u64, size: u64, read: Read, write: Write) {
+    let mut buf = MaybeUninit::<[u8; 65536]>::uninit();
+    let mut done = 0;
+    while done < size {
+        let n = (size - done).min(65536);
+        // SAFETY: n fits the scratch space. A failed or partial read is never forwarded.
+        if unsafe { read(src.wrapping_add(done), buf.as_mut_ptr().cast(), n) } == 0
+            || unsafe { write(dst.wrapping_add(done), buf.as_ptr().cast(), n) } == 0
+        {
+            break;
+        }
+        done += n;
+    }
+}
+
+/// # Safety
+/// The synchronous guest writer reads only the provided bytes and retains
+/// no pointer. A failed write stops this piece, not the rest of the clear.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_replay_fill_cpu(dst: u64, size: u64, value: u32, phase: u32, write: Write) {
+    let phase = (phase & 3) as usize;
+    let mut words = [MaybeUninit::uninit(); 1025];
+    let bytes = phase + size.min(4096) as usize;
+    words[..bytes.div_ceil(4)].fill(MaybeUninit::new(value));
+    let start = words.as_ptr().cast::<u8>().wrapping_add(phase);
+    let mut done = 0;
+    while done < size {
+        let n = (size - done).min(4096);
+        // SAFETY: the initialized prefix includes the phase and at most
+        // 4096 more bytes. Each full chunk repeats the same four-byte phase.
+        if unsafe { write(dst.wrapping_add(done), start.cast(), n) } == 0 {
+            break;
+        }
+        done += n;
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ClearBuffer {
+    dst: u64,
+    size: u64,
+    value: u32,
+    pad: u32,
+}
+
+/// # Safety
+/// The payload has min(len, 24) initialized bytes. Replay lends two disjoint
+/// outputs for the command and its CPU mirror. Planning lends neither.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_replay_clear_buffer(
+    payload: *const u8,
+    len: u32,
+    out: Option<&mut MaybeUninit<ClearBuffer>>,
+    words: Option<&mut [MaybeUninit<u32>; 64]>,
+    cpu_max: u64,
+) -> u32 {
+    // SAFETY: the four integer fields include the producer's explicit zero pad.
+    let c: ClearBuffer = unsafe { read_payload(payload, len) };
+    if let Some(out) = out {
+        out.write(c);
+    }
+    if c.size == 0 {
+        return 0; // NVN_CLEAR_EMPTY
+    }
+    if c.size <= cpu_max
+        && let Some(words) = words
+    {
+        let n = c.size.min(256).div_ceil(4) as usize;
+        words[..n].fill(MaybeUninit::new(c.value));
+        return 2; // NVN_CLEAR_MIRROR
+    }
+    1 // NVN_CLEAR_GPU
 }
 
 // Each slot is the entire address, not a boolean. Colliding addresses replace one another.

@@ -24,8 +24,15 @@ uint32_t hos_nvn_device_depth(const nvn_dev *);
 int hos_nvn_device_set_depth(nvn_dev *, uint32_t);
 int hos_nvn_depth_minus_w(void);
 int hos_nvn_device_property(uint32_t);
-uint64_t hos_nvn_texture_handle(int32_t, int32_t);
-uint64_t hos_nvn_sampler_handle(int32_t);
+/* Direct host-call targets. The context starts with the guest's integer
+   registers. These borrow at most x0..x2 and only write x0. */
+struct GuestContext;
+void hos_nvn_guest_preserve(struct GuestContext *, void *);
+void hos_nvn_guest_zero(struct GuestContext *, void *);
+void hos_nvn_guest_one(struct GuestContext *, void *);
+void hos_nvn_guest_image_handle(struct GuestContext *, void *);
+void hos_nvn_guest_sampler_handle(struct GuestContext *, void *);
+void hos_nvn_guest_texture_handle(struct GuestContext *, void *);
 uint64_t hos_nvn_current_ns(uint64_t);
 uint64_t hos_nvn_counter_ns(uint64_t);
 
@@ -251,7 +258,7 @@ _Static_assert(sizeof(nvn_p_flag) == 8 && sizeof(nvn_p_restart) == 8 && sizeof(n
                sizeof(nvn_p_poly_offset) == 12, "hos-nvn pipeline state");
 _Static_assert(NOP_WAIT_EVENT == 48 && NVN_COUNTER_TYPE_SAMPLES_PASSED == 1, "hos-nvn submission scan");
 _Static_assert(NOP_REPORT_COUNTER == 5 && NOP_CLEAR_BUF == 50 && NOP_RENDER_COND == 42 &&
-               NVN_COUNTER_WRITTEN == (1ull << 32), "hos-nvn counter and transfer opcodes");
+               NOP_RESET_COUNTER == 37 && NVN_COUNTER_WRITTEN == (1ull << 32), "hos-nvn counter and transfer opcodes");
 _Static_assert(sizeof(nvn_p_signal) == 16 && sizeof(nvn_p_wait_event) == 16 && offsetof(nvn_p_signal, value) == 12 &&
                offsetof(nvn_p_wait_event, value) == 12 && sizeof(nvn_p_counter) == 16, "hos-nvn events and counters");
 _Static_assert(sizeof(nvn_p_clear_buf) == 24 && offsetof(nvn_p_clear_buf, value) == 16 && sizeof(nvn_p_copy_bb) == 24 &&
@@ -363,6 +370,10 @@ _Static_assert(sizeof(nvn_p_copy_bt) == 64 && offsetof(nvn_p_copy_bt, r) == 36 &
                offsetof(nvn_p_clear_tex, c) == 56, "hos-nvn texture transfers");
 
 size_t hos_nvn_segment_capacity(size_t used, size_t need);
+/* On success the old segment is consumed. Only discard may be returned to the heap. */
+typedef struct { uint8_t *base; size_t capacity; uint8_t *discard; } nvn_segment_growth;
+nvn_segment_growth hos_nvn_segment_grow(uint8_t *previous, size_t old, size_t used, size_t need,
+                                       int pool_off, void *(*allocate)(size_t, const char *));
 void hos_nvn_queue_defaults(nvn_queue_builder *builder);
 void hos_nvn_queue_device(nvn_queue_builder *builder, void *device);
 void hos_nvn_queue_flags(nvn_queue_builder *builder, uint32_t flags);
@@ -375,7 +386,9 @@ uint64_t hos_nvn_queue_memory_size(const nvn_queue_builder *builder);
 void hos_nvn_queue_init(nvn_queue *queue);
 void hos_nvn_queue_finalize(nvn_queue *queue);
 uint64_t hos_nvn_queue_error(NVNqueueErrorInfo *info);
-uint64_t hos_nvn_queue_submit(uint64_t *submits);
+typedef struct { uint64_t submits, sequence; } nvn_submission;
+nvn_submission hos_nvn_submit_start(uint64_t *dst, const void *src, size_t count,
+                                    uint64_t *submits, volatile int64_t *tokens);
 _Static_assert(sizeof(nvn_event_builder) == 16 && offsetof(nvn_event_builder, off) == 8 &&
                sizeof(nvn_event) == 16 && offsetof(nvn_event, gpu) == 8 &&
                NVN_EVENT_SIGNAL_MODE_ADD == 1, "hos-nvn events");
@@ -429,6 +442,8 @@ void hos_nvn_event_signal(const nvn_event *event, uint32_t mode, uint32_t value,
 _Static_assert(sizeof(nvn_sync) == 16 && offsetof(nvn_sync, fenced) == 4 && offsetof(nvn_sync, fence) == 8 &&
                NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED == 0 && NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED == 1 &&
                NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED == 2, "hos-nvn sync");
+int hos_nvn_wait_sync_log(int32_t *serial);
+int hos_nvn_queue_wait_warning(uint32_t fenced);
 void hos_nvn_sync_init(nvn_sync *sync, int native);
 void hos_nvn_sync_finalize(nvn_sync *sync);
 void hos_nvn_sync_acquired(nvn_sync *sync);
@@ -465,24 +480,40 @@ enum hos_nvn_claim_result {
 };
 int hos_nvn_claim(void *prefix, uint64_t token, uint64_t done, const volatile uint64_t *generation,
                   const volatile uint64_t *flushes, void *(*guest)(uint64_t, uint64_t), nvn_op_hdr *bad, uint64_t *queued);
-/* Exactly once per claimed recording. A zero token is a held in-place update under held_lock. */
-void hos_nvn_publish_mark(volatile uint64_t *mark, uint64_t token, uint64_t to);
+/* At most 64 handles. Publish each claim once and return the mask of owned copies. */
+uint64_t hos_nvn_publish_marks(const uint64_t *own, const int *made, size_t count, uint64_t token, uint64_t to);
+/* Under held_lock after flushing a full queue. Publish the count last for fence readers. */
+void hos_nvn_hold(void *batches, volatile int32_t *pending, uint64_t generation, const uint64_t *handles,
+                  const uint64_t *own, const int *made, size_t count, uint64_t token);
 /* held_lock excludes changes to the batches until the last callback returns. */
 void hos_nvn_flush(const void *batches, volatile int32_t *count, volatile uint64_t *generation, volatile uint64_t *flushes,
                    void (*push)(const uint64_t *, int), uint64_t (*pushed)(void),
                    void (*retire)(const uint64_t *, uint64_t, int, uint64_t));
 /* Under copy_lock. Reserve one dead_copy for each set bit, in submission order. */
 void hos_nvn_add_copies(void *dead, const uint64_t *handles, uint64_t copies, uint64_t after);
-/* Partitions dead_copy entries under copy_lock. The host drains the eligible suffix from the end. */
+/* Under copy_lock. Keep serials in swap-removal order for the post-unlock
+   countdown. The host drains the eligible suffix from the end. */
+typedef struct {
+    uint64_t *serials;
+    size_t len, capacity;
+    uint64_t bytes;
+    void *(*grow)(void *, size_t, const char *);
+} nvn_retirement;
+_Static_assert(sizeof(nvn_retirement) == 40 && offsetof(nvn_retirement, grow) == 32, "hos-nvn retirement");
 size_t hos_nvn_retire(void *dead, size_t n, uint64_t done, int own_only, const volatile uint64_t *generation,
-                      const volatile uint64_t *flushes, uint64_t *first, uint64_t *first_owned);
+                      const volatile uint64_t *flushes, uint64_t *first, uint64_t *first_owned, nvn_retirement *out);
+/* Pass only the eligible suffix from hos_nvn_retire. If the result is k,
+   free the last k pointers in reverse order. The pool owns all others. */
+size_t hos_nvn_recycle_copies(void *eligible, size_t count);
 /* The host owns the prog_ref allocation and holds prog_lock across each batch, including any growth. */
 size_t hos_nvn_prog_find(const void *table, size_t cap, uint64_t serial);
 void hos_nvn_prog_rehash(const void *old, size_t old_cap, void *table);
 size_t hos_nvn_prog_adjust(void *table, size_t cap, size_t *used, const uint64_t *serials, size_t n, int32_t delta);
 int hos_nvn_prog_listed(const uint64_t *serials, uint32_t count, uint64_t serial);
-void hos_nvn_prog_track(void *slot, uint64_t serial, const uint64_t *filter, uint64_t *seen,
-                        uint64_t *(*append)(void *, uint64_t));
+void hos_nvn_prog_clear(uint64_t filter[64], uint64_t only_serial);
+/* Single recording writer. Publish a new list only on growth. Zero leaves the old list intact. */
+int hos_nvn_prog_record(void *slot, uint64_t serial, uint64_t *seen,
+                        void *(*allocate)(void *, size_t, const char *), void (*publish)(void *, uint64_t *, uint32_t));
 void hos_nvn_program_init(nvn_prog *program);
 void hos_nvn_program_finalize(nvn_prog *program);
 void hos_nvn_program_stages(nvn_prog *program, const uint8_t *src, unsigned count, unsigned stride,
@@ -490,6 +521,10 @@ void hos_nvn_program_stages(nvn_prog *program, const uint8_t *src, unsigned coun
 void hos_nvn_builder_init(nvn_prog_builder *builder);
 void hos_nvn_builder_device(nvn_prog_builder *builder, void *device);
 void hos_nvn_builder_shaders(nvn_prog_builder *builder, int count, uint64_t data);
+/* Under exclusive cmd_lock. Zero means no slot. The host owns the chunks and trailing locks. */
+uint32_t hos_nvn_cmd_claim(void *chunks, size_t stride, uint32_t *next, uint32_t *available,
+                           uint64_t owner, void *(*allocate)(size_t, size_t, const char *));
+void hos_nvn_cmd_recycle(void *slot, uint32_t index, uint32_t *available);
 void hos_nvn_cmd_initialize(nvn_cmd *cmd);
 void hos_nvn_cmd_finalize(nvn_cmd *cmd);
 void hos_nvn_cmd_callback(nvn_cmd *cmd, uint64_t value, int data);
@@ -505,17 +540,41 @@ uint64_t hos_nvn_cmd_memory_size(const nvn_cmd *cmd);
 uint64_t hos_nvn_cmd_memory_used(const nvn_cmd *cmd);
 uint64_t hos_nvn_cmd_memory_free(const nvn_cmd *cmd);
 void hos_nvn_boundary(uint8_t *dst, nvn_cmd *cmd, uint32_t op);
+unsigned hos_nvn_watch_calls(const uint64_t *handles, unsigned count, uint64_t handle);
 void hos_nvn_flatten(uint8_t *dst, const uint8_t *src, size_t n, const uint64_t *progs, uint32_t count, unsigned cls);
+uint8_t *hos_nvn_copy_recording(const uint8_t *src, size_t n, const uint64_t *progs, size_t count,
+                                int pool_off, void *(*allocate)(size_t, const char *));
+struct rec_node *hos_nvn_record_node(nvn_cmd *cmd, uint8_t *copy, void *(*allocate)(size_t, const char *));
+/* Under exclusive copy_lock. Append in traversal order. grow preserves all
+   entries and updates capacity. Only standalone nodes return for free(). */
+typedef struct {
+    void *entries;
+    size_t len, capacity;
+    uint64_t after;
+    void *(*grow)(size_t *capacity);
+} nvn_releases;
+_Static_assert(sizeof(nvn_releases) == 40 && offsetof(nvn_releases, grow) == 32, "hos-nvn release list");
+struct rec_node *hos_nvn_release_range(struct rec_node **buckets, unsigned shift, uint64_t lo, uint64_t hi,
+                                       uint64_t *slots, size_t cap, size_t *live, nvn_releases *out);
+struct rec_node *hos_nvn_sweep(struct rec_node **buckets, unsigned from, const uint8_t *base, uint64_t end,
+                               uint64_t *slots, size_t cap, size_t *live, nvn_releases *out);
 void hos_nvn_push_const(uint8_t *dst, const void *src, uint32_t n, uint32_t offset);
 void hos_nvn_update_ub(uint8_t *dst, const void *src, uint32_t n, uint64_t address);
 nvn_p_update_ub hos_nvn_replay_update(const uint8_t *payload, uint32_t bytes);
-void hos_nvn_bind_program(uint8_t *dst, const void *program, int stages, int snapshot);
-void hos_nvn_vertex(uint8_t *dst, const void *src, uint32_t op, int first, int n);
-void hos_nvn_buffers(uint8_t *dst, const NVNbufferRange *src, uint32_t op, int stage, int first, int n);
-void hos_nvn_bind_array(uint8_t *dst, const void *src, uint32_t op, int stage, int first, int n, uint64_t guest, int ssbo);
+void hos_nvn_emit_program(uint8_t *dst, nvn_cmd *cmd, const void *program, int stages, int snapshot);
+void hos_nvn_emit_vertices(uint8_t *dst, nvn_cmd *cmd, const void *src, uint32_t op, int first, int n);
+void hos_nvn_bind_ranges(uint8_t *dst, nvn_cmd *cmd, const void *src, const uint64_t x[3], uint32_t op, unsigned n,
+                         const NVNbufferRange *first_if_overlapping);
+void hos_nvn_emit_array(uint8_t *dst, nvn_cmd *cmd, const void *src, uint32_t op, int stage, int first, int n,
+                        uint64_t guest, int ssbo_or_separate);
 /* Draw writers take the first eight initialized registers and an aligned, disjoint reservation. */
 void hos_nvn_draw(uint8_t *dst, const uint64_t x[8], int instanced);
-void hos_nvn_draw_idx(uint8_t *dst, const uint64_t x[8], int base_vertex, int base_instance, int instances);
+/* These writers account for a fresh cmd_space reservation and the driver's command size. */
+void hos_nvn_draw_indexed(uint8_t *dst, nvn_cmd *cmd, const uint64_t x[8], unsigned argc);
+void hos_nvn_bind_buffer(uint8_t *dst, nvn_cmd *cmd, const uint64_t x[5], uint32_t op);
+void hos_nvn_bind_vertex_buffer(uint8_t *dst, nvn_cmd *cmd, const uint64_t x[4]);
+void hos_nvn_bind_combined(uint8_t *dst, nvn_cmd *cmd, const uint64_t x[4]);
+void hos_nvn_bind_separate(uint8_t *dst, nvn_cmd *cmd, const uint64_t x[4], uint32_t op);
 void hos_nvn_draw_indirect(uint8_t *dst, const uint64_t x[8], int indexed, int multi);
 void hos_nvn_draw_mesh(uint8_t *dst, const uint64_t x[8], int kind);
 void hos_nvn_dispatch(uint8_t *dst, const uint64_t x[8]);
@@ -524,6 +583,10 @@ void hos_nvn_clear_color(uint8_t *dst, const void *rgba, int index, int mask);
 void hos_nvn_clear_ds(uint8_t *dst, const uint64_t x[8], uint32_t depth);
 void hos_nvn_viewports(uint8_t *dst, const void *src, int first, int count);
 void hos_nvn_state4(uint8_t *dst, uint32_t op, const void *src);
+int hos_nvn_line_warning(float width);
+int hos_nvn_bounds_warning(float low, float high);
+int hos_nvn_stride_warning(uint64_t stride);
+int hos_nvn_scissor_warning(const uint8_t *src, int count);
 void hos_nvn_depth_range(uint8_t *dst, const void *src);
 void hos_nvn_bind_state(uint8_t *dst, const void *src, int kind, size_t len);
 void hos_nvn_replay_inputs(void *dst, uint32_t op, const uint8_t *payload, uint32_t bytes);
@@ -546,19 +609,104 @@ int hos_nvn_capture_submit(const uint64_t *handles, int n, void *list, nvn_appen
 int hos_nvn_capture_signal(uint64_t gpu, uint32_t value);
 int hos_nvn_capture_pending(void);
 size_t hos_nvn_report_first(const uint64_t *words, size_t count, uint64_t cb, uint64_t offset);
-int hos_nvn_query_sum(uint64_t *pairs, size_t count);
 void hos_nvn_query_copy(uint64_t *pairs, const volatile uint64_t *ring, uint64_t first, size_t count);
 void hos_nvn_query_clear(volatile uint64_t *pairs, size_t count);
 _Static_assert(sizeof(nvn_report_slot) == 16 && offsetof(nvn_report_slot, seq) == 8, "report slot");
 uint64_t hos_nvn_report_next(nvn_report_slot *slots, uint64_t *seq, uint64_t addr);
-int hos_nvn_report_current(const nvn_report_slot *slots, uint64_t addr, uint64_t seq, uint64_t ts,
-                           int (*read)(uint64_t, void *, uint64_t));
-int hos_nvn_query_room(uint64_t bounds[2], uint64_t next, uint64_t oldest_open, uint64_t (*oldest_queued)(void));
+int hos_nvn_query_begin(void *state, uint64_t bounds[2], uint64_t next, uint64_t oldest_open, uint64_t (*oldest_queued)(void));
+void hos_nvn_query_reset(void *state, int begin);
+int hos_nvn_query_take(void *state, int color, int (*count_color)(void));
+size_t hos_nvn_plan_counters(void *state, uint64_t *samples, const uint8_t *p, size_t limit);
+nvn_reset_counter_fn hos_nvn_reset_counter;
+nvn_wait_fn hos_nvn_replay_wait;
+nvn_clear_buffer_fn hos_nvn_replay_clear_buffer;
+nvn_copy_cpu_fn hos_nvn_replay_copy_cpu;
+nvn_fill_cpu_fn hos_nvn_replay_fill_cpu;
+_Static_assert(sizeof(nvn_copy_dims) == 40 && offsetof(nvn_copy_dims, bpb) == 32 &&
+               sizeof(nvn_copy_layout) == 16 && offsetof(nvn_copy_layout, row_length) == 8, "hos-nvn copy layout");
+nvn_copy_layout_fn hos_nvn_replay_copy_layout;
+_Static_assert(sizeof(nvn_copy_image) == 32 && sizeof(nvn_copy_box) == 40 &&
+               offsetof(nvn_copy_box, x) == 12 && offsetof(nvn_copy_box, down) == 36, "hos-nvn copy region");
+nvn_copy_region_fn hos_nvn_replay_copy_region;
+_Static_assert(sizeof(nvn_clear_area) == 48 && offsetof(nvn_clear_area, view) == 32, "hos-nvn texture clear");
+nvn_clear_area_fn hos_nvn_replay_clear_area;
+_Static_assert(sizeof(nvn_copy_side) == 24 && offsetof(nvn_copy_side, down) == 20 && sizeof(nvn_blit_caps) == 4 &&
+               NVN_COPY_FLAGS_LINEAR_FILTER_BIT == 1, "hos-nvn texture copy policy");
+nvn_copy_action_fn hos_nvn_replay_copy_action;
+_Static_assert(sizeof(nvn_bc_plan) == 4 && offsetof(nvn_bc_plan, action) == 2, "hos-nvn BC copy");
+nvn_bc_copy_fn hos_nvn_replay_bc_copy;
+nvn_texels_fn hos_nvn_replay_texels;
+nvn_vk_format_fn hos_nvn_replay_format;
+nvn_swizzle_fn hos_nvn_replay_swizzle;
+nvn_view_range_fn hos_nvn_replay_view_range;
+nvn_texture_key_fn hos_nvn_replay_texture_key;
+nvn_view_format_fn hos_nvn_replay_view_format;
+nvn_buffer_view_fn hos_nvn_replay_buffer_view;
+nvn_sampler_fn hos_nvn_replay_sampler;
+nvn_handle_bank_fn hos_nvn_replay_handle_bank;
+nvn_constant_bank_fn hos_nvn_replay_constant_bank;
+nvn_pointer_table_fn hos_nvn_replay_pointer_table;
+nvn_control_layout_fn hos_nvn_replay_control_layout;
+nvn_bank_word_fn hos_nvn_replay_bank_word;
+nvn_sampler_store_fn hos_nvn_replay_sampler_store;
+nvn_texture_store_fn hos_nvn_replay_texture_store;
+nvn_texture_answer_fn hos_nvn_replay_texture_answer;
+nvn_handle_table_fn hos_nvn_replay_handle_table;
+nvn_bank_range_fn hos_nvn_replay_bank_range;
+nvn_pick_key_fn hos_nvn_replay_pick_key;
+_Static_assert(sizeof(nvn_pick_inputs) == 256 && offsetof(nvn_pick_inputs, vattr) == 112 &&
+               offsetof(nvn_pick_inputs, ct) == 176 && offsetof(nvn_pick_inputs, tex_gen) == 184 &&
+               offsetof(nvn_pick_inputs, amask) == 248 && offsetof(nvn_pick_inputs, nvattr) == 252, "recent NVN pick");
+nvn_match_pick_fn hos_nvn_replay_match_pick;
+nvn_stage_end_fn hos_nvn_replay_stage_end;
+nvn_code_key_fn hos_nvn_replay_code_key;
+nvn_stage_info_fn hos_nvn_replay_stage_info;
+nvn_handle_pair_fn hos_nvn_replay_handle_pair;
+nvn_inline_range_fn hos_nvn_replay_inline_range;
+nvn_user_words_fn hos_nvn_replay_user_words;
+nvn_ub_gap_fn hos_nvn_replay_ub_gap;
+nvn_ub_word_fn hos_nvn_replay_ub_word;
+nvn_ub_slot_fn hos_nvn_replay_ub_slot;
+nvn_game_barrier_fn hos_nvn_replay_game_barrier;
+nvn_mesh_scan_fn hos_nvn_replay_mesh_scan;
+nvn_mesh_copies_fn hos_nvn_replay_mesh_copies;
+nvn_mesh_direct_fn hos_nvn_replay_mesh_direct;
+nvn_fragment_mask_fn hos_nvn_replay_fragment_mask;
+nvn_vertex_formats_fn hos_nvn_replay_vertex_formats;
+nvn_quad_indices_fn hos_nvn_replay_quad_indices;
+nvn_u8_extent_fn hos_nvn_replay_u8_extent;
+nvn_u8_widen_fn hos_nvn_replay_u8_widen;
+extern const nvn_draw_maps hos_nvn_replay_draw_maps_v2;
+extern const int8_t hos_nvn_replay_topology[16];
+nvn_buffer_run_fn hos_nvn_replay_buffer_run;
+nvn_handle_run_fn hos_nvn_replay_handle_run;
+nvn_descriptor_run_fn hos_nvn_replay_descriptor_run;
+nvn_dynamic_fn hos_nvn_replay_dynamic;
+nvn_raster_values_fn hos_nvn_replay_raster_values;
+nvn_clear_rect_fn hos_nvn_replay_clear_rect;
+nvn_state_run_fn hos_nvn_replay_state_run;
+nvn_report_visible_fn hos_nvn_report_visible;
+_Static_assert(sizeof(nvn_query_report) == 64 && offsetof(nvn_query_report, seq) == 56, "query report");
+_Static_assert(sizeof(nvn_query_stats) == 80 && offsetof(nvn_query_stats, fell_back) == 72, "query stats");
+_Static_assert(sizeof(nvn_query_result) == 16 && offsetof(nvn_query_result, latest) == 8, "query result");
+nvn_query_publish_fn hos_nvn_query_publish;
+size_t hos_nvn_query_span(const nvn_query_report *reports, size_t count, size_t known);
+void hos_nvn_replay_draw(void *dst, uint32_t op, const uint8_t *payload, uint32_t bytes);
+uint64_t hos_nvn_replay_dispatch(uint32_t groups[3], uint32_t op, const uint8_t *payload, uint32_t bytes);
+int hos_nvn_replay_clear(void *dst, uint32_t op, const uint8_t *payload, uint32_t bytes);
+_Static_assert(sizeof(nvn_counter_clock) == 32 && offsetof(nvn_counter_clock, global) == 24, "counter clock");
+nvn_counter_fn hos_nvn_replay_counter;
 void hos_nvn_transfer(uint8_t *dst, uint32_t op, const uint64_t x[8]);
 void hos_nvn_condition(uint8_t *dst, const uint64_t x[8], int timeline, int (*read_word)(uint64_t, void *, uint64_t));
 void hos_nvn_counter(uint8_t *dst, uint32_t op, const uint64_t x[8], int timeline,
                      int (*write_word)(uint64_t, const void *, uint64_t));
 size_t hos_nvn_inline(uint8_t *dst, const uint8_t *src, size_t len);
+/* Only for the host producer's complete records, excluding BEGIN and END. */
+size_t hos_nvn_inline_recording(uint8_t *dst, const uint8_t *src, size_t len);
+/* The same source followed by an 8-byte END and count serials. SIZE_MAX on list overflow. */
+size_t hos_nvn_inline_programs(uint8_t *dst, const uint8_t *src, size_t len, uint32_t count, void *slot,
+                              uint64_t seen[65536], void *(*allocate)(void *, size_t, const char *),
+                              void (*publish)(void *, uint64_t *, uint32_t));
 int hos_nvn_resolve_deferred(uint8_t *p, size_t len, int write, void *(*guest)(uint64_t, uint64_t), nvn_op_hdr *bad);
 /* The returned copy is immutable and lives until process exit. count is also read atomically by the recording log. */
 const nvn_tex *hos_nvn_pin_texture(const nvn_tex *source, size_t *count);

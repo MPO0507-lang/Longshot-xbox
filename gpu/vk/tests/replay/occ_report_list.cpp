@@ -35,6 +35,21 @@ bool occ_log_on() { return log_occlusion; }
 using mkwvk::NewNothrow;
 std::vector<uint64_t> calls;   // (occ_slot_visible's slots, in the order it was called)
 void occ_slot_visible(uint64_t addr) { calls.push_back(addr); }
+std::array<nvn_report_slot, 1 << 14> occ_slots{};
+uint64_t occ_seq;
+struct { uint64_t ahead; } occ_st;
+constexpr uint64_t kOccVisible = 4096;
+struct {
+    static int gpu_read(uint64_t addr, void*, uint64_t n) {
+        EXPECT(n == 8);
+        calls.push_back(addr);
+        return 0;   // (failed read: the zero-initialized word still needs a write)
+    }
+} host_object, *host = &host_object;
+int guest_cpu_write(uint64_t, const void* src, uint64_t n) {
+    EXPECT(n == 8 && *static_cast<const uint64_t*>(src) == kOccVisible);
+    return 0;   // (count the attempt even when the write fails)
+}
 struct {
     int64_t walk_ns = 0;
 } bh_st;
@@ -46,13 +61,21 @@ static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
 extern "C" int hos_nvn_capture_submit(const uint64_t*, int, void*, nvn_append_reports);
 extern "C" int hos_nvn_capture_signal(uint64_t, uint32_t);
 extern "C" size_t hos_nvn_report_first(const uint64_t*, size_t, uint64_t, uint64_t);
+extern "C" nvn_report_visible_fn hos_nvn_report_visible;
 static size_t index_calls;
+static size_t visible_calls;
 static size_t first_report(const uint64_t* words, size_t n, uint64_t cb, uint64_t offset) {
     ++index_calls;
     return hos_nvn_report_first(words, n, cb, offset);
 }
-static const nvn_replay_ops test_ops{.capture_submit = hos_nvn_capture_submit, .capture_signal = hos_nvn_capture_signal,
-                                     .report_first = first_report};
+static const nvn_replay_ops test_ops{
+    .capture_submit = hos_nvn_capture_submit, .capture_signal = hos_nvn_capture_signal, .report_first = first_report,
+    .report_visible = [](nvn_report_slot* slots, uint64_t* seq, const uint64_t* words, size_t count,
+                         uint64_t cb, uint64_t offset, uint64_t visible,
+                         decltype(&host_object.gpu_read) read, decltype(&guest_cpu_write) write) {
+        ++visible_calls;
+        return hos_nvn_report_visible(slots, seq, words, count, cb, offset, visible, read, write);
+    }};
 #endif
 #include "cut/occ_payload.inc"
 #include "cut/occ_event.inc"
@@ -242,6 +265,13 @@ void equivalence() {
             occ_visible_ahead(s.handles.data(), n, st.cb, st.p);   // (no list: the walk)
             EXPECT(calls == want);
             const std::vector<uint64_t> walked = calls;
+#ifdef LS_NVN_PARITY
+            replay_ops.store(nullptr);
+            calls.clear();
+            occ_ahead_listed(list, s.handles.data(), st.cb, st.p);
+            EXPECT(calls == walked);
+            replay_ops.store(&test_ops);
+#endif
             calls.clear();
             const auto previous = occ_ahead_st;
             occ_visible_ahead(s.handles.data(), n, st.cb, st.p, &list);
@@ -263,7 +293,10 @@ void equivalence() {
     }
     std::printf("report index: %zu nonempty lookups, %zu at the start\n", searches, origins);
 #ifdef LS_NVN_PARITY
-    EXPECT(index_calls == searches - origins);
+    EXPECT(index_calls == (mode == 2 ? searches - origins : 0));
+    EXPECT(visible_calls == (mode == 1 ? searches : 0));
+    EXPECT(occ_seq == (mode == 1 ? visited : 0) && occ_st.ahead == occ_seq);
+    std::printf("Rust visibility batches: %zu for %llu slots\n", visible_calls, (unsigned long long)occ_seq);
     std::printf("Rust index searches: %zu\n", index_calls);
 #endif
     EXPECT(mismatch_logs() == 0);
@@ -278,19 +311,19 @@ void far_offsets() {
     const uint64_t handles[2] = {0x10000, 0x20000};
     const uint64_t far = 1ull << 32;
     const std::vector<uint64_t> list = {0, far + 8, 0xa0, 1, 0x80, 0xb0, 1, far + 16, 0xc0};
-    std::vector<uint64_t> got;
-    const auto add = [&](uint64_t a) { got.push_back(a); };
+    auto& got = calls;
+    got.clear();
     // (made from the integers: the handles are no array, so no pointer arithmetic on them)
     const auto at = [&](int cb, uint64_t off) { return reinterpret_cast<const uint8_t*>(handles[cb] + off); };
-    occ_ahead_listed(list, handles, 1, at(1, 0x100), add);
+    occ_ahead_listed(list, handles, 1, at(1, 0x100));
     EXPECT((got == std::vector<uint64_t>{0xc0}));
-    got.clear(), occ_ahead_listed(list, handles, 0, at(0, 0x100), add);
+    got.clear(), occ_ahead_listed(list, handles, 0, at(0, 0x100));
     EXPECT((got == std::vector<uint64_t>{0xa0, 0xb0, 0xc0}));
-    got.clear(), occ_ahead_listed(list, handles, 1, nullptr, add);
+    got.clear(), occ_ahead_listed(list, handles, 1, nullptr);
     EXPECT((got == std::vector<uint64_t>{0xb0, 0xc0}));
-    got.clear(), occ_ahead_listed(list, handles, 1, at(1, far + 16), add);
+    got.clear(), occ_ahead_listed(list, handles, 1, at(1, far + 16));
     EXPECT((got == std::vector<uint64_t>{0xc0}));
-    got.clear(), occ_ahead_listed(list, handles, 1, at(1, far + 17), add);
+    got.clear(), occ_ahead_listed(list, handles, 1, at(1, far + 17));
     EXPECT(got.empty());
     std::puts("far offsets: a report past 4 GiB in its command buffer kept in order, before and after the next one's");
 }
@@ -325,8 +358,9 @@ void wrong_lists(int first) {
         EXPECT(calls == walked);
         if (t == 0) EXPECT(mismatch_logs() == (mode == 2 ? 1u : 0u));   // (the first, either kind: logged by itself)
         if (t == 0 && mode == 2) {   // (and where: the walk's count, the list's, the first report that differs)
-            std::vector<uint64_t> listed;
-            occ_ahead_listed(list, s.handles.data(), 0, nullptr, [&](uint64_t a) { listed.push_back(a); });
+            calls.clear();
+            occ_ahead_listed(list, s.handles.data(), 0, nullptr);
+            const auto& listed = calls;
             size_t i = 0;
             while (i < walked.size() && i < listed.size() && walked[i] == listed[i]) i++;
             char want[200];

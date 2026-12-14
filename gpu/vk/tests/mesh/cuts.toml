@@ -8,7 +8,10 @@ between = ["    static constexpr uint32_t pass_ops[] = {", "    thread_local std
 
 [mesh_conv_real]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{block = "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {"},
+parts = [{block = "const VkBufferCopy* mesh_copy_regions("},
+         {block = "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {"},
+         {block = "bool mesh_conv_batching() {"},
+         {block = "void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n) {"},
          {block = "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {"}]
 
 # (dynamic_state's topology and primitive restart, set only when they change and never for a mesh draw)
@@ -36,9 +39,9 @@ replace = [["static int logged;", ""]]
 
 [mesh_log_args]
 source = "gpu/vk/vk_replay.cpp"
-between = ["            static int logged_mesh;", "            DrawArgs da;"]
+between = ["            static int logged_mesh;", "            [[fallthrough]];"]
 end_first = true
-replace = [["static int logged_mesh;", ""]]
+replace = [["static int logged_mesh;", ""], ["const auto d = payload<nvn_p_draw_mesh>(a, avail);", ""]]
 
 # (rdna2_mesh_only: AMD Windows RDNA 2's mesh-only draws through the compute fallback)
 [mesh_uses_fallback]
@@ -145,7 +148,8 @@ parts = [{block = "bool turf_select_blade_writer("}, {block = "TurfActorSnapshot
 # (mesh_primitive_header: a mesh stage's per-primitive output map, which its control section points at in its own area)
 [mesh_primitive_header_parse]
 source = "gpu/vk/vk_shader.cpp"
-between = ["    c.early_fragment_tests = st == 1 && ctl[0x5b] != 0;", "    using Shader::Ampere::Instruction;"]
+between = ["nvn_stage_info stage_info(", "    using Shader::Ampere::Instruction;"]
+replace = [["Code parse_code(", "static Code parse_head("], ["uint64_t key) {", "uint64_t key = 0) {"]]
 
 [mesh_primitive_header_given]
 source = "gpu/vk/vk_shader.cpp"
@@ -157,7 +161,7 @@ replace = [["prim ? prim->sph : mesh.has_primitive_header ? mesh.primitive_heade
 
 [[mesh_primitive_header_parse.mutant]]
 name = "a per-primitive header whose declared size runs past the stage's area read"
-replace = [["area.size() - prim_at >= prim_size &&", "area.size() - prim_at >= sizeof c.primitive_header &&"]]
+replace = [["area.size() - prim_at >= prim_size &&", "area.size() - prim_at >= sizeof(Shader::ProgramHeader) &&"]]
 output = "declared size runs past the stage's area"
 
 [[mesh_primitive_header_parse.mutant]]

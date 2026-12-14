@@ -5,6 +5,7 @@
 #include "gpu/vk/compat/longshot_env.h"
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include "gpu/render/rx_nvn.h"
 #include "gpu/vk/draw_key.h"
 #include "std_all.h"
 #include <array>
@@ -31,10 +32,15 @@ template<class T, int Tag> struct FaultAllocator : std::allocator<T> {
 template<class K, class V, int Tag, class H = std::hash<K>> using FaultMap = std::unordered_map<K, V, H, std::equal_to<K>, FaultAllocator<std::pair<const K, V>, Tag>>;
 template<class K, int Tag> using FaultSet = std::unordered_set<K, std::hash<K>, std::equal_to<K>, FaultAllocator<K, Tag>>;
 template<class T, int Tag> using FaultVector = std::vector<T, FaultAllocator<T, Tag>>;
-#include "cut/sampler_params.inc"
-} nvn_samp_par;
-// (the NVN names the samplers' code reads; 0x7E is none of them)
-enum { NVN_MAG_FILTER_LINEAR=1, NVN_MAG_FILTER_NEAREST=2, NVN_MIN_FILTER_LINEAR=3, NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR=4, NVN_MIN_FILTER_NEAREST=5, NVN_MIN_FILTER_NEAREST_MIPMAP_LINEAR=6, NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST=7, NVN_WRAP_MODE_CLAMP_TO_BORDER=8, NVN_WRAP_MODE_MIRRORED_REPEAT=9, NVN_WRAP_MODE_MIRROR_CLAMP=10, NVN_WRAP_MODE_MIRROR_CLAMP_TO_BORDER=11, NVN_WRAP_MODE_MIRROR_CLAMP_TO_EDGE=12, NVN_WRAP_MODE_REPEAT=13 };
+unsigned comparisons;
+VkCompareOp compare_op(uint32_t f) { ++comparisons; return mkwvk::compare_op(f); }
+unsigned decisions;
+#ifdef LS_NVN_PARITY
+extern "C" nvn_sampler_fn hos_nvn_replay_sampler;
+nvn_sampler_fn* transfer_sampler() { ++decisions; return hos_nvn_replay_sampler; }
+#else
+nvn_sampler_fn* transfer_sampler() { ++decisions; return nullptr; }
+#endif
 struct {
     VkDevice device{}; VkPhysicalDeviceProperties props{}; VkPhysicalDeviceFeatures features{};
     bool null_descriptor = true;
@@ -73,8 +79,8 @@ bool sampler_of(int id, nvn_samp_par* p) {
     p->aniso = 1; p->lod_max = registration_lod_max; p->lod_bias = id * 0.25f;
     if (policy == "nearest" || policy == "force-linear" || policy.find("compare") == 0) p->minf = NVN_MIN_FILTER_NEAREST, p->magf = NVN_MAG_FILTER_NEAREST;
     if (policy == "linear" || policy == "anisotropy-no-mips") p->minf = NVN_MIN_FILTER_LINEAR;
-    // (linear, mips nearest between levels: a value none of the names the code uses has, as NVN_MIN_FILTER_LINEAR_MIPMAP_NEAREST)
-    if (policy == "anisotropy-nearest-mip") p->minf = 0x7E;
+    if (policy == "anisotropy-nearest-mip") p->minf = NVN_MIN_FILTER_LINEAR_MIPMAP_NEAREST;
+    if (policy == "compare-implicit") p->cmp_func = 2;
     if (policy == "compare-explicit") p->cmp_mode = 1, p->cmp_func = 1;
     if (policy == "custom-border" || policy == "custom-reduction") { p->border[0] = 0.25f; p->border[1] = 0.5f; p->border[2] = 0.75f; p->border[3] = 1; }
     if (policy == "standard-border") std::fill(std::begin(p->border), std::end(p->border), 1.0f);
@@ -442,7 +448,18 @@ void run(const std::string& test) {
     if (test == "upscale-bias") assert(ci.mipLodBias == -0.75f);   // (the game's -0.5 and the upscaler's)
     if (test == "upscale-bias-plain") assert(ci.mipLodBias == 0);   // (a sampler the game does not bias: as it asks)
     if (compare) {
-        assert(ci.compareEnable && ci.compareOp == (test == "compare-explicit" ? VK_COMPARE_OP_NEVER : VK_COMPARE_OP_LESS_OR_EQUAL));
+        const auto expected = test == "compare-explicit" ? VK_COMPARE_OP_NEVER :
+                              test == "compare-implicit" ? VK_COMPARE_OP_LESS : VK_COMPARE_OP_LESS_OR_EQUAL;
+        assert(ci.compareEnable && ci.compareOp == expected);
+        if (test == "compare-implicit") {
+            for (int i = 0; i < 32; ++i) assert(get(id, true) == sampler);
+            assert(decisions == 1 && creates == 1);
+#ifdef LS_NVN_PARITY
+            assert(comparisons == 0);
+#else
+            assert(comparisons == 1);
+#endif
+        }
         assert(ci.minFilter == VK_FILTER_LINEAR);
     }
     if (test == "custom-border" || test == "custom-reduction") assert(saved.custom && ci.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT && saved.border[0] == 0.25f && saved.border[3] == 1);
@@ -452,10 +469,41 @@ void run(const std::string& test) {
     if (test == "anisotropy-row" || test == "anisotropy-nearest-mip") assert(ci.anisotropyEnable && ci.maxAnisotropy == 8);   // (the device's limit)
     if (test == "anisotropy-game" || test == "anisotropy-no-mips" || test == "healthy") assert(!ci.anisotropyEnable && ci.maxAnisotropy == 1);
 }
+#ifdef LS_NVN_PARITY
+TEST_CASE("sampler decisions match C++ for all filter, wrap and comparison bytes") {
+    const float values[] = {-0.0f, 0.0f, -3.0f, 1.0f, 0.5f, 16.0f, INFINITY, -INFINITY, NAN};
+    for (unsigned flags = 0; flags < 32; ++flags) {
+        const nvn_sampler_caps caps{16, 8, flags & 1 ? -0.5f : 0.0f, flags & 2 ? 16u : 0u,
+                                    bool(flags & 4), bool(flags & 8), bool(flags & 16), bool(flags & 1)};
+        for (unsigned i = 0; i < 256; ++i) {
+            const auto x = (uint8_t)i;
+            nvn_samp_par p{};
+            p.minf = x, p.magf = 255 - x, p.ws = x, p.wt = x + 1, p.wr = x - 1;
+            p.cmp_mode = flags & 2, p.cmp_func = x, p.reduction = x;
+            p.lod_min = values[(i + 2) % 9], p.lod_max = values[(i + 5) % 9];
+            p.aniso = values[(i + 1) % 9], p.lod_bias = values[i % 9];
+            p.border[0] = p.border[1] = p.border[2] = values[i % 9];
+            p.border[3] = i & 1 ? 1.0f : 0.0f;
+            const auto expected = sampler_choice_cpp(p, caps);
+            const auto got = hos_nvn_replay_sampler(&p, &caps);
+            INFO("flags " << flags << " byte " << i);
+            CHECK(std::memcmp(&got, &expected, sizeof got) == 0);
+        }
+    }
+}
+TEST_CASE("a zeroed capability record cannot abort the sampler callback") {
+    const nvn_sampler_caps caps{};
+    nvn_samp_par p{};
+    p.lod_bias = 1.0f;
+    const auto got = hos_nvn_replay_sampler(&p, &caps);
+    CHECK(got.bias == 0.0f);
+    CHECK_FALSE(got.aniso_on);
+}
+#endif
 } // namespace fixture
 static const char* const kCases[] = {"healthy", "host-oom", "device-oom", "unknown", "error-output", "generation-retry",
     "thread-retry", "independent", "valid-after-failure", "owner-commit", "seen-commit", "mine-commit", "failure-commit",
-    "registration", "shared-thread", "concurrent", "nearest", "linear", "compare", "compare-explicit", "custom-border",
+    "registration", "shared-thread", "concurrent", "nearest", "linear", "compare", "compare-explicit", "compare-implicit", "custom-border",
     "standard-border", "reduction", "compare-reduction", "anisotropy-row", "anisotropy-game", "anisotropy-change",
     "anisotropy-no-mips", "anisotropy-nearest-mip", "anisotropy-one-level", "upscale-bias", "upscale-bias-plain",
     "upscale-bias-change", "unknown-id", "force-linear", "wrap", "lod-clamp", "custom-reduction", "descriptor-push",

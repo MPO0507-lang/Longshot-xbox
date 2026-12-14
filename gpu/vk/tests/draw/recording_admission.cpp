@@ -118,6 +118,7 @@ void descriptors_disturbed() {}
 std::unordered_map<int, int>& handle_hits() { static thread_local std::unordered_map<int, int> h; return h; }
 struct Program {};
 constexpr int kNvnStages = 8;
+constexpr uint32_t kPointerTable = 0x880;
 int desc_reuse_level() { return 2; }
 #include "cut/ra_bank_cache.inc"
 ;

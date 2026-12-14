@@ -2,6 +2,8 @@
 // direct key, bit-exact with draw_key.h's pipeline_key over vk_draw.cpp's key inputs (cut); ABA on Program*, MRU eviction.
 #include "check.h"
 #include "std_all.h"
+#include <atomic>
+#include <iterator>
 #include "src_rules.h"
 #include "draw_key.h"
 #include "cut/pipe_fast_header.inc"
@@ -28,6 +30,9 @@ struct Program {
     bool mesh = false;
     bool fallback = false;
     std::vector<Stage> stages{};
+    mutable std::atomic<int64_t> wm_sig{-1};
+    Program() = default;
+    Program(Program&& p) noexcept : key(p.key), variant(p.variant), mesh(p.mesh), fallback(p.fallback), stages(std::move(p.stages)) {}
 };
 struct NvnState {
     nvn_blend_st blend[8]{};
@@ -57,6 +62,8 @@ struct PipeEntry {
     uint64_t id = 0;
     bool ready = false;
 };
+using FragmentMask = uint64_t(const uint8_t*, const uint8_t*);
+static FragmentMask* transfer_fragment_mask() { return nullptr; }
 #include "cut/pipe_fast_key.inc"
 } // namespace mkwvk
 using namespace mkwvk;

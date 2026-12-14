@@ -4,7 +4,8 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include "self_run.h"
-#include "source_text.h"
+#include "src_rules.h"
+#include "gpu/render/rx_nvn.h"
 #include <cctype>
 #include "std_all.h"
 #include <regex>
@@ -12,7 +13,7 @@ namespace mkwvk {
 bool env_on(const char*) { return false; }
 void logf(const char*, ...) {}
 struct GprofSpan { GprofSpan(VkCommandBuffer, const char*) {} };
-struct Recorded { VkCommandBuffer cmd; bool full; };
+struct Recorded { VkCommandBuffer cmd; bool full; VkPipelineStageFlags2 stages; };
 std::vector<Recorded> recorded;   // (the main thread's barriers, in order)
 std::thread::id main_thread;
 int fails;
@@ -33,7 +34,7 @@ void vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {
         std::printf("FAIL: a barrier does not wait for every stage's writes, or for reads and writes after it\n"), fails++;
     if (!full && ((b.dstStageMask & kFragments) != kFragments || (b.dstStageMask & kGeometry)))
         std::printf("FAIL: a fragment-side barrier holds back %#llx\n", (unsigned long long)b.dstStageMask), fails++;
-    if (std::this_thread::get_id() == main_thread) recorded.push_back({cmd, full});
+    if (std::this_thread::get_id() == main_thread) recorded.push_back({cmd, full, b.dstStageMask});
 }
 }
 namespace mkwvk::rec {   // (vk_recorder.h's packers, the recorder off: the driver's call)
@@ -53,6 +54,12 @@ GprofGlue::~GprofGlue() {}
 }
 #include "cut/pb_macros.inc"
 namespace mkwvk {
+#ifdef LS_NVN_PARITY
+extern "C" nvn_game_barrier_fn hos_nvn_replay_game_barrier;
+#endif
+nvn_game_barrier_fn* policy = nullptr;
+nvn_game_barrier_fn* transfer_game_barrier() { return policy; }
+#include "cut/pb_flags.inc"
 #include "cut/pb_barriers.inc"
 #undef thread_local
 const VkCommandBuffer A = reinterpret_cast<VkCommandBuffer>(0x10), B = reinterpret_cast<VkCommandBuffer>(0x20),
@@ -75,8 +82,14 @@ void expect(VkCommandBuffer cmd, bool inside, char want, const char* what) {
     if (last(before) != want) std::printf("FAIL: %s: '%c', expected '%c'\n", what, last(before), want), fails++;
 }
 }
-static int run_case(const std::string& mode) {   // ("default", "full": RX_VK_PASS_BARRIER=full, "nofrag": RX_VK_GAME_BARRIER_FRAG=0)
+static int run_case(std::string mode) {   // ("default", "full": RX_VK_PASS_BARRIER=full, "nofrag": RX_VK_GAME_BARRIER_FRAG=0)
     using namespace mkwvk;
+#ifdef LS_NVN_PARITY
+    if (mode.starts_with("rust-")) {
+        policy = hos_nvn_replay_game_barrier;
+        mode.erase(0, 5);
+    }
+#endif
     main_thread = std::this_thread::get_id();
     const bool always_full = mode == "full", no_frag = mode == "nofrag";
     const char F = 'F', f = always_full ? 'F' : 'f';
@@ -112,6 +125,7 @@ static int run_case(const std::string& mode) {   // ("default", "full": RX_VK_PA
         if (!relaxed) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
         const bool want = want_relaxed && !no_frag;
         const char rec = want_relaxed && no_frag && want_rec != '-' ? 'F' : want_rec;
+        if (last(before) == 'f' && recorded.back().stages != (vkx::kFragments | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT)) fails++;
         if (relaxed != want || last(before) != rec)
             std::printf("FAIL: the game's barrier %#x, %s: '%c', expected '%c'\n", (unsigned)bits, what, last(before), rec), fails++;
     };
@@ -133,6 +147,9 @@ static int run_case(const std::string& mode) {   // ("default", "full": RX_VK_PA
     expect(A, false, '-', "a pass after the full one");
     expect(B, false, F, "a pass on another command buffer");
     game(A, 0x12, false, 'F', "back on the first");
+    const auto full = std::count_if(recorded.begin(), recorded.end(), [](const Recorded& r) { return r.full; });
+    if (recorded.size() != (always_full ? 35u : 32u) || full != (always_full ? 32 : no_frag ? 20 : 17) ||
+        game_barriers_relaxed() != (no_frag ? 0 : 3)) ++fails;
     return fails ? 1 : 0;
 }
 
@@ -141,10 +158,49 @@ TEST_CASE("pass start and game barriers") {
         CAPTURE(mode);
         ScopedEnv full("RX_VK_PASS_BARRIER", !strcmp(mode, "full") ? "full" : nullptr);
         ScopedEnv frag("RX_VK_GAME_BARRIER_FRAG", !strcmp(mode, "nofrag") ? "0" : nullptr);
-        const SelfRun r = run_self(*mode ? mode : "default");
+        const std::string name = *mode ? mode : "default";
+        const SelfRun r = run_self(name);
         CHECK_MESSAGE(r.status == 0, r.out);
+#ifdef LS_NVN_PARITY
+        const SelfRun rust = run_self("rust-" + name);
+        CHECK_MESSAGE(rust.status == 0, rust.out);
+#endif
     }
 }
+
+TEST_CASE("barrier counters preserve signed flags across frame reports under replay_mu") {
+    mkwvk::BarrierFlags flags;
+    std::map<int32_t, int64_t> expected;
+    for (int i = 0; i < 120; ++i)
+        for (int bits = 0; bits < 256; ++bits) flags.note(bits), ++expected[bits];
+    CHECK(flags.extra.empty());
+    for (int32_t bits : {INT32_MIN, -1, 256, 258, INT32_MAX, -1}) flags.note(bits), ++expected[bits];
+    CHECK(flags.take() == expected);
+    CHECK(flags.take().empty());
+    const auto src = read_repo_file("gpu/vk/vk_replay.cpp");
+    src_in_order(src_block(src, "bool run_submit("), {"std::lock_guard lk(replay_mu);", "stop = replay_handle("});
+    const auto present = src_block(src, "void do_present(");
+    src_in_order(src_block(present, "{\n        std::lock_guard lk(replay_mu);"), {"bench_frame(presents);", "log_frame_stats();"});
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("only NVN fragment ordering can use a fragment barrier") {
+    using namespace mkwvk;
+    const auto check = [](int32_t bits) {
+        constexpr int order = NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT;
+        constexpr int allowed = order | NVN_BARRIER_INVALIDATE_TEXTURE_BIT |
+                                NVN_BARRIER_INVALIDATE_TEXTURE_DESCRIPTOR_BIT | NVN_BARRIER_INVALIDATE_ZCULL_BIT;
+        for (int i = 0; i < 32; ++i) {
+            const bool enabled = i & 1, same = i & 2, other = i & 4, unchanged = i & 8, repeated = i & 16;
+            const bool eligible = enabled && same && !other && !unchanged && (bits & order) && !(bits & ~allowed);
+            const int want = !eligible ? NVN_BARRIER_FULL : repeated ? NVN_BARRIER_REPEAT : NVN_BARRIER_FRAGMENTS;
+            CHECK(hos_nvn_replay_game_barrier(bits, enabled, same, other, unchanged, repeated) == want);
+        }
+    };
+    for (int bits = 0; bits < 256; ++bits) check(bits);
+    for (int32_t bits : {INT32_MIN + 2, -1, 0x102, 0x10004, INT32_MAX}) check(bits);
+}
+#endif
 static std::string code(const std::string& t, bool strings) {   // (comments blanked, newlines kept; strings kept or dropped)
     std::string o;
     for (size_t i = 0; i < t.size();) {

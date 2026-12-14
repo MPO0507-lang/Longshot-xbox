@@ -10,10 +10,35 @@
 
 int submit_own_case(const char* k);
 extern "C" int fx_recording_pool(void);
+extern "C" int fx_recording_copies(void);
+extern "C" int fx_recording_nodes(void);
 extern "C" int fx_retire_progress(void);
-static int run_case(const std::string& k) { return submit_own_case(k.c_str()); }
+extern "C" int fx_invalid_commands(int truncated, int submit);
+static int run_case(const std::string& k) {
+    if (k == "nodes") return fx_recording_nodes();
+    if (k == "null-list" || k == "short-list") return fx_invalid_commands(k == "short-list", 0);
+    if (k == "null-submit" || k == "short-submit") return fx_invalid_commands(k == "short-submit", 1);
+    return submit_own_case(k.c_str());
+}
+
+TEST_CASE("a nonempty command array is checked before its first handle") {
+    for (const std::string kind : {"list", "submit"}) {
+        const auto missing = run_self("null-" + kind), short_list = run_self("short-" + kind);
+        CHECK(missing.status == 3);
+        CHECK(src_has(missing.out, "null command handle array"));
+        CHECK(short_list.status == 3);
+        CHECK(src_has(short_list.out, "outside the guest window"));
+    }
+}
 
 TEST_CASE("recording growth leaves the reserve and returns the previous block") { CHECK(fx_recording_pool()); }
+TEST_CASE("recording copies include program serials outside the replay span") { CHECK(fx_recording_copies()); }
+TEST_CASE("recording nodes unlink on release or overwritten control memory before replay settles") {
+    ScopedEnv sweep("HOS_NVN_NO_SWEEP", "0");
+    const auto nodes = run_self("nodes");
+    INFO(nodes.out);
+    CHECK(nodes.status == 0);
+}
 TEST_CASE("a pending original can settle without another replay") { CHECK(fx_retire_progress()); }
 
 TEST_CASE("each submission replays its own binds") {

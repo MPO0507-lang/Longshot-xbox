@@ -130,7 +130,8 @@ file = "gpu/vk/vk_texture.cpp"
 has = [
   "cached_image_view(tex, key,",
   "make_view(tex, VK_IMAGE_VIEW_TYPE_2D, format",
-  "sampled_swizzle(*tex, nf, t, v, sw, pack_sw);",
+  "const auto [sw, pack] = sampled_swizzle(*tex, nf, t, v);",
+  "sampled_swizzle(*tex, view_nvn_format(t, v), t, v);",
 ]
 why = "texture_level0_view is the texture's cached view; texture_view takes the swizzle texture_sampled_moves_rgb asks"
 

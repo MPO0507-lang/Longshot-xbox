@@ -19,22 +19,19 @@ namespace mkwvk {
 namespace {
 
 /// One side of a copy: the texture's level, layers (or 3D slices), and the region of it in texels
-struct Sub {
+struct Sub : nvn_copy_box {
+    Sub() : nvn_copy_box{} { layers = d = 1; }
     Texture* tex = nullptr;
     VkImageAspectFlags aspect = 0;
-    uint32_t level = 0, layer = 0, layers = 1;
-    int32_t x = 0, y = 0, z = 0;   // z: the first 3D slice (layers carry array layers)
-    uint32_t w = 0, h = 0, d = 1;
     uint32_t bpb = 0;
     int bw = 1, bh = 1;
-    int nvn_format = 0;
-    uint32_t down = 0;   // (a level the image left out, copied into its first at 1 / 2^down the size)
 };
 
 /// A format's optimal-tiling features, asked of the driver once per format (a scaled copy checks both of its sides)
 VkFormatFeatureFlags tiling_features(VkFormat f) {
     static std::atomic<uint64_t> known[256];   // (the core formats; bit 63: asked already)
-    if ((uint32_t)f >= 256) {
+    static const VkPhysicalDevice owner = dev.physical;
+    if (dev.physical != owner || (uint32_t)f >= 256) {
         VkFormatProperties p{};
         vkGetPhysicalDeviceFormatProperties(dev.physical, f, &p);
         return p.optimalTilingFeatures;
@@ -74,46 +71,24 @@ void log_big_copy(const char* kind, const Texture* t, uint32_t level, uint32_t l
          (unsigned long long)src, t->gpu_written ? " (rendered)" : "", t->released ? " (finalized)" : "");
 }
 
-bool resolve(const nvn_tex* t, const nvn_view* v, bool has_v, const NVNcopyRegion& r_in, Sub& s, bool scaled_ok = false) {
-    NVNcopyRegion r = r_in;
-    if (!t || !t->gpu) return false;
-    const nvn_view* view = has_v ? v : nullptr;
-    s.tex = texture_get(t, true);
-    if (!s.tex) {
-        warn(0, "copy of a texture with no image: skipped");
-        return false;
-    }
-    s.nvn_format = view_nvn_format(t, view);
-    s.aspect = s.tex->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                                                          : s.tex->aspect;
-    if (view_level(view) < s.tex->skip && scaled_ok && !s.tex->bc && s.tex->type == VK_IMAGE_TYPE_2D) {
+static int resolve_region_cpp(const nvn_view* view, NVNcopyRegion r, Sub& s, bool scaled_ok) {
+    const uint32_t level = view_level(view);
+    if (level < s.tex->skip && scaled_ok && !s.tex->bc && s.tex->type == VK_IMAGE_TYPE_2D) {
         // (texture copies into a level the image left out, MKW's terrain textures streamed into level 0: into its
         // first level, scaled down)
-        s.down = s.tex->skip - view_level(view);
+        s.down = s.tex->skip - level;
+        if (s.down >= 32) return NVN_REGION_TOP_OMITTED;
         r.xoffset >>= s.down, r.yoffset >>= s.down;
         if (r.width > 0) r.width = std::max(1, r.width >> s.down);
         if (r.height > 0) r.height = std::max(1, r.height >> s.down);
-    } else if (view_level(view) < s.tex->skip) {   // (a level the image left out)
-        static int logged;
-        if (logged++ < 40)
-            logf("vk: copy into level %u layer %u of texture %#llx %ux%u x%u NVN %#x%s (its top %u level(s) left out): "
-                 "skipped", view_level(view), view_layer(view) + (uint32_t)std::max(0, r.zoffset),
-                 (unsigned long long)s.tex->gpu, s.tex->width, s.tex->height, s.tex->layers, s.tex->nvn_format,
-                 s.tex->astc ? " ASTC" : "", s.tex->skip);
-        return false;
+    } else if (level < s.tex->skip) {
+        return NVN_REGION_TOP_OMITTED;
     }
-    if (!s.down && view_level(view) >= s.tex->skip + s.tex->levels) {   // (longshot-amd: a level the image left out at its end)
-        static int logged;
-        if (logged++ < 20)
-            logf("vk: copy with level %u of texture %#llx %ux%u, %u levels (its last levels left out): skipped",
-                 view_level(view), (unsigned long long)s.tex->gpu, s.tex->width, s.tex->height, s.tex->levels);
-        return false;
-    }
-    s.level = s.down ? 0 : image_level(s.tex, view_level(view));
+    if (!s.down && level >= s.tex->skip + s.tex->levels) return NVN_REGION_TAIL_OMITTED;
+    s.level = s.down ? 0 : image_level(s.tex, level);
+    if (s.level >= 32) return NVN_REGION_TAIL_OMITTED;
     const uint32_t lw = std::max(1u, s.tex->width >> s.level), lh = std::max(1u, s.tex->height >> s.level);
     const uint32_t ld = s.tex->type == VK_IMAGE_TYPE_3D ? std::max(1u, s.tex->depth >> s.level) : 1;
-    s.bpb = (uint32_t)nvn_block_size(s.tex->nvn_format, &s.bw, &s.bh);
-    if (s.tex->astc) s.bpb = 4, s.bw = s.bh = 1;   // (the decoded texels)
     s.x = r.xoffset, s.y = r.yoffset;
     s.w = r.width > 0 ? (uint32_t)r.width : (s.x >= 0 && (uint32_t)s.x < lw ? lw - (uint32_t)s.x : 0);
     s.h = r.height > 0 ? (uint32_t)r.height : (s.y >= 0 && (uint32_t)s.y < lh ? lh - (uint32_t)s.y : 0);
@@ -129,6 +104,48 @@ bool resolve(const nvn_tex* t, const nvn_view* v, bool has_v, const NVNcopyRegio
     }
     s.w = std::min<uint32_t>(s.w, lw > (uint32_t)std::max(0, s.x) ? lw - (uint32_t)std::max(0, s.x) : 0);
     s.h = std::min<uint32_t>(s.h, lh > (uint32_t)std::max(0, s.y) ? lh - (uint32_t)std::max(0, s.y) : 0);
+    return NVN_REGION_OK;
+}
+
+bool resolve(const nvn_tex* t, const nvn_view* v, bool has_v, const NVNcopyRegion& r, Sub& s, bool scaled_ok = false) {
+    if (!t || !t->gpu) return false;
+    const nvn_view* view = has_v ? v : nullptr;
+    s.tex = texture_get(t, true);
+    if (!s.tex) {
+        warn(0, "copy of a texture with no image: skipped");
+        return false;
+    }
+    s.aspect = s.tex->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                                                          : s.tex->aspect;
+    int status;
+    if (const auto decode = transfer_region()) {
+        const auto& tex = *s.tex;
+        const nvn_copy_image image{tex.width, tex.height, tex.depth, tex.layers, tex.levels, tex.skip,
+                                   tex.type == VK_IMAGE_TYPE_3D, scaled_ok && !tex.bc && tex.type == VK_IMAGE_TYPE_2D};
+        status = decode(&image, view, &r, &s);
+    } else {
+        status = resolve_region_cpp(view, r, s, scaled_ok);
+    }
+    if (status == NVN_REGION_TOP_OMITTED) {   // (a level the image left out)
+        static int logged;
+        if (logged++ < 40)
+            logf("vk: copy into level %u layer %u of texture %#llx %ux%u x%u NVN %#x%s (its top %u level(s) left out): "
+                 "skipped", view_level(view), view_layer(view) + (uint32_t)std::max(0, r.zoffset),
+                 (unsigned long long)s.tex->gpu, s.tex->width, s.tex->height, s.tex->layers, s.tex->nvn_format,
+                 s.tex->astc ? " ASTC" : "", s.tex->skip);
+        return false;
+    }
+    if (status == NVN_REGION_TAIL_OMITTED) {   // (longshot-amd: a level the image left out at its end)
+        static int logged;
+        if (logged++ < 20)
+            logf("vk: copy with level %u of texture %#llx %ux%u, %u levels (its last levels left out): skipped",
+                 view_level(view), (unsigned long long)s.tex->gpu, s.tex->width, s.tex->height, s.tex->levels);
+        return false;
+    }
+    // create() saved the guest block dimensions with the image. Only a
+    // decoded ASTC transfer uses RGBA texels instead of the storage blocks.
+    if (s.tex->astc) s.bpb = 4, s.bw = s.bh = 1;
+    else s.bpb = (uint32_t)s.tex->bpb, s.bw = s.tex->block_w, s.bh = s.tex->block_h;
     if (!s.bpb || s.x < 0 || s.y < 0 || !s.w || !s.h || !s.layers || !s.d) {
         warn(2, "copy region outside its texture: skipped");
         return false;
@@ -148,24 +165,38 @@ VkExtent3D extent(const Sub& s) {
     return {s.w, s.h, s.d};
 }
 
-/// The buffer side: rows of the copy stride when the game set one, else of the region's blocks
-bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size, VkBufferImageCopy& c,
-                 BufferRef& span, bool written) {
-    const uint32_t wb = (s.w + (uint32_t)s.bw - 1) / (uint32_t)s.bw;
-    const uint32_t hb = (s.h + (uint32_t)s.bh - 1) / (uint32_t)s.bh;
-    const uint64_t row = st.copy_stride > 0 ? (uint64_t)st.copy_stride : (uint64_t)wb * s.bpb;
-    if (row % s.bpb || row < (uint64_t)wb * s.bpb || row / s.bpb * (uint64_t)s.bw > UINT32_MAX) {
-        warn(3, "copy row stride does not fit the level's blocks: skipped");
-        return false;
-    }
+static int copy_layout_cpp(const nvn_copy_dims* dims, nvn_copy_layout* out) {
+    const auto& s = *dims;
+    if (!s.bw || !s.bh || !s.bpb) return NVN_COPY_STRIDE_INVALID;
+    const uint32_t wb = (s.w + s.bw - 1) / s.bw;
+    const uint32_t hb = (s.h + s.bh - 1) / s.bh;
+    const uint64_t row = s.stride > 0 ? (uint64_t)s.stride : (uint64_t)wb * s.bpb;
+    if (row % s.bpb || row < (uint64_t)wb * s.bpb || row / s.bpb * s.bw > UINT32_MAX)
+        return NVN_COPY_STRIDE_INVALID;
     // The last row ends at its last block: its trailing stride padding is not accessed by Vulkan.
     // (longshot: overflow-checked; the stride is the game's 64-bit value, and a wrapped size checked one row of many)
     uint64_t rows = 0, body = 0;
     if (__builtin_mul_overflow((uint64_t)hb * s.layers, (uint64_t)s.d, &rows) || __builtin_mul_overflow(row, rows - 1, &body) ||
-        __builtin_add_overflow(body, (uint64_t)wb * s.bpb, &size)) {
-        warn(3, "copy buffer size overflows: skipped");
+        __builtin_add_overflow(body, (uint64_t)wb * s.bpb, &out->size))
+        return NVN_COPY_OVERFLOW;
+    out->row_length = (uint32_t)(row / s.bpb) * s.bw;
+    out->image_height = hb * s.bh;
+    return NVN_COPY_OK;
+}
+
+/// The buffer side: rows of the copy stride when the game set one, else of the region's blocks
+bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size, VkBufferImageCopy& c,
+                 BufferRef& span, bool written) {
+    const nvn_copy_dims dims{st.copy_stride, s.w, s.h, s.d, s.layers, (uint32_t)s.bw, (uint32_t)s.bh, s.bpb, 0};
+    nvn_copy_layout layout;
+    const auto decode = transfer_layout();
+    const int result = (decode ? decode : copy_layout_cpp)(&dims, &layout);
+    if (result != NVN_COPY_OK) {
+        warn(3, result == NVN_COPY_STRIDE_INVALID ? "copy row stride does not fit the level's blocks: skipped"
+                                                   : "copy buffer size overflows: skipped");
         return false;
     }
+    size = layout.size;
     span = gpu_buffer_bind(addr, size, written);
     if (!addr || !span) {
         warn(3, "copy buffer is not one mapped pool span: skipped");
@@ -173,8 +204,8 @@ bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size
     }
     c = VkBufferImageCopy{};
     c.bufferOffset = span.offset;
-    c.bufferRowLength = (uint32_t)(row / s.bpb) * (uint32_t)s.bw;
-    c.bufferImageHeight = hb * (uint32_t)s.bh;
+    c.bufferRowLength = layout.row_length;
+    c.bufferImageHeight = layout.image_height;
     c.imageSubresource = layers(s);
     c.imageOffset = offset(s);
     c.imageExtent = extent(s);
@@ -237,17 +268,12 @@ void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to
     if (astc) {
         uint64_t avail = 0;
         const uint8_t* src = host->gpu_ptr(p.buf, &avail);
-        if (src && !texels_fit(p.tex, &p.r, st.copy_stride > 0 ? (uint64_t)st.copy_stride : 0, avail)) {
+        if (!src) return;   // (no CPU access to the buffer: nothing to decode from)
+        const nvn_view* v = p.has_view ? &p.view : nullptr;
+        if (!texture_read_texels(p.tex, view_level(v), view_layer(v), &p.r, const_cast<uint8_t*>(src),
+                                 st.copy_stride > 0 ? (uint64_t)st.copy_stride : 0, 0, true, avail))
             warn(3, "copy buffer runs past its mapping: skipped");
-            return;
-        }
-        if (src) {
-            const nvn_view* v = p.has_view ? &p.view : nullptr;
-            texture_read_texels(p.tex, view_level(v), view_layer(v), &p.r, const_cast<uint8_t*>(src),
-                                st.copy_stride > 0 ? (uint64_t)st.copy_stride : 0, 0, true);
-            return;
-        }
-        return;   // (no CPU access to the buffer: nothing to decode from)
+        return;
     }
     Sub s;
     if (!resolve(p.tex, &p.view, p.has_view != 0, p.r, s)) return;
@@ -285,6 +311,48 @@ void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to
     full_barrier(cmd);
 }
 
+static int copy_action(const Sub& s, const Sub& d, bool same_size, bool color, uint32_t flags) {
+    if (const auto decode = transfer_copy_action()) {
+        const auto side = [](const Sub& sub) -> nvn_copy_side {
+            return {(uint32_t)sub.tex->format, (uint32_t)sub.tex->samples, sub.bpb, (uint32_t)sub.bw, (uint32_t)sub.bh, sub.down};
+        };
+        const auto src = side(s), dst = side(d);
+        return decode(&src, &dst, same_size, color, flags, [](uint32_t format) -> nvn_blit_caps {
+            const auto f = tiling_features((VkFormat)format);
+            return {bool(f & VK_FORMAT_FEATURE_BLIT_SRC_BIT), bool(f & VK_FORMAT_FEATURE_BLIT_DST_BIT),
+                    bool(f & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT), (uint8_t)format_class((VkFormat)format)};
+        });
+    }
+    if (s.tex->samples != VK_SAMPLE_COUNT_1_BIT && d.tex->samples == VK_SAMPLE_COUNT_1_BIT && same_size)
+        return NVN_XFER_RESOLVE;
+    if (same_size && size_compatible(s, d) && s.tex->samples == d.tex->samples) return NVN_XFER_COPY;
+    // A scaled or converting blit needs both format features, compatible
+    // classes and single-sampled images. Only float-class color can use linear.
+    if (!(tiling_features(s.tex->format) & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+        !(tiling_features(d.tex->format) & VK_FORMAT_FEATURE_BLIT_DST_BIT) ||
+        format_class(s.tex->format) != format_class(d.tex->format) ||
+        (!color && s.tex->format != d.tex->format) ||
+        s.tex->samples != VK_SAMPLE_COUNT_1_BIT || d.tex->samples != VK_SAMPLE_COUNT_1_BIT)
+        return NVN_XFER_SKIP;
+    const bool linear = ((flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) || d.down > s.down) && color &&
+                        (tiling_features(s.tex->format) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) &&
+                        format_class(s.tex->format) == 0;
+    return linear ? NVN_XFER_LINEAR : NVN_XFER_NEAREST;
+}
+
+static nvn_bc_plan bc_copy_plan(const Texture& src, const Texture& dst, bool same_size) {
+    const bool bc5 = src.format == VK_FORMAT_BC5_UNORM_BLOCK;
+    if (const auto decode = transfer_bc_copy())
+        return decode(src.bc, dst.bc, src.image_empty, bc5, src.bc_resized, same_size);
+    nvn_bc_plan plan{dst.bc, src.bc && (dst.bc || src.image_empty || bc5), NVN_BC_ORDINARY, 0};
+    if (src.bc != dst.bc || (src.bc && !same_size)) {
+        if (dst.bc && same_size) plan.action = NVN_BC_ENCODE;
+        else if (src.bc && !dst.bc) plan.action = src.bc_resized ? NVN_BC_RESIZED : NVN_BC_DECOMPRESS;
+        else plan.action = NVN_BC_SKIP;
+    }
+    return plan;
+}
+
 void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
     Sub s, d;
     if (!resolve(p.src, &p.sv, p.has_sv != 0, p.sr, s, true)) return;
@@ -294,10 +362,11 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
         static int logged;
         if (log_copy && logged++ < 400)
             logf("vk: copy #%u %#llx %ux%u NVN %#x%s level %u (%d,%d %ux%u) -> #%u %#llx %ux%u NVN %#x level %u (%d,%d "
-                 "%ux%u) flags %#x", s.tex->id, (unsigned long long)s.tex->gpu, s.tex->width, s.tex->height, s.nvn_format,
+                 "%ux%u) flags %#x", s.tex->id, (unsigned long long)s.tex->gpu, s.tex->width, s.tex->height,
+                 view_nvn_format(p.src, p.has_sv ? &p.sv : nullptr),
                  s.tex->gpu_written ? " rendered" : s.tex->uploaded ? " uploaded" : " empty", s.level, s.x, s.y, s.w, s.h,
-                 d.tex->id, (unsigned long long)d.tex->gpu, d.tex->width, d.tex->height, d.nvn_format, d.level, d.x, d.y,
-                 d.w, d.h, p.flags);
+                 d.tex->id, (unsigned long long)d.tex->gpu, d.tex->width, d.tex->height,
+                 view_nvn_format(p.dst, p.has_dv ? &p.dv : nullptr), d.level, d.x, d.y, d.w, d.h, p.flags);
     }
     log_big_copy("texture", d.tex, d.level, d.layer, d.x, d.y, d.w, d.h, s.tex->gpu);
     if (s.tex == d.tex && s.level == d.level && s.layer == d.layer) {
@@ -314,29 +383,27 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
     // (RX_VK_ASTC_BC1, RX_VK_ASTC_BC5: one kept so is made BC3 first where the copy writes it, reads it into another BC image
     // (BC1 or BC5 blocks are not BC3's), or reads BC5, whose raw blit gives red and green, not its sampled views' gray. BC1
     // blits into an uncompressed image as it is)
-    const bool d_ready = !d.tex->bc || texture_for_copy(d.tex);
-    const bool s_ready = !s.tex->bc || (!d.tex->bc && !s.tex->image_empty && s.tex->format != VK_FORMAT_BC5_UNORM_BLOCK) ||
-                         texture_for_copy(s.tex);
+    const bool same_size = s.w == d.w && s.h == d.h && s.d == d.d;
+    const nvn_bc_plan bc = s.tex->bc || d.tex->bc ? bc_copy_plan(*s.tex, *d.tex, same_size) : nvn_bc_plan{};
+    const bool d_ready = !bc.prepare_dst || texture_for_copy(d.tex);
+    const bool s_ready = !bc.prepare_src || texture_for_copy(s.tex);
     if (!d_ready || !s_ready) {
         warn(10, "texture copy into or out of a BC-kept ASTC texture it cannot make: skipped");
         return;
     }
     GprofSpan gp(cmd, "xfer copy texture->texture (with its barriers)");
     full_barrier(cmd);
-    const bool same_size = s.w == d.w && s.h == d.h && s.d == d.d;
-    if (s.tex->bc != d.tex->bc || (s.tex->bc && !same_size)) {   // (big ASTC kept as BC3 on one side: vk_texture.cpp)
+    if (bc.action != NVN_BC_ORDINARY) {   // (big ASTC kept as BC3 on one side: vk_texture.cpp)
         bool done = false;
-        if (d.tex->bc && same_size) {
+        if (bc.action == NVN_BC_ENCODE) {
             done = texture_copy_into_bc(cmd, s.tex, s.level, s.layer, s.x, s.y, d.tex, d.level, d.layer, d.x, d.y, s.w, s.h,
                                         s.layers);
-        } else if (s.tex->bc && !d.tex->bc && s.tex->bc_resized) {   // (longshot-amd: its texels are not the game's)
+        } else if (bc.action == NVN_BC_RESIZED) {   // (longshot-amd: its texels are not the game's)
             static int logged;
             if (logged++ < 8)
                 logf("vk: a copy out of resized BC3 texture %#llx left out", (unsigned long long)s.tex->gpu);
-        } else if (s.tex->bc && !d.tex->bc) {   // (decompressed by a blit)
-            VkFormatProperties fp{};
-            vkGetPhysicalDeviceFormatProperties(dev.physical, s.tex->format, &fp);
-            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) {
+        } else if (bc.action == NVN_BC_DECOMPRESS) {
+            if (tiling_features(s.tex->format) & VK_FORMAT_FEATURE_BLIT_SRC_BIT) {
                 VkImageBlit bl{};
                 bl.srcSubresource = layers(s);
                 bl.dstSubresource = layers(d);
@@ -363,21 +430,15 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
                                                              : VK_IMAGE_LAYOUT_GENERAL;
     texture_transition_layout(cmd, s.tex, src_layout);
     texture_transition_layout(cmd, d.tex, dst_layout);
-    if (s.tex->samples != VK_SAMPLE_COUNT_1_BIT && d.tex->samples == VK_SAMPLE_COUNT_1_BIT && same_size) {
+    const int action = copy_action(s, d, same_size, color, p.flags);
+    if (action == NVN_XFER_RESOLVE) {
         VkImageResolve rs{layers(s), offset(s), layers(d), offset(d), extent(s)};
         vkCmdResolveImage(cmd, s.tex->image, src_layout, d.tex->image, dst_layout, 1, &rs);
-    } else if (same_size && size_compatible(s, d) && s.tex->samples == d.tex->samples) {
+    } else if (action == NVN_XFER_COPY) {
         VkImageCopy cp{layers(s), offset(s), layers(d), offset(d), extent(s)};
         vkCmdCopyImage(cmd, s.tex->image, src_layout, d.tex->image, dst_layout, 1, &cp);
     } else {   // scaled or converting: nearest, or linear when the game asked for it (colour only)
-        // (what Vulkan allows a blit: BLIT_SRC/BLIT_DST, one format class on both sides, the same format for depth or
-        // stencil, single-sampled images, and linear filtering only where the source format supports it; outside that
-        // the result is undefined, and some drivers write garbage or lose the device)
-        if (!(tiling_features(s.tex->format) & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
-            !(tiling_features(d.tex->format) & VK_FORMAT_FEATURE_BLIT_DST_BIT) ||
-            format_class(s.tex->format) != format_class(d.tex->format) ||
-            (!color && s.tex->format != d.tex->format) ||
-            s.tex->samples != VK_SAMPLE_COUNT_1_BIT || d.tex->samples != VK_SAMPLE_COUNT_1_BIT) {
+        if (action == NVN_XFER_SKIP) {
             warn(13, "texture blit the device cannot make: skipped");
             full_barrier(cmd);
             return;
@@ -389,21 +450,35 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
         bl.srcOffsets[1] = {s.x + (int32_t)s.w, s.y + (int32_t)s.h, s.z + (int32_t)s.d};
         bl.dstOffsets[0] = offset(d);
         bl.dstOffsets[1] = {d.x + (int32_t)d.w, d.y + (int32_t)d.h, d.z + (int32_t)d.d};
-        const bool linear = ((p.flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) || d.down > s.down) && color &&
-                            (tiling_features(s.tex->format) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) &&
-                            format_class(s.tex->format) == 0;
         vkCmdBlitImage(cmd, s.tex->image, src_layout, d.tex->image, dst_layout, 1, &bl,
-                       linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+                       action == NVN_XFER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
     full_barrier(cmd);
     texture_written(d.tex, "a texture-to-texture copy");
+}
+
+static int clear_area_cpp(const nvn_copy_box* box, const nvn_view* view, uint32_t lw, uint32_t lh,
+                          uint32_t skip, int volume, int raw, nvn_clear_area* out) {
+    const auto& s = *box;
+    if (!volume && !raw && !s.x && !s.y && s.w == lw && s.h == lh) return 1;
+    // A raw attachment has one texel per BC block.
+    const uint32_t aw = raw ? (lw + 3) / 4 : lw, ah = raw ? (lh + 3) / 4 : lh;
+    const int32_t rx = raw ? s.x / 4 : s.x, ry = raw ? s.y / 4 : s.y;
+    const uint32_t rw = std::min<uint32_t>(raw ? (s.x + s.w + 3) / 4 - rx : s.w, aw - std::min<uint32_t>(aw, (uint32_t)rx));
+    const uint32_t rh = std::min<uint32_t>(raw ? (s.y + s.h + 3) / 4 - ry : s.h, ah - std::min<uint32_t>(ah, (uint32_t)ry));
+    const uint32_t first = volume ? (uint32_t)s.z : s.layer;
+    nvn_view lv = view ? *view : nvn_view{};
+    // texture_view takes a guest mip level and subtracts skip itself.
+    lv.set_levels = 1, lv.base_level = (uint8_t)(s.level + skip), lv.nlevels = 1;
+    lv.set_layers = 1, lv.min_layer = (uint16_t)first, lv.nlayers = 1;
+    *out = {aw, ah, rx, ry, rw, rh, first, volume ? s.d : s.layers, lv};
+    return 0;
 }
 
 void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
     Sub s;
     if (!resolve(p.tex, &p.view, p.has_view != 0, p.r, s)) return;
     const uint32_t lw = std::max(1u, s.tex->width >> s.level), lh = std::max(1u, s.tex->height >> s.level);
-    const bool whole = !s.x && !s.y && s.w == lw && s.h == lh;
     if ((p.mask & 0xf) != 0xf && (s.tex->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) warn(8, "texture clear with a channel mask: cleared whole");
     end_pass(cmd);
     GprofSpan gp(cmd, "xfer clear texture (with its barriers)");
@@ -416,7 +491,9 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
     }
     const bool volume = s.tex->type == VK_IMAGE_TYPE_3D;
     const bool raw = s.tex->format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && s.tex->format <= VK_FORMAT_BC7_SRGB_BLOCK;
-    if (whole && !volume && !raw) {
+    const auto decode = transfer_clear_area();
+    nvn_clear_area area;
+    if ((decode ? decode : clear_area_cpp)(&s, p.has_view ? &p.view : nullptr, lw, lh, s.tex->skip, volume, raw, &area)) {
         VkImageSubresourceRange rng{s.tex->aspect, s.level, 1, s.layer, s.layers};
         if (s.tex->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
             VkClearColorValue cv{};
@@ -431,26 +508,14 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
             vkCmdClearDepthStencilImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dv, 1, &rng);
         }
     } else {   // (a region: a pass over that level and layer, and vkCmdClearAttachments)
-        const nvn_view* v = p.has_view ? &p.view : nullptr;
         const VkImageLayout att_layout =
             is_depth_texture(s.tex) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
         texture_transition_layout(cmd, s.tex, att_layout);
-        const uint32_t slices = volume ? s.d : s.layers;
-        for (uint32_t k = 0; k < slices; k++) {
-            const uint32_t slice = (volume ? (uint32_t)s.z : s.layer) + k;
-            nvn_view lv = v ? *v : nvn_view{};
-            // texture_view takes a guest mip level and subtracts skip itself.
-            lv.set_levels = 1, lv.base_level = (uint8_t)(s.level + s.tex->skip), lv.nlevels = 1;
-            lv.set_layers = 1, lv.min_layer = (uint16_t)slice, lv.nlayers = 1;
-            const TextureAttachment attachment = texture_attachment(s.tex, p.tex, &lv);
-            if (!attachment.view) continue;
-            // (an attachment view of a compressed image is a raw one, one texel a block: its area and the rect in blocks, as
-            // targets() sizes a pass over it)
-            const uint32_t aw = raw ? (lw + 3) / 4 : lw, ah = raw ? (lh + 3) / 4 : lh;
-            const int32_t rx = raw ? s.x / 4 : s.x, ry = raw ? s.y / 4 : s.y;
-            const uint32_t rw = std::min<uint32_t>(raw ? (s.x + s.w + 3) / 4 - rx : s.w, aw - std::min<uint32_t>(aw, (uint32_t)rx));
-            const uint32_t rh = std::min<uint32_t>(raw ? (s.y + s.h + 3) / 4 - ry : s.h, ah - std::min<uint32_t>(ah, (uint32_t)ry));
-            if (!rw || !rh) continue;
+        for (uint32_t k = 0; k < area.slices; k++) {
+            const uint32_t slice = area.first + k;
+            area.view.min_layer = (uint16_t)slice;
+            const TextureAttachment attachment = texture_attachment(s.tex, p.tex, &area.view);
+            if (!attachment.view || !area.w || !area.h) continue;
             if (attachment.blocks) {
                 full_barrier(cmd);
                 copy_block_attachment(cmd, *s.tex, attachment.blocks, s.level, slice, true);
@@ -462,7 +527,7 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
             a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-            ri.renderArea = {{0, 0}, {aw, ah}};
+            ri.renderArea = {{0, 0}, {area.aw, area.ah}};
             ri.layerCount = 1;
             const bool color = s.tex->aspect & VK_IMAGE_ASPECT_COLOR_BIT;
             if (color) ri.colorAttachmentCount = 1, ri.pColorAttachments = &a;
@@ -473,7 +538,7 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
             ca.aspectMask = s.tex->aspect;
             if (color) std::memcpy(&ca.clearValue.color, &p.c, sizeof ca.clearValue.color);
             else ca.clearValue.depthStencil = {p.c.f[0], p.c.u[0]};
-            const VkClearRect rect{{{rx, ry}, {rw, rh}}, 0, 1};
+            const VkClearRect rect{{{area.x, area.y}, {area.w, area.h}}, 0, 1};
             vkCmdClearAttachments(cmd, 1, &ca, 1, &rect);
             vkCmdEndRendering(cmd);
             if (attachment.blocks) {

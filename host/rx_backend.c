@@ -954,13 +954,78 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         .update = hos_nvn_replay_update, .signal = hos_nvn_replay_signal,
         .capture_submit = hos_nvn_capture_submit, .capture_signal = hos_nvn_capture_signal,
         .capture_pending = hos_nvn_capture_pending, .report_first = hos_nvn_report_first,
-        .query_sum = hos_nvn_query_sum, .query_copy = hos_nvn_query_copy, .query_clear = hos_nvn_query_clear,
-        .report_next = hos_nvn_report_next, .report_current = hos_nvn_report_current,
-        .query_room = hos_nvn_query_room,
+        .query_copy = hos_nvn_query_copy, .query_clear = hos_nvn_query_clear, .report_next = hos_nvn_report_next,
+        .query_begin = hos_nvn_query_begin,
+        .query_reset = hos_nvn_query_reset, .query_take = hos_nvn_query_take, .plan_counters = hos_nvn_plan_counters,
+        .report_visible = hos_nvn_report_visible, .query_publish = hos_nvn_query_publish,
+        .query_span = hos_nvn_query_span, .draw_args = hos_nvn_replay_draw,
+        .dispatch_args = hos_nvn_replay_dispatch, .clear = hos_nvn_replay_clear, .counter = hos_nvn_replay_counter,
+        .reset_counter = hos_nvn_reset_counter, .wait = hos_nvn_replay_wait,
+        .clear_buffer = hos_nvn_replay_clear_buffer, .copy_cpu = hos_nvn_replay_copy_cpu,
+        .fill_cpu = hos_nvn_replay_fill_cpu, .copy_layout = hos_nvn_replay_copy_layout,
+        .copy_region = hos_nvn_replay_copy_region,
+        .clear_area = hos_nvn_replay_clear_area,
+        .copy_action = hos_nvn_replay_copy_action,
+        .bc_copy = hos_nvn_replay_bc_copy,
+        .texels = hos_nvn_replay_texels,
+        .format = hos_nvn_replay_format,
+        .swizzle = hos_nvn_replay_swizzle,
+        .view_range = hos_nvn_replay_view_range,
+        .texture_key = hos_nvn_replay_texture_key,
+        .view_format = hos_nvn_replay_view_format,
+        .buffer_view = hos_nvn_replay_buffer_view,
+        .sampler = hos_nvn_replay_sampler,
+        .handle_bank = hos_nvn_replay_handle_bank,
+        .constant_bank = hos_nvn_replay_constant_bank,
+        .pointer_table = hos_nvn_replay_pointer_table,
+        .control_layout = hos_nvn_replay_control_layout,
+        .bank_word = hos_nvn_replay_bank_word,
+        .sampler_store = hos_nvn_replay_sampler_store,
+        .texture_store = hos_nvn_replay_texture_store,
+        .texture_answer = hos_nvn_replay_texture_answer,
+        .handle_table = hos_nvn_replay_handle_table,
+        .bank_range = hos_nvn_replay_bank_range,
+        .pick_key = hos_nvn_replay_pick_key,
+        .stage_end = hos_nvn_replay_stage_end,
+        .code_key = hos_nvn_replay_code_key,
+        .stage_info = hos_nvn_replay_stage_info,
+        .handle_pair = hos_nvn_replay_handle_pair,
+        .inline_range = hos_nvn_replay_inline_range,
+        .user_words = hos_nvn_replay_user_words,
+        .ub_gap = hos_nvn_replay_ub_gap,
+        .ub_word = hos_nvn_replay_ub_word,
+        .ub_slot = hos_nvn_replay_ub_slot,
+        .game_barrier = hos_nvn_replay_game_barrier,
+        .mesh_scan = hos_nvn_replay_mesh_scan,
+        .mesh_copies = hos_nvn_replay_mesh_copies,
+        .mesh_direct = hos_nvn_replay_mesh_direct,
+        .fragment_mask = hos_nvn_replay_fragment_mask,
+        .vertex_formats = hos_nvn_replay_vertex_formats,
+        .quad_indices = hos_nvn_replay_quad_indices,
+        .draw_maps = &hos_nvn_replay_draw_maps_v2,
+        .topology = hos_nvn_replay_topology,
+        .buffer_run = hos_nvn_replay_buffer_run,
+        .handle_run = hos_nvn_replay_handle_run,
+        .state_run = hos_nvn_replay_state_run,
+        .match_pick = hos_nvn_replay_match_pick,
+        .descriptor_run = hos_nvn_replay_descriptor_run,
+        .dynamic = hos_nvn_replay_dynamic,
+        .raster_values = hos_nvn_replay_raster_values,
+        .clear_rect = hos_nvn_replay_clear_rect,
+        .draw_maps_bytes = sizeof(nvn_draw_maps),
+        .u8_extent = hos_nvn_replay_u8_extent,
+        .u8_widen = hos_nvn_replay_u8_widen,
     };
-    nvn_install_replay_fn install = (nvn_install_replay_fn)(void *)GetProcAddress(m, "mkwvk_nvn_replay_v1");
+    nvn_install_replay_fn install = (nvn_install_replay_fn)(void *)GetProcAddress(m, "mkwvk_nvn_replay_v2");
     if (install) install(&ops, sizeof ops);
 #endif
+    if (env_on("RX_VK_NVN_ROUTES")) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        hos_log("nvn-route host=rust replay=%s", install ? "requested" : "missing-export");
+#else
+        hos_log("nvn-route host=c replay=cpp-control");
+#endif
+    }
     return r;
 }
 

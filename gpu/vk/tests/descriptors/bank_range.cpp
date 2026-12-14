@@ -1,6 +1,7 @@
-// uniform_range's generation and byte checks, with the renderer's real c2 handles.
+// Compare c0 and c2 uploads against the scalar reader, including uniform_range's cache.
 #include "check.h"
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
 
 namespace {
 using VkBuffer = unsigned;
@@ -9,27 +10,62 @@ struct Program;
 #include "cut/bank_cache.inc"
 
 constexpr int kNvnStages = 8;
-struct nvn_p_bind_buf { uint64_t addr, size; };
 struct NvnState {
+    nvn_p_bind_buf ubo[kNvnStages][16]{}, ssbo[kNvnStages][16]{};
+    uint8_t cs_push[1024]{};
+    uint32_t cs_push_n{};
     uint64_t tex[kNvnStages][128]{}, img[kNvnStages][32]{}, samp[kNvnStages][128]{};
     uint64_t tex_gen[kNvnStages]{}, ssbo_gen[kNvnStages]{}, bind_gen{};
     uint32_t grid[3]{};
 };
-#include "cut/bank_texture_fill.inc"
-    (void)entry;
+#ifdef LS_NVN_PARITY
+extern "C" nvn_control_layout_fn hos_nvn_replay_control_layout;
+nvn_control_layout_fn* transfer_control_layout() { return hos_nvn_replay_control_layout; }
+#else
+nvn_control_layout_fn* transfer_control_layout() { return nullptr; }
+#endif
+#include "cut/bank_layout.inc"
+unsigned cpp_bytes, layouts, pointers, fills;
+CsLayout layout;
+CsLayout cs_layout(const NvnState&) { ++layouts; return layout; }
+using PointerEntry = nvn_bank_range;
+constexpr uint32_t kPointerTable = 0x880, kPointerEntries = 3;
+const PointerEntry* pointer_table(const NvnState& s, int stage) {
+    static PointerEntry entries[] = {{0, 0x100000004ull}, {8, 24}, {0x1234567887654321ull, 256}};
+    REQUIRE((stage == 5 || stage == 6 || stage == 7));
+    entries[0].addr = 0x211223344ull + s.ubo[stage][0].addr;
+    ++pointers;
+    return entries;
 }
+#ifdef LS_NVN_PARITY
+extern "C" nvn_handle_bank_fn hos_nvn_replay_handle_bank;
+extern "C" nvn_handle_pair_fn hos_nvn_replay_handle_pair;
+extern "C" nvn_constant_bank_fn hos_nvn_replay_constant_bank;
+extern "C" nvn_bank_word_fn hos_nvn_replay_bank_word;
+extern "C" nvn_bank_range_fn hos_nvn_replay_bank_range;
+nvn_bank_range_fn* transfer_bank_range() { return hos_nvn_replay_bank_range; }
+nvn_bank_word_fn* transfer_bank_word() { return hos_nvn_replay_bank_word; }
+nvn_constant_bank_fn* transfer_constant_bank() { return hos_nvn_replay_constant_bank; }
+nvn_handle_bank_fn* transfer_handle_bank() { return hos_nvn_replay_handle_bank; }
+#else
+nvn_constant_bank_fn* transfer_constant_bank() { return nullptr; }
+nvn_bank_word_fn* transfer_bank_word() { return nullptr; }
+nvn_bank_range_fn* transfer_bank_range() { return nullptr; }
+nvn_handle_bank_fn* transfer_handle_bank() { return nullptr; }
+#endif
+#include "cut/tdm_bank.inc"
+#include "cut/bank_texture_fill.inc"
 
 struct Stage { int nvn_stage; };
 struct Range { VkBuffer buf; uint64_t at, size; };
-struct Recording { VkBuffer stream = 1; uint8_t mapped[256]{}; uint64_t used = 0; };
+struct Recording { VkBuffer stream = 1; uint8_t mapped[0x3000]{}; uint64_t used = 0; };
 int desc_reuse_level() { return 1; }
 bool env_on(const char*) { return false; }
-uint32_t driver_bank_word(const NvnState&, int, int, uint32_t) { return 0; }
 #define FINE_N(...) ((void)0)
 #define logf(...) ((void)0)
-Range range(Recording* cur, BankCache& c, const NvnState& s, uint32_t n) {
-    constexpr uint32_t index = 2, align = 16;
-    const Stage st{0};
+Range range(Recording* cur, BankCache& c, const NvnState& s, uint32_t n, uint32_t index = 2, int stage = 0) {
+    constexpr uint32_t align = 16;
+    const Stage st{stage};
     const Range bi{};
     auto stream_alloc = [&](uint32_t len, uint32_t) {
         const auto at = cur->used;
@@ -41,6 +77,158 @@ Range range(Recording* cur, BankCache& c, const NvnState& s, uint32_t n) {
 }
 #undef logf
 #undef FINE_N
+}
+
+static void check_bank(int bank, int stage, const NvnState& s) {
+    constexpr uint32_t size = 0xA00;
+    uint8_t expected[size]{};
+    const bool uses_pointers = stage == 6 || stage == 7 || (stage == 5 && layout.end() <= kPointerTable);
+    for (uint32_t off = 0; off < size; off += 4) {
+        const auto word = driver_bank_word(s, bank, stage, off);
+        pointers = layouts = 0;
+        CHECK(shader_bank_word(s, bank, stage, off) == word);
+#ifdef LS_NVN_PARITY
+        if (bank == 2 && stage >= 0 && stage < kNvnStages) {
+            const auto other = (off + 0x400) % size;
+            const auto left = (off / 4) % 32, right = 31 - left;
+            const auto second = driver_bank_word(s, 2, stage, other);
+            const auto pair = hos_nvn_replay_handle_pair(s.tex[stage], s.img[stage], s.samp[stage], off, other, left, right);
+            CHECK(pair == ((word << left) | (second << right)));
+        }
+#endif
+        CHECK(layouts == unsigned(bank == 0 && stage == 5));
+        CHECK(pointers == unsigned(bank == 0 && uses_pointers && off >= kPointerTable && off < kPointerTable + 48));
+        std::memcpy(expected + off, &word, 4);
+    }
+    layouts = pointers = 0;
+    for (uint32_t off : {1u, 3u, 0x881u, size, UINT32_MAX - 3, UINT32_MAX})
+        CHECK(shader_bank_word(s, bank, stage, off) == 0);
+    CHECK((!layouts && !pointers));
+    if (bank == 0) {
+        for (auto off : {4u, 0x884u, size, UINT32_MAX - 15}) {
+            nvn_bank_range slot{11, 22};
+            CHECK_FALSE(try_shader_bank_range(s, stage, off, slot));
+            CHECK((slot.addr == 11 && slot.size == 22));
+        }
+        CHECK((!layouts && !pointers));
+        for (uint32_t off = 0; off < size; off += 4) {
+            const uint64_t addr = driver_bank_word(s, 0, stage, off) | uint64_t{driver_bank_word(s, 0, stage, off + 4)} << 32;
+            const auto len = driver_bank_word(s, 0, stage, off + 8);
+            layouts = pointers = 0;
+            const auto actual = shader_bank_range(s, stage, off);
+            CHECK(actual.addr == addr);
+            CHECK(actual.size == len);
+            if ((off & 15) == 0) {
+                const auto reads = transfer_bank_range() ? 1u : 3u;
+                CHECK(layouts == (stage == 5 ? reads : 0));
+                CHECK(pointers == (uses_pointers && off >= kPointerTable && off < kPointerTable + 48 ? reads : 0));
+            }
+        }
+    }
+    uint8_t full[size];
+    layouts = pointers = 0;
+    driver_bank(s, bank, stage, full);
+    CHECK(std::memcmp(expected, full, size) == 0);
+    CHECK(layouts == unsigned(bank == 0 && stage == 5));
+    CHECK(pointers == unsigned(bank == 0 && uses_pointers));
+    for (uint32_t n = 0; n <= size; ++n) {
+        INFO("bank " << bank << " stage " << stage << " bytes " << n);
+        uint8_t actual[size + 2];
+        std::memset(actual, 0xa5, sizeof actual);
+        cpp_bytes = layouts = pointers = 0;
+        driver_bank_fill(s, bank, stage, actual + 1, n);
+        CHECK(actual[0] == 0xa5);
+        CHECK(actual[n + 1] == 0xa5);
+        CHECK(std::memcmp(expected, actual + 1, n & ~3u) == 0);
+        for (auto i = n & ~3u; i < n; ++i) CHECK(actual[1 + i] == 0);
+        CHECK(layouts == unsigned(bank == 0 && stage == 5));
+        CHECK(pointers == unsigned(bank == 0 && uses_pointers && n > kPointerTable));
+        if (n == size && bank == 2 && stage == 0) CHECK(cpp_bytes == (transfer_handle_bank() ? 0u : size + 297 * 4));
+        if (n == size && bank == 0 && stage == 5 && layout.push == 96)
+            CHECK(cpp_bytes == (transfer_constant_bank() ? 0u : size + 12 + 96 + 5 * 12 + 5 * 4 + 3 * 12));
+    }
+}
+
+TEST_CASE("every c0 and c2 prefix matches full low words, zero padding and guard bytes") {
+    NvnState s{};
+    for (int stage = 0; stage < kNvnStages; ++stage) {
+        uint64_t value = 0xabcdef1200001234ull + stage * 1000;
+        for (auto& b : s.ubo[stage]) b = {stage, 0, ++value, value + 2048};
+        for (auto& b : s.ssbo[stage]) b = {stage, 0, ++value, value + 4096};
+        for (auto& h : s.tex[stage]) h = ++value;
+        for (auto& h : s.img[stage]) h = ++value;
+        for (auto& h : s.samp[stage]) h = ++value;
+    }
+    s.grid[0] = 11, s.grid[1] = 39, s.grid[2] = 7;
+    for (auto& byte : s.cs_push) byte = uint8_t(&byte - s.cs_push + 5);
+    layout = {};
+    for (int stage = -1; stage <= kNvnStages; ++stage) {
+        check_bank(2, stage, s);
+        check_bank(0, stage, s);
+    }
+    auto compute = [&](uint8_t push, uint8_t ubo, uint8_t ssbo, uint8_t tex, uint8_t img, unsigned used) {
+        uint8_t control[0xd8]{};
+        control[0xa9] = push, control[0xb1] = ubo, control[0xb2] = ssbo, control[0xb3] = tex, control[0xb6] = img;
+        layout = cs_layout_of(control + 0x58);
+        s.cs_push_n = used;
+        check_bank(0, 5, s);
+    };
+    compute(21, 2, 3, 4, 1, 69);
+    compute(15, 17, 18, 129, 34, 128);
+    compute(255, 0, 0, 128, 14, 1024); // ends exactly at the pointer table
+    compute(255, 0, 0, 128, 15, 0);
+    compute(0, 255, 255, 255, 255, 0);
+    compute(1, 1, 1, 255, 255, 3);
+}
+
+TEST_CASE("task and mesh c0 ranges reuse only the storage prefix across unrelated binds") {
+    for (int stage : {6, 7}) {
+        NvnState s;
+        Recording rec;
+        BankCache cache;
+        cache.at = UINT64_MAX;
+        const auto upload = [&](uint32_t n) { return range(&rec, cache, s, n, 0, stage); };
+        const auto first = upload(kPointerTable);
+        REQUIRE(first.size == kPointerTable);
+        fills = pointers = 0;
+        for (unsigned i = 0; i < 128; ++i) {
+            ++s.ubo[stage][0].addr;
+            ++s.bind_gen;
+            CHECK(upload(kPointerTable).at == first.at);
+        }
+        CHECK(fills == 0);
+        CHECK(pointers == 0);
+        s.ssbo[stage][15].addr = 0x100000008ull;
+        s.ssbo_gen[stage] = ++s.bind_gen;
+        const auto changed = upload(kPointerTable);
+        REQUIRE(changed.at != first.at);
+        const auto wide = upload(kPointerTable + 16);
+        REQUIRE(wide.size == kPointerTable + 16);
+        ++s.ubo[stage][0].addr;
+        ++s.bind_gen;
+        CHECK(upload(kPointerTable).at == wide.at);
+        const auto next = upload(kPointerTable + 16);
+        REQUIRE(next.size == wide.size);
+        CHECK_MESSAGE(next.at != wide.at, "task or mesh reused stale pointer bytes");
+        CHECK(pointers == 2);
+    }
+}
+
+TEST_CASE("compute c0 still follows uniform and grid changes before the pointer table") {
+    NvnState s;
+    Recording rec;
+    BankCache cache;
+    cache.at = UINT64_MAX;
+    layout = {};
+    layout.ubo = 1;
+    const auto first = range(&rec, cache, s, 32, 0, 5);
+    REQUIRE(first.size == 32);
+    s.ubo[5][0].addr = 0x1234;
+    ++s.bind_gen;
+    const auto second = range(&rec, cache, s, 32, 0, 5);
+    CHECK(first.at != second.at);
+    ++s.grid[2];
+    CHECK(range(&rec, cache, s, 32, 0, 5).at != second.at);
 }
 
 TEST_CASE("a shorter c2 comparison cannot confirm changed handles outside the prefix") {

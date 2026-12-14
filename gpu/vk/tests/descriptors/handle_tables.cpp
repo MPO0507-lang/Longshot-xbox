@@ -3,12 +3,15 @@
 // as they are; the light table's count, so leftovers behind it name nothing (RX_VK_HANDLE_TABLE_COUNT, read once: a process
 // each way); and the translation's and the draw's wiring.
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <mutex>
 #include "self_run.h"
+#include "gpu/render/rx_nvn.h"
 #include <iostream>
 #include <optional>
 #include <span>
+#include <utility>
 using u32 = uint32_t; using s32 = int32_t; using u64 = uint64_t;
 namespace Shader {
 struct StorageBufferDescriptor { u32 cbuf_index, cbuf_offset, count = 1; };
@@ -19,20 +22,24 @@ struct Info {
 };
 }
 struct NvnState {};
-struct Stage { Shader::Info info; };
-// a constant bank of 64 words (c3); guest memory of 4096 bytes at 0x10000
-static u32 bank[64]{}, memory[1024]{};
-static int cbuf_reads = 0, reads = 0;
+struct Stage { Shader::Info info; int nvn_stage = 0; };
+// a constant bank of 64 words (c3) and space for 64 records at 0x10000
+static u32 bank[64]{}, memory[2048]{};
+static int cbuf_reads = 0, reads = 0, probes = 0, evaluations = 0, range_reads = 0;
+static std::vector<std::pair<u64, size_t>> accesses;
 static bool word0_fails = false;   // (a read that covers the table's word 0 fails: ub_read's false, its bytes zeros)
 uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t index, uint32_t offset) {
- ++cbuf_reads; return index == 3 && offset / 4 < 64 ? bank[offset / 4] : 0;
+ ++cbuf_reads;
+ if (index == 0 && offset >= 0x110 && offset < 0x120) return bank[4 + (offset - 0x110) / 4];
+ return index == 3 && offset / 4 < 64 ? bank[offset / 4] : 0;
 }
 [[maybe_unused]] static bool env_on(const char*) { return false; }
 static void logf(const char*, ...) {}
 static bool ub_read(uint64_t addr, void* out, size_t n) {
  ++reads;
+ accesses.emplace_back(addr, n);
  std::memset(out, 0, n);
- if ((word0_fails && addr <= 0x10000 && addr + n > 0x10000) || addr < 0x10000 || addr + n > 0x10000 + 4096) return false;
+ if ((word0_fails && addr <= 0x10000 && addr + n > 0x10000) || addr < 0x10000 || addr + n > 0x10000 + sizeof memory) return false;
  std::memcpy(out, reinterpret_cast<const char*>(memory) + (addr - 0x10000), n);
  return true;
 }
@@ -47,6 +54,26 @@ namespace Shader {
 }
 namespace Shader::Optimization {
 #include "cut/handle_texture_pass.inc"
+}
+static unsigned decisions;
+#ifdef LS_NVN_PARITY
+extern "C" nvn_handle_table_fn hos_nvn_replay_handle_table;
+nvn_handle_table_fn* transfer_handle_table() { ++decisions; return hos_nvn_replay_handle_table; }
+#else
+nvn_handle_table_fn* transfer_handle_table() { ++decisions; return nullptr; }
+#endif
+// The bank_range fixture checks the real provider against every c0 word.
+static bool try_shader_bank_range(const NvnState&, int stage, u32 offset, nvn_bank_range& result) {
+#ifdef LS_NVN_PARITY
+ if (stage == 0 && offset == 0x110) {
+  ++range_reads;
+  result = {bank[4] | (u64(bank[5]) << 32), bank[6]};
+  return true;
+ }
+#else
+ (void)stage; (void)offset; (void)result;
+#endif
+ return false;
 }
 #include "cut/handle_stage.inc"
 static int arrays() {
@@ -119,8 +146,54 @@ static int count(bool on) {
   {u32(Op::Index), u32(Op::Immediate), 4, u32(Op::Mul), u32(Op::Immediate), 0x800, u32(Op::Add), u32(Op::Storage), 0,
    u32(Op::Immediate), 96, u32(Op::Mul), u32(Op::Immediate), 0x60, u32(Op::Add), u32(Op::Storage), 0},
  };
- u32 out[8];
- auto handles = [&](u32 program, u32 count) { std::fill(out, out + 8, 0xdeadu); stage_handles(s, st, program, count, out); };
+ u32 out[64];
+ auto handles = [&](u32 program, u32 count) { std::fill(out, out + count, 0xdeadu); stage_handles(s, st, program, count, out); };
+ table(3, 64, 16 + 64 * 96 + 48, 64);
+ reads = probes = evaluations = cbuf_reads = 0;
+ handles(0, 64);
+ eq(decisions, on ? 1 : 0, "one count decision per accepted header");
+ eq(probes, 0, "linear storage offsets are known");
+ eq(evaluations, 0, "one direct load per linear table entry");
+ eq(cbuf_reads, on ? 3 : 2, "one address pair and the size only for a candidate");
+ eq(reads, on ? 4 : 64, "one header and three current handles");
+ for (u32 k = 0; k < 64; ++k)
+  eq(out[k], on && k >= 3 ? 0 : 0x200 + k, "the current frame excludes old shadow handles");
+ word0_fails = true;
+ reads = 0;
+ handles(0, 64);
+ word0_fails = false;
+ eq(decisions, on ? 1 : 0, "no count decision after a failed header read");
+ eq(reads, on ? 65 : 64, "an unread header keeps the entire table");
+ eq(out[63], 0x23f, "a failed header read keeps the last element");
+ // The same descriptor at the first vertex c0 slot. The base is reused even
+ // when a header read fails and every element has to be bound.
+ st.info.storage_buffers_descriptors[0] = {0, 0x110};
+ for (bool fail : {false, true}) {
+  word0_fails = fail;
+  range_reads = cbuf_reads = reads = 0;
+  handles(0, 64);
+#ifdef LS_NVN_PARITY
+  eq(range_reads, on ? 1 : 0, "one aligned Rust c0 range for a candidate");
+  eq(cbuf_reads, on ? 0 : 2, "no scalar reread of the captured base");
+#else
+  eq(range_reads, 0, "C++ retains its scalar oracle");
+  eq(cbuf_reads, on ? 3 : 2, "the scalar oracle reads each needed word");
+#endif
+  eq(reads, on ? (fail ? 65 : 4) : 64, "same header and handle reads in c0");
+  for (u32 k = 0; k < 64; ++k)
+   eq(out[k], on && !fail && k >= 3 ? 0 : 0x200 + k, "same handles in c0");
+ }
+ word0_fails = false;
+ st.info.storage_buffers_descriptors[0] = {0, 0x114};
+ cbuf_reads = range_reads = 0;
+ bank[5] = 0x10000;
+ bank[6] = 0;
+ bank[7] = 16 + 64 * 96 + 48;
+ handles(0, 64);
+ eq(range_reads, 0, "an unaligned c0 slot must use its individual words");
+ eq(cbuf_reads, on ? 3 : 2, "unaligned base and optional size");
+ eq(out[63], on ? 0 : 0x23f, "same last handle with an unaligned slot");
+ st.info.storage_buffers_descriptors[0] = {3, 0x10};
  // 3 records of a capacity of 8, five leftovers behind them: the leftovers name nothing
  table(3, 8, 16 + 8 * 96 + 48, 8);
  reads = 0;
@@ -172,6 +245,31 @@ static int count(bool on) {
  table(0, 8, 16 + 8 * 96, 8);
  handles(0, 1);
  eq(out[0], 0x200, "one element is not a table");
+ // An extra Tee keeps the result but forces the full interpreter. Compare all
+ // guest reads as well as the output, including wrapping arithmetic and a missing binding.
+ table(3, 64, 16 + 64 * 96 + 48, 64);
+ for (u32 stride : {0u, 96u, UINT32_MAX - 3}) {
+  for (u32 binding : {0u, 1u, 64u, UINT32_MAX}) {
+   auto& code = st.info.handle_programs[0];
+   code[2] = stride;
+   code[8] = binding;
+   accesses.clear();
+   handles(0, 64);
+   const auto direct = accesses;
+   const auto values = std::to_array(out);
+   code.insert(code.end(), {u32(Op::Tee), 0});
+   probes = evaluations = 0;
+   accesses.clear();
+   handles(0, 64);
+   eq(accesses == direct, true, "same guest addresses and sizes in order");
+   eq(std::to_array(out) == values, true, "direct storage reads match the interpreter");
+   if (binding == 0 && stride == 96) {
+    eq(probes, on ? 4 : 0, "generic layout still probes offsets");
+    eq(evaluations, on ? 3 : 64, "generic program still evaluated per element");
+   }
+   code.resize(9);
+  }
+ }
  return failures ? 1 : 0;
 }
 static int run_case(const char* c) {
@@ -188,4 +286,18 @@ TEST_CASE("handle programs, stage_handles, and the light table's count") {
         CHECK_MESSAGE(r.status == 0, r.out);
     }
 }
+#ifdef LS_NVN_PARITY
+TEST_CASE("record padding and 64-bit bounds match the original division") {
+ for (u32 first : {0u, 15u, 16u, 19u, 20u, 96u, 111u, 112u, UINT32_MAX})
+  for (u32 stride : {0u, 1u, 3u, 4u, 8u, 96u, UINT32_MAX - 16u, UINT32_MAX})
+   for (u32 cap : {0u, 1u, 3u, 64u, 1024u, UINT32_MAX})
+    for (u32 n : {0u, 1u, cap, cap + 1u, UINT32_MAX}) {
+     const u64 low = 16 + u64(stride) * cap;
+     for (u64 size : {u64(0), u64(15), u64(16), low - 1, low, low + stride - 1, low + stride, UINT64_MAX}) {
+      const auto expected = handle_table_live(64, first, first + stride, size, n, cap);
+      CHECK(hos_nvn_replay_handle_table(64, first, first + stride, size, n, cap) == expected);
+     }
+    }
+}
+#endif
 LS_SELF_MAIN(run_case)

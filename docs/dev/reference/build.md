@@ -949,8 +949,8 @@ place), and a library is tens of MB a target a head, so the server keeps the las
 - **The assets** are each cached by their inputs: one changed text archive remakes that language, one face's picture
   that face's prompts.
 - **The shader preparation** has real work only when the shader translator's stamp changed ([the
-  builder](builder.md#the-compile)): any code change to `gpu/vk/eden`, `gpu/vk/sirit`, `gpu/vk/compat`,
-  `vk_shader.cpp`, `vk_bank.cpp` or `vk_state.h` makes every player translate every program again
+  builder](builder.md#the-compile)). Changes to `gpu/vk/eden`, `gpu/vk/sirit`, `gpu/vk/compat`, `vk_shader.cpp`,
+  `vk_bank.cpp`, `vk_state.h` or `game/crates/hos-nvn/src/records/replay/shader.rs` can trigger full translation
   ([switches](switches.md#adding-or-removing-a-switch)).
 
 ## Build switches

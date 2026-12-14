@@ -492,7 +492,8 @@ Each field's comment says **read** (its site uses `dev.policy`) or **site** (its
 switch, and the header only mirrors the rule for the log and the test). Sizes that depend on the driver's allowance are
 computed in `policy_rule`, and each site calls the rule again at its first use.
 
-The program cache's stamp covers `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`, `eden/`, `sirit/` and `compat/`
+The program cache's stamp covers `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`, `eden/`, `sirit/`, `compat/`
+and the NVN shader inputs in `game/crates/hos-nvn/src/records/replay/shader.rs`
 (`builder/crates/build-compile/src/generated/shader_stamp.rs`). `device_policy.h` is not in the stamp, so every field `vk_shader.cpp` reads must be folded
 into `translator_stamp`. The test fails if one is not.
 

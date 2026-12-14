@@ -5,11 +5,13 @@
 // outputs, and a fragment stage reading one got (0, 0, 0, 1). The Phantom Ganon paintings' brush strokes and blots, each
 // coloured per primitive, were drawn black.
 #include "check.h"
+#include "gpu/render/rx_nvn.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <vector>
 
 using u32 = uint32_t;
@@ -40,13 +42,7 @@ struct Env {
 };
 
 /// parse_code up to its code: the control section's fields and the headers
-static Code parse_head(const uint8_t* ctl, const std::vector<uint8_t>& area) {
-    Code c;
-    uint32_t len;
-    uint16_t st;
-    std::memcpy(&len, ctl + 0x38, 4);
-    std::memcpy(&st, ctl + 0x56, 2);
-    c.stage = st;
+static nvn_stage_info_fn* transfer_stage_info() { return nullptr; }
 #include "cut/mesh_primitive_header_parse.inc"
     c.ok = true;
     return c;

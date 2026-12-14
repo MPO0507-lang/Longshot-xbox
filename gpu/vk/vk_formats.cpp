@@ -25,31 +25,31 @@ constexpr VkFormat kAstcVkSrgb[14] = {
     VK_FORMAT_ASTC_12x10_SRGB_BLOCK, VK_FORMAT_ASTC_12x12_SRGB_BLOCK};
 } // namespace
 
-namespace {
 /// Whether this GPU samples ASTC at all (the desktop NVIDIA drivers do not: those blocks are decoded on upload)
-bool astc_native() {
-    static signed char known = -1;
-    if (known < 0) {
+int astc_native() {
+    const auto query = [] {
         VkFormatProperties p{};
         vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &p);
-        known = (p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? 1 : 0;
-        logf("vk: ASTC %s", known ? "sampled natively" : "not sampled by this GPU: blocks are decoded on upload");
-    }
-    return known == 1;
+        const bool sampled = (p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+        logf("vk: ASTC %s", sampled ? "sampled natively" : "not sampled by this GPU: blocks are decoded on upload");
+        return sampled;
+    };
+    static const auto owner = dev.physical;
+    static const bool sampled = query();
+    return dev.physical == owner ? sampled : query();
 }
 /// R5G5B5A1 has no mandatory support: A1BGR5 textures are left out where the GPU does not sample it
-bool r5g5b5a1_sampled() {
-    static signed char known = -1;
-    if (known < 0) {
+int r5g5b5a1_sampled() {
+    const auto query = [] {
         VkFormatProperties p{};
         vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_R5G5B5A1_UNORM_PACK16, &p);
-        known = (p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? 1 : 0;
-    }
-    return known == 1;
+        return (p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+    };
+    static const auto owner = dev.physical;
+    static const bool sampled = query();
+    return dev.physical == owner ? sampled : query();
 }
-} // namespace
-
-VkFormatInfo vk_format(int nvn_format) {
+static VkFormatInfo vk_format_cpp(int nvn_format) {
     // (with VK_KHR_maintenance5, RGB5A1 and RGB5 are A1B5G5R5 bit for bit, and their view swaps nothing: vk_texture.cpp)
     if (dev.maintenance5 && (nvn_format == NVN_FORMAT_RGB5A1 || nvn_format == NVN_FORMAT_RGB5))
         return {VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR, false, 1, 1};
@@ -158,6 +158,14 @@ VkFormatInfo vk_format(int nvn_format) {
     }
 }
 
+VkFormatInfo vk_format(int nvn_format) {
+    if (const auto decode = transfer_format()) {
+        const auto info = decode(nvn_format, dev.maintenance5, astc_native, r5g5b5a1_sampled);
+        return {(VkFormat)info.vk, info.decode != 0, info.width, info.height};
+    }
+    return vk_format_cpp(nvn_format);
+}
+
 bool is_depth_format(VkFormat f) {
     return f == VK_FORMAT_D16_UNORM || f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D32_SFLOAT_S8_UINT ||
            f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_X8_D24_UNORM_PACK32 || f == VK_FORMAT_S8_UINT;
@@ -166,18 +174,9 @@ bool has_stencil(VkFormat f) {
     return f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_S8_UINT;
 }
 
-// Bytes per block and block size of an NVN format: the texture code's table, plus ASTC's fixed 16-byte blocks
+// Physical storage always uses the guest block size, even if the device decodes ASTC.
 int nvn_block_size(int format, int* bw, int* bh) {
-    int w = 1, h = 1;
-    int bpb = host->fmt_bpb(format, &w, &h);
-    const VkFormatInfo fi = vk_format(format);
-    if (format >= 0x79 && format <= 0x94) {   // (the source blocks, whether or not the image holds them)
-        const int i = (format - 0x79) % 14;
-        bpb = 16, w = kAstcBw[i], h = kAstcBh[i];
-    }
-    if (bw) *bw = w;
-    if (bh) *bh = h;
-    return bpb;
+    return host->fmt_bpb(format, bw, bh);
 }
 
 } // namespace mkwvk

@@ -303,12 +303,16 @@ int64_t game_barriers_relaxed();
 /// Pass starts with the fragment-stage barrier, since the start
 int64_t pass_barriers_relaxed();
 void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded);
-/// (longshot) whether texture_read_texels' walk of r at that row stride (0: the region's own) and its own image stride
-/// stays within avail bytes of the data it is given (overflow-checked: the stride is the game's)
-bool texels_fit(const nvn_tex* t, const NVNcopyRegion* r, uint64_t row, uint64_t avail);
-/// ReadTexels / WriteTexels: the CPU's copy of a region of the texture in guest memory (vk_texture.cpp)
-void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* dst,
-                         uint64_t row, uint64_t img, bool write);
+nvn_texels_fn* transfer_texels();
+nvn_swizzle_fn* transfer_swizzle();
+nvn_view_range_fn* transfer_view_range();
+nvn_texture_key_fn* transfer_texture_key();
+nvn_view_format_fn* transfer_view_format();
+nvn_buffer_view_fn* transfer_buffer_view();
+/// CPU ReadTexels / WriteTexels. Reject a short mapping before the first guest access.
+/// The host already checked the span for direct calls. ASTC copies pass the actual mapping.
+bool texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* data,
+                         uint64_t row, uint64_t img, bool write, uint64_t available = UINT64_MAX);
 
 /// (longshot) Called first on a thread that the replaying thread may have made: on Linux a new thread inherits its maker's
 /// affinity, the replay's one core inside a ReplayPin (vk_replay.cpp), until it registers with host/posix/win32_posix.c,

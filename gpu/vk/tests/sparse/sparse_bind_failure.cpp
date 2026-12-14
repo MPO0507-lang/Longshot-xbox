@@ -86,3 +86,38 @@ TEST_CASE("a failed sparse bind leaves its blocks unbound and reuses their memor
         SUBCASE(t) { run(t); }
     }
 }
+
+TEST_CASE("a failed tile and mip tail roll back together without losing the previous bind value") {
+    std::lock_guard lk(sparse_mu);
+    for (bool single : {false, true}) {
+        Texture tex;
+        tex.layers = tex.levels = 2;
+        tex.tiles.resize(4);
+        tex.tail_bound.resize(single ? 1 : 2);
+        auto& req = tex.sparse_req;
+        req.formatProperties.imageGranularity = {16, 16, 1};
+        if (single) req.formatProperties.flags = VK_SPARSE_IMAGE_FORMAT_SINGLE_MIPTAIL_BIT;
+        req.imageMipTailFirstLod = 1;
+        req.imageMipTailSize = tex.sparse_align + 1;
+        req.imageMipTailOffset = 32 * tex.sparse_align;
+        req.imageMipTailStride = 2 * tex.sparse_align;
+        const auto before = total_bytes;
+        allocations = bind_calls = 0;
+        timeline = tex.sparse_tl = 7;
+        fail_timeline = false;
+        for (bool fail : {true, false}) {
+            fail_bind = fail;
+            REQUIRE(sparse_queue(&tex, 0, 1, 16, 0, 16, 16));
+            REQUIRE(sparse_queue(&tex, 1, 1, 0, 0, 1, 1));
+            REQUIRE(sparse_opaque.size() == 1);
+            CHECK(sparse_opaque[0].resourceOffset == req.imageMipTailOffset + (single ? 0 : req.imageMipTailStride));
+            CHECK(sparse_flush(&tex) == !fail);
+            CHECK((sparse_binds.empty() && sparse_opaque.empty() && sparse_added == 0));
+            CHECK((tex.tiles[2][1] == !fail && tex.tail_bound.back() == !fail));
+            CHECK(tex.sparse_tl == (fail ? 7u : 8u));
+            CHECK((allocations == 1 && tex.chunk_used == 3 * tex.sparse_align));
+            CHECK(total_bytes == before + tex.bytes);
+        }
+        CHECK((bind_calls == 2 && tex.sparse_free.empty()));
+    }
+}

@@ -19,6 +19,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define HOS_SYSTEM_BASE 0x1000ull   /* (the fixture's guest window: nvn_gpu_snapshot's floor) */
 uint8_t *fx_mem;
 #define A64_MEM fx_mem
+#define HOS_SPACE_END WINDOW
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? fx_mem + a : NULL; }
 static void die(const char *fmt, ...) {
     va_list ap;
@@ -37,7 +38,13 @@ static void hos_log(const char *fmt, ...) {
     printf("\n");
     va_end(ap);
 }
-static void *hos_xrealloc(void *p, size_t n, const char *what) { (void)what; p = realloc(p, n); if (!p) exit(4); return p; }
+static unsigned fx_retire_grows, fx_retire_updates;
+static void *hos_xrealloc(void *p, size_t n, const char *what) {
+    if (!strcmp(what, "native NVN: let-go copies' serials")) ++fx_retire_grows;
+    p = realloc(p, n);
+    if (!p) exit(4);
+    return p;
+}
 uint64_t fx_read_at;   /* (a case's, once: the game's thread while the replay reads that address) */
 void (*fx_on_read)(void);
 int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n) {   /* (the fixture's GPU addresses are its memory's offsets) */
@@ -75,7 +82,7 @@ void hos_renderer_wait(void) {}
 /* ---- the pool: malloc'd blocks ---- */
 #define POOL_MAX 26
 static volatile LONG64 seg_bytes, seg_count;
-static int pool_off(void) { return 0; }
+static int pool_off(void) { return 1; }   /* observe the retain count on every allocation */
 static unsigned pool_class(size_t n) { (void)n; return 0; }
 void (*fx_on_pool)(void);   /* (a case's, once: at the next pool block taken) */
 static void *pool_get(size_t n, unsigned *cls, const char *what) {
@@ -91,6 +98,12 @@ static void *pool_get(size_t n, unsigned *cls, const char *what) {
     return b;
 }
 static void pool_put(void *b, unsigned cls) { (void)cls; free(b); }
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static void *hos_xmalloc(size_t n, const char *what) {
+    unsigned cls;
+    return pool_get(n, &cls, what);
+}
+#endif
 #include "cut/nvn_keep_types.inc"
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
@@ -104,6 +117,8 @@ static void fx_down_locked(void) {   /* (progs_count's: a count down with copy_l
     fflush(stdout);
     _Exit(1);
 }
+static uint64_t *live_handles;
+static size_t live_cap, nlive;
 static void live_handle_remove(uint64_t h) { (void)h; }   /* (release_copies' and the sweep's: no recording's block goes) */
 static uint64_t held_count(void);   /* (release_copies' and the sweep's: defined with the held submits, later) */
 static void fx_left_behind(void) {   /* (free_dead_copies': an earlier walk's serials still listed at a walk's start) */
@@ -115,6 +130,7 @@ static void (*fx_between)(void);   /* (a case's: once, between nvn_program_bound
 int fx_remap_check, fx_remapped;   /* (a case's: another thread tries a remap during each copy, and between two) */
 static int fx_mid;   /* (a copy ended at a virtual page's end: the next page's copy is to come) */
 static _Thread_local unsigned fx_list_unlocks;
+static _Thread_local unsigned fx_list_writes;
 static _Thread_local unsigned fx_shared_locks;
 static void (*fx_before_list)(void);
 static void fx_acquire_shared(SRWLOCK *l) {
@@ -131,10 +147,23 @@ static void fx_release_shared(SRWLOCK *l) {   /* (a remap could run between the 
     if (fx_remap_check && fx_mid) fx_remapped = 1;
     ReleaseSRWLockShared(l);
 }
+static void fx_acquire_exclusive(SRWLOCK *l) {
+    if (l == &host_rec.plock) ++fx_list_writes;
+    AcquireSRWLockExclusive(l);
+}
+#define AcquireSRWLockExclusive(l) fx_acquire_exclusive(l)
 #define AcquireSRWLockShared(l) fx_acquire_shared(l)
 #define ReleaseSRWLockShared(l) fx_release_shared(l)
 static void check_handle(uint64_t h);
+static LONG64 fx_add(volatile LONG64 *p, LONG64 delta) {
+    if (delta < 0) ++fx_retire_updates;
+    return InterlockedAdd64(p, delta);
+}
+#undef InterlockedAdd64
+#define InterlockedAdd64 fx_add
 #include "cut/nvn_keep_host.inc"
+#undef InterlockedAdd64
+#undef AcquireSRWLockExclusive
 #undef AcquireSRWLockShared
 #undef ReleaseSRWLockShared
 #undef vmap_lock   /* (a broken build's) */
@@ -215,7 +244,23 @@ static int32_t fx_refs_at;
 static void fx_note_refs(void) { const prog_ref *e = prog_at(fx_watch); fx_refs_at = e ? e->n : 0; }
 static void fx_abandon_list(void) { rec_progs_let_go(&host_rec); }
 int fx_pending_drop(void) {
-    for (uint64_t serial = 42; serial <= 74; ++serial) rec_prog(&host_rec, serial);
+    fx_list_writes = 0;
+    for (uint64_t serial = 42; serial <= 74; ++serial) {
+        rec_prog(&host_rec, serial);
+        rec_prog(&host_rec, serial);
+        if (host_rec.nprogs != serial - 41 || nvn_program_bound(serial) != 2) return 0;
+    }
+    printf("program list: 33 appends, 33 repeats, %u writer locks\n", fx_list_writes);
+    rec_prog(&host_rec, 42);   /* this filter word must survive both replacements */
+    if (host_rec.nprogs != 33) return 0;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_list_writes != 3) return 0;   /* allocate, then grow twice */
+#else
+    if (fx_list_writes != 33) return 0;
+#endif
+    if (host_rec.cap_progs != 64) return 0;
+    for (unsigned i = 0; i < 33; ++i)
+        if (host_rec.progs[i] != 42 + i) return 0;
     if (nvn_program_bound(42) != 2 || nvn_program_bound(74) != 2) return 0;
     fx_before_list = fx_abandon_list;   /* the writer clears the list just before the reader takes plock */
     int status = nvn_program_bound(74);
@@ -310,7 +355,12 @@ static uint64_t fx_end(void) {   /* (EndRecording's END and copy; the live set a
     cmd_rec *r = cmd_host(o);
     cmd_boundary(o, r, NOP_END);
     o->recording = 0;
-    return (uint64_t)(uintptr_t)recording_copy(r);
+    const unsigned listed = r->nprogs;
+    fx_list_writes = 0;
+    uint8_t *copy = recording_copy(r);
+    if (fx_list_writes != (listed != 0))
+        die("program list: %u serials, %u writer locks at end", listed, fx_list_writes);
+    return (uint64_t)(uintptr_t)copy;
 }
 uint64_t fx_record(int deferred) {   /* (a program bind, and with deferred: deferred texture binds of stage 1) */
     Ctx c;
@@ -357,7 +407,14 @@ void fx_free_dead(void) {   /* (the walk: release_copies itself, over a range no
 void fx_sweep(void) {   /* (EndRecording's every 1024th: the sweep under its copy_lock, let go through copy_unlock_let_go) */
     if (!rec_buckets) rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
     AcquireSRWLockExclusive(&copy_lock);
+    fx_retire_updates = fx_retire_grows = 0;
     sweep_overwritten_copies();
+    printf("retired %zu serials: %u byte updates, %u allocations\n", nlet_go, fx_retire_updates, fx_retire_grows);
+    const unsigned expected = env_on_or("HOS_NVN_PROG_KEEP", 1) && env_on_or("HOS_NVN_PROG_COPY", 1) ? 300 : 0;
+    if (ndead || copy_bytes || nlet_go != expected) die("lost a retired copy or serial");
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_retire_updates != 1 || fx_retire_grows != !!expected) die("expected one retirement batch");
+#endif
     copy_unlock_let_go();
 }
 size_t fx_ndead(void) { return ndead; }   /* (the copies let go, not yet freed) */

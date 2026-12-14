@@ -5,6 +5,7 @@
 #include <vulkan/vulkan_core.h>
 #include "check.h"
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
 #include <iterator>
 namespace mkwvk {
 #include "cut/dw_buffer_ref.inc"
@@ -99,7 +100,57 @@ namespace mkwvk {
 void full_barrier(VkCommandBuffer cmd, const char* why = "barrier (other)");
 #include "cut/inline_full_barrier.inc"
 void u8_writes_note_gpu(uint64_t, uint64_t, const uint8_t* = nullptr) {}
+size_t searches;
+#ifdef LS_NVN_PARITY
+extern "C" nvn_ub_slot_fn hos_nvn_replay_ub_slot;
+nvn_ub_slot_fn* transfer_ub_slot() { ++searches; return hos_nvn_replay_ub_slot; }
+#else
+nvn_ub_slot_fn* transfer_ub_slot() { ++searches; return nullptr; }
+#endif
 #include "cut/ub_batch.inc"
+
+TEST_CASE("ordered uniform writes need no second index and a late insert keeps stream order") {
+  UbBatch b;
+  auto add = [&](uint64_t at, uint64_t n) {
+    return ub_batch_add(b, stream_buffer(0), pool_buffer(0), 256 * b.regions.size(), at, n);
+  };
+  searches = 0;
+  for (int i = 0; i < 80; ++i) REQUIRE(add(0x1000 + i * 0x140 + (i % 5 == 0), 0x100 + (i % 3)));
+  CHECK(searches == 0);
+  CHECK(b.held.capacity() == 0);
+  CHECK_FALSE(add(b.regions.back().dstOffset, 1));
+  CHECK(b.held.capacity() == 0);
+  REQUIRE(add(0x1101, 0x3f));
+  CHECK(searches == 1);
+  CHECK_FALSE(add(0x1100, 1));
+  CHECK_FALSE(add(0x10ff, 2));
+  CHECK_FALSE(add(0x113f, 2));
+  REQUIRE(add(0x1000, 1));
+  REQUIRE(add(0x10000, 4));
+  CHECK_FALSE(add(0x1101, 1));
+  REQUIRE(b.regions.size() == 83);
+  for (int i = 0; i < 80; ++i) CHECK(b.regions[i].dstOffset == uint64_t(0x1000 + i * 0x140 + (i % 5 == 0)));
+  CHECK(b.regions[80].dstOffset == 0x1101);
+  CHECK(b.regions[81].dstOffset == 0x1000);
+  CHECK(b.regions[82].dstOffset == 0x10000);
+}
+
+TEST_CASE("a uniform insert must miss every earlier destination byte") {
+  const std::vector<nvn_bank_range> held{{2, 5}, {7, 4}, {18, 8}, {31, 1}};
+  for (uint64_t at = 0; at < 36; ++at) {
+    for (uint64_t k = 1; k <= 32; ++k) {
+      size_t want = 0;
+      for (const auto& r : held) {
+        if (at < r.addr + r.size && r.addr < at + k) {
+          want = SIZE_MAX;
+          break;
+        }
+        if (r.addr < at) ++want;
+      }
+      CHECK(ub_batch_slot(held, at, k) == want);
+    }
+  }
+}
 
 uint8_t seed;
 void reset() {

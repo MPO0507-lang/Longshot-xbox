@@ -35,6 +35,26 @@ struct Parameters {
     snap: f32,
 }
 
+// The cache key is the entire descriptor, including NaN payloads and signed zeros.
+type ParameterBytes = [u8; size_of::<Parameters>()];
+
+#[repr(C)]
+struct SamplerSlot {
+    parameters: ParameterBytes,
+    ok: u32,
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_sampler_store(slot: &mut SamplerSlot, src: &ParameterBytes) -> i32 {
+    if slot.ok != 0 && slot.parameters == *src {
+        return 0;
+    }
+    slot.parameters = *src;
+    slot.ok = 1;
+    1
+}
+
 #[repr(C)]
 struct Builder {
     device: *mut c_void,
@@ -52,6 +72,7 @@ const _: () = {
     assert!(size_of::<Builder>() == 56 && offset_of!(Builder, p) == 8);
     assert!(size_of::<Sampler>() == 48 && offset_of!(Sampler, p) == 4);
     assert!(size_of::<Parameters>() == 44 && offset_of!(Parameters, border) == 24);
+    assert!(size_of::<SamplerSlot>() == 48 && offset_of!(SamplerSlot, ok) == 44);
     assert!(size_of::<Modes>() == 8 && offset_of!(Modes, compare) == 5);
 };
 
@@ -138,4 +159,112 @@ unsafe extern "C" fn hos_nvn_sampler_init(dst: *mut Sampler, src: *const Builder
 unsafe extern "C" fn hos_nvn_sampler_finalize(dst: *mut Sampler) {
     // SAFETY: invalidate the tag without disturbing any other field.
     unsafe { (*dst).magic = 0 };
+}
+
+#[repr(C)]
+struct SamplerCaps {
+    bias_limit: f32,
+    aniso_limit: f32,
+    up_bias: f32,
+    row_aniso: u32,
+    compare: u8,
+    force_linear: u8,
+    anisotropy: u8,
+    custom_border: u8,
+}
+
+#[repr(C)]
+struct SamplerChoice {
+    bias: f32,
+    aniso: f32,
+    min_lod: f32,
+    max_lod: f32,
+    border: u32,
+    mag_filter: u8,
+    min_filter: u8,
+    mip: u8,
+    u: u8,
+    v: u8,
+    w: u8,
+    aniso_on: u8,
+    op: u8,
+    reduction: u8,
+    nearest: u8,
+    pad: [u8; 2],
+}
+
+const _: () = {
+    assert!(size_of::<SamplerCaps>() == 20 && offset_of!(SamplerCaps, compare) == 16);
+    assert!(size_of::<SamplerChoice>() == 32 && offset_of!(SamplerChoice, nearest) == 29);
+};
+
+fn address_mode(wrap: u8) -> u8 {
+    match wrap {
+        1 => 0,     // repeat
+        6 => 1,     // mirrored repeat
+        4 | 5 => 3, // clamp to border
+        2 | 3 => 4, // mirror clamp to edge
+        _ => 2,     // clamp to edge
+    }
+}
+
+// Keep std::max's first operand on ties and unordered inputs. Signed zero
+// and NaN bits matter to the renderer's bytewise sampler key.
+fn maximum(a: f32, b: f32) -> f32 {
+    if a < b { b } else { a }
+}
+
+// Keep the same ordered comparisons as std::clamp. Avoid a panic at the
+// FFI boundary if the renderer supplies zeroed device limits.
+fn limited(value: f32, low: f32, high: f32) -> f32 {
+    let value = maximum(value, low);
+    if high < value { high } else { value }
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_sampler(p: &Parameters, caps: &SamplerCaps) -> SamplerChoice {
+    let Pair(min, mag) = p.modes.filters;
+    let Wrap(u, v, w) = p.modes.wrap;
+    let Pair(mode, func) = p.modes.compare;
+    let nearest_min = matches!(min, 0 | 2 | 4);
+    let linear = !nearest_min || caps.force_linear != 0;
+    // The row is zero for a one-level image. Apply it before the shadow
+    // filter override, which only changes filtering during comparison.
+    let mut aniso = p.anisotropy;
+    if caps.row_aniso != 0 && linear && min != 1 {
+        aniso = maximum(aniso, caps.row_aniso as f32);
+    }
+    let min_lod = maximum(0.0, p.clamp.0);
+    let max_lod = if min <= 1 { min_lod + 0.25 } else { maximum(min_lod, p.clamp.1) };
+    let border = match p.border {
+        [0.0, 0.0, 0.0, 0.0] => 0,
+        [0.0, 0.0, 0.0, 1.0] => 2,
+        [1.0, 1.0, 1.0, 1.0] => 4,
+        _ if caps.custom_border != 0 => 1_000_287_003, // FLOAT_CUSTOM_EXT
+        _ => 0,
+    };
+    let op = match func {
+        1..=8 => func - 1,
+        _ if caps.compare != 0 && mode == 0 => 3, // implicit depth comparison uses LEQUAL
+        _ => 7,                                   // ALWAYS
+    };
+    SamplerChoice {
+        bias: limited(p.bias + caps.up_bias, -caps.bias_limit, caps.bias_limit),
+        aniso: limited(aniso, 1.0, caps.aniso_limit),
+        min_lod,
+        max_lod,
+        border,
+        mag_filter: u8::from(mag != 0 || caps.force_linear != 0),
+        min_filter: u8::from(linear),
+        mip: u8::from(matches!(min, 4 | 5)),
+        u: address_mode(u),
+        v: address_mode(v),
+        w: address_mode(w),
+        aniso_on: u8::from(aniso > 1.0 && caps.anisotropy != 0),
+        op,
+        reduction: if caps.compare != 0 { 0 } else { p.modes.reduction.min(2) },
+        nearest: u8::from(nearest_min || mag == 0),
+        pad: [0; 2],
+    }
 }

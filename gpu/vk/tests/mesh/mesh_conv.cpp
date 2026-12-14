@@ -22,6 +22,30 @@ struct Replay {   // (the replay's list of the ops a scan steps over, and the Op
 #include "cut/mesh_pass_ops.inc"
 };
 
+#ifdef LS_NVN_PARITY
+extern "C" nvn_mesh_scan_fn hos_nvn_replay_mesh_scan;
+#endif
+mesh_conv::Stop checked_scan(const mesh_conv::Ops& ops, const uint8_t* p, const uint8_t* end,
+                             std::vector<mesh_conv::Item>& items, uint64_t bytes, uint32_t* stop, const uint8_t** at) {
+    const auto why = mesh_conv::scan(ops, p, end, items, bytes, 256, stop, at);
+#ifdef LS_NVN_PARITY
+    nvn_mesh_item out[256];
+    const auto scan = hos_nvn_replay_mesh_scan(p, end ? size_t(end - p) : SIZE_MAX,
+                                               reinterpret_cast<const uint8_t*>(ops.kind), out, bytes);
+    REQUIRE(scan.why == why);
+    REQUIRE(scan.at == *at);
+    REQUIRE(scan.count == items.size());
+    if (why == mesh_conv::kStopOp) REQUIRE(scan.stop_op == *stop);
+    for (size_t i = 0; i < items.size(); ++i) {
+        REQUIRE(out[i].op == items[i].op);
+        REQUIRE(out[i].indirect == items[i].indirect);
+        REQUIRE(out[i].max == items[i].max);
+        REQUIRE(out[i].stride == items[i].stride);
+    }
+#endif
+    return why;
+}
+
 // ---- the stream ----
 struct Stream {
     std::vector<uint8_t> b;
@@ -153,7 +177,7 @@ struct Model {
         std::vector<mesh_conv::Item> items;
         uint32_t stop = 0;
         const uint8_t* at = nullptr;
-        if (mesh_conv::scan(ops, next, nullptr, items, ring_bytes / 4, 256, &stop, &at) == mesh_conv::kStopOp) rescan = at;
+        if (checked_scan(ops, next, nullptr, items, ring_bytes / 4, &stop, &at) == mesh_conv::kStopOp) rescan = at;
         for (const auto& it : items) {
             nvn_p_draw_mesh d{};
             d.max = it.max, d.stride = it.stride, d.indirect = it.indirect;
@@ -339,4 +363,45 @@ TEST_CASE("RX_VK_MESH_CONV: every indirect mesh draw reads its arguments' count 
     CHECK_MESSAGE(wrong == 0, wrong, " draws read records other than their arguments' (", first, ")");
     // (the model reaches every path: batched, stale, dropped)
     CHECK((batched >= draws / 10 && stale && dropped));
+}
+
+TEST_CASE("mesh scans stop inside the segment and before an item which will not fit") {
+    Stream s;
+    s.b.push_back(0);   // unaligned start
+    nvn_p_draw_mesh d{};
+    d.indirect = 0x100000011ull, d.max = -1, d.stride = -7;
+    s.op(NOP_DRAW_MESH, d);
+    d.max = INT32_MAX;
+    s.op(NOP_DRAW_MESH, d);
+    s.bare(0x8000002fu);
+    std::vector<mesh_conv::Item> items;
+    uint32_t stop = 0;
+    const uint8_t* at = nullptr;
+    auto scan = [&](size_t n, uint64_t bytes) {
+        const auto* p = s.b.data() + 1;
+        return checked_scan(Replay::ops, p, p + n, items, bytes, &stop, &at);
+    };
+    const size_t record = 8 + sizeof d;
+    for (size_t n = 0; n < s.b.size() - 2; ++n) {
+        REQUIRE(scan(n, 1 << 20) == mesh_conv::kStopEnd);
+        CHECK(items.size() == n / record);
+        CHECK(at == s.b.data() + 1 + items.size() * record);
+    }
+    CHECK(scan(2 * record + 8, 48 + 4096 * 12) == mesh_conv::kStopOp);
+    CHECK(stop == 0x8000002fu);
+    CHECK(scan(2 * record, 47) == mesh_conv::kStopFull);
+    CHECK(items.empty());
+    CHECK(scan(2 * record, 48 + 4096 * 12 - 1) == mesh_conv::kStopFull);
+    CHECK(items.size() == 1);
+    for (uint32_t n = 0; n <= record; ++n) {
+        std::memcpy(s.b.data() + 5, &n, 4);
+        CHECK(scan(n < 8 ? 8 : n, 48) == mesh_conv::kStopEnd);
+        CHECK(items.size() == size_t(n > 8 + offsetof(nvn_p_draw_mesh, indirect)));
+    }
+    s.b.resize(1);
+    d.max = 1;
+    for (int i = 0; i < 257; ++i) s.op(NOP_DRAW_MESH, d);
+    CHECK(scan(257 * record, 1 << 20) == mesh_conv::kStopFull);
+    CHECK(items.size() == 256);
+    CHECK(at == s.b.data() + 1 + 256 * record);
 }

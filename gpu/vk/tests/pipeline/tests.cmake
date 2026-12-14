@@ -2,9 +2,10 @@
 ls_test(bounded_wait SOURCES bounded_wait.cpp WARN)
 ls_test(builtin_compute SOURCES builtin_compute.cpp CUTS pipe_builtin_compute pipe_texture_compute NEEDS vulkan_headers
         FLAGS -Wno-missing-field-initializers -Wno-unused-parameter WARN)
-ls_test(fallback_pipeline_state SOURCES fallback_pipeline_state.cpp CUTS pstate_targets pstate_build pstate_bound_parts
-        pstate_cmd_bound pstate_kept_vertex pstate_bind_pipeline pstate_bind_vertices NEEDS vulkan_headers
+set(fallback_case SOURCES fallback_pipeline_state.cpp CUTS draw_maps pstate_targets pstate_build pstate_bound_parts
+        pstate_cmd_bound pstate_descriptors pstate_kept_vertex pstate_bind_pipeline pstate_bind_vertices NEEDS vulkan_headers
         INCLUDES "${REPO}/gpu/vk" FLAGS -Wno-missing-field-initializers WARN)
+ls_test(fallback_pipeline_state ${fallback_case})
 ls_test(pipeline_cold_cache_check SOURCES cold_cache_check.cpp CUTS notes_lost_by_driver cold_check_cache
         FLAGS -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter WARN)
 # The drivers' own shader caches as the environment chooses them; the programs the driver faulted on kept out of it
@@ -47,13 +48,22 @@ ls_test(pipeline_cache_save SOURCES pipeline_cache_save.cpp NO_DOCTEST CUTS pcac
 ls_test(pipeline_play_cache SOURCES pipeline_play_cache.cpp NO_DOCTEST CUTS play_fetch_lock play_cache pcache_save play_init play_saved_now
         INCLUDES "${REPO}/gpu/vk" DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -O1 WARN TIMEOUT 300)
 ls_test(pipeline_share OPTIMIZE SOURCES pipeline_share.cpp WARN)
-ls_test(pipeline_key_values SOURCES pipeline_key_values.cpp CUTS key_targets key_draw NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
+set(key_case SOURCES pipeline_key_values.cpp CUTS key_targets key_draw key_attribute draw_maps key_raster key_dynamic key_depth_margin
+        NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
+ls_test(pipeline_key_values ${key_case})
 ls_test(pipeline_state_counts SOURCES pipeline_state_counts.cpp CUTS state_counts_targets_ok state_recs state_list_read DEFINES _CRT_SECURE_NO_WARNINGS
         FLAGS -Wno-unused-function -Wno-unused-parameter WARN)
 ls_test(pipelines_drawn SOURCES pipelines_drawn.cpp NO_DOCTEST CUTS drawn_record DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -O1 WARN TIMEOUT 120)
-ls_test(pipeline_state_portable SOURCES pipeline_state_portable.cpp CUTS portable_astc portable_r5g5 portable_formats portable_scene_view
-        portable_texture portable_answers portable_generated portable_shaders key_targets portable_types portable_topology state_targets_ok
+set(portable_case SOURCES pipeline_state_portable.cpp CUTS portable_astc portable_r5g5 portable_formats portable_scene_view
+        portable_texture portable_texture_answers portable_answers portable_generated portable_shaders key_targets portable_types portable_topology state_targets_ok
         state_recs portable_states state_list_read NEEDS vulkan_headers DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -Wno-unused-function WARN)
+ls_test(pipeline_state_portable ${portable_case})
+find_program(LS_CARGO cargo)
+if(LS_CARGO)
+  ls_test(fallback_pipeline_state_rust ${fallback_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+  ls_test(pipeline_key_values_rust ${key_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+  ls_test(pipeline_state_portable_rust ${portable_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
 # (batch 17-18: quick pipelines for draws whose full build is not done)
 ls_test(quick_pipelines SOURCES quick_pipelines.cpp NO_DOCTEST CUTS quick_pipe_entry quick_pipe_code WARN)
 ls_test(pipeline_state_computes SOURCES pipeline_state_computes.cpp CUTS state_targets_ok computes_read state_recs computes_hash

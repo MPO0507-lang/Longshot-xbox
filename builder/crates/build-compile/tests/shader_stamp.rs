@@ -1,8 +1,9 @@
-//! The shader stamp over a small gpu/vk tree: it moves when a stamped file's code changes, stays when only a stamped
-//! file's comments or line ends change, and stays when a file it does not cover (vk_stats.cpp) changes.
+//! Only translator inputs move the stamp. C++ comments and platform line endings leave it unchanged.
 
 use build_compile::generated::shader_stamp::{files, stamp};
 use std::path::{Path, PathBuf};
+
+const NVN: &str = "../../game/crates/hos-nvn/src/records/replay/shader.rs";
 
 fn tree(name: &str) -> PathBuf {
     let vk = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shader_stamp").join(name).join("gpu/vk");
@@ -15,6 +16,8 @@ fn tree(name: &str) -> PathBuf {
         ("vk_bank.cpp", "int bank;\n"),
         ("vk_state.h", "struct State { int a; };\n"),
         ("vk_stats.cpp", "int stats = 1;\n"),
+        (NVN, "fn valid() -> bool { true }\n"),
+        ("../../game/crates/hos-nvn/src/records/replay.rs", "mod shader;\n"),
     ] {
         let p = vk.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -31,8 +34,13 @@ fn edit(vk: &Path, rel: &str, text: &str) -> String {
 #[test]
 fn the_stamp_covers_the_translator_and_nothing_else() {
     let vk = tree("cover");
+    let mut names = files(&vk);
+    assert_eq!(
+        names.pop(),
+        Some(vk.ancestors().nth(2).unwrap().join("game/crates/hos-nvn/src/records/replay/shader.rs"))
+    );
     let names: Vec<String> =
-        files(&vk).iter().map(|f| f.strip_prefix(&vk).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        names.iter().map(|f| f.strip_prefix(&vk).unwrap().to_string_lossy().replace('\\', "/")).collect();
     assert_eq!(
         names,
         ["compat/notes.txt", "eden/recompiler.cpp", "sirit/emit.h", "vk_shader.cpp", "vk_bank.cpp", "vk_state.h"]
@@ -53,4 +61,13 @@ fn the_stamp_covers_the_translator_and_nothing_else() {
     let notes = edit(&vk, "compat/notes.txt", "a b\n");
     assert_ne!(notes, changed, "a file that is not C, byte for byte");
     assert_ne!(edit(&vk, "vk_state.h", "struct State { int a, b; };\n"), notes);
+}
+
+#[test]
+fn rust_shader_changes_invalidate_translation_but_replay_changes_do_not() {
+    let vk = tree("nvn");
+    let first = stamp(&vk).unwrap();
+    assert_eq!(edit(&vk, NVN, "fn valid() -> bool { true }\r\n"), first);
+    assert_eq!(edit(&vk, "../../game/crates/hos-nvn/src/records/replay.rs", "mod shader;\nfn draw() {}\n"), first);
+    assert_ne!(edit(&vk, NVN, "fn valid() -> bool { false }\n"), first);
 }

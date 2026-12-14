@@ -15,6 +15,8 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -92,9 +94,21 @@ struct Code {   // (the fixture's: a stage's tags, from its code and its control
 };
 static uint32_t fx_parse_watch;   // (a case's: the parses of code with this tag, counted)
 static int fx_parsed;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+extern "C" nvn_stage_end_fn hos_nvn_replay_stage_end;
+extern "C" nvn_code_key_fn hos_nvn_replay_code_key;
+extern "C" nvn_control_layout_fn hos_nvn_replay_control_layout;
+static nvn_stage_end_fn* transfer_stage_end() { return hos_nvn_replay_stage_end; }
+static nvn_code_key_fn* transfer_code_key() { return hos_nvn_replay_code_key; }
+static nvn_control_layout_fn* transfer_control_layout() { return hos_nvn_replay_control_layout; }
+#else
+static nvn_stage_end_fn* transfer_stage_end() { return nullptr; }
+static nvn_code_key_fn* transfer_code_key() { return nullptr; }
+static nvn_control_layout_fn* transfer_control_layout() { return nullptr; }
+#endif
 #include "cut/nvn_keep_head.inc"
 #include "cut/nvn_keep_kept.inc"
-Code parse_code(const uint8_t *ctl, const std::vector<uint8_t> &area, uint64_t key) {
+Code parse_code(const uint8_t *ctl, std::span<const uint8_t> area, uint64_t key) {
     Code c;
     uint16_t st;
     std::memcpy(&st, ctl + 0x56, 2);
@@ -119,7 +133,6 @@ static std::unordered_map<uint64_t, State> qstates;
 #include "cut/nvn_keep_codes.inc"
 void cs_layout_forget(uint64_t serial);   // (vk_bank.cpp's, cut below)
 #include "cut/nvn_keep_released.inc"
-static const uint8_t *seed_cs_control = nullptr;   // (vk_bank.cpp's: none here)
 namespace {   // (vk_bank.cpp's, which the cut closes)
 #include "cut/nvn_keep_bank.inc"
 static std::mutex replay_mu;
@@ -504,6 +517,24 @@ int program_keep_case(const char *k) {
         present();
         draws(A_TAG, A_CTL_TAG, "a draw on the queue's state, other serials of the program's count slot bound since");
         if (!fails) std::printf("PASS: %s: serials that share a count slot do not hide a program a queue's state binds\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "cs_during")) {
+        fx_stage(D_CODE, D_CTL, D_TAG, D_CTL_TAG);
+        stage_type(D_CTL, 5);
+        fx_mem[D_CTL + 0xb2] = 3;
+        fx_set_shaders(D_CODE, D_CTL);
+        fx_submit(fx_record(0));
+        replay_until(1);
+        fx_read_at = D_CTL + 0x58;
+        fx_on_read = [] {
+            fx_set_shaders(B_CODE, B_CTL);   // release and reuse while the live control read is in flight
+            fx_mem[D_CTL + 0xb2] = 7;
+        };
+        const CsLayout l = cs_layout(state);
+        CHECK(!fx_on_read, "FAIL: compute control was never read");
+        CHECK(l.ssbo == 3, "FAIL: own code: a release during layout lookup returned %u storage buffers", l.ssbo);
+        if (!fails) std::printf("PASS: %s: a release during a control read uses the retained layout\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "compute")) {

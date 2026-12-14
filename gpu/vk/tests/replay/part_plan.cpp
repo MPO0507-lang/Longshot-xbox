@@ -1,6 +1,6 @@
 // RX_VK_PART_PLAN (vk_replay.cpp plan_run, cut; parallel-replay.md): a walk of a command buffer ahead of its replay, with the
 // state alone, that says where its parts end and the state each begins with, against a model of the replay on made-up op
-// streams; its mutants are the old controls. And the replay applies every state op through apply_state, which the walk shares.
+// streams. Both paths use apply_state and can group consecutive updates through apply_state_run.
 #include "check.h"
 #include "source_text.h"
 #include "std_all.h"
@@ -61,7 +61,8 @@ static bool draw_pass_open() { return pass_open_now; }
 static bool part_ends_before_draw() { return before_draw; }
 typedef struct VkQueryPool_T* VkQueryPool;
 #define VK_NULL_HANDLE nullptr
-struct DrawArgs { VkQueryPool occ_pool = nullptr; uint32_t occ_query = 0; };
+#include "cut/part_draw_args.inc"
+;
 static uint64_t rec_part_next = 0;
 static volatile uint64_t* occ_host = nullptr;
 static uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;
@@ -85,8 +86,9 @@ static VkQueryPool occ_pool = VK_NULL_HANDLE;
 #include "cut/part_occ_report.inc"
 ;
 static std::deque<OccReport> occ_pending;
-static unsigned short_copies;
+static unsigned short_copies, clear_calls, mesh_checks;
 #include "cut/part_payload.inc"
+#include "cut/wo_decode_clear.inc"
 #include "cut/part_occ_struct.inc"
 ;
 static unsigned push_bytes, view_temps, handle_stores, buffer_stores, program_stores;
@@ -104,10 +106,11 @@ static bool occ_list_grow(std::vector<uint64_t>& list) {
 #include "cut/part_walk.inc"
 
 #ifdef LS_NVN_PARITY
-extern "C" void hos_nvn_vertex(uint8_t*, const void*, uint32_t, int, int);
+extern "C" void hos_nvn_emit_vertices(uint8_t*, nvn_cmd*, const void*, uint32_t, int, int);
 extern "C" void hos_nvn_bind_state(uint8_t*, const void*, int, size_t);
 extern "C" void hos_nvn_push_const(uint8_t*, const void*, uint32_t, uint32_t);
 extern "C" void hos_nvn_update_ub(uint8_t*, const void*, uint32_t, uint64_t);
+extern "C" void hos_nvn_copy_image(uint8_t*, const void*, const void*, int);
 extern "C" nvn_p_update_ub hos_nvn_replay_update(const uint8_t*, uint32_t);
 extern "C" uint32_t hos_nvn_replay_signal(const nvn_p_signal*, uint32_t*, uint32_t, int (*)(uint64_t, void*, uint64_t));
 extern "C" int hos_nvn_capture_submit(const uint64_t*, int, void*, nvn_append_reports);
@@ -126,17 +129,96 @@ static int count_submit(const uint64_t* handles, int n, void* list, nvn_append_r
 extern "C" int hos_nvn_capture_signal(uint64_t, uint32_t);
 extern "C" int hos_nvn_capture_pending();
 extern "C" size_t hos_nvn_report_first(const uint64_t*, size_t, uint64_t, uint64_t);
-extern "C" int hos_nvn_query_sum(uint64_t*, size_t);
 extern "C" void hos_nvn_query_copy(uint64_t*, const volatile uint64_t*, uint64_t, size_t);
 extern "C" void hos_nvn_query_clear(volatile uint64_t*, size_t);
 extern "C" uint64_t hos_nvn_report_next(nvn_report_slot*, uint64_t*, uint64_t);
-extern "C" int hos_nvn_query_room(uint64_t*, uint64_t, uint64_t, uint64_t (*)());
-extern "C" int hos_nvn_report_current(const nvn_report_slot*, uint64_t, uint64_t, uint64_t, int (*)(uint64_t, void*, uint64_t));
+extern "C" int hos_nvn_query_begin(void*, uint64_t*, uint64_t, uint64_t, uint64_t (*)());
+extern "C" void hos_nvn_query_reset(void*, int);
+extern "C" int hos_nvn_query_take(void*, int, int (*)());
+extern "C" size_t hos_nvn_plan_counters(void*, uint64_t*, const uint8_t*, size_t);
+extern "C" nvn_reset_counter_fn hos_nvn_reset_counter;
+extern "C" nvn_wait_fn hos_nvn_replay_wait;
+extern "C" nvn_clear_buffer_fn hos_nvn_replay_clear_buffer;
+extern "C" nvn_copy_cpu_fn hos_nvn_replay_copy_cpu;
+extern "C" nvn_fill_cpu_fn hos_nvn_replay_fill_cpu;
+extern "C" nvn_copy_layout_fn hos_nvn_replay_copy_layout;
+extern "C" nvn_copy_region_fn hos_nvn_replay_copy_region;
+extern "C" nvn_clear_area_fn hos_nvn_replay_clear_area;
+extern "C" nvn_copy_action_fn hos_nvn_replay_copy_action;
+extern "C" nvn_bc_copy_fn hos_nvn_replay_bc_copy;
+extern "C" nvn_texels_fn hos_nvn_replay_texels;
+extern "C" nvn_vk_format_fn hos_nvn_replay_format;
+extern "C" nvn_swizzle_fn hos_nvn_replay_swizzle;
+extern "C" nvn_view_range_fn hos_nvn_replay_view_range;
+extern "C" nvn_texture_key_fn hos_nvn_replay_texture_key;
+extern "C" nvn_view_format_fn hos_nvn_replay_view_format;
+extern "C" nvn_buffer_view_fn hos_nvn_replay_buffer_view;
+extern "C" nvn_sampler_fn hos_nvn_replay_sampler;
+extern "C" nvn_handle_bank_fn hos_nvn_replay_handle_bank;
+extern "C" nvn_constant_bank_fn hos_nvn_replay_constant_bank;
+extern "C" nvn_pointer_table_fn hos_nvn_replay_pointer_table;
+extern "C" nvn_control_layout_fn hos_nvn_replay_control_layout;
+extern "C" nvn_bank_word_fn hos_nvn_replay_bank_word;
+extern "C" nvn_sampler_store_fn hos_nvn_replay_sampler_store;
+extern "C" nvn_texture_store_fn hos_nvn_replay_texture_store;
+extern "C" nvn_texture_answer_fn hos_nvn_replay_texture_answer;
+extern "C" nvn_handle_table_fn hos_nvn_replay_handle_table;
+extern "C" nvn_bank_range_fn hos_nvn_replay_bank_range;
+extern "C" nvn_pick_key_fn hos_nvn_replay_pick_key;
+extern "C" nvn_match_pick_fn hos_nvn_replay_match_pick;
+extern "C" nvn_stage_end_fn hos_nvn_replay_stage_end;
+extern "C" nvn_code_key_fn hos_nvn_replay_code_key;
+extern "C" nvn_stage_info_fn hos_nvn_replay_stage_info;
+extern "C" nvn_handle_pair_fn hos_nvn_replay_handle_pair;
+extern "C" nvn_inline_range_fn hos_nvn_replay_inline_range;
+extern "C" nvn_user_words_fn hos_nvn_replay_user_words;
+extern "C" nvn_ub_gap_fn hos_nvn_replay_ub_gap;
+extern "C" nvn_ub_word_fn hos_nvn_replay_ub_word;
+extern "C" nvn_ub_slot_fn hos_nvn_replay_ub_slot;
+extern "C" nvn_game_barrier_fn hos_nvn_replay_game_barrier;
+extern "C" nvn_mesh_scan_fn hos_nvn_replay_mesh_scan;
+extern "C" nvn_mesh_copies_fn hos_nvn_replay_mesh_copies;
+extern "C" nvn_mesh_direct_fn hos_nvn_replay_mesh_direct;
+extern "C" nvn_fragment_mask_fn hos_nvn_replay_fragment_mask;
+extern "C" nvn_vertex_formats_fn hos_nvn_replay_vertex_formats;
+extern "C" nvn_quad_indices_fn hos_nvn_replay_quad_indices;
+extern "C" nvn_u8_extent_fn hos_nvn_replay_u8_extent;
+extern "C" nvn_u8_widen_fn hos_nvn_replay_u8_widen;
+extern "C" const nvn_draw_maps hos_nvn_replay_draw_maps_v2;
+extern "C" const int8_t hos_nvn_replay_topology[16];
+extern "C" nvn_buffer_run_fn hos_nvn_replay_buffer_run;
+extern "C" nvn_handle_run_fn hos_nvn_replay_handle_run;
+extern "C" nvn_descriptor_run_fn hos_nvn_replay_descriptor_run;
+extern "C" nvn_dynamic_fn hos_nvn_replay_dynamic;
+extern "C" nvn_raster_values_fn hos_nvn_replay_raster_values;
+extern "C" nvn_clear_rect_fn hos_nvn_replay_clear_rect;
+extern "C" nvn_state_run_fn hos_nvn_replay_state_run;
+static int count_mesh_checks(const uint8_t* a, uint32_t n) {
+    ++mesh_checks;
+    return hos_nvn_replay_mesh_direct(a, n);
+}
+static unsigned counter_batches;
+static size_t count_counters(void* state, uint64_t* samples, const uint8_t* p, size_t limit) {
+    ++counter_batches;
+    return hos_nvn_plan_counters(state, samples, p, limit);
+}
+extern "C" nvn_report_visible_fn hos_nvn_report_visible;
+extern "C" nvn_query_publish_fn hos_nvn_query_publish;
+extern "C" size_t hos_nvn_query_span(const nvn_query_report*, size_t, size_t);
+extern "C" void hos_nvn_replay_draw(void*, uint32_t, const uint8_t*, uint32_t);
+extern "C" uint64_t hos_nvn_replay_dispatch(uint32_t*, uint32_t, const uint8_t*, uint32_t);
+extern "C" int hos_nvn_replay_clear(void*, uint32_t, const uint8_t*, uint32_t);
+extern "C" nvn_counter_fn hos_nvn_replay_counter;
+static int count_clear(void* dst, uint32_t op, const uint8_t* a, uint32_t n) {
+    ++clear_calls;
+    return hos_nvn_replay_clear(dst, op, a, n);
+}
 extern "C" void hos_nvn_viewports(uint8_t*, const void*, int, int);
 extern "C" void hos_nvn_stencil(uint8_t*, const uint64_t*, int);
-extern "C" void hos_nvn_bind_array(uint8_t*, const void*, uint32_t, int, int, int, uint64_t, int);
-extern "C" void hos_nvn_buffers(uint8_t*, const NVNbufferRange*, uint32_t, int, int, int);
-extern "C" void hos_nvn_bind_program(uint8_t*, const void*, int, int);
+extern "C" void hos_nvn_emit_array(uint8_t*, nvn_cmd*, const void*, uint32_t, int, int, int, uint64_t, int);
+extern "C" void hos_nvn_bind_ranges(uint8_t*, nvn_cmd*, const void*, const uint64_t*, uint32_t, unsigned,
+                                    const NVNbufferRange*);
+extern "C" void hos_nvn_emit_program(uint8_t*, nvn_cmd*, const void*, int, int);
 extern "C" void hos_nvn_targets(uint8_t*, int, const nvn_attachment*);
 extern "C" void hos_nvn_replay_targets(nvn_p_set_rt*, uint64_t*, const uint8_t*, uint32_t);
 extern "C" uint32_t hos_nvn_replay_condition(nvn_p_render_cond*, const uint8_t*, uint32_t, const void*, nvn_condition_read);
@@ -144,6 +226,41 @@ extern "C" void hos_nvn_replay_inputs(void*, uint32_t, const uint8_t*, uint32_t)
 extern "C" void hos_nvn_replay_raster(void*, uint32_t, const uint8_t*, uint32_t);
 extern "C" int32_t hos_nvn_replay_handles(void*, uint64_t*, uint64_t*, uint32_t, const uint8_t*, uint32_t);
 extern "C" int32_t hos_nvn_replay_buffers(void*, uint64_t*, uint64_t*, uint32_t, const uint8_t*, uint32_t);
+static unsigned scalar_binds, buffer_runs, scalar_handles, handle_runs, descriptor_runs;
+static unsigned scalar_state, state_runs;
+static size_t count_state_run(void* inputs, void* raster, const uint8_t* p, size_t limit) {
+    ++state_runs;
+    return hos_nvn_replay_state_run(inputs, raster, p, limit);
+}
+static void count_inputs(void* dst, uint32_t op, const uint8_t* p, uint32_t size) {
+    ++scalar_state;
+    hos_nvn_replay_inputs(dst, op, p, size);
+}
+static void count_raster(void* dst, uint32_t op, const uint8_t* p, uint32_t size) {
+    ++scalar_state;
+    hos_nvn_replay_raster(dst, op, p, size);
+}
+static int32_t count_handles(void* dst, uint64_t* gen, uint64_t* stages, uint32_t op, const uint8_t* a, uint32_t n) {
+    ++scalar_handles;
+    return hos_nvn_replay_handles(dst, gen, stages, op, a, n);
+}
+static size_t count_handle_run(void* dst, uint64_t* gen, uint64_t* stages, const uint8_t* p, size_t limit) {
+    ++handle_runs;
+    return hos_nvn_replay_handle_run(dst, gen, stages, p, limit);
+}
+static int32_t count_bind(void* dst, uint64_t* gen, uint64_t* storage, uint32_t op, const uint8_t* a, uint32_t n) {
+    ++scalar_binds;
+    return hos_nvn_replay_buffers(dst, gen, storage, op, a, n);
+}
+static size_t count_buffer_run(void* dst, uint64_t* gen, uint64_t* storage, uint64_t* uniform, const uint8_t* p, size_t limit) {
+    ++buffer_runs;
+    return hos_nvn_replay_buffer_run(dst, gen, storage, uniform, p, limit);
+}
+static size_t count_descriptor_run(void* buffers, void* handles, uint64_t* gen, uint64_t* storage, uint64_t* uniform,
+                                   uint64_t* tex, const uint8_t* p, size_t limit) {
+    ++descriptor_runs;
+    return hos_nvn_replay_descriptor_run(buffers, handles, gen, storage, uniform, tex, p, limit);
+}
 extern "C" nvn_program_update hos_nvn_replay_program(nvn_prog*, uint64_t*, uint32_t, const uint8_t*, uint32_t);
 extern "C" uint32_t hos_nvn_replay_push(uint8_t*, uint32_t*, const uint8_t*, uint32_t);
 static uint32_t track_push(uint8_t* dst, uint32_t* used, const uint8_t* payload, uint32_t len) {
@@ -151,12 +268,255 @@ static uint32_t track_push(uint8_t* dst, uint32_t* used, const uint8_t* payload,
     push_bytes += written;
     return written;
 }
-static const nvn_replay_ops test_ops{hos_nvn_replay_inputs, track_push, hos_nvn_replay_raster, hos_nvn_replay_handles,
-                                     hos_nvn_replay_buffers, hos_nvn_replay_program, hos_nvn_replay_targets,
+static const nvn_replay_ops test_ops{count_inputs, track_push, count_raster, count_handles,
+                                     count_bind, hos_nvn_replay_program, hos_nvn_replay_targets,
                                      hos_nvn_replay_condition, hos_nvn_replay_update, hos_nvn_replay_signal,
                                      count_submit, hos_nvn_capture_signal, hos_nvn_capture_pending, hos_nvn_report_first,
-                                     hos_nvn_query_sum, hos_nvn_query_copy, hos_nvn_query_clear,
-                                     hos_nvn_report_next, hos_nvn_report_current, hos_nvn_query_room};
+                                     hos_nvn_query_copy, hos_nvn_query_clear,
+                                     hos_nvn_report_next, hos_nvn_query_begin,
+                                     hos_nvn_query_reset, hos_nvn_query_take, count_counters, hos_nvn_report_visible,
+                                     hos_nvn_query_publish, hos_nvn_query_span, hos_nvn_replay_draw, hos_nvn_replay_dispatch,
+                                     count_clear, hos_nvn_replay_counter, hos_nvn_reset_counter, hos_nvn_replay_wait,
+                                     hos_nvn_replay_clear_buffer, hos_nvn_replay_copy_cpu, hos_nvn_replay_fill_cpu,
+                                     hos_nvn_replay_copy_layout, hos_nvn_replay_copy_region, hos_nvn_replay_clear_area,
+                                     hos_nvn_replay_copy_action, hos_nvn_replay_bc_copy, hos_nvn_replay_texels,
+                                     hos_nvn_replay_format, hos_nvn_replay_swizzle, hos_nvn_replay_view_range,
+                                     hos_nvn_replay_texture_key, hos_nvn_replay_view_format, hos_nvn_replay_buffer_view,
+                                     hos_nvn_replay_sampler, hos_nvn_replay_handle_bank, hos_nvn_replay_constant_bank,
+                                     hos_nvn_replay_pointer_table, hos_nvn_replay_control_layout, hos_nvn_replay_bank_word,
+                                     hos_nvn_replay_sampler_store, hos_nvn_replay_texture_store, hos_nvn_replay_texture_answer,
+                                     hos_nvn_replay_handle_table, hos_nvn_replay_bank_range, hos_nvn_replay_pick_key,
+                                     hos_nvn_replay_stage_end, hos_nvn_replay_code_key, hos_nvn_replay_stage_info,
+                                     hos_nvn_replay_handle_pair, hos_nvn_replay_inline_range, hos_nvn_replay_user_words,
+                                     hos_nvn_replay_ub_gap, hos_nvn_replay_ub_word, hos_nvn_replay_ub_slot,
+                                     hos_nvn_replay_game_barrier, hos_nvn_replay_mesh_scan, hos_nvn_replay_mesh_copies,
+                                     count_mesh_checks, hos_nvn_replay_fragment_mask, hos_nvn_replay_vertex_formats,
+                                     hos_nvn_replay_quad_indices, &hos_nvn_replay_draw_maps_v2, hos_nvn_replay_topology,
+                                     count_buffer_run, count_handle_run, count_state_run, hos_nvn_replay_match_pick,
+                                     count_descriptor_run, hos_nvn_replay_dynamic, hos_nvn_replay_raster_values,
+                                     hos_nvn_replay_clear_rect, sizeof(nvn_draw_maps),
+                                     hos_nvn_replay_u8_extent, hos_nvn_replay_u8_widen};
+
+TEST_CASE("a shorter host table or draw map clears the installed routes") {
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    CHECK(replay_ops.load() == &test_ops);
+    mkwvk_nvn_replay_v2(&test_ops, offsetof(nvn_replay_ops, draw_maps_bytes));
+    CHECK(replay_ops.load() == nullptr);
+    mkwvk_nvn_replay_v2(&test_ops, offsetof(nvn_replay_ops, u8_extent));
+    CHECK(replay_ops.load() == nullptr);
+    auto old = test_ops;
+    old.u8_widen = nullptr;
+    mkwvk_nvn_replay_v2(&old, sizeof old);
+    CHECK(replay_ops.load() == nullptr);
+    old = test_ops;
+    old.draw_maps_bytes = offsetof(nvn_draw_maps, cull);
+    mkwvk_nvn_replay_v2(&old, sizeof old);
+    CHECK(replay_ops.load() == nullptr);
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
+TEST_CASE("wait replay samples once, rechecks guest memory and stops only once for a late CPU signal") {
+    constexpr uint64_t gpu = 0x10000;
+    struct { nvn_op_hdr h; nvn_p_wait_event w; } op{{NOP_WAIT_EVENT, 24}, {gpu, 0, 7}};
+    const auto* p = reinterpret_cast<const uint8_t*>(&op);
+    for (auto ops : {static_cast<const nvn_replay_ops*>(nullptr), &test_ops}) {
+        mkwvk_nvn_replay_v2(ops, ops ? sizeof test_ops : 0);
+        ev_values.clear();
+        cpu_events.clear();
+        event_reads = event_lookups = 0;
+        event_words[0] = 6;
+        event_words[1] = 7;
+        op.w = {gpu, 0, 7};
+        CHECK_FALSE(wait_met_at(p));
+        CHECK(wait_met_at(p));
+        CHECK(event_reads == 2);
+        CHECK(ev_values.empty());
+        static unsigned checks, locks;
+        static bool serial, late;
+        checks = locks = 0;
+        serial = late = true;
+        static constexpr auto met_wait_capture_on = [] { ++checks; return serial; };
+        static constexpr auto cpu_signal_uncaptured = [](uint64_t at) { ++locks; return at == gpu && late; };
+        const uint8_t *met_resumed_at = nullptr, *suspend_at = nullptr;
+        bool suspend_ok = true;
+        int64_t st_met_stops = 0, st_waits_met = 0, st_waits_unmet = 0, st_submits = 0;
+        auto replay = [&] {
+            const auto* a = p + 8;
+            const uint32_t avail = op.h.size - 8;
+            suspend_at = nullptr;
+            switch (op.h.op) {
+#include "cut/part_wait.inc"
+            }
+        };
+        replay();
+        CHECK(suspend_at == p);
+        CHECK(checks == 0);
+        ev_cpu_pending.emplace_back(gpu, 7);
+        ev_cpu_any = true;
+        replay();
+        CHECK(suspend_at == p);
+        CHECK(st_met_stops == 1);
+        CHECK(cpu_events.count(gpu) == 1);
+        met_resumed_at = p;
+        replay();
+        CHECK_FALSE(suspend_at);
+        CHECK(locks == 1);
+        met_resumed_at = nullptr;
+        serial = false;
+        replay();
+        CHECK_FALSE(suspend_at);
+        CHECK(locks == 1);
+        serial = true;
+        late = false;
+        op.w = {gpu, 1, ~0u};
+        replay();
+        CHECK_FALSE(suspend_at);
+        CHECK(st_waits_met == 3);
+        op.w.value = 0x80000007u;
+        replay();
+        CHECK(suspend_at == p);
+        suspend_ok = false;
+        replay();
+        CHECK_FALSE(suspend_at);
+        CHECK(st_waits_unmet == 1);
+        CHECK(locks == 2);
+        CHECK(checks == 3);
+        CHECK(event_reads == 3);
+        CHECK(event_lookups == 9);
+        op.w = {gpu, 0, 7};
+        op.h.size = 23;
+        short_copies = 0;
+        CHECK(wait_met_at(p));
+        replay();
+        CHECK(st_waits_met == 4);
+        CHECK(short_copies == (ops ? 0 : 2));
+        op.h.size = 24;
+    }
+    ev_values.clear();
+    cpu_events.clear();
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
+TEST_CASE("clear planning checks the same masks as replay and preserves raw float bits") {
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    for (uint32_t mask : {0u, 1u, 0x10u, 0x80000000u, ~0u}) {
+        const uint32_t words[]{0x80000000u, mask, 0x7fc01234u, ~mask, 0x80000000u, 0xff800000u};
+        uint8_t bytes[1 + sizeof words];
+        std::memcpy(bytes + 1, words, sizeof words);
+        const auto* a = bytes + 1;
+        for (unsigned n = 0; n <= sizeof words; ++n) {
+            const auto color = payload<nvn_p_clear_color>(a, n);
+            const auto ds = payload<nvn_p_clear_ds>(a, n);
+            const bool writes_color = color.mask & 15, writes_ds = ds.depth_mask || ds.stencil_mask;
+            nvn_p_clear_color out;
+            nvn_p_clear_ds depth;
+            CHECK(decode_clear<nvn_p_clear_color>(a, n) == writes_color);
+            CHECK(decode_clear<nvn_p_clear_ds>(a, n) == writes_ds);
+            CHECK(decode_clear(a, n, &out) == writes_color);
+            CHECK(decode_clear(a, n, &depth) == writes_ds);
+            CHECK(!std::memcmp(&out, &color, sizeof out));
+            CHECK(!std::memcmp(&depth, &ds, sizeof depth));
+        }
+    }
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
+TEST_CASE("topology keeps quads distinguishable and rejects out-of-range primitives without folding to a byte") {
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+    for (int prim : {INT32_MIN, -1, 0, 2, 4, 7, 8, 9, 14, 15, 16, 260, INT32_MAX}) {
+        for (auto op : {NOP_DRAW, NOP_DRAW_IDX, NOP_DRAW_INDIRECT}) {
+            std::array<uint8_t, sizeof(nvn_p_draw_indirect)> bytes{};
+            const auto offset = op == NOP_DRAW_INDIRECT ? offsetof(nvn_p_draw_indirect, prim) : 0;
+            std::memcpy(bytes.data() + offset, &prim, 4);
+            DrawArgs d;
+            decode_draw(d, op, bytes.data(), bytes.size());
+            CHECK(d.prim == prim);
+            const int want = prim == 0 ? 0 : prim == 4 || prim == 7 ? 3 : prim == 9 ? 5 : prim == 14 ? 10 : -1;
+            CHECK(d.vk_topology == want);
+        }
+    }
+    mkwvk_nvn_replay_v2(nullptr, 0);
+}
+
+TEST_CASE("draw replay agrees through every truncated field and preserves the query") {
+    const auto fields = [](const DrawArgs& d) {
+        return std::tie(d.prim, d.indexed, d.itype, d.count, d.first, d.base_vertex, d.base_instance, d.instances,
+                        d.ibuf, d.indirect, d.count_addr, d.max, d.stride, d.mesh, d.groups[0], d.groups[1], d.groups[2],
+                        d.first_task, d.occ_pool, d.occ_query, d.op);
+    };
+    alignas(8) uint8_t bytes[57];
+    auto* a = bytes + 1;   // also accept unaligned records
+    unsigned control_copies = 0, rust_copies = 0;
+    mkwvk_nvn_replay_v2(nullptr, 0);
+    for (uint32_t op : {NOP_DRAW, NOP_DRAW_IDX, NOP_DRAW_INDIRECT, NOP_DRAW_MESH}) {
+        for (int kind : {0, 1, 2}) {
+            for (int i = 0; i < 56; ++i) a[i] = uint8_t(137 * i + 191 + kind * 47);
+            if (op == NOP_DRAW_MESH) std::memcpy(a + offsetof(nvn_p_draw_mesh, kind), &kind, 4);
+            if (op == NOP_DRAW_INDIRECT && !kind) std::memset(a, 0, 4);
+            for (unsigned n = 0; n <= 56; ++n) {
+                DrawArgs oracle, actual;
+                actual.occ_pool = oracle.occ_pool = reinterpret_cast<VkQueryPool>(bytes);
+                actual.occ_query = oracle.occ_query = 65535;
+                actual.op = oracle.op = bytes;
+                short_copies = 0;
+                decode_draw(oracle, op, a, n);
+                control_copies += short_copies;
+                mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+                short_copies = 0;
+                decode_draw(actual, op, a, n);
+                mkwvk_nvn_replay_v2(nullptr, 0);
+                rust_copies += short_copies;
+                INFO("op ", op, " kind ", kind, " length ", n);
+                REQUIRE((fields(oracle) == fields(actual)));
+                CHECK(oracle.vk_topology == -2);
+                CHECK(actual.vk_topology == (actual.mesh ? -2 : hos_nvn_replay_topology[std::min((uint32_t)actual.prim, 15u)]));
+            }
+        }
+    }
+    // Both sides using the C++ decoder would also compare equal.
+    REQUIRE(control_copies == 3 * (sizeof(nvn_p_draw) + sizeof(nvn_p_draw_idx) +
+                                   sizeof(nvn_p_draw_indirect) + sizeof(nvn_p_draw_mesh)));
+    REQUIRE(rust_copies == 0);
+}
+
+TEST_CASE("compute dispatch keeps the split before launch and passes indirect addresses unchanged") {
+    const uint32_t words[]{0x80000001u, 0xabcdef98u, 0xffffffffu, 0xfeedbeefu};
+    uint8_t bytes[21]{};
+    const auto* a = bytes + 1;
+    std::memcpy(bytes + 1, words, sizeof words);
+    for (bool rust : {false, true}) {
+        mkwvk_nvn_replay_v2(rust ? &test_ops : nullptr, rust ? sizeof test_ops : 0);
+        for (bool enabled : {false, true}) {
+            short_copies = 0;
+            for (uint32_t op : {NOP_DISPATCH, NOP_DISPATCH_INDIRECT}) {
+                for (uint32_t avail = 0; avail <= 20; ++avail) {
+                    const nvn_op_hdr h{op, avail + 8};
+                    struct { bool render_enabled; } s{enabled};
+                    int cmd = 0, turf_actor = 19;
+                    auto skip_tail_before_dispatch = [](int& part, auto&) { CHECK(part++ == 0); };
+                    auto dispatch = [&](int& part, auto&, uint32_t x, uint32_t y, uint32_t z, uint64_t addr, int turf) {
+                        CHECK(part++ == 1);
+                        CHECK(turf == turf_actor);
+                        uint32_t grid[3]{1, 1, 1};
+                        uint64_t indirect = 0;
+                        if (op == NOP_DISPATCH) {
+                            std::memset(grid, 0, sizeof grid);
+                            std::memcpy(grid, a, std::min<size_t>(avail, sizeof grid));
+                        } else std::memcpy(&indirect, a, std::min<size_t>(avail, sizeof indirect));
+                        CHECK((grid[0] == x && grid[1] == y && grid[2] == z && indirect == addr));
+                    };
+                    switch (h.op) {
+#include "cut/part_dispatch.inc"
+                    }
+                    CHECK(cmd == (enabled ? 2 : 0));
+                }
+            }
+            std::printf("dispatch: rust %d enabled %d C++ short copies %u\n", rust, enabled, short_copies);
+            CHECK(short_copies == (enabled && !rust ? sizeof(nvn_p_dispatch) + sizeof(nvn_p_dispatch_indirect) : 0));
+        }
+        mkwvk_nvn_replay_v2(nullptr, 0);
+    }
+}
 
 TEST_CASE("state agrees across planner, replay, packed producer and short payloads") {
     static NvnState reference{}, actual{};
@@ -175,9 +535,9 @@ TEST_CASE("state agrees across planner, replay, packed producer and short payloa
         ref_views += view_temps;
         ref_stores += handle_stores;
         short_copies = push_bytes = view_temps = handle_stores = 0;
-        mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         const bool got = apply_state<true>(actual, op, a, bytes, gens, cond);
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         after += short_copies;
         got_bytes += push_bytes;
         got_views += view_temps;
@@ -192,17 +552,23 @@ TEST_CASE("state agrees across planner, replay, packed producer and short payloa
     for (int n = 16; n >= 0; --n) {
         for (size_t i = 0; i < sizeof src; ++i) src[i] = uint8_t(137 * i + n);
         for (uint32_t op : {NOP_BIND_VATTR, NOP_BIND_VSTREAM}) {
-            hos_nvn_vertex(record, src, op, 0, n);
+            nvn_cmd cmd{};
+            hos_nvn_emit_vertices(record, &cmd, src, op, 0, n);
             nvn_op_hdr h;
             std::memcpy(&h, record, sizeof h);
             REQUIRE(h.op == op);
+            REQUIRE(cmd.cmd_used == h.size);
+            REQUIRE(cmd.hw_used == (op == NOP_BIND_VATTR ? 68u : 4u * (16 + n)));
             REQUIRE(run(op, record + 8, h.size - 8));
         }
         for (int first = 0; first <= 16 - n; ++first) {
-            hos_nvn_vertex(record, src, NOP_BIND_VBUF, first, n);
+            nvn_cmd cmd{};
+            hos_nvn_emit_vertices(record, &cmd, src, NOP_BIND_VBUF, first, n);
             nvn_op_hdr h;
             std::memcpy(&h, record, sizeof h);
             REQUIRE(h.op == NOP_BIND_VBUF);
+            REQUIRE(cmd.cmd_used == h.size);
+            REQUIRE(cmd.hw_used == 24u * n);
             REQUIRE(run(h.op, record + 8, h.size - 8));
         }
         const size_t widths[] = {8, 4, 4, 10, 4, 8};
@@ -302,10 +668,16 @@ TEST_CASE("state agrees across planner, replay, packed producer and short payloa
     std::printf("raster replay: %u pairs\n", pairs - start);
     const unsigned binds = pairs;
     uint64_t handles[32];
+    auto handle_array = [&](uint32_t op, int stage, int first, int n, uint64_t guest) {
+        nvn_cmd cmd{};
+        hos_nvn_emit_array(record, &cmd, handles, op, stage, first, n, guest, op != NOP_BIND_TEX);
+        REQUIRE(cmd.cmd_used == 32 + 8u * n);
+        REQUIRE(cmd.hw_used == 16 + (op == NOP_BIND_TEX ? 4u : 8u) * n);
+    };
     for (unsigned i = 0; i < 32; ++i) handles[i] = UINT64_MAX - i;
     reference.bind_gen = UINT64_MAX;
     for (uint32_t op : {NOP_BIND_TEX, NOP_BIND_SAMP, NOP_BIND_IMG}) {
-        hos_nvn_bind_array(record, handles, op, 7, 0, 32, UINT64_MAX, 0);
+        handle_array(op, 7, 0, 32, UINT64_MAX);
         for (int i = 0; i < 128; ++i) REQUIRE(run(op, record + 8, 280));
     }
     CHECK(reference.bind_gen == 2);
@@ -318,14 +690,14 @@ TEST_CASE("state agrees across planner, replay, packed producer and short payloa
         const int limit = op == NOP_BIND_IMG ? 32 : 128;
         for (int stage : {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, INT32_MAX}) {
             for (int first : {-1, 0, 1, limit - 1, limit}) {
-                for (int n : {0, 1, 2, 7, 16, 31, 32}) {
+                for (int n = 0; n <= 32; ++n) {
                     handles[n % 32] ^= (uint64_t(n) + 1) << 32;
-                    hos_nvn_bind_array(record, handles, op, stage, first, n, 0, 0);
+                    handle_array(op, stage, first, n, 0);
                     REQUIRE(run(op, record + 8, 24 + n * 8));
                 }
             }
         }
-        hos_nvn_bind_array(record, handles, op, 5, 0, 32, UINT64_MAX, 0);
+        handle_array(op, 5, 0, 32, UINT64_MAX);
         std::memmove(a, record + 8, 280);
         for (unsigned len = 0; len <= 280; ++len) REQUIRE(run(op, a, len));
         for (int first : {0, limit - 1, INT32_MAX}) {
@@ -336,7 +708,7 @@ TEST_CASE("state agrees across planner, replay, packed producer and short payloa
             }
         }
     }
-    CHECK(bad_stages == 3 * 2 * 5 * 7);
+    CHECK(bad_stages == 3 * 2 * 5 * 33);
     for (uint32_t op : {NOP_SET_TEX_POOL, NOP_SET_SAMP_POOL}) {
         REQUIRE(run(op, a, 0));
         REQUIRE(run(op, a, 8));
@@ -379,12 +751,12 @@ static void check_conditions() {
                         const bool oracle = ordered && calls == want && cond_ring_at == at + 1;
                         before += short_copies;
                         short_copies = calls = 0;
-                        mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+                        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
                         const bool plan = apply_state<false>(planner, NOP_RENDER_COND, buf + 1, len, gens, read);
                         const bool quiet = ordered && calls == want && cond_ring_at == at + 1;
                         calls = 0;
                         const bool got = apply_state<true>(actual, NOP_RENDER_COND, buf + 1, len, gens, read);
-                        mkwvk_nvn_replay_v1(nullptr, 0);
+                        mkwvk_nvn_replay_v2(nullptr, 0);
                         force_condition = false;
                         after += short_copies;
                         (r.snapped ? snapped_reads : live_reads) += calls;
@@ -419,7 +791,7 @@ TEST_CASE("the capture ring retains the last 256 unmet waits, including shared a
         std::fill_n(bh_waits, 256, BhWait{});
         bh_waits_n = signal_scans = present_scans = 0;
         bh_cpu_value.clear();
-        if (rust) mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        if (rust) mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         std::vector<uint8_t> answers;
         const auto signal = [&](uint64_t gpu, uint32_t value) {
             const bool met = bh_signal_meets(gpu, value);
@@ -464,7 +836,7 @@ TEST_CASE("the capture ring retains the last 256 unmet waits, including shared a
             if (i % 3 == 0) signal(gpu, value);
             else wait(gpu, i % 4, value);
         }
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         std::printf("capture ring: mode %d, %zu decisions, signal scans %u, present scans %u\n",
                     rust, answers.size(), signal_scans, present_scans);
         if (!rust) reference = answers;
@@ -482,7 +854,7 @@ TEST_CASE("event signals drain pending CPU writes and keep stream and GPU values
         ev_values.clear();
         cpu_events.clear();
         event_lookups = 0;
-        if (rust) mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        if (rust) mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         for (unsigned i = 0; i < 2048; ++i) {
             const uint64_t gpu = 0x10000 + i;
             const uint32_t mask = i & 1 ? 0xffffu : UINT32_MAX;
@@ -513,12 +885,45 @@ TEST_CASE("event signals drain pending CPU writes and keep stream and GPU values
             }
         }
         lookups[rust] = event_lookups;
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
     }
     std::printf("event signals: 4096 pairs, map lookups %u and %u, guest reads %u and %u\n",
                 lookups[0], lookups[1], reads[0], reads[1]);
     CHECK(lookups[1] == 4096);
     CHECK(reads[1] == 1280);
+}
+
+TEST_CASE("texture copies retain texture identities and snapshot both views and regions") {
+    nvn_tex from{}, to{};
+    alignas(8) uint8_t record[8 + sizeof(nvn_p_copy_tt)];
+    {
+        nvn_view src{}, dst{};
+        src.set_levels = dst.set_layers = true;
+        src.base_level = 3;
+        dst.min_layer = 0x4321;
+        NVNcopyRegion r{2, 4, 6, 8, 10, 12};
+        struct Image { nvn_attachment attachment; const void* region; };
+        const Image a{{&from, &src}, &r}, b{{&to, &dst}, &r};
+        hos_nvn_copy_image(record, &a, &b, 17);
+        src.base_level = dst.min_layer = 0;
+        r.width = 0;
+    }
+    // A replay segment can start at an unaligned address. Keep the pointers
+    // complete while truncating either view, then check zero extension.
+    alignas(8) uint8_t bytes[1 + sizeof(nvn_p_copy_tt)];
+    std::memcpy(bytes + 1, record + 8, sizeof bytes - 1);
+    const auto full = payload<nvn_p_copy_tt>(bytes + 1, sizeof bytes - 1);
+    CHECK((full.src == &from && full.dst == &to && full.has_sv && full.has_dv));
+    CHECK((full.sv.set_levels && full.sv.base_level == 3 && full.dv.set_layers && full.dv.min_layer == 0x4321));
+    CHECK((full.sr.width == 8 && full.dr.width == 8 && full.flags == 17));
+    for (unsigned n = 0; n <= 2 * sizeof(nvn_view); ++n) {
+        const auto prefix = payload<nvn_p_copy_tt>(bytes + 1, offsetof(nvn_p_copy_tt, sv) + n);
+        uint8_t expected[2 * sizeof(nvn_view)]{};
+        std::memcpy(expected, bytes + 1 + offsetof(nvn_p_copy_tt, sv), n);
+        CHECK(std::memcmp(&prefix.sv, expected, sizeof(nvn_view)) == 0);
+        CHECK(std::memcmp(&prefix.dv, expected + sizeof(nvn_view), sizeof(nvn_view)) == 0);
+        CHECK((!prefix.has_sv && !prefix.has_dv));
+    }
 }
 
 TEST_CASE("uniform updates borrow exactly the recorded bytes, excluding alignment padding") {
@@ -527,9 +932,9 @@ TEST_CASE("uniform updates borrow exactly the recorded bytes, excluding alignmen
     unsigned pairs = 0;
     const auto compare = [&](uint32_t len, uint64_t dst, uint64_t n) {
         const auto ref = decode_update(a, len);
-        mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         const auto got = decode_update(a, len);
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         REQUIRE((got.dst == ref.dst && got.size == ref.size));
         REQUIRE(got.size == n);
         if (n) {
@@ -569,9 +974,9 @@ TEST_CASE("every render target command changes the serial, even a repeated clear
         const bool ref = apply_state<false>(reference, NOP_SET_RT, a, len, gens, cond);
         before += short_copies;
         short_copies = 0;
-        mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         const bool got = apply_state<true>(actual, NOP_SET_RT, a, len, gens, cond);
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         after += short_copies;
         const auto expected = pairs++;
         return ref && got && actual.rt_serial == expected && !std::memcmp(&actual, &reference, sizeof actual);
@@ -606,12 +1011,12 @@ TEST_CASE("snapshot and pointer program replay retain bind generations and repla
         const bool ref = apply_state<false>(reference, NOP_BIND_PROGRAM, a, bytes, gens, cond);
         ref_stores += program_stores;
         program_stores = 0;
-        mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         const bool plan = apply_state<false>(planner, NOP_BIND_PROGRAM, a, bytes, gens, cond);
         const bool quiet = rebound_calls == 0;
         program_stores = 0;
         const bool got = apply_state<true>(actual, NOP_BIND_PROGRAM, a, bytes, gens, cond);
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         got_stores += program_stores;
         ++pairs;
         return ref && plan && got && quiet && rebound_calls == unsigned(snapshot) &&
@@ -623,7 +1028,11 @@ TEST_CASE("snapshot and pointer program replay retain bind generations and repla
     live.nstage = 1;
     live.sd[0] = {0x7000, 0x8000};
     live.serial = 17;
-    hos_nvn_bind_program(record, &live, 0x1f, 1);
+    nvn_cmd cmd{};
+    hos_nvn_emit_program(record, &cmd, &live, 0x1f, 1);
+    REQUIRE(cmd.cmd_used == 136);
+    REQUIRE(cmd.hw_used == 24);
+    REQUIRE(cmd.last_rec == 24);
     live.serial = 18;
     for (unsigned i = 0; i < 128; ++i) REQUIRE(run(record + 8, 128, true));
     CHECK(reference.prog.serial == 17);
@@ -640,13 +1049,19 @@ TEST_CASE("snapshot and pointer program replay retain bind generations and repla
         REQUIRE(run(record + 1, 128, true));
     }
     live.nstage = 0;
-    hos_nvn_bind_program(record, &live, 0, 0);
+    hos_nvn_emit_program(record, &cmd, &live, 0, 0);
+    REQUIRE(cmd.cmd_used == 160);
+    REQUIRE(cmd.hw_used == 48);
+    REQUIRE(cmd.last_rec == 24);
     const auto old = reference.bind_gen;
     REQUIRE(run(record + 8, 16, false));
     REQUIRE(run(record + 8, 16, false));
     CHECK(reference.bind_gen == old + 2);
     CHECK(!reference.has_prog);
-    hos_nvn_bind_program(record, nullptr, 0, 0);
+    hos_nvn_emit_program(record, &cmd, nullptr, 0, 0);
+    REQUIRE(cmd.cmd_used == 184);
+    REQUIRE(cmd.hw_used == 72);
+    REQUIRE(cmd.last_rec == 24);
     REQUIRE(run(record + 8, 128, false));
     CHECK(reference.bind_gen == old + 2);
     CHECK(reference.prog.serial == 18);
@@ -663,9 +1078,9 @@ TEST_CASE("buffer replay preserves each changed slot and the queue's separate UB
         const bool ref = apply_state<false>(reference, op, a, bytes, [&] { ++ref_lookups; return ref_gen.data(); }, cond);
         ref_stores += buffer_stores;
         buffer_stores = 0;
-        mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         const bool got = apply_state<true>(actual, op, a, bytes, [&] { ++got_lookups; return got_gen.data(); }, cond);
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         got_stores += buffer_stores;
         ++pairs;
         if (!ref || !got || ref_gen != got_gen || std::memcmp(&actual, &reference, sizeof actual)) {
@@ -676,9 +1091,23 @@ TEST_CASE("buffer replay preserves each changed slot and the queue's separate UB
     };
     alignas(8) uint8_t record[512]{};
     NVNbufferRange r[16];
+    auto deferred = [&](int stage, int first, int n, int ssbo) {
+        nvn_cmd cmd{};
+        hos_nvn_emit_array(record, &cmd, r, NOP_BIND_BUFS, stage, first, n, 0x128, ssbo);
+        REQUIRE(cmd.cmd_used == 32 + 16u * n);
+        REQUIRE(cmd.hw_used == 16 + 16u * n);
+    };
+    auto immediate = [&](uint32_t op, int stage, int first, unsigned n) {
+        nvn_cmd cmd{};
+        const uint64_t x[]{0, uint64_t(stage), uint64_t(first)};
+        if (n) hos_nvn_bind_ranges(record, &cmd, r, x, op, n, nullptr);
+        REQUIRE(cmd.cmd_used == 32 * n);
+        REQUIRE(cmd.hw_used == 20 * n);
+        REQUIRE(cmd.last_rec == (n ? 20u : 0u));
+    };
     for (unsigned i = 0; i < 16; ++i) r[i] = {UINT64_MAX - i * 0x100u, i + 1};
     reference.bind_gen = actual.bind_gen = UINT64_MAX - 7;
-    hos_nvn_bind_array(record, r, NOP_BIND_BUFS, 5, 0, 16, 0x128, 0);
+    deferred(5, 0, 16, 0);
     for (int i = 0; i < 128; ++i) REQUIRE(run(NOP_BIND_BUFS, record + 8, 280));
     CHECK(ref_gen[5] == 8);
     CHECK(reference.bind_gen == 8);
@@ -693,23 +1122,25 @@ TEST_CASE("buffer replay preserves each changed slot and the queue's separate UB
         const uint32_t op = ssbo ? NOP_BIND_SSBO : NOP_BIND_UBO;
         for (int stage : {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, INT32_MAX}) {
             for (int first : {INT32_MIN, -2, -1, 0, 1, 14, 15, 16, INT32_MAX}) {
-                for (int n : {0, 1, 2, 7, 15, 16}) {
+                for (int n = 0; n <= 16; ++n) {
                     r[n % 16].size ^= 0x8000000000000000ull;
-                    hos_nvn_bind_array(record, r, NOP_BIND_BUFS, stage, first, n, 0x128, ssbo);
+                    deferred(stage, first, n, ssbo);
                     REQUIRE(run(NOP_BIND_BUFS, record + 8, 24 + n * 16));
-                    hos_nvn_buffers(record, r, op, stage, first, n);
+                    immediate(op, stage, first, n);
                     for (int j = 0; j < n; ++j) REQUIRE(run(op, record + 8 + 32 * j, 24));
                 }
             }
         }
-        hos_nvn_bind_array(record, r, NOP_BIND_BUFS, 6, 0, 16, 0x128, ssbo);
-        std::memmove(record + 1, record + 8, 280);
-        for (unsigned len = 0; len <= 280; ++len) REQUIRE(run(NOP_BIND_BUFS, record + 1, len));
-        hos_nvn_buffers(record, r, op, 7, 14, 1);
+        for (int first : {-2, 0, 15}) {
+            deferred(6, first, 16, ssbo);
+            std::memmove(record + 1, record + 8, 280);
+            for (unsigned len = 0; len <= 280; ++len) REQUIRE(run(NOP_BIND_BUFS, record + 1, len));
+        }
+        immediate(op, 7, 14, 1);
         std::memmove(record + 1, record + 8, 24);
         for (unsigned len = 0; len <= 24; ++len) REQUIRE(run(op, record + 1, len));
     }
-    CHECK(bad_stages == 2 * 2 * 9 * (1 + 2 + 7 + 15 + 16));
+    CHECK(bad_stages == 2 * 2 * 9 * (16 * 17 / 2));
     std::printf("buffer pairs: %u\n", pairs);
 }
 
@@ -719,14 +1150,14 @@ TEST_CASE("deferred diagnostics read the current array but replay the submitted 
         uint64_t stamps[8]{};
         bind_logs = traced_reads = 0;
         trace_binds = true;
-        if (rust) mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        if (rust) mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         auto run = [&](int stage) {
             nvn_p_bind_bufs b{0, stage, 14, 2, 0x128, {{0x1234, 256}, {0x2345, 512}}};
             return apply_state<true>(s, NOP_BIND_BUFS, reinterpret_cast<const uint8_t*>(&b), 56,
                                      [&] { return stamps; }, [](uint64_t, uint64_t&) { std::abort(); });
         };
         const bool ok = run(5) && run(7);
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         trace_binds = false;
         CHECK(ok);
         CHECK(traced_reads == 1);
@@ -770,6 +1201,280 @@ struct Stream {
 };
 
 #ifdef LS_NVN_PARITY
+TEST_CASE("immediate buffer runs preserve every queue stamp and stop before observable commands") {
+    Stream st;
+    for (int i = 0; i < 16; ++i) {
+        const nvn_p_bind_buf b{i % 8, i, UINT64_MAX - i, uint64_t(i + 1)};
+        st.op(NOP_BIND_UBO, b);
+        st.op(NOP_BIND_UBO, b); // unchanged
+        st.op(NOP_BIND_SSBO, b);
+    }
+    st.op(NOP_BIND_UBO, nvn_p_bind_buf{-1, 0, 7, 9});
+    st.op(NOP_BIND_SSBO, nvn_p_bind_buf{2, 16, 7, 9});
+    const auto stop = st.op(NOP_BIND_UBO, nvn_p_bind_buf{8, 1, 7, 9}); // log_stage_bind
+    const auto resume = st.op(NOP_BIND_UBO, nvn_p_bind_buf{7, 15, 7, 9});
+    const auto wait = st.raw(NOP_WAIT_EVENT, nullptr, 0);
+    const auto short_bind = st.raw(NOP_BIND_SSBO, nullptr, 0);
+    const auto last = st.op(NOP_BIND_SSBO, nvn_p_bind_buf{7, 15, 7, 9});
+    const auto end = st.end();
+    st.b.insert(st.b.begin(), 0); // unaligned
+    const auto* start = st.at(1);
+    static NvnState ref{}, got{};
+    std::array<uint64_t, 8> ref_gen{}, got_gen{};
+    ref.bind_gen = UINT64_MAX - 7;
+    static NvnState initial{};
+    std::memcpy(&initial, &ref, sizeof ref); // include identical padding in the byte comparison
+    unsigned scalar_lookups = 0;
+    for (size_t limit = 0; limit <= end + 8; ++limit) {
+        CAPTURE(limit);
+        if (limit && limit <= stop && limit % 32 == 0) {
+            nvn_op_hdr h;
+            std::memcpy(&h, start + limit - 32, sizeof h);
+            REQUIRE(apply_state<false>(ref, h.op, start + limit - 24, 24,
+                                       [&] { ++scalar_lookups; return ref_gen.data(); },
+                                       [](uint64_t, uint64_t&) { std::abort(); }));
+        }
+        std::memcpy(&got, &initial, sizeof got);
+        got_gen.fill(0);
+        const size_t n = hos_nvn_replay_buffer_run(buffer_slots(got), &got.bind_gen, got.ssbo_gen, got_gen.data(), start, limit);
+        REQUIRE(n == std::min(stop, limit / 32 * 32));
+        REQUIRE(ref_gen == got_gen);
+        REQUIRE(!std::memcmp(&ref, &got, sizeof got));
+    }
+    REQUIRE(scalar_lookups == 16);
+    CHECK(got.bind_gen == 24);
+    auto run = [&](size_t at) {
+        const uint8_t* p = start + at;
+        nvn_op_hdr h;
+        std::memcpy(&h, p, sizeof h);
+        unsigned lookups = 0;
+        mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
+        const bool ok = apply_state_run(got, h, p, nullptr, [&] { ++lookups; return got_gen.data(); });
+        mkwvk_nvn_replay_v2(nullptr, 0);
+        CHECK(ok == (p != start + at));
+        CHECK(lookups <= 1);
+        return size_t(p - start);
+    };
+    CHECK(run(0) == stop);
+    CHECK(got.bind_gen == 24);
+    CHECK(run(stop) == stop);
+    CHECK(run(resume) == wait);
+    CHECK(got_gen[7] == 25);
+    CHECK(run(wait) == wait);
+    CHECK(run(short_bind) == short_bind);
+    CHECK(run(last) == end);
+    CHECK(got.ssbo_gen[7] == 26);
+    CHECK(run(end) == end);
+}
+
+TEST_CASE("submitted descriptor runs stop at the same byte and generation as scalar replay") {
+    mkwvk_nvn_replay_v2(nullptr, 0);
+    Stream st;
+    const nvn_p_bind_bufs b{0, 5, -1, 3, UINT64_MAX, {{3, 5}, {6, 8}, {7, 9}}};
+    st.raw(NOP_BIND_BUFS, &b, 72);
+    st.raw(NOP_BIND_BUFS, &b, 72);   // unchanged, first source slot skipped
+    const auto single = st.op(NOP_BIND_SSBO, nvn_p_bind_buf{7, 15, 123, 32});
+    const nvn_p_bind_bufs next{1, 7, 15, 16, UINT64_MAX, {{55, 66}}};
+    const auto array = st.op(NOP_BIND_BUFS, next);
+    const nvn_p_bind_bufs empty{};
+    st.raw(NOP_BIND_BUFS, &empty, 24);
+    const nvn_p_bind_handles handles{7, 31, 2, 0, UINT64_MAX, {11, 12}};
+    const auto stop = st.raw(NOP_BIND_IMG, &handles, 40);
+    st.raw(NOP_BIND_IMG, &handles, 40);   // repeated, second slot outside image table
+    st.op(NOP_BIND_UBO, nvn_p_bind_buf{5, 0, 7, 32});
+    st.raw(NOP_BIND_SAMP, &handles, 40);
+    st.raw(NOP_BIND_TEX, &handles, 40);
+    st.raw(NOP_BIND_BUFS, &b, 72);
+    const auto pool = st.op(NOP_SET_SAMP_POOL, nvn_p_set_pool{});
+    const auto tex_pool = st.op(NOP_SET_TEX_POOL, nvn_p_set_pool{});
+    const auto high_handle = st.op(NOP_BIND_TEX, nvn_p_bind_handles{8, 0, 1, 0, 0, {}});
+    const auto short_bind = st.raw(NOP_BIND_IMG, &handles, 32);
+    const auto short_prefix = st.raw(NOP_BIND_SAMP, &handles, 16);
+    const auto high = st.op(NOP_BIND_UBO, nvn_p_bind_buf{8, 1, 7, 9});
+    const auto short_array = st.raw(NOP_BIND_BUFS, &b, 56);
+    const auto short_header = st.raw(NOP_BIND_BUFS, &b, 16);
+    const auto extra = st.raw(NOP_BIND_BUFS, &b, 88);
+    const auto end = st.end();
+    st.b.insert(st.b.begin(), 0);   // unaligned
+    const auto* start = st.at(1);
+    static NvnState ref{}, got{}, initial{};
+    ref.bind_gen = UINT64_MAX - 1;
+    std::memcpy(&initial, &ref, sizeof ref);
+    std::array<uint64_t, 8> ref_gen{}, got_gen{};
+    auto buffers = [&](size_t off, size_t limit) {
+        return hos_nvn_replay_buffer_run(buffer_slots(got), &got.bind_gen, got.ssbo_gen, got_gen.data(), start + off, limit);
+    };
+    auto descriptors = [&](size_t off, size_t limit) {
+        return hos_nvn_replay_descriptor_run(buffer_slots(got), handle_slots(got), &got.bind_gen, got.ssbo_gen,
+                                             got_gen.data(), got.tex_gen, start + off, limit);
+    };
+    auto prefixes = [&](auto run, size_t until) {
+        std::memcpy(&ref, &initial, sizeof ref);
+        ref_gen.fill(0);
+        size_t at = 0;
+        for (size_t limit = 0; limit <= end + 8; ++limit) {
+            CAPTURE(limit);
+            nvn_op_hdr h;
+            std::memcpy(&h, start + at, sizeof h);
+            if (at < until && at + h.size == limit) {
+                REQUIRE(apply_state<false>(ref, h.op, start + at + 8, h.size - 8, [&] { return ref_gen.data(); },
+                                           [](uint64_t, uint64_t&) { std::abort(); }));
+                at += h.size;
+            }
+            std::memcpy(&got, &initial, sizeof got);
+            got_gen.fill(0);
+            REQUIRE(run(0, limit) == at);
+            REQUIRE(got_gen == ref_gen);
+            REQUIRE(!std::memcmp(&got, &ref, sizeof got));
+        }
+    };
+    prefixes(buffers, stop);
+    CHECK(got.bind_gen == 2);
+    CHECK(buffers(0, SIZE_MAX) == stop);
+    CHECK(buffers(single, SIZE_MAX) == array - single);   // immediate-only caller
+    prefixes(descriptors, pool);
+    CHECK(got.bind_gen == 7);
+    CHECK(got_gen[5] == 7);
+    CHECK(got.ssbo_gen[7] == 2);
+    CHECK(got.tex_gen[7] == 6);
+    CHECK(descriptors(0, SIZE_MAX) == pool);
+    for (size_t off : {pool, tex_pool, high_handle, short_bind, short_prefix, high, short_array, short_header, extra, end}) {
+        CHECK(buffers(off, SIZE_MAX) == 0);
+        CHECK(descriptors(off, SIZE_MAX) == 0);
+    }
+}
+
+TEST_CASE("input and raster runs match scalar state up to each byte limit and stop before observable work") {
+    mkwvk_nvn_replay_v2(nullptr, 0);
+    Stream st;
+    const uint32_t fields[]{1, 2, 3, 4, 0, 6};
+    for (uint32_t op : {NOP_BIND_STATE, NOP_BIND_VATTR, NOP_BIND_VSTREAM, NOP_BIND_VBUF, NOP_VIEWPORTS, NOP_SCISSOR,
+                        NOP_DEPTH_RANGE, NOP_STENCIL, NOP_POLY_OFFSET, NOP_BLEND_COLOR, NOP_PRIMITIVE_RESTART,
+                        NOP_DEPTH_CLAMP, NOP_RASTER_DISCARD, NOP_RENDER_ENABLE, NOP_COPY_STRIDE}) {
+        REQUIRE(fallback_step(op, nullptr, 0) == FallbackStep::State);
+        st.raw(op, fields, sizeof fields);
+        st.raw(op, nullptr, 0);
+    }
+    const auto stop = st.cond(23);
+    const auto end = st.end();
+    st.b.insert(st.b.begin(), 0);
+    const auto* start = st.at(1);
+    static NvnState ref{}, got{}, initial{};
+    std::memcpy(&initial, &ref, sizeof ref);
+    size_t at = 0;
+    for (size_t limit = 0; limit <= end + 8; ++limit) {
+        CAPTURE(limit);
+        nvn_op_hdr h;
+        std::memcpy(&h, start + at, sizeof h);
+        if (at < stop && at + h.size == limit) {
+            REQUIRE(apply_state<false>(ref, h.op, start + at + 8, h.size - 8, [] { return the_gens; },
+                                       [](uint64_t, uint64_t&) { std::abort(); }));
+            at += h.size;
+        }
+        std::memcpy(&got, &initial, sizeof got);
+        REQUIRE(hos_nvn_replay_state_run(input_slots(got), raster_slots(got), start, limit) == at);
+        REQUIRE(!std::memcmp(&ref, &got, sizeof got));
+    }
+    REQUIRE(hos_nvn_replay_state_run(input_slots(got), raster_slots(got), start, SIZE_MAX) == stop);
+    for (uint32_t op : {NOP_END, NOP_DRAW, NOP_DRAW_MESH, NOP_SET_RT, NOP_BIND_PROGRAM, NOP_WAIT_EVENT, NOP_BARRIER}) {
+        const nvn_op_hdr h{op, 8};
+        REQUIRE(hos_nvn_replay_state_run(input_slots(got), raster_slots(got), (const uint8_t*)&h, SIZE_MAX) == 0);
+    }
+    for (uint32_t size : {0u, 7u, 9u, UINT32_MAX}) {
+        const nvn_op_hdr h{NOP_SCISSOR, size};
+        REQUIRE(hos_nvn_replay_state_run(input_slots(got), raster_slots(got), (const uint8_t*)&h, sizeof h) == 0);
+    }
+}
+
+TEST_CASE("a bind run stops before a pool and a flushed pool run stops before a diagnostic") {
+    Stream st;
+    for (uint32_t op : {NOP_BIND_TEX, NOP_BIND_SAMP, NOP_BIND_IMG}) {
+        for (int n : {0, 1, 2, 31, 32}) {
+            nvn_p_bind_handles b{n % 8, op == NOP_BIND_IMG ? 31 : 127, n, 0, UINT64_MAX, {}};
+            b.h[0] = 100 + n;
+            st.raw(op, &b, 24 + n * 8);
+        }
+    }
+    const auto stop = st.op(NOP_SET_TEX_POOL, nvn_p_set_pool{});
+    const auto sampler = st.op(NOP_SET_SAMP_POOL, nvn_p_set_pool{});
+    const auto high = st.op(NOP_BIND_IMG, nvn_p_bind_handles{8, 0, 1, 0, 0, {3}});
+    const nvn_p_bind_handles pair{2, 0, 2, 0, UINT64_MAX, {11, 12}};
+    const auto short_bind = st.raw(NOP_BIND_SAMP, &pair, 32);
+    const auto last = st.op(NOP_BIND_TEX, pair);
+    const auto end = st.end();
+    st.b.insert(st.b.begin(), 0);
+    const auto* start = st.at(1);
+    static NvnState ref{}, got{}, initial{};
+    ref.bind_gen = UINT64_MAX - 2;
+    std::memcpy(&initial, &ref, sizeof ref);
+    size_t at = 0;
+    for (size_t limit = 0; limit <= end + 8; ++limit) {
+        nvn_op_hdr h;
+        std::memcpy(&h, start + at, 8);
+        if (at < stop && at + h.size == limit) {
+            REQUIRE(apply_state<false>(ref, h.op, start + at + 8, h.size - 8, [] { return the_gens; },
+                                       [](uint64_t, uint64_t&) { std::abort(); }));
+            at += h.size;
+        }
+        std::memcpy(&got, &initial, sizeof got);
+        REQUIRE(hos_nvn_replay_handle_run(handle_slots(got), &got.bind_gen, got.tex_gen, start, limit) == at);
+        REQUIRE(!std::memcmp(&ref, &got, sizeof got));
+    }
+    CHECK(got.bind_gen == 9);
+    const auto run = [&](size_t off) {
+        return hos_nvn_replay_handle_run(handle_slots(got), &got.bind_gen, got.tex_gen, start + off, SIZE_MAX);
+    };
+    // Neither a partial pool pointer nor an incomplete header invalidates
+    // any stage. Complete records invalidate every stage even across wrap.
+    for (size_t n = 0; n <= high - stop; ++n) {
+        got.bind_gen = UINT64_MAX;
+        std::fill_n(got.tex_gen, 8, 41);
+        const auto pools = n / (sampler - stop);
+        REQUIRE(hos_nvn_replay_handle_run(handle_slots(got), &got.bind_gen, got.tex_gen, start + stop, n) ==
+                pools * (sampler - stop));
+        CHECK(got.bind_gen == UINT64_MAX + pools);
+        for (auto stamp : got.tex_gen) CHECK(stamp == (pools ? got.bind_gen : 41));
+    }
+    const auto before = got.bind_gen;
+    CHECK(run(stop) == high - stop);
+    CHECK(run(sampler) == high - sampler);
+    CHECK(run(high) == 0);
+    CHECK(run(short_bind) == 0);
+    CHECK(run(last) == end - last);
+    CHECK(got.tex[2][1] == 12);
+    CHECK(got.tex_gen[2] == before + 4);   // three pool invalidations and the last bind
+    CHECK(run(end) == 0);
+}
+
+TEST_CASE("counter batches stop before waits, incomplete records and the explicit end") {
+    Stream st;
+    const uint64_t passed = NVN_COUNTER_TYPE_SAMPLES_PASSED;
+    const uint64_t written = passed | NVN_COUNTER_WRITTEN;
+    st.raw(NOP_RESET_COUNTER, &written, 8);
+    const size_t reset = st.raw(NOP_RESET_COUNTER, &passed, 8);
+    const size_t report = st.report(0x100, written);
+    const size_t stop = st.op(NOP_WAIT_EVENT, nvn_p_wait_event{});
+    const size_t resume = st.reset();
+    const size_t end = st.end();
+    static NvnState s;
+    for (size_t limit = 0; limit <= st.b.size(); ++limit) {
+        s.samples_passed = 71;
+        s.occ_on = false, s.occ_first = 2, s.occ_next = 12, s.occ_limit = 24;
+        const auto n = hos_nvn_plan_counters(query_state(s), &s.samples_passed, st.at(0), limit);
+        const auto expected = limit >= stop ? stop : limit >= report ? report : limit >= reset ? reset : 0;
+        CHECK(n == expected);
+        CHECK(s.samples_passed == (limit >= report ? 0u : 71u));
+        CHECK(s.occ_first == (limit >= report ? 12u : 2u));
+        CHECK(s.occ_on == (limit >= report && limit < stop));
+    }
+    CHECK(hos_nvn_plan_counters(query_state(s), &s.samples_passed, st.at(resume), SIZE_MAX) == end - resume);
+    CHECK(s.occ_on);
+    CHECK(hos_nvn_plan_counters(query_state(s), &s.samples_passed, st.at(end), SIZE_MAX) == 0);
+    const nvn_op_hdr malformed{NOP_REPORT_COUNTER, 4};
+    CHECK(hos_nvn_plan_counters(query_state(s), &s.samples_passed, reinterpret_cast<const uint8_t*>(&malformed), 8) == 0);
+    CHECK(s.occ_on);
+}
+
 TEST_CASE("report batches preserve the original three words across handles and growth boundaries") {
     size_t entries = 0;
     report_calls = 0;
@@ -790,9 +1495,9 @@ TEST_CASE("report batches preserve the original three words across handles and g
             got.reserve(reserve);
             REQUIRE(bh_note_waits(handles, 3, &ref));
             const auto before = report_calls;
-            mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+            mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
             const bool listed = bh_note_waits(handles, 3, &got);
-            mkwvk_nvn_replay_v1(nullptr, 0);
+            mkwvk_nvn_replay_v2(nullptr, 0);
             REQUIRE(listed);
             REQUIRE(report_calls - before == (n + 31) / 32);
             REQUIRE(got == ref);
@@ -806,7 +1511,7 @@ TEST_CASE("report batches preserve the original three words across handles and g
 
 TEST_CASE("a report-list refusal leaves later waits in the submission visible") {
     for (bool rust : {false, true}) {
-        if (rust) mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+        if (rust) mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
         capture_calls = 0;
         for (int mode : {0, 1, 2}) {
             const uint64_t gpu = 0xabcdef000000ull + mode;
@@ -834,7 +1539,7 @@ TEST_CASE("a report-list refusal leaves later waits in the submission visible") 
             REQUIRE(!bh_signal_meets(gpu, 1));
             REQUIRE(bh_signal_meets(gpu, 2));
         }
-        mkwvk_nvn_replay_v1(nullptr, 0);
+        mkwvk_nvn_replay_v2(nullptr, 0);
         std::printf("submit waits: 3 submissions with 387 waits, mode %d, %u decoder calls\n", rust, capture_calls);
         CHECK(capture_calls == (rust ? 3u : 0u));
     }
@@ -949,13 +1654,48 @@ static void placement() {
 }
 
 static void fallback_batch_case() {
+    // Test every prefix, including partial addresses and ignored bytes beyond the record.
+    uint8_t bytes[49]{};
+    for (uint32_t at = 0; at < 48; ++at) {
+        bytes[at + 1] = 0x80;
+        for (uint32_t n = 0; n <= 48; ++n) {
+            const bool direct = at < 24 || at >= 40 || n <= at;
+            const auto step = fallback_step(NOP_DRAW_MESH, bytes + 1, n);
+            CHECK(step == (direct ? FallbackStep::Direct : FallbackStep::Flush));
+            unsigned queries = 0;
+            CHECK_FALSE(fallback_batch_goes_on(step, [&] { ++queries; return false; }));
+            CHECK(queries == unsigned(direct));
+        }
+        bytes[at + 1] = 0;
+    }
+    for (const uint32_t op : {uint32_t(NOP_RESET_COUNTER), uint32_t(NOP_REPORT_COUNTER), uint32_t(NOP_BIND_TEX),
+                              uint32_t(NOP_SET_TEX_POOL), uint32_t(NOP_SET_SAMP_POOL),
+                              uint32_t(NOP_UPDATE_UB), uint32_t(NOP_BARRIER), uint32_t(NOP_WAIT_EVENT), UINT32_MAX}) {
+        const auto step = fallback_step(op, nullptr, 0);
+        const bool state = op == NOP_RESET_COUNTER || op == NOP_REPORT_COUNTER || op == NOP_BIND_TEX;
+        CHECK(step == (state ? FallbackStep::State : FallbackStep::Flush));
+        CHECK(fallback_batch_goes_on(step, [] { FAIL("only a direct mesh draw can query room"); return true; }) == state);
+    }
     static NvnState s;
     std::memcpy(&s, &s0, sizeof s);
     s.has_prog = true;
+    // The address fields of a short mesh record are zero. Deciding whether to
+    // flush the previous batch and queue this draw needs only one decode.
+    fresh();
+    plan.fallback_capacity = 8;
+    Stream run;
+    const nvn_p_draw_mesh mesh{1, 1, 1, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 128; ++i) run.raw(NOP_DRAW_MESH, &mesh, offsetof(nvn_p_draw_mesh, indirect));
+    run.end();
+    short_copies = mesh_checks = 0;
+    plan_run(plan, s, gens0, run.at(0), nullptr, false);
+    CHECK(short_copies + mesh_checks == 128);
     const uint8_t data[16] = {1};
     const nvn_p_update_ub ub{0x500, 16};
-    struct Case { uint32_t capacity; bool state_between; bool cut_at_mesh; const char* what; };
+    struct Case { uint32_t capacity; bool state_between; bool cut_at_mesh; const char* what; uint32_t pool = 0; };
     for (const Case& c : {Case{8, true, true, "queued, a texture bind between"},
+                          Case{8, true, false, "texture pool after a bind draws the batch", NOP_SET_TEX_POOL},
+                          Case{8, true, false, "sampler pool after a bind draws the batch", NOP_SET_SAMP_POOL},
                           Case{8, false, false, "a uniform update between draws the batch"},
                           Case{1, true, false, "a batch of one: the second draws the first"},
                           Case{0, true, false, "no batching"}}) {
@@ -966,6 +1706,7 @@ static void fallback_batch_case() {
         st.mesh();
         if (c.state_between) st.tex(1, 2);
         else st.raw(NOP_UPDATE_UB, &ub, sizeof ub, data, 16);
+        if (c.pool) st.op(c.pool, nvn_p_set_pool{});
         st.mesh();
         const size_t after = st.tex(2, 3);
         st.draws(5);
@@ -1054,13 +1795,39 @@ static void clears() {
     static NvnState s;
     std::memcpy(&s, &s0, sizeof s);
     s.raster_discard = true;   // (the draws record nothing and open no pass)
-    for (int mask : {0, 0xF}) {
+    for (int mask : {0, 0xF, 0x10, -1}) {
         Stream st;
         st.op(NOP_CLEAR_COLOR, nvn_p_clear_color{0, mask, {0, 0, 0, 0}});
         st.draws(40);
         st.end();
         plan_run(plan, s, gens0, st.at(0), nullptr, false);
-        PCHECK((int)plan.n == (mask ? 0 : 1), "a colour clear of mask %#x: %d cuts, not %d", mask, (int)plan.n, mask ? 0 : 1);
+        const int cuts = (mask & 0xF) ? 0 : 1;
+        PCHECK((int)plan.n == cuts, "a colour clear of mask %#x: %d cuts, not %d", mask, (int)plan.n, cuts);
+    }
+    for (int mask : {0, 1, 0x100, -1}) {
+        Stream st;
+        st.op(NOP_CLEAR_DS, nvn_p_clear_ds{0.25f, 0, 3, mask});
+        st.draws(40);
+        st.end();
+        plan_run(plan, s, gens0, st.at(0), nullptr, false);
+        PCHECK((int)plan.n == !mask, "a stencil mask %#x led to %d cuts", mask, (int)plan.n);
+    }
+    // Both operations are short. Once a pass is open, later clears cannot
+    // change the planner's decision until another command closes the pass.
+    Stream repeated;
+    const uint32_t words[]{0, 1};
+    for (int i = 0; i < 128; ++i) {
+        repeated.raw(NOP_CLEAR_COLOR, words, sizeof words);
+        repeated.raw(NOP_CLEAR_DS, words, sizeof words);
+    }
+    repeated.end();
+    for (bool enabled : {false, true}) {
+        s.render_enabled = enabled;
+        short_copies = clear_calls = 0;
+        plan_run(plan, s, gens0, repeated.at(0), nullptr, false);
+        std::printf("plan clears: enabled %d, %u short copies, %u Rust calls\n", enabled, short_copies, clear_calls);
+        PCHECK(short_copies == unsigned(enabled && !replay_ops.load()), "unexpected clear copies %u", short_copies);
+        PCHECK(clear_calls == unsigned(enabled && replay_ops.load()), "unexpected clear calls %u", clear_calls);
     }
 }
 
@@ -1162,6 +1929,83 @@ static void wait() {
     PCHECK(d == 0, "%d cuts differ from the replay", d);
 }
 
+static void planned_binds() {
+    fresh();
+    Stream st;
+    for (int i = 0; i < 128; ++i)
+        st.op(i % 2 ? NOP_BIND_UBO : NOP_BIND_SSBO, nvn_p_bind_buf{i % 8, i % 16, uint64_t(i + 1), 256});
+    for (int i = 0; i < 128; ++i) {
+        const uint32_t ops[]{NOP_BIND_TEX, NOP_BIND_SAMP, NOP_BIND_IMG};
+        if (i % 16 == 0) st.op(i % 32 ? NOP_SET_SAMP_POOL : NOP_SET_TEX_POOL, nvn_p_set_pool{});
+        const nvn_p_bind_handles b{i % 8, i % 32, 1, 0, UINT64_MAX, {uint64_t(i + 1)}};
+        st.raw(ops[i % 3], &b, 32);
+    }
+    for (int i = 0; i < 64; ++i) {
+        st.op(NOP_BIND_STATE, nvn_p_bind_state{2, {uint8_t(i + 1)}});
+        st.op(NOP_SCISSOR, nvn_p_scissor{i, 1, 200, 300});
+    }
+    st.dispatch();
+    const auto at = st.end();
+    part_work = 31;
+#ifdef LS_NVN_PARITY
+    scalar_binds = buffer_runs = scalar_handles = handle_runs = 0;
+    scalar_state = state_runs = 0;
+#endif
+    plan_run(plan, s0, gens0, st.at(0), st.at(at), false);
+    PCHECK(plan.n == 1 && plan.cuts[0].at == st.at(at), "immediate binds moved a cut");
+#ifdef LS_NVN_PARITY
+    const unsigned planned = scalar_handles;
+#endif
+    const int d = replay_model(st, 0, s0, gens0, plan);
+    PCHECK(d == 0, "%d cuts differ after immediate binds", d);
+#ifdef LS_NVN_PARITY
+    if (replay_ops.load()) {
+        std::printf("immediate buffer callbacks: scalar replay %u, planner runs %u\n", scalar_binds, buffer_runs);
+        PCHECK(scalar_binds == 128 && buffer_runs == 1, "scalar replay and planner did not visit the same run");
+        std::printf("handle callbacks: scalar replay %u, planner scalar %u, runs %u\n",
+                    scalar_handles - planned, planned, handle_runs);
+        PCHECK(scalar_handles - planned == 136 && planned == 0 && handle_runs == 1, "unexpected handle calls");
+        std::printf("state callbacks: scalar replay %u, planner runs %u\n", scalar_state, state_runs);
+        PCHECK(scalar_state == 128 && state_runs == 1, "input and raster updates were not grouped");
+    }
+#endif
+}
+
+static void planned_buffer_arrays() {
+    fresh();
+    Stream st;
+    for (int i = 0; i < 64; ++i) {
+        const nvn_p_bind_bufs b{i % 2, i % 8, i % 16, 2, UINT64_MAX,
+                                {{uint64_t(i + 1), 256}, {uint64_t(i + 2), 128}}};
+        st.raw(NOP_BIND_BUFS, &b, 56);
+        st.op(i % 2 ? NOP_BIND_UBO : NOP_BIND_SSBO, nvn_p_bind_buf{i % 8, i % 16, uint64_t(i + 3), 64});
+        const nvn_p_bind_handles h{i % 8, i % 32, 1, 0, UINT64_MAX, {uint64_t(i + 4)}};
+        const uint32_t ops[]{NOP_BIND_TEX, NOP_BIND_IMG, NOP_BIND_SAMP};
+        st.raw(ops[i % 3], &h, 32);
+    }
+    st.dispatch();
+    const auto at = st.end();
+    part_work = 31;
+#ifdef LS_NVN_PARITY
+    scalar_binds = buffer_runs = scalar_handles = handle_runs = descriptor_runs = 0;
+#endif
+    plan_run(plan, s0, gens0, st.at(0), st.at(at), false);
+    PCHECK(plan.n == 1 && plan.cuts[0].at == st.at(at), "submitted binds moved a cut");
+#ifdef LS_NVN_PARITY
+    const unsigned planned = scalar_binds + scalar_handles;
+#endif
+    const int d = replay_model(st, 0, s0, gens0, plan);
+    PCHECK(d == 0, "%d cuts differ after submitted binds", d);
+#ifdef LS_NVN_PARITY
+    if (replay_ops.load()) {
+        std::printf("mixed descriptor callbacks: scalar replay %u, planner scalar %u, runs %u\n",
+                    scalar_binds + scalar_handles - planned, planned, buffer_runs + handle_runs + descriptor_runs);
+        PCHECK(scalar_binds == 128 && scalar_handles == 64 && planned == 0 && !buffer_runs && !handle_runs && descriptor_runs == 1,
+               "unexpected mixed descriptor calls");
+    }
+#endif
+}
+
 static void uniform_updates() {
     fresh();
     Stream st;
@@ -1214,6 +2058,46 @@ static void occlusion() {
     occ_host = nullptr;
 }
 
+static void planned_counters() {
+    fresh();
+    static NvnState s;
+    std::memcpy(&s, &s0, sizeof s);
+    s.samples_passed = 574;
+    s.occ_on = s.occ_color = s.occ_overflow = true;
+    s.occ_first = 2, s.occ_next = 12, s.occ_limit = 24;
+    const uint64_t passed = NVN_COUNTER_TYPE_SAMPLES_PASSED;
+    const uint64_t written = passed | NVN_COUNTER_WRITTEN;
+    for (unsigned pairs : {0u, 128u}) {
+        Stream st;
+        for (unsigned i = 0; i < pairs; ++i) {
+            st.raw(NOP_RESET_COUNTER, &passed, 8);
+            st.raw(NOP_REPORT_COUNTER, &written, 8);
+        }
+        st.raw(NOP_REPORT_COUNTER, &written, 8);  // close despite the high bit
+        st.raw(NOP_RESET_COUNTER, &written, 8);   // never reset with that bit
+        st.dispatch();
+        const auto end = st.end();
+        part_work = 31;
+        short_copies = 0;
+#ifdef LS_NVN_PARITY
+        counter_batches = 0;
+#endif
+        plan_run(plan, s, gens0, st.at(0), nullptr, false);
+        PCHECK(plan.n == 1 && plan.cuts[0].at == st.at(end), "counter sequence moved a cut");
+        if (!plan.n) continue;
+        const auto& out = plan.cuts[0].s;
+        PCHECK(!out.occ_on && !out.occ_overflow && out.occ_color == !pairs, "bad report close");
+        PCHECK(out.occ_next == 12 && out.occ_first == (pairs ? 12 : 2), "bad reset range");
+        PCHECK(out.samples_passed == (pairs ? 0u : 574u), "bad reset of the draw count");
+        PCHECK(occ_pending.empty(), "planning retired live queries");
+        std::printf("counter plan: %u records, %u short copies\n", 2 * pairs + 2, short_copies);
+        PCHECK(short_copies == (replay_ops.load() ? 0u : 2 * pairs + 2), "unexpected counter copies %u", short_copies);
+#ifdef LS_NVN_PARITY
+        PCHECK(counter_batches == unsigned(replay_ops.load() != nullptr), "unexpected counter batches %u", counter_batches);
+#endif
+    }
+}
+
 static void program_copy() {
     static nvn_prog at_bind, live;
     std::memset(&at_bind, 0, sizeof at_bind);
@@ -1263,6 +2147,8 @@ static void fault() {
     Stream st;
     st.draws(40);
     st.dispatch();
+    // A run starting on a sampler must not consume the deliberately skipped texture.
+    st.op(NOP_BIND_SAMP, nvn_p_bind_handles{1, 0, 1, 0, 0, {3}});
     st.tex(1, 2);
     st.draws(130);
     st.dispatch();
@@ -1299,14 +2185,14 @@ static void fields() {
 TEST_CASE("the part plan's walk against a model of the replay") {
     const auto walk = [] {
         for (void (*c)() : {placement, adaptive, before_draw_case, fallback_batch_case, conditions, wait, uniform_updates, program_copy,
-                            occlusion, clears, hooks, fault, fields})
+                            occlusion, planned_binds, planned_buffer_arrays, planned_counters, clears, hooks, fault, fields})
             c();
     };
     walk();
 #ifdef LS_NVN_PARITY
-    mkwvk_nvn_replay_v1(&test_ops, sizeof test_ops);
+    mkwvk_nvn_replay_v2(&test_ops, sizeof test_ops);
     walk();
-    mkwvk_nvn_replay_v1(nullptr, 0);
+    mkwvk_nvn_replay_v2(nullptr, 0);
 #endif
     CHECK(failures == 0);
 }
@@ -1343,6 +2229,9 @@ static std::string source_problem(const std::string& replay) {   // ("" when the
         if (f == "grid" || std::find(members.begin(), members.end(), f) == members.end()) return "kPlanFields has " + f;
     const std::string loop = src_block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor");
     if (!src_has(loop, "apply_state<true>(s, h.op, a, avail,")) return "replay() does not apply the state ops with apply_state";
+    if (!src_has(loop, "group_state = !note_ops && !plan_on && !env_on(\"RX_VK_LOG_MESH_BINDS\") && !env_on(\"RX_VK_LOG_DEFERRED\")") ||
+        !src_has(loop, "if (group_state && apply_state_run(s, h, p, end,"))
+        return "state runs must preserve per-op diagnostics and readback splits";
     const size_t from = replay.find("inline bool apply_state(");
     const std::string apply = replay.substr(from, replay.find("\n// ---- the part plan (RX_VK_PART_PLAN): a walk", from) - from);
     const std::string walk = src_block(replay, "void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, const uint8_t* p, const uint8_t* end, bool fault) {");
@@ -1359,12 +2248,14 @@ static std::string source_problem(const std::string& replay) {   // ("" when the
     return "";
 }
 
-TEST_CASE("the replay's state ops are apply_state's, every NvnState member compared but grid") {
+TEST_CASE("replay and planner share state updates and compare every NvnState member but grid") {
     const std::string replay = read_repo_file("gpu/vk/vk_replay.cpp");
     CHECK(source_problem(replay) == "");
     CHECK(src_has(replay, "constexpr uint64_t kOccPool = 1 << 16;"));
     const std::pair<const char*, const char*> controls[] = {   // (the source check has teeth)
         {"PLAN_FIELD(tex), ", ""},
+        {"group_state = !note_ops && !plan_on", "group_state = !plan_on"},
+        {" && !env_on(\"RX_VK_LOG_DEFERRED\")", ""},
         {"        case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;\n        // ---- memory the stream writes",
          "        case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;\n        case NOP_STENCIL: break;\n        // ---- memory the stream writes"}};
     for (const auto& [from, to] : controls) {

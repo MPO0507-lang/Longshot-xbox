@@ -40,8 +40,14 @@ parts = [{between = ["thread_local const std::vector<Program::Answer>* answers_i
          {block = "uint32_t answer_handle("}, {block = "uint8_t answer_of("}, {block = "uint8_t canonical_answer("},
          {block = "bool answers_fit("}, {block = "uint8_t declared_answer("}, {block = "uint64_t answers_hash("},
          {block = "size_t generated_stage("}, {block = "std::vector<Program::Answer> answers_here("},
-         {block = "void record_answers("}, {block = "bool still_valid("}, {block = "void answer_handles("},
-         {block = "uint32_t answer_stage_mask("}]
+         {block = "void record_answers("}, {block = "bool direct_c2("}, {block = "bool still_valid("}, {block = "void answer_handles("},
+         {between = ["struct Pick {", "void answer_handles("]},
+         {between = ["[[gnu::noinline, gnu::cold]] uint64_t prog_stage_sig(", "const Program* program_pick("]}]
+replace = [["bool direct_c2(const Stage& st, const Program::Answer& a) {", "bool direct_c2(const Stage& st, const Program::Answer& a) { ++classifications;"]]
+
+[[program_answers.mutant]]
+name = "a replacement variant uses the previous stage mask"
+replace = [["last.on && last.p == p && last.kind", "last.on && last.kind"]]
 
 [[program_life_on.mutant]]
 name = "the clock pair taken at every ask"

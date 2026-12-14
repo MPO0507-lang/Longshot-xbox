@@ -1,7 +1,7 @@
 //! Exact counts of program serials held by recordings and submission copies.
 
 use super::HASH;
-use core::ffi::c_void;
+use super::pool::{Reallocate, Slot};
 use core::slice;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,27 +15,55 @@ unsafe extern "C" fn hos_nvn_prog_listed(serials: *const u64, count: u32, serial
     i32::from(list.contains(&serial))
 }
 
-/// # Safety
-/// One writer owns this slot's 64-word filter, initially null. The callback
-/// publishes the serial under the slot lock and returns the current filter,
-/// possibly replacing the old allocation. History is an aligned atomic word.
+fn filter_index(serial: u64) -> usize {
+    (serial.wrapping_mul(HASH) >> 58) as usize
+}
+
+// Only the recording thread reads the filter. With one serial in its list,
+// exactly one word could have been written since the previous reset.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_prog_track(
-    slot: *mut c_void,
-    serial: u64,
-    filter: *const u64,
-    history: *mut u64,
-    append: extern "C" fn(*mut c_void, u64) -> *mut u64,
-) {
-    let index = (serial.wrapping_mul(HASH) >> 58) as usize;
-    // SAFETY: the top six bits select a filter word. Never use this pointer after append.
-    if !filter.is_null() && unsafe { filter.add(index).read() } == serial {
-        return;
+extern "C" fn hos_nvn_prog_clear(filter: &mut [u64; 64], only_serial: u64) {
+    if only_serial == 0 {
+        filter.fill(0);
+    } else {
+        filter[filter_index(only_serial)] = 0;
     }
-    let current = append(slot, serial);
+}
+
+/// # Safety
+/// One writer owns the slot and the 64-word filter before its list. The host
+/// allocator returns fresh storage and publish swaps lists under plock, then
+/// frees the old allocation. History is an aligned atomic word.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_prog_record(
+    slot: *mut Slot,
+    serial: u64,
+    history: *mut u64,
+    allocate: Reallocate,
+    publish: extern "C" fn(*mut Slot, *mut u64, u32),
+) -> i32 {
+    let index = filter_index(serial);
+    // SAFETY: the slot remains live. No reference survives the publication callback.
+    let active = unsafe { &*slot };
+    let list = active.programs();
+    // SAFETY: the top six bits select one of the preceding 64 words.
+    if !list.is_null() && unsafe { list.sub(64 - index).read() } == serial {
+        return 1;
+    }
+    // SAFETY: this is the slot's only writer. A new list is still private.
+    let current = if unsafe { active.try_append_program(serial) } {
+        list
+    } else {
+        // SAFETY: the full list remains live until publish swaps the pointer.
+        let Some(grown) = (unsafe { Slot::grow_programs(slot, serial, allocate, publish) }) else {
+            return 0;
+        };
+        grown
+    };
     // SAFETY: only the writer touches the new filter. Readers use the separate list.
-    unsafe { current.add(index).write(serial) };
+    unsafe { current.sub(64 - index).write(serial) };
     // SAFETY: the host reads this same word atomically with acquire ordering.
     let seen = unsafe { AtomicU64::from_ptr(history) };
     let mut previous = seen.load(Ordering::Relaxed);
@@ -45,6 +73,38 @@ unsafe extern "C" fn hos_nvn_prog_track(
             Err(value) => previous = value,
         }
     }
+    1
+}
+
+/// # Safety
+/// Same spans as hos_nvn_inline_recording. The source stays live through the
+/// aligned serial array following its 8-byte END. As in hos_nvn_prog_record,
+/// only the caller writes this slot. The history table is accessed atomically.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_inline_programs(
+    dst: *mut u8,
+    src: *const u8,
+    len: usize,
+    count: u32,
+    slot: *mut Slot,
+    history: &[AtomicU64; 65536],
+    allocate: Reallocate,
+    publish: extern "C" fn(*mut Slot, *mut u64, u32),
+) -> usize {
+    // SAFETY: the host validated the handle and reserved the body before entry.
+    let charge = unsafe { super::hos_nvn_inline_recording(dst, src, len) };
+    // SAFETY: only the tail is a fully initialized u64 slice. Never borrow
+    // the queued word or the possibly padded command body as part of it.
+    let serials = unsafe { slice::from_raw_parts(src.add(len + 8).cast::<u64>(), count as usize) };
+    for &serial in serials {
+        let seen = &history[serial as usize % history.len()];
+        // SAFETY: the immutable source is disjoint from the destination slot.
+        if unsafe { hos_nvn_prog_record(slot, serial, seen.as_ptr(), allocate, publish) } == 0 {
+            return usize::MAX;
+        }
+    }
+    charge
 }
 
 #[derive(Clone, Copy, Default)]

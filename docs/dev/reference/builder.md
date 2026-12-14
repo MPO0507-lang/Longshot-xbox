@@ -489,10 +489,11 @@ recompiler, sirit, ReShade's FX compiler and zbic's zstd. `cargo run -p build-co
   1 % low 104.2 against 104.6; the Market 109.7 against 109.8 fps, 1 % low 78.1 against 80.7.
 - **The prebuilt third-party objects** (`prebuilt.rs`) a release ships go into the object store by their keys, each
   checked against its `set.json`, so a player's first build does not compile Eden, sirit, zstd or libopus.
-- **The shader stamp** (`generated/shader_stamp.rs`): a hash of the shader translator's sources (`gpu/vk/eden`,
-  `gpu/vk/sirit`, `gpu/vk/compat`, `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`; C and C++ by their tokens, so a
-  comment changes nothing), compiled into the renderer. A new stamp drops the shader caches: every player translates
-  every program again.
+- **The shader stamp** (`generated/shader_stamp.rs`) hashes the translator's sources in `gpu/vk/eden`,
+  `gpu/vk/sirit`, `gpu/vk/compat`, `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h` and
+  `game/crates/hos-nvn/src/records/replay/shader.rs`. The builder normalizes line endings and hashes C and C++
+  by their tokens. Rust comments count, so keep unrelated replay code outside the shader module.
+  The renderer uses the stamp to reject stale programs and pipelines.
 
 ## What a release carries
 

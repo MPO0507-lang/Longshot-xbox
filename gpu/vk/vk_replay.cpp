@@ -26,7 +26,9 @@
 #include <functional>
 #include <exception>
 #include <new>
+#include <span>
 #include <thread>
+#include <utility>
 #include <string>
 #include <map>
 #include <unordered_map>
@@ -94,6 +96,22 @@
 #include "present_pace.h"   // (the present pacer without frame generation: presenter_loop)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
+// Log first use per callback and implementation, even when workers race.
+static const bool trace_nvn_routes = env_on("RX_VK_NVN_ROUTES");
+template<auto Member>
+static inline const nvn_replay_ops* nvn_route(const char* name, const nvn_replay_ops* ops) {
+    if (trace_nvn_routes) {
+        static std::atomic<bool> seen[2]{};
+        auto& flag = seen[ops != nullptr];
+        if (!flag.load(std::memory_order_relaxed) && !flag.exchange(true, std::memory_order_relaxed))
+            mkwvk::logf("nvn-route callback=%s impl=%s", name, ops ? "rust" : "cpp");
+    }
+    return ops;
+}
+#undef NVN_ROUTE
+#define NVN_ROUTE(member, ops) nvn_route<&nvn_replay_ops::member>(#member, ops)
+#define NVN_ROUTE_LOGGING
+
 // Optional, like mkwvk_texture_decode. A standalone renderer has no host decoder.
 static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
 extern "C"
@@ -102,19 +120,264 @@ __declspec(dllexport)
 #else
 __attribute__((visibility("default")))
 #endif
-void mkwvk_nvn_replay_v1(const nvn_replay_ops* ops, size_t size) {
+void mkwvk_nvn_replay_v2(const nvn_replay_ops* ops, size_t size) {
     const bool valid = ops && size == sizeof *ops && ops->inputs && ops->push && ops->raster &&
                        ops->handles && ops->buffers && ops->program && ops->targets && ops->condition &&
                        ops->update && ops->signal && ops->capture_submit && ops->capture_signal &&
-                       ops->capture_pending && ops->report_first && ops->query_sum && ops->query_copy && ops->query_clear &&
-                       ops->report_next && ops->report_current && ops->query_room;
+                       ops->capture_pending && ops->report_first && ops->query_copy && ops->query_clear &&
+                       ops->report_next && ops->query_begin &&
+                       ops->query_reset && ops->query_take && ops->plan_counters && ops->report_visible && ops->query_publish &&
+                       ops->query_span && ops->draw_args && ops->dispatch_args && ops->clear && ops->counter && ops->reset_counter &&
+                       ops->wait && ops->clear_buffer && ops->copy_cpu && ops->fill_cpu && ops->copy_layout && ops->copy_region &&
+                       ops->clear_area && ops->copy_action && ops->bc_copy && ops->texels && ops->format && ops->swizzle &&
+                       ops->view_range && ops->texture_key && ops->view_format && ops->buffer_view &&
+                       ops->sampler && ops->handle_bank && ops->constant_bank && ops->pointer_table && ops->control_layout &&
+                       ops->bank_word && ops->sampler_store && ops->texture_store && ops->texture_answer && ops->handle_table &&
+                       ops->bank_range && ops->pick_key && ops->stage_end && ops->code_key && ops->stage_info &&
+                       ops->handle_pair && ops->inline_range && ops->user_words && ops->ub_gap && ops->ub_word && ops->ub_slot &&
+                       ops->game_barrier && ops->mesh_scan && ops->mesh_copies && ops->mesh_direct && ops->fragment_mask &&
+                       ops->vertex_formats && ops->quad_indices && ops->draw_maps && ops->topology &&
+                       ops->buffer_run && ops->handle_run && ops->state_run && ops->match_pick && ops->descriptor_run &&
+                       ops->dynamic && ops->raster_values && ops->clear_rect && ops->draw_maps_bytes == sizeof(nvn_draw_maps) &&
+                       ops->u8_extent && ops->u8_widen;
     replay_ops.store(valid ? ops : nullptr, std::memory_order_release);
+#ifdef NVN_ROUTE_LOGGING
+    if (trace_nvn_routes)
+        mkwvk::logf("nvn-route install=%s supplied=%zu expected=%zu",
+                    !ops ? "reset" : size != sizeof *ops ? "size-mismatch" :
+                    ops->draw_maps_bytes != sizeof(nvn_draw_maps) ? "draw-maps-size-mismatch" :
+                    valid ? "accepted" : "missing-callback", size, sizeof *ops);
+#endif
 }
 
 namespace mkwvk {
 extern std::recursive_mutex settings_mu;
 extern std::mutex present_image_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
+
+nvn_copy_layout_fn* transfer_layout() {
+    const auto decode = NVN_ROUTE(copy_layout, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->copy_layout : nullptr;
+}
+
+nvn_copy_region_fn* transfer_region() {
+    const auto decode = NVN_ROUTE(copy_region, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->copy_region : nullptr;
+}
+
+nvn_clear_area_fn* transfer_clear_area() {
+    const auto decode = NVN_ROUTE(clear_area, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->clear_area : nullptr;
+}
+
+nvn_copy_action_fn* transfer_copy_action() {
+    const auto decode = NVN_ROUTE(copy_action, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->copy_action : nullptr;
+}
+
+nvn_bc_copy_fn* transfer_bc_copy() {
+    const auto decode = NVN_ROUTE(bc_copy, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->bc_copy : nullptr;
+}
+
+nvn_texels_fn* transfer_texels() {
+    const auto decode = NVN_ROUTE(texels, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->texels : nullptr;
+}
+
+nvn_vk_format_fn* transfer_format() {
+    const auto decode = NVN_ROUTE(format, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->format : nullptr;
+}
+
+nvn_swizzle_fn* transfer_swizzle() {
+    const auto decode = NVN_ROUTE(swizzle, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->swizzle : nullptr;
+}
+
+nvn_view_range_fn* transfer_view_range() {
+    const auto decode = NVN_ROUTE(view_range, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->view_range : nullptr;
+}
+
+nvn_texture_key_fn* transfer_texture_key() {
+    const auto decode = NVN_ROUTE(texture_key, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->texture_key : nullptr;
+}
+
+nvn_view_format_fn* transfer_view_format() {
+    const auto decode = NVN_ROUTE(view_format, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->view_format : nullptr;
+}
+
+nvn_buffer_view_fn* transfer_buffer_view() {
+    const auto decode = NVN_ROUTE(buffer_view, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->buffer_view : nullptr;
+}
+
+nvn_sampler_fn* transfer_sampler() {
+    const auto decode = NVN_ROUTE(sampler, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->sampler : nullptr;
+}
+
+nvn_handle_bank_fn* transfer_handle_bank() {
+    const auto decode = NVN_ROUTE(handle_bank, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->handle_bank : nullptr;
+}
+
+nvn_constant_bank_fn* transfer_constant_bank() {
+    const auto decode = NVN_ROUTE(constant_bank, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->constant_bank : nullptr;
+}
+nvn_pointer_table_fn* transfer_pointer_table() {
+    const auto decode = NVN_ROUTE(pointer_table, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->pointer_table : nullptr;
+}
+
+nvn_control_layout_fn* transfer_control_layout() {
+    const auto decode = NVN_ROUTE(control_layout, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->control_layout : nullptr;
+}
+
+nvn_bank_word_fn* transfer_bank_word() {
+    const auto decode = NVN_ROUTE(bank_word, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->bank_word : nullptr;
+}
+
+nvn_sampler_store_fn* transfer_sampler_store() {
+    const auto decode = NVN_ROUTE(sampler_store, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->sampler_store : nullptr;
+}
+
+nvn_texture_store_fn* transfer_texture_store() {
+    const auto decode = NVN_ROUTE(texture_store, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->texture_store : nullptr;
+}
+
+nvn_texture_answer_fn* transfer_texture_answer() {
+    const auto decode = NVN_ROUTE(texture_answer, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->texture_answer : nullptr;
+}
+
+nvn_handle_table_fn* transfer_handle_table() {
+    const auto decode = NVN_ROUTE(handle_table, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->handle_table : nullptr;
+}
+
+nvn_bank_range_fn* transfer_bank_range() {
+    const auto decode = NVN_ROUTE(bank_range, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->bank_range : nullptr;
+}
+
+nvn_pick_key_fn* transfer_pick_key() {
+    const auto decode = NVN_ROUTE(pick_key, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->pick_key : nullptr;
+}
+
+nvn_match_pick_fn* transfer_match_pick() {
+    const auto decode = NVN_ROUTE(match_pick, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->match_pick : nullptr;
+}
+nvn_dynamic_fn* transfer_dynamic() {
+    const auto decode = NVN_ROUTE(dynamic, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->dynamic : nullptr;
+}
+
+nvn_raster_values_fn* transfer_raster_values() {
+    const auto decode = NVN_ROUTE(raster_values, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->raster_values : nullptr;
+}
+
+nvn_clear_rect_fn* transfer_clear_rect() {
+    const auto decode = NVN_ROUTE(clear_rect, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->clear_rect : nullptr;
+}
+
+nvn_stage_end_fn* transfer_stage_end() {
+    const auto decode = NVN_ROUTE(stage_end, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->stage_end : nullptr;
+}
+
+nvn_code_key_fn* transfer_code_key() {
+    const auto decode = NVN_ROUTE(code_key, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->code_key : nullptr;
+}
+
+nvn_stage_info_fn* transfer_stage_info() {
+    const auto decode = NVN_ROUTE(stage_info, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->stage_info : nullptr;
+}
+
+nvn_handle_pair_fn* transfer_handle_pair() {
+    const auto decode = NVN_ROUTE(handle_pair, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->handle_pair : nullptr;
+}
+
+nvn_inline_range_fn* transfer_inline_range() {
+    const auto decode = NVN_ROUTE(inline_range, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->inline_range : nullptr;
+}
+
+nvn_user_words_fn* transfer_user_words() {
+    const auto decode = NVN_ROUTE(user_words, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->user_words : nullptr;
+}
+
+static nvn_ub_gap_fn* transfer_ub_gap() {
+    const auto decode = NVN_ROUTE(ub_gap, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->ub_gap : nullptr;
+}
+
+static nvn_ub_word_fn* transfer_ub_word() {
+    const auto decode = NVN_ROUTE(ub_word, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->ub_word : nullptr;
+}
+
+static nvn_ub_slot_fn* transfer_ub_slot() {
+    const auto decode = NVN_ROUTE(ub_slot, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->ub_slot : nullptr;
+}
+
+nvn_game_barrier_fn* transfer_game_barrier() {
+    const auto decode = NVN_ROUTE(game_barrier, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->game_barrier : nullptr;
+}
+
+nvn_mesh_copies_fn* transfer_mesh_copies() {
+    const auto decode = NVN_ROUTE(mesh_copies, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->mesh_copies : nullptr;
+}
+
+nvn_fragment_mask_fn* transfer_fragment_mask() {
+    const auto decode = NVN_ROUTE(fragment_mask, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->fragment_mask : nullptr;
+}
+
+const nvn_vertex_formats* transfer_vertex_formats() {
+    const auto decode = NVN_ROUTE(vertex_formats, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->vertex_formats() : nullptr;
+}
+
+nvn_quad_indices_fn* transfer_quad_indices() {
+    const auto decode = NVN_ROUTE(quad_indices, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->quad_indices : nullptr;
+}
+
+nvn_u8_extent_fn* transfer_u8_extent() {
+    const auto decode = NVN_ROUTE(u8_extent, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->u8_extent : nullptr;
+}
+
+nvn_u8_widen_fn* transfer_u8_widen() {
+    const auto decode = NVN_ROUTE(u8_widen, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->u8_widen : nullptr;
+}
+
+const nvn_draw_maps* transfer_draw_maps() {
+    const auto decode = NVN_ROUTE(draw_maps, replay_ops.load(std::memory_order_acquire));
+    return decode ? decode->draw_maps : nullptr;
+}
+
 int64_t presents_now;   // (the presents so far, for SlowWatch)
 /// (longshot) The last present confirmed *shown* by VK_KHR_present_wait, in microseconds from vkQueuePresentKHR to the
 /// frame reaching the screen: written by the presenter thread, taken by the frame trace. -1 when no present was waited
@@ -916,14 +1179,25 @@ constexpr uint64_t kOccRun = 256;        // (the most draws one report counts)
 constexpr uint64_t kOccBuffer = 8192;    // (the most queries one command buffer takes)
 constexpr uint64_t kOccVisible = 4096;   // (what a report reads while its count is not known)
 VkQueryPool occ_pool = VK_NULL_HANDLE;
-struct OccReport {
-    uint64_t addr, ts;       // (the report's slot and the timestamp written with it; addr 0: a run with no count, freed)
-    uint64_t first, n;       // (its queries)
-    uint64_t value, part;    // (the submission they go out in (rec_cur_value at the report), and the recording count then)
-    bool color = false;      // (a draw of the run writes colour)
-    uint64_t seq = 0;        // (the slot's report sequence then: occ_slots)
-};
-std::deque<OccReport> occ_pending;   // (in report order; the replay thread's)
+using OccReport = nvn_query_report;
+// The replay thread lends the collector a contiguous view until the next mutation.
+// Move a blocked suffix only when at least as many reports have been consumed.
+struct OccReports {
+    std::vector<OccReport> rows;
+    size_t head = 0;
+    size_t contiguous = 0;
+    bool gap = false;
+    std::span<const OccReport> live() const { return std::span{rows}.subspan(head); }
+    void push_back(OccReport o) { rows.push_back(o); }
+    void consume(size_t n) {
+        contiguous -= std::min(n, contiguous);
+        if (!contiguous) gap = false;
+        head += n;
+        if (head < rows.size() - head) return;
+        rows.erase(rows.begin(), rows.begin() + head);
+        head = 0;
+    }
+} occ_pending;
 // (queries read, waiting to be reset until the GPU has finished the submission they went out in: its timeline value. The
 // availability bit says the query has ended, not that its command buffer has: a reset then ran into submitted work, in
 // the validation layer's view (VUID-vkResetQueryPool-firstQuery-02741, then -vkCmdBeginQuery-None-00807 at the next use))
@@ -941,8 +1215,8 @@ constexpr size_t kOccSlots = 1 << 14;
 std::vector<OccSlot> occ_slots(kOccSlots);
 uint64_t occ_seq = 0;
 OccSlot& occ_slot(uint64_t addr) { return occ_slots[(size_t)((addr >> 4) * 0x9E3779B97F4A7C15ull >> 50)]; }
-struct {
-    uint64_t real, zero, unknown, stale, lag, calls, polls, ns, sum, small, creal, czero, split, ahead, copies, copied, fell_back;
+struct : nvn_query_stats {
+    uint64_t calls, polls, ns, split, ahead, copies, copied;
 } occ_st;
 
 bool occ_log_on() {
@@ -971,7 +1245,7 @@ constexpr uint64_t kOccUnread = ~0ull;   // (a count no copy has written since t
 uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (the queries the recording being made took: occ_copy_part)
 void occ_host_clear(uint64_t at, uint64_t k) {
     static_assert(kOccPool == 65536 && kOccUnread == UINT64_MAX);
-    if (const auto decode = replay_ops.load(std::memory_order_acquire))
+    if (const auto decode = NVN_ROUTE(query_clear, replay_ops.load(std::memory_order_acquire)))
         return decode->query_clear(occ_host + 2 * at, k);
     for (uint64_t i = at; i < at + k; i++) {
         occ_host[2 * i] = kOccUnread;
@@ -1040,33 +1314,35 @@ void occ_reset(uint64_t first, uint64_t n) {
         first += k, n -= k;
     }
 }
-/// Room in the ring for another command buffer's queries. oldest_open: the first query of the oldest run still open in any
-/// queue's state (taken, not in occ_pending yet; UINT64_MAX: none)
-bool occ_room(uint64_t oldest_open) {
-    if (!occ_queries_on()) return false;
-    const auto oldest_queued = [] {
-        uint64_t tail = UINT64_MAX;
-        for (const OccReport& o : occ_pending) tail = std::min(tail, o.first);   // (two queues' reports can come out of order)
-        for (const OccFree& f : occ_freeing) tail = std::min(tail, f.first);
-        return tail;
-    };
-    if (const auto decode = replay_ops.load(std::memory_order_acquire)) {
+static void* query_state(NvnState& s) {
+    constexpr size_t base = offsetof(NvnState, occ_next);
+    static_assert(base % 8 == 0 && sizeof s == base + 32 && sizeof(bool) == 1 &&
+                  offsetof(NvnState, occ_first) == base + 8 && offsetof(NvnState, occ_limit) == base + 16 &&
+                  offsetof(NvnState, occ_on) == base + 24 && offsetof(NvnState, occ_overflow) == base + 25 &&
+                  offsetof(NvnState, occ_color) == base + 26);
+    return reinterpret_cast<uint8_t*>(&s) + base;
+}
+static uint64_t oldest_queued_query() {
+    uint64_t tail = UINT64_MAX;
+    for (const OccReport& o : occ_pending.live()) tail = std::min(tail, o.first);   // (queues can report out of order)
+    for (const OccFree& f : occ_freeing) tail = std::min(tail, f.first);
+    return tail;
+}
+/// All queues allocate from one counter. If another queue advanced it, retire the old
+/// range before the capacity check. Its report stays visible. oldest_open is the first
+/// query still open on any other queue (UINT64_MAX if none).
+void occ_begin_buffer(NvnState& s, uint64_t value, uint64_t oldest_open) {
+    if (s.occ_next != occ_next_all && s.occ_on && s.occ_next > s.occ_first)
+        occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next, 0, 0});
+    if (const auto decode = NVN_ROUTE(query_begin, replay_ops.load(std::memory_order_acquire))) {
         static_assert(kOccPool == 65536 && kOccBuffer == 8192);
         static uint64_t bounds[2]{};   // lower bound and previous occ_next_all, replay thread only
-        return decode->query_room(bounds, occ_next_all, oldest_open, oldest_queued);
+        if (decode->query_begin(query_state(s), bounds, occ_next_all, oldest_open, occ_queries_on() ? oldest_queued_query : nullptr))
+            ++occ_st.split;
+        return;
     }
-    const uint64_t tail = std::min({oldest_open, occ_next_all, oldest_queued()});
-    return occ_next_all - tail + kOccBuffer <= kOccPool;
-}
-/// A command buffer's replay begins on state s: its numbering from the counter every queue shares. When another queue's
-/// command buffers took queries since s's last one, a run s has open is split: what it took is freed and its report stays
-/// "visible". (Each queue had its own count before: two queues handed out the same queries.) value: the submission it goes
-/// out in. Then the limit, from the ring's room (oldest_open: the other states' oldest open run, occ_room)
-void occ_begin_buffer(NvnState& s, uint64_t value, uint64_t oldest_open) {
     if (s.occ_next != occ_next_all) {
         if (s.occ_on) {
-            if (s.occ_next > s.occ_first)
-                occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next});
             if (s.occ_next > s.occ_first || !s.occ_overflow) occ_st.split++;
             s.occ_overflow = true;
             s.occ_first = occ_next_all;
@@ -1074,40 +1350,61 @@ void occ_begin_buffer(NvnState& s, uint64_t value, uint64_t oldest_open) {
         s.occ_next = occ_next_all;
     }
     if (s.occ_on) oldest_open = std::min(oldest_open, s.occ_first);
-    s.occ_limit = occ_room(oldest_open) ? s.occ_next + kOccBuffer : 0;
+    const bool room = occ_queries_on() &&
+        occ_next_all - std::min({oldest_open, occ_next_all, oldest_queued_query()}) + kOccBuffer <= kOccPool;
+    s.occ_limit = room ? s.occ_next + kOccBuffer : 0;
 }
 /// ... and ends: the queries it took are the counter's
 void occ_end_buffer(const NvnState& s) { occ_next_all = s.occ_next; }
 /// A queue's state made as a copy of another's: a run the other has open is not this queue's
 void occ_state_copied(NvnState& s) {
+    if (const auto decode = NVN_ROUTE(query_reset, replay_ops.load(std::memory_order_acquire)))
+        return decode->query_reset(query_state(s), false);
     s.occ_on = false, s.occ_overflow = false, s.occ_color = false;
     s.occ_first = s.occ_next;
 }
 /// A samples-passed reset (NOP_RESET_COUNTER): a run begins; one still open had no report: its queries are freed
 void occ_counter_reset(NvnState& s, uint64_t value, bool plan = false) {   // (plan: plan_run's walk, the state alone)
     if (!plan && s.occ_on && s.occ_next > s.occ_first)
-        occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next});
+        occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next, 0, 0});
+    if (const auto decode = NVN_ROUTE(query_reset, replay_ops.load(std::memory_order_acquire)))
+        return decode->query_reset(query_state(s), true);
     s.occ_on = s.occ_next < s.occ_limit;
     s.occ_first = s.occ_next;
     s.occ_overflow = false;
     s.occ_color = false;
 }
 /// The run a report counts, closed (NOP_REPORT_COUNTER)
-struct OccRun {
-    uint64_t first = 0, n = 0;
-    bool counted = false, color = false;
-};
+using OccRun = nvn_query_run;
 OccRun occ_close(NvnState& s, bool samples_passed) {
-    OccRun r;
-    if (!samples_passed || !s.occ_on) return r;
+    static_assert(sizeof(OccRun) == 24 && offsetof(OccRun, counted) == 16 && offsetof(OccRun, color) == 17);
+    if (!samples_passed || !s.occ_on) return {};
+    OccRun r{};
     r.first = s.occ_first, r.n = s.occ_next - s.occ_first;
     r.counted = !s.occ_overflow, r.color = s.occ_color;
     s.occ_on = false, s.occ_overflow = false;
     return r;
 }
+// Close the counted run before sampling the guest clock. The report's high
+// flag controls which words replay writes, not whether the run closes.
+static OccRun counter_words(NvnState& s, uint64_t type, nvn_counter_clock& clock, uint64_t anchor,
+                            uint64_t (*ticks)(), uint64_t words[2]) {
+    if (const auto decode = NVN_ROUTE(counter, replay_ops.load(std::memory_order_acquire)))
+        return decode->counter(query_state(s), type, s.samples_passed, &clock, anchor, ticks, words);
+    const bool samples = (uint32_t)type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
+    const OccRun run = occ_close(s, samples);
+    uint64_t ns = ticks() * 32;
+    if (clock.scale != 1.0) {
+        const uint64_t base = clock.global ? (clock.base ? clock.base : (clock.base = ns)) : std::min(ns, anchor ? anchor : ns);
+        ns = base + (uint64_t)((double)(ns - base) * clock.scale);
+    }
+    words[0] = samples ? (clock.fixed >= 0 ? (uint64_t)clock.fixed : s.samples_passed) : 0;
+    words[1] = ns * 12 / 625;
+    return run;
+}
 /// A slot's report sequence moved on: a count still waiting for an older report there is not written
 uint64_t occ_slot_next(uint64_t addr) {
-    if (const auto decode = replay_ops.load(std::memory_order_acquire))
+    if (const auto decode = NVN_ROUTE(report_next, replay_ops.load(std::memory_order_acquire)))
         return decode->report_next(occ_slots.data(), &occ_seq, addr);
     OccSlot& e = occ_slot(addr);
     e.addr = addr;
@@ -1120,7 +1417,7 @@ void occ_reported(const OccRun& run, uint64_t addr, uint64_t ts, bool flag_writt
     if (!occ_pool) return;
     const uint64_t seq = occ_slot_next(addr);
     if (run.n)
-        occ_pending.push_back({run.counted && !flag_written ? addr : 0, ts, run.first, run.n, value, rec_part_next, run.color, seq});
+        occ_pending.push_back({run.counted && !flag_written ? addr : 0, ts, run.first, run.n, value, rec_part_next, run.color != 0, seq});
 }
 /// A samples-passed report the replay has not reached yet (its queue stopped at an event wait): "visible" now, so the game
 /// never reads an older count there in the meantime; an older count still waiting for the slot is not written
@@ -1135,12 +1432,20 @@ void occ_slot_visible(uint64_t addr) {
     guest_cpu_write(addr, &kOccVisible, 8);
     occ_st.ahead++;
 }
-bool occ_current(const OccReport& o, const nvn_replay_ops* decode) {
-    if (decode) return decode->report_current(occ_slots.data(), o.addr, o.seq, o.ts, host->gpu_read);
+bool occ_current(const OccReport& o) {
     uint64_t ts = 0;
     host->gpu_read(o.addr + 8, &ts, 8);
     const OccSlot& e = occ_slot(o.addr);
     return ts == o.ts && e.addr == o.addr && e.seq == o.seq;
+}
+// No wait. Missing draws may never begin, leaving their count word untouched.
+void occ_pool_read(uint64_t first, size_t n, uint64_t* pairs) {
+    for (size_t i = 0; i < n;) {
+        const uint64_t at = (first + i) % kOccPool, k = std::min<uint64_t>(n - i, kOccPool - at);
+        vkGetQueryPoolResults(dev.device, occ_pool, (uint32_t)at, (uint32_t)k, k * 16, pairs + 2 * i, 16,
+                              VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        i += k;
+    }
 }
 /// The reports whose queries are done, written into the game's slots (the replay thread, as a recording begins). The
 /// queries of every waiting report are asked for at once, as one run of the ring (two calls where it wraps), without a wait;
@@ -1157,29 +1462,33 @@ void occ_collect() {
             occ_freeing.pop_front();
         }
     }
-    if (occ_pending.empty()) return;
+    const auto pending = occ_pending.live();
+    if (pending.empty()) return;
     const auto t0 = std::chrono::steady_clock::now();
     const uint64_t done = completed();
     // (the waiting reports' queries follow on from each other: each run starts where the last one ended; a gap (two
     // queues' runs reported out of order) ends the batch there and the rest wait for the next call)
-    const uint64_t first = occ_pending.front().first;
-    uint64_t end = first;
-    size_t span = 0;
-    for (const OccReport& o : occ_pending) {
-        if (o.first != end) break;
-        end += o.n, span++;
-    }
-    static std::vector<uint64_t> got;   // (count, availability) for each query of [first, end)
     const auto decode = replay_ops.load(std::memory_order_acquire);
-    const auto pool_read = [&](uint64_t from, uint64_t to) {   // (the queries [first + from, first + to), from the pool)
-        for (uint64_t i = from; i < to;) {
-            const uint64_t at = (first + i) % kOccPool, k = std::min(to - i, kOccPool - at);
-            vkGetQueryPoolResults(dev.device, occ_pool, (uint32_t)at, (uint32_t)k, k * 16, got.data() + 2 * i, 16,
-                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);   // (VK_NOT_READY: some not done)
-            i += k;
+    const uint64_t first = pending.front().first;
+    size_t span = 0;
+    // Appending cannot close an existing gap. Never cache a query result.
+    if (decode && (occ_pending.gap || occ_pending.contiguous == pending.size())) {
+        span = occ_pending.contiguous;
+    } else if (NVN_ROUTE(query_span, decode)) {
+        span = decode->query_span(pending.data(), pending.size(), occ_pending.contiguous);
+        if (!span || span > pending.size()) return;
+        occ_pending.gap = span < pending.size();
+        occ_pending.contiguous = span;
+    } else {
+        uint64_t end = first;
+        for (const OccReport& o : pending) {
+            if (o.first != end) break;
+            end += o.n, span++;
         }
-    };
-    if (occ_host && decode) {
+    }
+    uint64_t end = pending[span - 1].first + pending[span - 1].n;
+    static std::vector<uint64_t> got;   // (count, availability) for each query of [first, end)
+    if (occ_host && NVN_ROUTE(query_copy, decode)) {
         // The mapped copy overwrites both words. A pool read may leave counts untouched.
         if (got.size() < 2 * (end - first)) got.resize(2 * (end - first));
         decode->query_copy(got.data(), occ_host, first, end - first);
@@ -1192,26 +1501,28 @@ void occ_collect() {
                 got[2 * i] = c, got[2 * i + 1] = a && c != kOccUnread;
             }
         } else {
-            pool_read(0, end - first);
+            occ_pool_read(first, end - first, got.data());
         }
     }
-    // Reports in this span are disjoint. Keep the sum in the first pair so
-    // the publication pass can consume one pair per report, including retries.
+    // Direct pool results are final for this poll. Mapped copies may still
+    // need a second pool read before any guest write is allowed.
     size_t ready = 0;
-    for (size_t r = 0; r < span; r++) {
-        const OccReport& o = occ_pending[r];
+    uint64_t latest = 0;
+    static const bool dry = env_on("RX_VK_OCC_DRY");
+    if (NVN_ROUTE(query_publish, decode)) {
+        const auto result = decode->query_publish(pending.data(), span, got.data(), end - first, done, rec_part_next,
+                                                  occ_slots.data(), &occ_st, host->gpu_read, dry ? nullptr : guest_cpu_write,
+                                                  occ_host ? occ_pool_read : nullptr);
+        ready = result.ready;
+        latest = result.latest;
+    } else for (size_t r = 0; r < span; r++) {
+        const OccReport& o = pending[r];
         const uint64_t from = o.first - first, to = from + o.n;
         bool all = true;
-        const bool reduce = decode && o.n > 1;
-        if (reduce) {
-            all = decode->query_sum(got.data() + 2 * from, o.n);
-        } else {
-            for (uint64_t i = from; i < to && all; i++) all = got[2 * i + 1] != 0;
-        }
+        for (uint64_t i = from; i < to && all; i++) all = got[2 * i + 1] != 0;
         if (!all && occ_host && o.value && done >= o.value) {   // (its submission done: what its copy did not have, from the pool)
             std::fill(got.begin() + 2 * from, got.begin() + 2 * to, 0);
-            pool_read(from, to);
-            if (reduce) decode->query_sum(got.data() + 2 * from, o.n);
+            occ_pool_read(o.first, o.n, got.data() + 2 * from);
             occ_st.fell_back += o.n;
         }
         if (!all && !(o.value && done >= o.value)) break;   // (still on the GPU: it and those after it wait)
@@ -1219,30 +1530,28 @@ void occ_collect() {
     }
     occ_st.polls++;
     if (!ready) {
-        const OccReport& o = occ_pending.front();
+        const OccReport& o = pending.front();
         static int logged;
         if (rec_part_next - o.part > 200 && logged++ < 4)
             logf("vk: occlusion queries: a report has waited %llu recordings (value %llu, done %llu, %zu waiting)",
                  (unsigned long long)(rec_part_next - o.part), (unsigned long long)o.value, (unsigned long long)done,
-                 occ_pending.size());
+                 pending.size());
         occ_st.ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
         return;
     }
-    end = occ_pending[ready - 1].first + occ_pending[ready - 1].n;
-    uint64_t latest = 0;   // (the last submission these queries went out in)
-    for (size_t r = 0; r < ready; r++) {
-        const OccReport& o = occ_pending.front();
+    end = pending[ready - 1].first + pending[ready - 1].n;
+    if (!decode) for (size_t r = 0; r < ready; r++) {
+        const OccReport& o = pending[r];
         latest = std::max(latest, o.value);
         bool all = true;
         uint64_t sum = 0;
-        const uint64_t from = o.first - first, n = decode ? std::min<uint64_t>(1, o.n) : o.n;
+        const uint64_t from = o.first - first, n = o.n;
         for (uint64_t i = from; i < from + n; i++) {
             if (!got[2 * i + 1]) all = false;   // (its draw did not draw: its query never begun, unknown)
             else sum += got[2 * i];
         }
         if (o.addr && all) {
-            static const bool dry = env_on("RX_VK_OCC_DRY");   // (a test: the queries made and read, the reports left at 4096)
-            if (occ_current(o, decode)) {
+            if (occ_current(o)) {
                 if (!dry) guest_cpu_write(o.addr, &sum, 8);
                 (sum ? occ_st.real : occ_st.zero)++;
                 occ_st.sum += sum, occ_st.small += sum && sum < 64;
@@ -1254,8 +1563,8 @@ void occ_collect() {
         } else if (o.addr) {
             occ_st.unknown++;
         }
-        occ_pending.pop_front();
     }
+    occ_pending.consume(ready);
     // (reset once the GPU has finished their submissions: at once when it has, else at a later call. In order of value:
     // a later batch waits behind an earlier one)
     if (done >= latest && occ_freeing.empty()) occ_reset(first, end - first);
@@ -1275,7 +1584,7 @@ void occ_collect() {
              "%llu copies, %.1f queries each, %llu queries read from the pool after their copy (occlusion_copy)",
              (unsigned long long)w, (unsigned long long)occ_st.zero, w ? 100.0 * occ_st.zero / w : 0.0,
              (unsigned long long)occ_st.unknown, (unsigned long long)occ_st.stale, w ? (double)occ_st.lag / w : 0.0,
-             occ_pending.size(), (unsigned long long)occ_st.polls, (unsigned long long)occ_st.calls,
+             occ_pending.live().size(), (unsigned long long)occ_st.polls, (unsigned long long)occ_st.calls,
              occ_st.polls ? occ_st.ns / 1e3 / occ_st.polls : 0.0, occ_st.real ? (double)occ_st.sum / occ_st.real : 0.0,
              (unsigned long long)occ_st.small, (unsigned long long)(occ_st.creal + occ_st.czero), (unsigned long long)occ_st.czero,
              (unsigned long long)nd[0], (unsigned long long)nd[1], (unsigned long long)nd[2], (unsigned long long)occ_st.split,
@@ -1320,13 +1629,20 @@ void occ_take(NvnState& s, DrawArgs& da, bool plan = false) {   // (plan: plan_r
     // "visible": a query's end waits for its draw to finish, and around the scene's real draws that took ~0.9 ms of GPU time a
     // frame in the Market (RTX 3090) for a few more objects left out. RX_VK_OCC_QUERIES=2: every run counted)
     const bool color = s.chmask.mask != 0;
-    s.occ_color |= color;
-    if (s.occ_overflow) return;   // (its count unknown already: no more queries for it)
-    if (s.occ_next - s.occ_first >= kOccRun || s.occ_next >= s.occ_limit || (color && !occ_all())) {
-        s.occ_overflow = true;
-        return;
+    if (s.occ_overflow && (!color || s.occ_color)) return;
+    const uint64_t q = s.occ_next;
+    if (const auto decode = NVN_ROUTE(query_take, replay_ops.load(std::memory_order_acquire))) {
+        static_assert(kOccRun == 256);
+        if (!decode->query_take(query_state(s), color, [] { return int(occ_all()); })) return;
+    } else {
+        s.occ_color |= color;
+        if (s.occ_overflow) return;
+        if (s.occ_next - s.occ_first >= kOccRun || s.occ_next >= s.occ_limit || (color && !occ_all())) {
+            s.occ_overflow = true;
+            return;
+        }
+        ++s.occ_next;
     }
-    const uint64_t q = s.occ_next++;
     da.occ_pool = occ_pool, da.occ_query = (uint32_t)(q % kOccPool);
     if (occ_host && !plan) occ_part_lo = std::min(occ_part_lo, q), occ_part_hi = std::max(occ_part_hi, q + 1);
 }
@@ -1672,9 +1988,114 @@ T payload(const uint8_t* a, uint32_t bytes) {
     return v;
 }
 
+// Keep the fallback's 64 KiB stack probe off the replay path for imported buffers.
+[[gnu::noinline]] static void copy_buffer_cpu(uint64_t src, uint64_t dst, uint64_t size,
+                                             int (*read)(uint64_t, void*, uint64_t),
+                                             int (*write)(uint64_t, const void*, uint64_t)) {
+    uint8_t buf[65536];
+    for (uint64_t done = 0; done < size;) {
+        const uint64_t k = std::min<uint64_t>(sizeof buf, size - done);
+        if (!read(src + done, buf, k) || !write(dst + done, buf, k)) break;
+        done += k;
+    }
+}
+
+static uint32_t decode_buffer_clear(const uint8_t* a, uint32_t avail, nvn_p_clear_buf* out = nullptr,
+                                    uint32_t* words = nullptr, uint64_t cpu_max = 0) {
+    if (const auto decode = NVN_ROUTE(clear_buffer, replay_ops.load(std::memory_order_acquire)))
+        return decode->clear_buffer(a, avail, out, words, cpu_max);
+    const auto c = payload<nvn_p_clear_buf>(a, avail);
+    if (out) *out = c;
+    if (!c.size) return NVN_CLEAR_EMPTY;
+    if (words && c.size <= cpu_max) {
+        std::fill_n(words, 64, c.value);
+        return NVN_CLEAR_MIRROR;
+    }
+    return NVN_CLEAR_GPU;
+}
+
+// The planner only asks whether the mask can open a pass. Actual replay
+// forwards all clear values to the backend, including zero masks.
+template <class Clear>
+static bool decode_clear(const uint8_t* a, uint32_t avail, Clear* out = nullptr) {
+    constexpr bool color = std::is_same_v<Clear, nvn_p_clear_color>;
+    static_assert(color || std::is_same_v<Clear, nvn_p_clear_ds>);
+    if (const auto decode = NVN_ROUTE(clear, replay_ops.load(std::memory_order_acquire)))
+        return decode->clear(out, color ? NOP_CLEAR_COLOR : NOP_CLEAR_DS, a, avail) != 0;
+    const auto c = payload<Clear>(a, avail);
+    if (out) *out = c;
+    if constexpr (color) return (c.mask & 0xF) != 0;
+    else return c.depth_mask || c.stencil_mask;
+}
+
+// Query bookkeeping precedes decoding. Both paths leave the query and op alone.
+static void decode_draw(DrawArgs& da, uint32_t op, const uint8_t* a, uint32_t avail) {
+    static_assert(offsetof(DrawArgs, indexed) == 4 && offsetof(DrawArgs, itype) == 8 &&
+                  offsetof(DrawArgs, ibuf) == 32 && offsetof(DrawArgs, max) == 56 &&
+                  offsetof(DrawArgs, mesh) == 64 && offsetof(DrawArgs, groups) == 68 &&
+                  offsetof(DrawArgs, first_task) == 80 && offsetof(DrawArgs, occ_pool) == 88 &&
+                  offsetof(DrawArgs, vk_topology) == 100 && offsetof(DrawArgs, op) == 104);
+    const auto decode = NVN_ROUTE(draw_args, replay_ops.load(std::memory_order_acquire));
+    if (decode) decode->draw_args(&da, op, a, avail);
+    else switch (op) {
+    case NOP_DRAW: {
+        const auto d = payload<nvn_p_draw>(a, avail);
+        da.prim = d.prim, da.first = d.first, da.count = d.count;
+        da.base_instance = d.base_instance, da.instances = d.instances;
+        break;
+    }
+    case NOP_DRAW_IDX: {
+        const auto d = payload<nvn_p_draw_idx>(a, avail);
+        da.prim = d.prim, da.indexed = true, da.itype = d.itype, da.count = d.count;
+        da.base_vertex = d.base_vertex, da.base_instance = d.base_instance, da.instances = d.instances;
+        da.ibuf = d.ibuf;
+        break;
+    }
+    case NOP_DRAW_INDIRECT: {
+        const auto d = payload<nvn_p_draw_indirect>(a, avail);
+        da.prim = d.prim, da.indexed = d.indexed != 0, da.itype = d.itype;
+        da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
+        da.ibuf = d.ibuf;
+        break;
+    }
+    case NOP_DRAW_MESH: {
+        const auto d = payload<nvn_p_draw_mesh>(a, avail);
+        da.mesh = true;
+        da.groups[0] = d.y, da.groups[1] = 1, da.groups[2] = 1;
+        if (d.kind == 0) da.first_task = d.x;
+        da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
+        break;
+    }
+    }
+    if (!da.mesh && NVN_ROUTE(topology, decode))
+        da.vk_topology = decode->topology[std::min((uint32_t)da.prim, 15u)];
+}
+
 int64_t st_barriers, st_ub_updates, st_ub_overlays, st_submits;
-std::map<int32_t, int64_t> st_barrier_flags;   // (the game's nvnCommandBufferBarrier bits: how many of each combination, the frame log)
-std::mutex st_barrier_flags_mu;
+// run_submit and do_present (including bench_frame and log_frame_stats) hold
+// replay_mu. Keep the eight NVN flag bits on a direct path and preserve other
+// signed masks in the frame log's original order.
+struct BarrierFlags {
+    int64_t counts[256]{};
+    std::map<int32_t, int64_t> extra;
+
+    void note(int32_t bits) {
+        if (uint32_t(bits) < 256) ++counts[bits];
+        else ++extra[bits];
+    }
+
+    std::map<int32_t, int64_t> take() {
+        std::map<int32_t, int64_t> result;
+        result.swap(extra);
+        for (int32_t bits = 0; bits < 256; ++bits) {
+            if (!counts[bits]) continue;
+            result[bits] = counts[bits];
+            counts[bits] = 0;
+        }
+        return result;
+    }
+};
+BarrierFlags st_barrier_flags;
 // ---- events in replay order: the values the stream's signals and the CPU's set, for the GPU's waits on them. The
 // game's three queues order their work with events (a command buffer waits for another queue's to reach a stage);
 // replayed on one queue in the order they were submitted, a waiter submitted before its signaller ran first ----
@@ -1705,7 +2126,7 @@ void ev_cpu_apply() {
 // Update the stream's event and return the value to write on the GPU timeline.
 static uint32_t replay_signal(const nvn_p_signal& e) {
     ev_cpu_apply();
-    if (const auto decode = replay_ops.load(std::memory_order_acquire)) {
+    if (const auto decode = NVN_ROUTE(signal, replay_ops.load(std::memory_order_acquire))) {
         auto [slot, first] = ev_values.try_emplace(e.gpu);
         return decode->signal(&e, &slot->second, first, host->gpu_read);
     }
@@ -1729,6 +2150,19 @@ uint32_t event_value_in(const EvMap& ev, uint64_t gpu) {   // (one the stream ne
     uint32_t v = 0;
     host->gpu_read(gpu, &v, 4);
     return v;
+}
+static nvn_wait_result replay_wait(const uint8_t* a, uint32_t bytes, int (*recapture)(uint64_t)) {
+    const auto read = [](uint64_t gpu) {
+        ev_cpu_apply();
+        return event_value_in(ev_values, gpu);
+    };
+    if (const auto decode = NVN_ROUTE(wait, replay_ops.load(std::memory_order_acquire)))
+        return decode->wait(a, bytes, read, recapture);
+    const auto w = payload<nvn_p_wait_event>(a, bytes);
+    const uint32_t have = read(w.gpu);
+    if (!event_wait_met(have, w.mode, w.value)) return {have, NVN_WAIT_UNMET};
+    if (recapture && recapture(w.gpu)) return {have, NVN_WAIT_RECAPTURE};
+    return {have, NVN_WAIT_READY};
 }
 thread_local bool suspend_ok = false;               // (a serial replay that stops at a wait not met: submit_job)
 thread_local const uint8_t* suspend_at = nullptr;   // (the wait it stopped at)
@@ -1816,6 +2250,18 @@ void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) 
     }
 }
 
+// Only an unbound piece needs this scratch page. Keep it off replay's stack.
+[[gnu::noinline]] static void fill_buffer_cpu(uint64_t dst, uint64_t size, uint32_t value, uint32_t phase,
+                                             int (*write)(uint64_t, const void*, uint64_t)) {
+    uint32_t buf[1025];
+    for (auto& x : buf) x = value;
+    for (uint64_t off = 0; off < size;) {
+        const uint64_t m = std::min<uint64_t>(4096, size - off);
+        if (!write(dst + off, (const uint8_t*)buf + (phase & 3), m)) break;
+        off += m;
+    }
+}
+
 /// (longshot) n bytes of guest memory from gpu cleared to value on the GPU timeline (NOP_CLEAR_BUF, between its barriers): each
 /// part an import holds as a fill of whole words, the up to 3 bytes on either side copied from the recording's stream (a fill
 /// takes aligned words only), stamped as the GPU's. The rest on the CPU (an unaligned clear, or one across two game pools, went
@@ -1848,13 +2294,9 @@ bool gpu_fill(VkCommandBuffer cmd, uint64_t gpu, uint64_t n, uint32_t value, boo
             if (in_stream) u8_writes_note_gpu(at, k);
             else if (guest) memory_stamp_gpu(guest, k);
         } else if (!in_stream) {   // (no import, a failed one, or a full stream: on the CPU)
-            uint32_t buf[1025];
-            for (auto& x : buf) x = value;
-            for (uint64_t off = 0; off < k;) {
-                const uint64_t m = std::min<uint64_t>(4096, k - off);
-                if (!guest_cpu_write(at + off, (const uint8_t*)buf + (done & 3), m)) break;
-                off += m;
-            }
+            const auto decode = NVN_ROUTE(fill_cpu, replay_ops.load(std::memory_order_acquire));
+            const auto fill = decode ? decode->fill_cpu : fill_buffer_cpu;
+            fill(at, k, value, done & 3, guest_cpu_write);
         }
         all = all && put;
         done += k;
@@ -1915,15 +2357,18 @@ const uint64_t* state_ubo_gen(const NvnState& s) {
 void ub_thread_off() {
     ub_limit = 0;
 }
-/// The open gap around [addr, addr+bytes) that no update covers. False when one does. [lo, hi) is that gap.
+/// On a miss, return the open gap [lo, hi). On an overlap, report how many updates we can skip.
 bool ub_gap(std::deque<UbUpdate>::const_iterator first, std::deque<UbUpdate>::const_iterator last,
-            uint64_t addr, uint64_t bytes, uint64_t* lo, uint64_t* hi) {
+            uint64_t addr, uint64_t bytes, uint64_t* lo, uint64_t* hi, size_t* skip = nullptr) {
     if (!bytes || addr + bytes < addr) return false;
     uint64_t left = 0, right = ~uint64_t{0};
     const uint64_t stop = addr + bytes;
     for (auto it = first; it != last; ++it) {
         const uint64_t start = it->dst, end = start + it->bytes.size();
-        if (start < stop && addr < end) return false;
+        if (start < stop && addr < end) {
+            if (skip) *skip = size_t(it - first);
+            return false;
+        }
         if (end <= addr && end > left) left = end;
         if (start >= stop && start < right) right = start;
     }
@@ -1931,34 +2376,36 @@ bool ub_gap(std::deque<UbUpdate>::const_iterator first, std::deque<UbUpdate>::co
     *hi = right;
     return true;
 }
-struct UbGapCache {
-    uint64_t epoch = 0, lo = 0, hi = 0;
-    size_t first = 0, lim = 0;
-    bool on = false;
-};
-bool ub_gap8_on() {
-    static const bool on = env_on_or("RX_VK_UB_GAP8", 1);
-    return on;
+thread_local nvn_ub_gaps ub_gaps{};
+
+bool ub_gap_access(uint64_t epoch, nvn_ub_gap range, uint32_t capacity) {
+    auto& cache = ub_gaps;
+    if (const auto access = transfer_ub_gap()) return access(&cache, epoch, range, capacity) != 0;
+    if (!capacity) {
+        if (cache.epoch != epoch) return false;
+        for (uint32_t i = 0; i < cache.count; ++i) {
+            const auto& c = cache.entries[i];
+            if (c.first == range.first && c.lim == range.lim && range.lo >= c.lo && range.hi <= c.hi) return true;
+        }
+        return false;
+    }
+    // A cached copy of this gap would have covered the query that just missed.
+    if (cache.epoch != epoch) {
+        cache.epoch = epoch;
+        cache.count = cache.next = 0;
+    }
+    cache.entries[cache.next] = range;
+    if (cache.count < capacity) ++cache.count;
+    cache.next = (cache.next + 1) & (capacity - 1);
+    return true;
 }
-thread_local UbGapCache ub_gap_cache[8];
-thread_local uint64_t ub_gap_epoch = 0;
-thread_local size_t ub_gap_count = 0, ub_gap_next = 0;
+
 bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
     if (!n || addr + n < addr) return false;
-    const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
-    if (!ub_gap8_on()) {
-        const UbGapCache& c = ub_gap_cache[0];
-        return c.on && c.epoch == epoch && c.first == first && c.lim == lim && addr >= c.lo && addr + n <= c.hi;
-    }
-    if (ub_gap_epoch != epoch) return false;
-    const uint64_t end = addr + n;
-    for (size_t i = 0; i < ub_gap_count; i++) {
-        const UbGapCache& c = ub_gap_cache[i];
-        if (c.on && c.epoch == epoch && c.first == first && c.lim == lim && addr >= c.lo && end <= c.hi) return true;
-    }
-    return false;
+    return ub_gap_access(ub_list_epoch.load(std::memory_order_relaxed), {addr, addr + n, first, lim}, 0);
 }
-bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
+bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n, size_t& begin) {
+    begin = first;
     if (first > lim) return false;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
     // (a background thread's range is empty: it reads nothing of the deque, not even its start, while the replay
@@ -1966,56 +2413,32 @@ bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
     using It = std::deque<UbUpdate>::const_iterator;
     const It from = first == lim ? It{} : ub_updates.cbegin() + first, to = first == lim ? It{} : from + (lim - first);
     uint64_t lo = 0, hi = 0;
-    if (!ub_gap(from, to, addr, n, &lo, &hi)) return false;
+    size_t skip = 0;
+    if (!ub_gap(from, to, addr, n, &lo, &hi, &skip)) {
+        begin += skip;
+        return false;
+    }
     if (ub_list_epoch.load(std::memory_order_relaxed) != epoch) return false;   // (the list changed: do not keep the gap)
-    if (!ub_gap8_on()) {
-        ub_gap_cache[0] = {epoch, lo, hi, first, lim, true};
-        return true;
-    }
-    if (ub_gap_epoch != epoch) {
-        ub_gap_epoch = epoch;
-        ub_gap_count = 0;
-        ub_gap_next = 0;
-    }
-    for (size_t i = 0; i < ub_gap_count; i++) {
-        if (ub_gap_cache[i].first == first && ub_gap_cache[i].lim == lim && ub_gap_cache[i].lo == lo &&
-            ub_gap_cache[i].hi == hi) {
-            ub_gap_cache[i].epoch = epoch;
-            ub_gap_cache[i].on = true;
-            return true;
-        }
-    }
-    size_t slot;
-    if (ub_gap_count < 8) {
-        slot = ub_gap_count++;
-    } else {
-        slot = ub_gap_next;
-        ub_gap_next = (ub_gap_next + 1) & 7;
-    }
-    ub_gap_cache[slot] = {epoch, lo, hi, first, lim, true};
-    return true;
+    static const bool eight = env_on_or("RX_VK_UB_GAP8", 1);
+    return ub_gap_access(epoch, {lo, hi, first, lim}, eight ? 8 : 1);
 }
 // (a draw reads the same uniform words as the draw before it. The gap is what says later updates missed the word:
 // it is kept while that gap covers it and its page is unstamped)
-struct UbWord {
-    uint64_t addr = 0, rec = 0;
-    uint64_t page = 0;   // (its page's generation when noted: memory_page_stamp)
-    uint32_t v = 0;
-    bool on = false;
-};
-thread_local UbWord ub_words[128];
+thread_local nvn_ub_word ub_words[128]{};
 uint32_t ub_word_index(uint64_t addr) {
     // Words 512 bytes or a page apart share the low seven word bits. Add higher bits to separate those strides
-    // while keeping runs of up to 64 words collision-free. Hits still compare the full address in ub_word_hit.
+    // while keeping runs of up to 64 words collision-free. Hits still compare the full address.
     const uint64_t word = addr >> 2;
     return (uint32_t)((word + (word >> 7) + (word >> 14)) & 127);
 }
-bool ub_word_hit(uint64_t addr, size_t lim, uint32_t* out) {
-    UbWord& w = ub_words[ub_word_index(addr)];
-    if (!w.on || w.addr != addr || w.rec != rec_value_now || w.page != memory_page_stamp(addr)) return false;
-    if (!ub_gap_holds(addr, 4, 0, lim)) return false;
-    *out = w.v;
-    return true;
+nvn_ub_probe ub_word_probe(uint64_t addr, size_t lim, uint64_t page, uint64_t epoch) {
+    if (const auto probe = transfer_ub_word())
+        return probe(&ub_gaps, ub_words, epoch, lim, addr, rec_value_now, page);
+    const auto slot = uint16_t(ub_word_index(addr));
+    const auto& w = ub_words[slot];
+    const bool gap = addr <= UINT64_MAX - 4 && ub_gap_access(epoch, {addr, addr + 4, 0, lim}, 0);
+    const bool hit = gap && w.on && w.addr == addr && w.rec == rec_value_now && w.page == page;
+    return {w.v, slot, gap, hit};
 }
 // (a range an update does overlap: the stream copy stays while the gap's update list is unchanged and the copy is
 // still in the recording's stream. A range in the gap has no copy)
@@ -2045,6 +2468,14 @@ void ub_copy_keep(uint64_t addr, uint64_t n, const uint8_t* base, size_t first, 
     c.on = true, c.base = base, c.addr = addr, c.n = n, c.at = at, c.first = first, c.lim = lim;
     c.rec = rec_value_now, c.view = view, c.epoch = epoch;
 }
+// Later updates win. Only the prefix proven disjoint by ub_gap can be skipped.
+void ub_apply(size_t begin, size_t lim, uint64_t addr, uint8_t* dst, uint64_t n) {
+    for (size_t i = begin; i < lim; i++) {
+        const UbUpdate& u = ub_updates[i];
+        const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
+        if (lo < hi) std::memcpy(dst + (lo - addr), u.bytes.data() + (lo - u.dst), hi - lo);
+    }
+}
 uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(uint64_t n, uint64_t align), uint64_t align) {
     // (a background thread: none, not even the list's size)
     const size_t lim = ub_limit ? std::min(ub_limit, ub_updates.size()) : 0;
@@ -2052,29 +2483,24 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
     const size_t first = cur_only ? std::min(ub_first_of_recording, lim) : 0;
     if (first == lim) return UINT64_MAX;
     if (ub_gap_holds(addr, n, first, lim)) return UINT64_MAX;
-    const uint64_t view = memory_capture_view();
     uint64_t kept = 0;
     if (ub_copy_hit(addr, n, base, first, lim, &kept)) return kept;
-    if (ub_try_gap(first, lim, addr, n)) return UINT64_MAX;
+    size_t begin;
+    if (ub_try_gap(first, lim, addr, n, begin)) return UINT64_MAX;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
-    bool any = false;
-    for (size_t i = first; i < lim; i++) {
-        const UbUpdate& u = ub_updates[i];
-        if (u.dst < addr + n && addr < u.dst + u.bytes.size()) {
-            any = true;
-            break;
-        }
+    // A non-cacheable range or changed epoch may still have no overlap.
+    for (; begin < lim; ++begin) {
+        const UbUpdate& u = ub_updates[begin];
+        if (u.dst < addr + n && addr < u.dst + u.bytes.size()) break;
     }
-    if (!any) return UINT64_MAX;
+    if (begin == lim) return UINT64_MAX;
+    // Only a new copy needs a view stamp spanning allocation and the submitted read.
+    const uint64_t view = memory_capture_view();
     const uint64_t at = alloc(n, align);
     if (at == UINT64_MAX) return UINT64_MAX;
     uint8_t* p = base + at;
     if (!memory_read_as_submitted(addr, p, n)) std::memset(p, 0, n);
-    for (size_t i = first; i < lim; i++) {
-        const UbUpdate& u = ub_updates[i];
-        const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
-        if (lo < hi) std::memcpy(p + (lo - addr), u.bytes.data() + (lo - u.dst), hi - lo);
-    }
+    ub_apply(begin, lim, addr, p, n);
     st_ub_overlays++;
     ub_copy_keep(addr, n, base, first, lim, at, view, epoch);
     return at;
@@ -2085,32 +2511,32 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
 /// the GPU's sake (handles in uniform and storage buffers): the game's memory now may be its next frames'.
 bool ub_read(uint64_t addr, void* dst, uint64_t n) {
     const size_t lim = ub_limit ? std::min(ub_limit, ub_updates.size()) : 0;
+    nvn_ub_probe probe{};
+    uint64_t page = 0, epoch = 0;
     if (n == 4) {
-        uint32_t v = 0;
-        if (ub_word_hit(addr, lim, &v)) {
-            std::memcpy(dst, &v, 4);
+        page = memory_page_stamp(addr);
+        epoch = ub_list_epoch.load(std::memory_order_relaxed);
+        probe = ub_word_probe(addr, lim, page, epoch);
+        if (probe.hit) {
+            std::memcpy(dst, &probe.v, 4);
             return true;
         }
     }
-    const uint64_t page = n == 4 ? memory_page_stamp(addr) : 0;
     if (!memory_read_as_submitted(addr, dst, n)) return false;
     // (most words are not inside an inline update: the scan that finds that is kept for the gap, and the next words
     // in the gap do not walk the list. A word kept from that gap is the capture's own bytes)
-    if (ub_gap_holds(addr, n, 0, lim) || ub_try_gap(0, lim, addr, n)) {
-        if (n == 4 && page == memory_page_stamp(addr)) {
-            UbWord& w = ub_words[ub_word_index(addr)];
+    size_t begin;
+    const bool covered = n == 4 ? probe.gap && epoch == ub_list_epoch.load(std::memory_order_relaxed)
+                                : ub_gap_holds(addr, n, 0, lim);
+    if (covered || ub_try_gap(0, lim, addr, n, begin)) {
+        if (n == 4 && probe.slot < 128 && page == memory_page_stamp(addr)) {
             uint32_t v = 0;
             std::memcpy(&v, dst, 4);
-            w = {};
-            w.on = true, w.addr = addr, w.v = v, w.rec = rec_value_now, w.page = page;
+            ub_words[probe.slot] = {addr, rec_value_now, page, v, 1};
         }
         return true;
     }
-    for (size_t i = 0; i < lim; i++) {
-        const UbUpdate& u = ub_updates[i];
-        const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
-        if (lo < hi) std::memcpy((uint8_t*)dst + (lo - addr), u.bytes.data() + (lo - u.dst), hi - lo);
-    }
+    ub_apply(begin, lim, addr, static_cast<uint8_t*>(dst), n);
     return true;
 }
 
@@ -2122,16 +2548,34 @@ namespace {
 struct UbBatch {
     VkBuffer src = VK_NULL_HANDLE, dst = VK_NULL_HANDLE;
     std::vector<VkBufferCopy> regions;
-    std::vector<std::pair<uint64_t, uint64_t>> held;   // ([lo, hi) of dst, by lo)
+    std::vector<nvn_bank_range> held;   // sorted destination offsets, only for out-of-order batches
 };
+size_t ub_batch_slot(const std::vector<nvn_bank_range>& held, uint64_t at, uint64_t k) {
+    if (const auto slot = transfer_ub_slot()) return slot(held.data(), held.size(), at, k);
+    const auto next = std::lower_bound(held.begin(), held.end(), at,
+                                       [](const auto& r, uint64_t offset) { return r.addr < offset; });
+    if (next != held.end() && next->addr < at + k) return SIZE_MAX;
+    if (next != held.begin() && std::prev(next)->addr + std::prev(next)->size > at) return SIZE_MAX;
+    return size_t(next - held.begin());
+}
 /// Whether k bytes at `at` of dst, staged at `from` of src, can join the batch: the same two buffers (another import may hold
 /// the same guest memory: its writes stay behind a barrier), and no byte an earlier region of the batch writes. Joined when true
 bool ub_batch_add(UbBatch& b, VkBuffer src, VkBuffer dst, uint64_t from, uint64_t at, uint64_t k) {
     if (!b.regions.empty() && (b.src != src || b.dst != dst)) return false;
-    const auto next = std::lower_bound(b.held.begin(), b.held.end(), std::pair<uint64_t, uint64_t>{at, 0});
-    if (next != b.held.end() && next->first < at + k) return false;
-    if (next != b.held.begin() && std::prev(next)->second > at) return false;
-    b.held.insert(next, {at, at + k});
+    // Until the first backwards write, regions itself is in destination order.
+    if (b.held.empty() && !b.regions.empty()) {
+        const auto& last = b.regions.back();
+        if (at < last.dstOffset + last.size) {
+            if (at + k > last.dstOffset) return false;
+            b.held.reserve(b.regions.size() + 1);
+            for (const auto& r : b.regions) b.held.push_back({r.dstOffset, r.size});
+        }
+    }
+    if (!b.held.empty()) {
+        const size_t slot = ub_batch_slot(b.held, at, k);
+        if (slot > b.held.size()) return false;
+        b.held.insert(b.held.begin() + slot, {at, k});
+    }
     b.src = src, b.dst = dst;
     b.regions.push_back({from, at, k});
     return true;
@@ -2205,7 +2649,7 @@ extern uint64_t rec_cur_value;   // (the submission being recorded: the occlusio
 
 // The planner and replay count only updates whose full data fits the record.
 static nvn_p_update_ub decode_update(const uint8_t* a, uint32_t avail) {
-    if (const auto decode = replay_ops.load(std::memory_order_acquire)) return decode->update(a, avail);
+    if (const auto decode = NVN_ROUTE(update, replay_ops.load(std::memory_order_acquire))) return decode->update(a, avail);
     if (avail < sizeof(nvn_p_update_ub)) return {};
     const auto u = payload<nvn_p_update_ub>(a, avail);
     return u.size <= avail - sizeof u ? u : nvn_p_update_ub{};
@@ -2226,8 +2670,9 @@ bool buf_unchanged(int32_t stage, int32_t index, uint64_t addr, uint64_t size, i
 
 // (longshot) RX_VK_MESH_CONV=2: the scans after the game's barriers, by why each ended (mesh_conv.h Stop), and the ops that ended
 // them (kStopOp), for the log's line every 120 frames
-std::atomic<int64_t> st_mc_stops[mesh_conv::kStops];
-std::atomic<int64_t> st_mc_stop_ops[64];
+// Both replay and the frame log run under replay_mu, as for BarrierFlags.
+int64_t st_mc_stops[mesh_conv::kStops]{};
+int64_t st_mc_stop_ops[64]{};
 thread_local const uint8_t* mesh_rescan_at = nullptr;   // (the op the last scan ended at, with mesh draws after it: replay())
 /// Right after a barrier of the game's (the pass ended, a full barrier recorded), or right after the op that ended the scan
 /// before with indirect mesh draws after it (a counter's report, an event's wait, a dispatch, a copy: replay() once the op is
@@ -2257,31 +2702,53 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
     uint32_t stop_op = 0;
     const uint8_t* at = nullptr;
     // (at most 1 MB of slots and 256 draws a batch: a quarter of the ring, so the batch never comes round onto itself)
-    const mesh_conv::Stop why = mesh_conv::scan(ops, next, end, items, 1ull << 20, 256, &stop_op, &at);
-    st_mc_stops[why].fetch_add(1, std::memory_order_relaxed);
-    if (after_op && !items.empty()) st_mc_stop_ops[cut_by & 63].fetch_add((int64_t)items.size(), std::memory_order_relaxed);
+    mesh_conv::Stop why;
+    size_t count;
+    if (const auto decode = NVN_ROUTE(mesh_scan, replay_ops.load(std::memory_order_acquire))) {
+        static_assert(int(mesh_conv::OpKind::Stop) == 0 && int(mesh_conv::OpKind::Pass) == 1 &&
+                      int(mesh_conv::OpKind::Draw) == 2 && mesh_conv::kOpTable == 256);
+        static_assert(mesh_conv::kStopEnd == 0 && mesh_conv::kStopBarrier == 1 && mesh_conv::kStopOp == 2 &&
+                      mesh_conv::kStopFull == 3 && mesh_conv::kMaxRecords == 4096 && mesh_conv::kSlotAlign == 48);
+        if (items.size() != 256) items.resize(256);
+        const auto scan = decode->mesh_scan(next, end ? size_t(end - next) : SIZE_MAX,
+                                            reinterpret_cast<const uint8_t*>(ops.kind), items.data(), 1ull << 20);
+        if (scan.why >= mesh_conv::kStops || scan.count > items.size()) return mesh_conv_batch(cmd, nullptr, 0);
+        why = mesh_conv::Stop(scan.why);
+        count = scan.count;
+        at = scan.at;
+        stop_op = scan.stop_op;
+    } else {
+        why = mesh_conv::scan(ops, next, end, items, 1ull << 20, 256, &stop_op, &at);
+        count = items.size();
+    }
+    ++st_mc_stops[why];
+    if (after_op && count) st_mc_stop_ops[cut_by & 63] += int64_t(count);
     // (an op that may write memory ended it: scanned again once the op is recorded, from the op after it. Each op of the
     // stretch is walked once, however many such ops it has: the occlusion pass's counter reports, ~200 a frame)
     if (why == mesh_conv::kStopOp) mesh_rescan_at = at, cut_by = stop_op;
-    mesh_conv_batch(cmd, items.data(), items.size());
+    mesh_conv_batch(cmd, items.data(), count);
 }
 
-// The v1 decoder only borrows this contiguous part of the current queue or
+// The decoder only borrows this contiguous part of the current queue or
 // planner state. No C++ ownership, C++ bool or Vulkan type crosses the ABI.
-static bool apply_inputs(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail) {
+static uint8_t* input_slots(NvnState& s) {
     constexpr size_t base = offsetof(NvnState, blend);
     static_assert(base % 4 == 0 && offsetof(NvnState, color) == base + 64 && offsetof(NvnState, chmask) == base + 68 &&
                   offsetof(NvnState, ms) == base + 72 && offsetof(NvnState, poly) == base + 84 &&
                   offsetof(NvnState, ds) == base + 88 && offsetof(NvnState, vattr) == base + 96 &&
                   offsetof(NvnState, nvattr) == base + 160 && offsetof(NvnState, vstream) == base + 164 &&
                   sizeof s.vstream == 128 && offsetof(NvnState, vbuf) == base + 296 && sizeof s.vbuf == 256);
-    const auto decode = replay_ops.load(std::memory_order_acquire);
+    return reinterpret_cast<uint8_t*>(&s) + base;
+}
+
+static bool apply_inputs(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail) {
+    const auto decode = NVN_ROUTE(inputs, replay_ops.load(std::memory_order_acquire));
     if (!decode) return false;
-    decode->inputs(reinterpret_cast<uint8_t*>(&s) + base, op, a, avail);
+    decode->inputs(input_slots(s), op, a, avail);
     return true;
 }
 
-static bool apply_raster(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail) {
+static uint8_t* raster_slots(NvnState& s) {
     constexpr size_t base = offsetof(NvnState, viewport);
     static_assert(base % 4 == 0 && sizeof(bool) == 1 && offsetof(NvnState, depth_near) == base + 256 &&
                   offsetof(NvnState, depth_far) == base + 260 && offsetof(NvnState, scissor) == base + 264 &&
@@ -2291,33 +2758,90 @@ static bool apply_raster(NvnState& s, uint32_t op, const uint8_t* a, uint32_t av
                   offsetof(NvnState, restart_index) == base + 336 && offsetof(NvnState, depth_clamp) == base + 340 &&
                   offsetof(NvnState, raster_discard) == base + 341 && offsetof(NvnState, render_enabled) == base + 342 &&
                   offsetof(NvnState, copy_stride) == base + 344 && sizeof s.copy_stride == 8);
-    const auto decode = replay_ops.load(std::memory_order_acquire);
+    return reinterpret_cast<uint8_t*>(&s) + base;
+}
+
+static bool apply_raster(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail) {
+    const auto decode = NVN_ROUTE(raster, replay_ops.load(std::memory_order_acquire));
     if (!decode) return false;
-    decode->raster(reinterpret_cast<uint8_t*>(&s) + base, op, a, avail);
+    decode->raster(raster_slots(s), op, a, avail);
     return true;
 }
 
 template <class State>
-static bool apply_handles(State& s, uint32_t op, const uint8_t* a, uint32_t avail, bool real) {
+static uint8_t* handle_slots(State& s) {
     constexpr size_t base = offsetof(State, tex);
     static_assert(base % 8 == 0 && kNvnStages == 8 && sizeof s.tex == 8192 && sizeof s.samp == 8192 &&
                   offsetof(State, samp) == base + 8192 && offsetof(State, img) == base + 16384 &&
                   sizeof s.img == 2048 && sizeof s.tex_gen == 64);
-    const auto decode = replay_ops.load(std::memory_order_acquire);
+    return reinterpret_cast<uint8_t*>(&s) + base;
+}
+
+template <class State>
+static bool apply_handles(State& s, uint32_t op, const uint8_t* a, uint32_t avail, bool real) {
+    const auto decode = NVN_ROUTE(handles, replay_ops.load(std::memory_order_acquire));
     if (!decode) return false;
-    const int stage = decode->handles(reinterpret_cast<uint8_t*>(&s) + base, &s.bind_gen, s.tex_gen, op, a, avail);
+    const int stage = decode->handles(handle_slots(s), &s.bind_gen, s.tex_gen, op, a, avail);
     if (real && stage >= kNvnStages) log_stage_bind(op, stage);
+    return true;
+}
+
+static uint8_t* buffer_slots(NvnState& s) {
+    constexpr size_t base = offsetof(NvnState, ubo);
+    static_assert(base % 8 == 0 && kNvnStages == 8 && sizeof s.ubo == 3072 && sizeof s.ssbo == 3072 &&
+                  offsetof(NvnState, ssbo) == base + 3072 && sizeof s.ssbo_gen == 64);
+    return reinterpret_cast<uint8_t*>(&s) + base;
+}
+
+// Only state changes that cannot cause a part cut, a new mesh scan or a pass
+// change. A pool start has already flushed pending mesh draws. Other runs
+// keep the batch open and stop before a pool. Stop before any live guest read.
+template <class Gens>
+static bool apply_state_run(NvnState& s, const nvn_op_hdr& h, const uint8_t*& p, const uint8_t* end, Gens&& ubo_gen) {
+    const size_t limit = end ? size_t(end - p) : SIZE_MAX;
+    size_t n;
+    switch (h.op) {
+    case NOP_BIND_BUFS: {
+        const auto decode = NVN_ROUTE(descriptor_run, replay_ops.load(std::memory_order_acquire));
+        if (!decode) return false;
+        n = decode->descriptor_run(buffer_slots(s), handle_slots(s), &s.bind_gen, s.ssbo_gen, ubo_gen(), s.tex_gen, p, limit);
+        break;
+    }
+    case NOP_BIND_UBO: case NOP_BIND_SSBO: {
+        if (h.size != 8 + sizeof(nvn_p_bind_buf)) return false;
+        const auto decode = NVN_ROUTE(buffer_run, replay_ops.load(std::memory_order_acquire));
+        if (!decode) return false;
+        n = decode->buffer_run(buffer_slots(s), &s.bind_gen, s.ssbo_gen, ubo_gen(), p, limit);
+        break;
+    }
+    case NOP_SET_TEX_POOL: case NOP_SET_SAMP_POOL:
+    case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {
+        const auto decode = NVN_ROUTE(handle_run, replay_ops.load(std::memory_order_acquire));
+        if (!decode) return false;
+        n = decode->handle_run(handle_slots(s), &s.bind_gen, s.tex_gen, p, limit);
+        break;
+    }
+    case NOP_BIND_STATE: case NOP_BIND_VATTR: case NOP_BIND_VSTREAM: case NOP_BIND_VBUF:
+    case NOP_VIEWPORTS: case NOP_SCISSOR: case NOP_DEPTH_RANGE: case NOP_STENCIL: case NOP_POLY_OFFSET:
+    case NOP_BLEND_COLOR: case NOP_PRIMITIVE_RESTART: case NOP_DEPTH_CLAMP: case NOP_RASTER_DISCARD:
+    case NOP_RENDER_ENABLE: case NOP_COPY_STRIDE: {
+        const auto decode = NVN_ROUTE(state_run, replay_ops.load(std::memory_order_acquire));
+        if (!decode) return false;
+        n = decode->state_run(input_slots(s), raster_slots(s), p, limit);
+        break;
+    }
+    default: return false;
+    }
+    if (!n || n > limit) return false;
+    p += n;
     return true;
 }
 
 template <class Gens>
 static bool apply_buffers(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail, Gens& ubo_gen) {
-    constexpr size_t base = offsetof(NvnState, ubo);
-    static_assert(base % 8 == 0 && kNvnStages == 8 && sizeof s.ubo == 3072 && sizeof s.ssbo == 3072 &&
-                  offsetof(NvnState, ssbo) == base + 3072 && sizeof s.ssbo_gen == 64);
-    const auto decode = replay_ops.load(std::memory_order_acquire);
+    const auto decode = NVN_ROUTE(buffers, replay_ops.load(std::memory_order_acquire));
     if (!decode) return false;
-    const int stage = decode->buffers(reinterpret_cast<uint8_t*>(&s) + base, &s.bind_gen, s.ssbo_gen, op, a, avail);
+    const int stage = decode->buffers(buffer_slots(s), &s.bind_gen, s.ssbo_gen, op, a, avail);
     if (stage >= 0 && stage < kNvnStages) ubo_gen()[stage] = s.bind_gen;
     return true;
 }
@@ -2375,7 +2899,7 @@ template <bool kReal, class Gens, class Cond>
                                                Cond&& cond) {
     switch (op) {
     case NOP_SET_RT:
-        if (const auto decode = replay_ops.load(std::memory_order_acquire))
+        if (const auto decode = NVN_ROUTE(targets, replay_ops.load(std::memory_order_acquire)))
             decode->targets(&s.rt, &s.rt_serial, a, avail);
         else
             s.rt = payload<nvn_p_set_rt>(a, avail), s.rt_serial++;
@@ -2403,7 +2927,7 @@ template <bool kReal, class Gens, class Cond>
         const auto snapshot = [](const nvn_prog& at) {
             if constexpr (kReal) note_rebound(at);  // the planner never owns a release
         };
-        if (const auto decode = replay_ops.load(std::memory_order_acquire)) {
+        if (const auto decode = NVN_ROUTE(program, replay_ops.load(std::memory_order_acquire))) {
             const auto update = decode->program(&s.prog, &s.bind_gen, s.has_prog, a, avail);
             if (update.snapshot) snapshot(s.prog);
             s.has_prog = update.bound != 0;
@@ -2591,7 +3115,7 @@ template <bool kReal, class Gens, class Cond>
         break;
     case NOP_RENDER_COND: {   // (read on the CPU for now; VK_EXT_conditional_rendering later)
         nvn_p_render_cond r;
-        if (const auto decode = replay_ops.load(std::memory_order_acquire)) {
+        if (const auto decode = NVN_ROUTE(condition, replay_ops.load(std::memory_order_acquire))) {
             const auto read = [](const void* ctx, uint64_t first, uint64_t second, nvn_p_render_cond* words) {
                 const auto& get = *static_cast<const std::remove_reference_t<Cond>*>(ctx);
                 get(first, words->x);
@@ -2630,7 +3154,7 @@ template <bool kReal, class Gens, class Cond>
         break;
     case NOP_PUSH_CONST: {   // (longshot) compute push constants, kept in the state (vk_bank.cpp serves them from c0)
         static_assert(sizeof s.cs_push == 1024);
-        if (const auto decode = replay_ops.load(std::memory_order_acquire)) {
+        if (const auto decode = NVN_ROUTE(push, replay_ops.load(std::memory_order_acquire))) {
             if (decode->push(s.cs_push, &s.cs_push_n, a, avail)) ++s.bind_gen;
             break;
         }
@@ -2691,8 +3215,8 @@ bool op_is_work(uint32_t op) {
 /// waiting draw has a copy of (vk_draw.cpp fallback_batch), a counter's reset or report, and another mesh draw the batch has
 /// room for. Every other op draws the batch first (render targets, pools, uniform updates, draws, dispatches, copies, barriers,
 /// the stream's end): what it does or changes comes after the waiting draws, as in the stream
-template <class Room>
-bool fallback_batch_goes_on(uint32_t op, const uint8_t* a, uint32_t avail, Room room) {
+enum class FallbackStep { Flush, State, Direct };
+FallbackStep fallback_step(uint32_t op, const uint8_t* a, uint32_t avail) {
     // (state: the counters' reset and report too. Their bookkeeping is the CPU's, in stream order: a samples-passed report
     // closes the occlusion queries of the draws before it, which a waiting draw takes when it is drawn, and the queries are
     // read with their availability once the part they go out in is submitted; split_part draws the batch before a part
@@ -2705,10 +3229,17 @@ bool fallback_batch_goes_on(uint32_t op, const uint8_t* a, uint32_t avail, Room 
         NOP_PRIMITIVE_RESTART, NOP_DEPTH_CLAMP, NOP_RASTER_DISCARD, NOP_RENDER_ENABLE, NOP_COPY_STRIDE, NOP_PUSH_CONST,
         NOP_RENDER_COND};
     for (const uint32_t s : kState)
-        if (op == s) return true;
-    if (op != NOP_DRAW_MESH) return false;
+        if (op == s) return FallbackStep::State;
+    if (op != NOP_DRAW_MESH) return FallbackStep::Flush;
+    if (const auto decode = NVN_ROUTE(mesh_direct, replay_ops.load(std::memory_order_acquire)))
+        return decode->mesh_direct(a, avail) ? FallbackStep::Direct : FallbackStep::Flush;
     const auto d = payload<nvn_p_draw_mesh>(a, avail);   // (an indirect one never: its records' count is the GPU's)
-    return !d.indirect && !d.count_addr && room();
+    return !d.indirect && !d.count_addr ? FallbackStep::Direct : FallbackStep::Flush;
+}
+
+template <class Room>
+bool fallback_batch_goes_on(FallbackStep step, Room room) {
+    return step == FallbackStep::State || (step == FallbackStep::Direct && room());
 }
 
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor,
@@ -2718,6 +3249,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
     // (RX_VK_FALLBACK_OVERLAP: a GPU that never batches the fallback's draws, mesh shaders' or a mixed one's, asks nothing an op)
     static const bool batches = fallback_batch_able();
     static const bool plan_on = part_plan_mode() != 0;   // (RX_VK_PART_PLAN)
+    // Keep every per-op observation, including the early readback split check.
+    static const bool group_state = !note_ops && !plan_on && !env_on("RX_VK_LOG_MESH_BINDS") && !env_on("RX_VK_LOG_DEFERRED");
     PartPlan& plan = part_plan;
     if (plan_on) {
         plan.fallback_capacity = fallback_batch_capacity();   // (RX_VK_FALLBACK_OVERLAP: as this recording batches)
@@ -2731,7 +3264,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         nvn_op_hdr h;
         std::memcpy(&h, p, sizeof h);
         if (batches && fallback_batch_pending() &&
-            !fallback_batch_goes_on(h.op, p + 8, h.size - 8, [] { return fallback_batch_room(false); }))
+            !fallback_batch_goes_on(fallback_step(h.op, p + 8, h.size - 8), [] { return fallback_batch_room(false); }))
             fallback_batch_flush(cmd);
         if (note_ops) memory_writer_note(h.op, 0);
         bool split_after = false;   // (RX_VK_READBACK_EARLY: an update of uniforms the CPU reads back: its part ends after it)
@@ -2757,36 +3290,30 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         case NOP_WAIT_EVENT: {   // (a wait for an event another queue's work signals: submit_job orders them)
-            const auto w = payload<nvn_p_wait_event>(a, avail);
-            ev_cpu_apply();
-            const uint32_t have = event_value_in(ev_values, w.gpu);
-            if (event_wait_met(have, w.mode, w.value)) {
-                // (longshot) met by a signal of the CPU's that no capture follows: stopped here once, for resume_queue's
-                if (suspend_ok && p != met_resumed_at && met_wait_capture_on() && cpu_signal_uncaptured(w.gpu)) {
-                    st_met_stops++;
-                    suspend_at = p;
-                    return;
-                }
+            // Stop just once for a CPU signal newer than the last capture.
+            const auto recapture = +[](uint64_t gpu) -> int { return met_wait_capture_on() && cpu_signal_uncaptured(gpu); };
+            const auto [have, action] = replay_wait(a, avail, suspend_ok && p != met_resumed_at ? recapture : nullptr);
+            if (action == NVN_WAIT_READY) {
                 st_waits_met++;
             } else if (suspend_ok) {   // (on once that work is replayed)
+                if (action == NVN_WAIT_RECAPTURE) st_met_stops++;
                 suspend_at = p;
                 return;
             } else {
                 st_waits_unmet++;
                 static int logged;
-                if (logged++ < 20 || st_waits_unmet % 5000 == 0)
+                if (logged++ < 20 || st_waits_unmet % 5000 == 0) {
+                    const auto w = payload<nvn_p_wait_event>(a, avail);
                     logf("vk: a wait not met in replay order: event %#llx wants %s %u, has %u (submit %llu; %lld met, %lld "
                          "not)", (unsigned long long)w.gpu, w.mode == 0 ? "==" : ">=", w.value, have,
                          (unsigned long long)st_submits, (long long)st_waits_met, (long long)st_waits_unmet);
+                }
             }
             break;
         }
         case NOP_REPORT_COUNTER: {
             const auto c = payload<nvn_p_counter>(a, avail);
-            // (longshot) the run of occlusion queries this report counts (RX_VK_OCC_QUERIES), closed
-            const OccRun occ_run = occ_close(s, (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED);
             const bool flag_written = (c.type & NVN_COUNTER_WRITTEN) != 0;   // (a clear flag: nvn_native.c wrote it as it was recorded)
-            const bool samples = (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
             // (timestamps on the guest tick clock in counter ticks (19.2 MHz, nvnDeviceGetTimestampInNanoseconds
             // converts), the replay's time; occlusion counts grow with every draw, as in the WebGPU renderer)
             // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 4: GPU timestamps drive dynamic resolution)
@@ -2797,20 +3324,18 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             // GPU takes 6-7 ms a frame at the resolution it then holds. RX_VK_TS_SCALE=1: the real clock;
             // RX_VK_TS_GLOBAL=1: scaled from the start, not from each present.)
             // (the timestamp_scale_milli setting, RX_VK_TS_SCALE in thousandths: 0 Auto, else n + 1)
-            static const double ts_scale = settings_start().timestamp_scale_milli > 0 ? (settings_start().timestamp_scale_milli - 1) / 1000.0 : 0.1;
-            static const bool ts_global = env_on("RX_VK_TS_GLOBAL");
-            static uint64_t ts_base = 0;
-            uint64_t ns = host->ticks() * 32;
-            if (ts_scale != 1.0) {
-                const uint64_t base = ts_global ? (ts_base ? ts_base : (ts_base = ns)) : std::min(ns, ts_anchor_ns ? ts_anchor_ns : ns);
-                ns = base + (uint64_t)((double)(ns - base) * ts_scale);
-            }
             // (longshot) Every samples-passed report reads 4096: everything visible. The count of 16 a draw since the reset went
             // up and down from frame to frame, and the game's sun visibility followed it: for one frame in ~70 the sunlight left the
             // ground and the haze brightened over the whole picture (one-frame flicker, most of it at load-in; 30-52 per 2,700
             // frames in Kokiri, 4-6 with this, RX 7900 GRE). RX_VK_OCC_FIXED=<n>: that value; -1: the per-draw count as before
-            static const int64_t occ_fixed = getenv("RX_VK_OCC_FIXED") ? atoll(getenv("RX_VK_OCC_FIXED")) : 4096;
-            const uint64_t rec[2] = {samples ? (occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed) : 0, ns * 12 / 625};
+            static nvn_counter_clock counter_clock = [] {
+                const auto scale = settings_start().timestamp_scale_milli;
+                const char* fixed = getenv("RX_VK_OCC_FIXED");
+                return nvn_counter_clock{scale > 0 ? (scale - 1) / 1000.0 : 0.1, fixed ? atoll(fixed) : 4096,
+                                         0, (uint8_t)env_on("RX_VK_TS_GLOBAL")};
+            }();
+            uint64_t rec[2];
+            const OccRun occ_run = counter_words(s, c.type, counter_clock, ts_anchor_ns, host->ticks, rec);
             if (dump_on())
                 logf("vk: dump-op %03d REPORT_COUNTER type %d at %#llx: %llu", dump_seq(), (int)c.type,
                      (unsigned long long)c.addr, (unsigned long long)rec[0]);
@@ -2828,6 +3353,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         case NOP_RESET_COUNTER: {
+            if (const auto decode = NVN_ROUTE(reset_counter, replay_ops.load(std::memory_order_acquire))) {
+                decode->reset_counter(query_state(s), &s.samples_passed, a, avail, rec_cur_value,
+                                      [](uint64_t first, uint64_t n, uint64_t value) {
+                                          occ_pending.push_back({0, 0, first, n, value, rec_part_next, 0, 0});
+                                      });
+                break;
+            }
             const auto c = payload<nvn_p_counter>(a, avail);
             if (c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
                 s.samples_passed = 0;
@@ -2863,30 +3395,24 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 const uint64_t guest = host->gpu_guest(c.dst);
                 if (guest) memory_stamp_gpu(guest, c.size);
             } else {   // (outside the pools: on the CPU)
-                for (uint64_t done = 0; done < c.size;) {
-                    uint8_t buf[65536];
-                    const uint64_t k = std::min<uint64_t>(sizeof buf, c.size - done);
-                    if (!host->gpu_read(c.src + done, buf, k) || !guest_cpu_write(c.dst + done, buf, k)) break;
-                    done += k;
-                }
+                const auto decode = NVN_ROUTE(copy_cpu, replay_ops.load(std::memory_order_acquire));
+                const auto copy = decode ? decode->copy_cpu : copy_buffer_cpu;
+                copy(c.src, c.dst, c.size, host->gpu_read, guest_cpu_write);
             }
             full_barrier(cmd);
             break;
         }
         case NOP_CLEAR_BUF: {   // (longshot) nvnCommandBufferClearBuffer: on the GPU in order, as a fill (gpu_fill)
-            const auto c0 = payload<nvn_p_clear_buf>(a, avail);
             // (the small ones are the counters the reports and conditions use, which happen here on the CPU in stream order. Left
             // to the GPU, a clear earlier in the stream reached guest memory after a later report and wiped it, as far as the GPU
             // was behind: lights and whole rooms switched off by their conditions for a frame. clear_cpu_max_bytes=1, the value plus one: on the GPU)
             static const uint64_t cpu_max = settings_start().clear_cpu_max_bytes > 0 ? (uint64_t)settings_start().clear_cpu_max_bytes - 1 : 256;   // (0 Auto, else n + 1)
-            const bool in_stream = c0.size && c0.size <= cpu_max;
-            if (in_stream) {
-                uint32_t words[64];
-                for (auto& w : words) w = c0.value;
-                guest_cpu_write(c0.dst, words, std::min<uint64_t>(c0.size, sizeof words));   // (longshot: not past words)
-            }
-            const auto c = c0;
-            if (!c.size) break;
+            nvn_p_clear_buf c;
+            uint32_t words[64];
+            const auto action = decode_buffer_clear(a, avail, &c, words, cpu_max);
+            if (action == NVN_CLEAR_EMPTY) break;
+            const bool in_stream = action == NVN_CLEAR_MIRROR;
+            if (in_stream) guest_cpu_write(c.dst, words, std::min<uint64_t>(c.size, sizeof words));
             end_pass(cmd);
             GprofSpan gp(cmd, "clear buffer (with its barriers)");
             gp.bytes = c.size;
@@ -2927,10 +3453,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_BARRIER: {
             const int32_t bits = payload<int32_t>(a, avail);
-            {
-                std::lock_guard lk(st_barrier_flags_mu);
-                st_barrier_flags[bits]++;
-            }
+            st_barrier_flags.note(bits);
             end_pass(cmd);
             if (!game_fragment_barrier(cmd, bits)) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
             st_barriers++;
@@ -2940,92 +3463,57 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         // ---- work ----
         case NOP_CLEAR_COLOR:
             if (s.render_enabled) {
-                const auto c = payload<nvn_p_clear_color>(a, avail);
+                nvn_p_clear_color c;
+                decode_clear(a, avail, &c);
                 clear_color_target(cmd, s, c.index, c.rgba, (uint32_t)c.mask);
             }
             break;
         case NOP_CLEAR_DS:
             if (s.render_enabled) {
-                const auto c = payload<nvn_p_clear_ds>(a, avail);
+                nvn_p_clear_ds c;
+                decode_clear(a, avail, &c);
                 clear_depth_stencil(cmd, s, c.depth, c.depth_mask != 0, (uint32_t)c.stencil, (uint32_t)c.stencil_mask);
             }
             break;
-        case NOP_DRAW: {
-            const auto d = payload<nvn_p_draw>(a, avail);
-            DrawArgs da;
-            occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
-            if (s.render_enabled && !s.raster_discard) {
-                da.prim = d.prim, da.first = d.first, da.count = d.count;
-                da.base_instance = d.base_instance, da.instances = d.instances;
-                draw(cmd, s, da);
-            }
-            s.samples_passed += 16;
-            break;
-        }
-        case NOP_DRAW_IDX: {
-            const auto d = payload<nvn_p_draw_idx>(a, avail);
-            DrawArgs da;
-            occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
-            if (s.render_enabled && !s.raster_discard) {
-                da.prim = d.prim, da.indexed = true, da.itype = d.itype, da.count = d.count;
-                da.base_vertex = d.base_vertex, da.base_instance = d.base_instance, da.instances = d.instances;
-                da.ibuf = d.ibuf;
-                draw(cmd, s, da);
-            }
-            s.samples_passed += 16;
-            break;
-        }
-        case NOP_DRAW_INDIRECT: {
-            const auto d = payload<nvn_p_draw_indirect>(a, avail);
-            DrawArgs da;
-            occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
-            if (s.render_enabled && !s.raster_discard) {
-                da.prim = d.prim, da.indexed = d.indexed != 0, da.itype = d.itype;
-                da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
-                da.ibuf = d.ibuf;
-                draw(cmd, s, da);
-            }
-            s.samples_passed += 16;
-            break;
-        }
         case NOP_DRAW_MESH: {
-            const auto d = payload<nvn_p_draw_mesh>(a, avail);
             static int logged_mesh;   // (counted only while it logs, as mesh_program_locked's)
-            if (logged_mesh < 8 && ++logged_mesh)
+            if (logged_mesh < 8 && ++logged_mesh) {
+                const auto d = payload<nvn_p_draw_mesh>(a, avail);
                 logf("vk: mesh draw kind %d: %d %d %d, indirect %#llx count %#llx max %d stride %d", d.kind, d.x, d.y,
                      d.z, (unsigned long long)d.indirect, (unsigned long long)d.count_addr, d.max, d.stride);
+            }
+            [[fallthrough]];
+        }
+        case NOP_DRAW: case NOP_DRAW_IDX: case NOP_DRAW_INDIRECT: {
             DrawArgs da;
             occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
             if (s.render_enabled && !s.raster_discard) {
-                da.mesh = true;
-                // (DrawMeshTasks(first, count): the count of task workgroups, as Eden draws NVN2's mesh draws; a
-                // first task other than 0 has no Vulkan counterpart)
-                da.groups[0] = d.y, da.groups[1] = 1, da.groups[2] = 1;
-                if (d.kind == 0) da.first_task = d.x;   // (longshot: the task programs add it, vk_draw.cpp's mesh_args)
-                da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
-                da.op = p;   // (RX_VK_MESH_CONV=2: mesh_conv_at_barrier's scan named it by this)
+                decode_draw(da, h.op, a, avail);
+                if (da.mesh) da.op = p;   // (mesh_conv_at_barrier identifies the original command)
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
             break;
         }
+        case NOP_DISPATCH_INDIRECT:
         case NOP_DISPATCH: {
-            const auto d = payload<nvn_p_dispatch>(a, avail);
-            if (s.render_enabled) {
-                skip_tail_before_dispatch(cmd, s);
-                dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0, turf_actor);
+            if (!s.render_enabled) break;
+            uint32_t groups[3]{1, 1, 1};
+            uint64_t indirect = 0;
+            if (const auto decode = NVN_ROUTE(dispatch_args, replay_ops.load(std::memory_order_acquire))) {
+                indirect = decode->dispatch_args(groups, h.op, a, avail);
+            } else if (h.op == NOP_DISPATCH_INDIRECT) {
+                indirect = payload<nvn_p_dispatch_indirect>(a, avail).addr;
+            } else {
+                const auto d = payload<nvn_p_dispatch>(a, avail);
+                groups[0] = (uint32_t)d.x, groups[1] = (uint32_t)d.y, groups[2] = (uint32_t)d.z;
             }
-            break;
-        }
-        case NOP_DISPATCH_INDIRECT: {
-            const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
-            if (s.render_enabled) {
-                skip_tail_before_dispatch(cmd, s);
-                dispatch(cmd, s, 1, 1, 1, d.addr, turf_actor);
-            }
+            skip_tail_before_dispatch(cmd, s);
+            dispatch(cmd, s, groups[0], groups[1], groups[2], indirect, turf_actor);
             break;
         }
         default:   // (the state ops)
+            if (group_state && apply_state_run(s, h, p, end, [&] { return ubo_gen_for(s); })) continue;
             apply_state<true>(s, h.op, a, avail, [&] { return ubo_gen_for(s); },
                               [](uint64_t at, uint64_t& v) { host->gpu_read(at, &v, 8); });
             break;
@@ -3228,11 +3716,13 @@ void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, cons
         std::memcpy(&h, p, sizeof h);
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
-        if (deferred && !fallback_batch_goes_on(h.op, a, avail, [&] { return deferred < plan.fallback_capacity; })) {
+        const bool drawn = s.render_enabled && !s.raster_discard;
+        const bool candidate = h.op == NOP_DRAW_MESH && drawn && plan.fallback_capacity && s.has_prog;
+        const auto step = deferred || candidate ? fallback_step(h.op, a, avail) : FallbackStep::Flush;
+        if (deferred && !fallback_batch_goes_on(step, [&] { return deferred < plan.fallback_capacity; })) {
             deferred = 0;
             pass = true;
         }
-        const bool drawn = s.render_enabled && !s.raster_discard;
         if (want && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) && drawn) cut(p);
         // (the render pass, as a model: a draw or a clear that is recorded opens it, an op that ends it ends it. Where one
         // returns early the replay's pass stays as it was: the check counts the cuts where its pass was open)
@@ -3245,38 +3735,40 @@ void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, cons
             pass = false;
             break;
         case NOP_REPORT_COUNTER:
-            occ_close(s, (uint32_t)payload<nvn_p_counter>(a, avail).type == NVN_COUNTER_TYPE_SAMPLES_PASSED);
-            break;
         case NOP_RESET_COUNTER:
-            if (payload<nvn_p_counter>(a, avail).type == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
+            // Neither command counts as work, splits a pass or flushes a deferred draw.
+            if (const auto decode = NVN_ROUTE(plan_counters, replay_ops.load(std::memory_order_acquire))) {
+                const size_t limit = end ? size_t(end - p) : SIZE_MAX;
+                const size_t bytes = decode->plan_counters(query_state(s), &s.samples_passed, p, limit);
+                if (!bytes || bytes > limit) return;
+                p += bytes;
+                continue;
+            }
+            if (h.op == NOP_REPORT_COUNTER) {
+                occ_close(s, (uint32_t)payload<nvn_p_counter>(a, avail).type == NVN_COUNTER_TYPE_SAMPLES_PASSED);
+            } else if (payload<nvn_p_counter>(a, avail).type == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
                 s.samples_passed = 0;
                 occ_counter_reset(s, 0, true);
             }
             break;
         case NOP_CLEAR_BUF:
-            if (payload<nvn_p_clear_buf>(a, avail).size) pass = false;
+            if (decode_buffer_clear(a, avail) != NVN_CLEAR_EMPTY) pass = false;
             break;
         case NOP_UPDATE_UB:
             if (decode_update(a, avail).size) ub_n++;
             break;
         case NOP_CLEAR_COLOR:   // (one that clears nothing begins no pass: clear_color_target, clear_depth_stencil)
-            if (s.render_enabled && (payload<nvn_p_clear_color>(a, avail).mask & 0xF)) pass = true;
+            if (!pass && s.render_enabled && decode_clear<nvn_p_clear_color>(a, avail)) pass = true;
             break;
-        case NOP_CLEAR_DS: {
-            const auto c = payload<nvn_p_clear_ds>(a, avail);
-            if (s.render_enabled && (c.depth_mask || c.stencil_mask)) pass = true;
+        case NOP_CLEAR_DS:
+            if (!pass && s.render_enabled && decode_clear<nvn_p_clear_ds>(a, avail)) pass = true;
             break;
-        }
         case NOP_DRAW: case NOP_DRAW_IDX: case NOP_DRAW_INDIRECT: case NOP_DRAW_MESH: {
             DrawArgs da;
             occ_take(s, da, true);
             // The walk assumes a direct fallback draw can be queued. Shader eligibility
             // and resource availability are determined by draw().
-            bool queue = false;
-            if (drawn && h.op == NOP_DRAW_MESH && plan.fallback_capacity && s.has_prog) {
-                const auto d = payload<nvn_p_draw_mesh>(a, avail);
-                queue = !d.indirect && !d.count_addr;
-            }
+            const bool queue = candidate && step == FallbackStep::Direct;
             if (queue) deferred++;
             else if (drawn) pass = true;
             s.samples_passed += 16;
@@ -3287,6 +3779,7 @@ void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, cons
             break;
         default:
             if (fault && h.op == NOP_BIND_TEX) break;   // (=check-fault: the control)
+            if (!fault && apply_state_run(s, h, p, end, [&] { return ug.data(); })) continue;
             apply_state<false>(s, h.op, a, avail, [&] { return ug.data(); }, cond);
             break;
         }
@@ -3790,11 +4283,13 @@ void occ_ahead_walk(const uint64_t* handles, int n, int cb, const uint8_t* p, F&
         }
     }
 }
-/// The first word of the first report at or after (cb, p), or the end of the list
-size_t occ_ahead_first(const std::vector<uint64_t>& list, const uint64_t* handles, int cb, const uint8_t* p) {
-    const uint64_t at = (uint64_t)cb, off = p ? (uint64_t)reinterpret_cast<uintptr_t>(p) - handles[cb] : 0;
+uint64_t occ_stop_offset(const uint64_t* handles, int cb, const uint8_t* p) {
+    return p ? (uint64_t)reinterpret_cast<uintptr_t>(p) - handles[cb] : 0;
+}
+/// The first word of the first report at or after (at, off), or the end of the list
+size_t occ_ahead_first(const std::vector<uint64_t>& list, uint64_t at, uint64_t off) {
     if (list.empty() || (!at && !off)) return 0;
-    if (const auto decode = replay_ops.load(std::memory_order_acquire))
+    if (const auto decode = NVN_ROUTE(report_first, replay_ops.load(std::memory_order_acquire)))
         return decode->report_first(list.data(), list.size() / 3, at, off);
     size_t lo = 0, hi = list.size() / 3;
     while (lo < hi) {
@@ -3804,9 +4299,15 @@ size_t occ_ahead_first(const std::vector<uint64_t>& list, const uint64_t* handle
     }
     return 3 * lo;
 }
-template <class F>
-void occ_ahead_listed(const std::vector<uint64_t>& list, const uint64_t* handles, int cb, const uint8_t* p, F&& f) {
-    for (size_t i = occ_ahead_first(list, handles, cb, p); i < list.size(); i += 3) f(list[i + 2]);
+void occ_ahead_listed(const std::vector<uint64_t>& list, const uint64_t* handles, int cb, const uint8_t* p) {
+    const uint64_t off = occ_stop_offset(handles, cb, p);
+    if (const auto decode = NVN_ROUTE(report_visible, replay_ops.load(std::memory_order_acquire))) {
+        occ_st.ahead += decode->report_visible(occ_slots.data(), &occ_seq, list.data(), list.size() / 3, cb, off,
+                                              kOccVisible, host->gpu_read, guest_cpu_write);
+        return;
+    }
+    const size_t first = occ_ahead_first(list, cb, off);
+    for (size_t i = first; i < list.size(); i += 3) occ_slot_visible(list[i + 2]);
 }
 // (best-effort reuse: a finished job gives back its storage within the count and byte limits; a burst can need more lists)
 constexpr size_t kOccRetainListBytes = 128 * 1024, kOccRetainBytes = 1024 * 1024;
@@ -3887,9 +4388,9 @@ void occ_visible_ahead(const uint64_t* handles, int n, int cb, const uint8_t* p,
     const int mode = list ? occ_list_mode() : 0;
     const bool empty = mode == 1 && list->empty();
     if (mode == 1) {
-        if (!empty) occ_ahead_listed(*list, handles, cb, p, occ_slot_visible);
+        if (!empty) occ_ahead_listed(*list, handles, cb, p);
     } else if (mode == 2) {
-        size_t at = occ_ahead_first(*list, handles, cb, p);
+        size_t at = occ_ahead_first(*list, cb, occ_stop_offset(handles, cb, p));
         const size_t listed = (list->size() - at) / 3;
         size_t walked = 0, first = 0;
         occ_ahead_walk(handles, n, cb, p, [&](uint64_t a) {
@@ -3926,9 +4427,9 @@ nvn_p_wait_event wait_at(const uint8_t* p) {   // (p: a wait op)
     return payload<nvn_p_wait_event>(p + 8, h.size - 8);
 }
 bool wait_met_at(const uint8_t* p) {
-    const nvn_p_wait_event w = wait_at(p);
-    ev_cpu_apply();
-    return event_wait_met(event_value_in(ev_values, w.gpu), w.mode, w.value);
+    nvn_op_hdr h;
+    std::memcpy(&h, p, sizeof h);
+    return replay_wait(p + 8, h.size - 8, nullptr).action == NVN_WAIT_READY;
 }
 uint64_t oldest_unfinished() {
     uint64_t m = UINT64_MAX;
@@ -6225,23 +6726,21 @@ void log_frame_stats() {
                  (made - l_made) / 120.0, (left - l_left) / 120.0, (relaxed - l_relaxed) / 120.0, (game_frag - l_game_frag) / 120.0);
             l_made = made, l_left = left, l_relaxed = relaxed, l_game_frag = game_frag;
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
-            std::lock_guard lk(st_barrier_flags_mu);
-            for (const auto& [bits, n] : st_barrier_flags) {
+            for (const auto& [bits, n] : st_barrier_flags.take()) {
                 char b[48];
                 snprintf(b, sizeof b, " %#x: %.1f;", (unsigned)bits, n / 120.0);
                 fl += b;
             }
             logf("vk: a frame: the game's barriers by their NVN flags:%s", fl.c_str());
-            st_barrier_flags.clear();
         }
         {   // (longshot, RX_VK_MESH_CONV: the indirect mesh draws' arguments, vk_draw.cpp mesh_indirect_convert and mesh_conv_batch)
             int64_t mc[7];
             mesh_conv_stats(mc);
             int64_t stops[mesh_conv::kStops];
-            for (int i = 0; i < mesh_conv::kStops; i++) stops[i] = st_mc_stops[i].exchange(0, std::memory_order_relaxed);
+            for (int i = 0; i < mesh_conv::kStops; i++) stops[i] = std::exchange(st_mc_stops[i], 0);
             std::string cut;
             for (int o = 0; o < 64; o++)
-                if (const int64_t n = st_mc_stop_ops[o].exchange(0, std::memory_order_relaxed)) {
+                if (const int64_t n = std::exchange(st_mc_stop_ops[o], 0)) {
                     char b[32];
                     snprintf(b, sizeof b, " %d: %.1f;", o, n / 120.0);
                     cut += b;
@@ -10743,14 +11242,14 @@ static bool bh_scan_waits(const uint64_t* handles, int n, std::vector<uint64_t>*
 bool bh_note_waits(const uint64_t* handles, int n, std::vector<uint64_t>* occ_list = nullptr) {
     const int64_t t0 = bh_now();
     if (occ_list) occ_list->clear();
-    const auto decode = replay_ops.load(std::memory_order_acquire);
+    const auto decode = NVN_ROUTE(capture_submit, replay_ops.load(std::memory_order_acquire));
     const bool listed = decode ? decode->capture_submit(handles, n, occ_list, bh_append_reports) != 0
                                : bh_scan_waits(handles, n, occ_list);
     bh_st.walk_ns += bh_now() - t0;
     return listed;
 }
 bool bh_signal_meets(uint64_t gpu, uint32_t value) {
-    if (const auto decode = replay_ops.load(std::memory_order_acquire)) return decode->capture_signal(gpu, value);
+    if (const auto decode = NVN_ROUTE(capture_signal, replay_ops.load(std::memory_order_acquire))) return decode->capture_signal(gpu, value);
     bh_cpu_value[gpu] = value;
     bool any = false;
     for (BhWait& w : bh_waits) {
@@ -10762,7 +11261,7 @@ bool bh_signal_meets(uint64_t gpu, uint32_t value) {
 /// signalled yet: the frame's data is not all written. submit_order_mu
 std::condition_variable bh_signal_cv;
 bool bh_cpu_wait_open() {
-    if (const auto decode = replay_ops.load(std::memory_order_acquire)) return decode->capture_pending();
+    if (const auto decode = NVN_ROUTE(capture_pending, replay_ops.load(std::memory_order_acquire))) return decode->capture_pending();
     for (const BhWait& w : bh_waits) {
         if (!w.open) continue;
         const auto it = bh_cpu_value.find(w.gpu);

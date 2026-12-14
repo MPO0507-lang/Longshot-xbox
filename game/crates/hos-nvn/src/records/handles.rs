@@ -35,7 +35,7 @@ fn insert(slots: &[AtomicU64], handle: u64, order: Ordering) -> bool {
     false
 }
 
-fn remove(slots: &[AtomicU64], handle: u64) -> bool {
+pub(super) fn remove(slots: &[AtomicU64], handle: u64) -> bool {
     let Some((mut gap, true)) = probe(slots, handle, Ordering::Relaxed) else { return false };
     let mask = slots.len() - 1;
     slots[gap].store(0, Ordering::Release);

@@ -107,9 +107,8 @@ The rules (when, which default, when to remove) are in [standards](../standards.
 
 **Switches the shader translator reads** are part of the program cache's stamp (`translator_stamp` in
 `gpu/vk/vk_shader.cpp`; `gpu/vk/tests/program/stamp_knobs.cpp`), so changing one translates every program again. The stamp
-also covers the translator's sources (`builder/crates/build-compile/src/generated/shader_stamp.rs`:
-`gpu/vk/{eden,sirit,compat}/`, `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`, C and C++ by their tokens). A code change there makes every player translate every program at their next start, so code
-the translator doesn't read belongs elsewhere.
+also covers the [translator's sources](builder.md#the-compile), including the Rust NVN shader module.
+Keep unrelated switch handling elsewhere so players can reuse their translated programs.
 
 ## The options file
 

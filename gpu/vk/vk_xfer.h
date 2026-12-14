@@ -13,6 +13,13 @@
 
 namespace mkwvk {
 
+/// An optional decoder installed by the host alongside the other replay operations.
+nvn_copy_layout_fn* transfer_layout();
+nvn_copy_region_fn* transfer_region();
+nvn_clear_area_fn* transfer_clear_area();
+nvn_copy_action_fn* transfer_copy_action();
+nvn_bc_copy_fn* transfer_bc_copy();
+
 /// buffer <-> texture level (nvn_p_copy_bt); to_image: buffer to texture, else texture to buffer
 void copy_b2t(VkCommandBuffer cmd, NvnState& s, const nvn_p_copy_bt& p, bool to_image);
 /// texture level -> texture level (nvn_p_copy_tt): copy, blit when scaled or converting, resolve when multisampled

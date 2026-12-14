@@ -91,9 +91,16 @@ source = "gpu/vk/vk_draw.cpp"
 parts = [{block = "VkImageLayout depth_attachment_layout("}, {block = "bool pending_targets_match("}, {block = "void begin_pass("},
          {block = "PendingClears& pending_clears("}, {block = "void clear_depth_stencil("}]
 
+[depth_tiling]
+source = "gpu/vk/vk_xfer.cpp"
+block = "VkFormatFeatureFlags tiling_features("
+replace = [["VkFormatFeatureFlags tiling_features(", "VkFormatFeatureFlags cached_tiling_features("]]
+
 [depth_xfer]
 source = "gpu/vk/vk_xfer.cpp"
-parts = [{block = "void copy_b2t("}, {block = "void copy_t2t("}, {block = "void clear_tex("}]
+parts = [{block = "bool size_compatible("}, {block = "int format_class("}, {block = "void copy_b2t("},
+         {block = "static int copy_action("}, {block = "static nvn_bc_plan bc_copy_plan("}, {block = "void copy_t2t("},
+         {block = "static int clear_area_cpp("}, {block = "void clear_tex("}]
 
 [[depth_create_init.mutant]]
 name = "no dependency between the clear and what follows (#228)"

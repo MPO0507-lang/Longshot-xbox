@@ -5,6 +5,7 @@
 #include "source_text.h"
 #include "std_all.h"
 #include <array>
+#include <span>
 
 constexpr uint32_t kControlSize = 216;
 struct Code { bool ok = false; uint64_t key = 0; uint8_t source_byte = 0; std::array<uint8_t, kControlSize> control{}; };
@@ -34,14 +35,14 @@ bool control_end(const uint8_t* ctl, uint32_t* end) {
 // Force different packages into the same key and lookup slot.
 uint64_t code_key(const uint8_t*, const uint8_t*, uint32_t) { return 17; }
 static unsigned calls;
-Code fake_parse(const uint8_t* ctl, const std::vector<uint8_t>& area) {
+Code fake_parse(const uint8_t* ctl, std::span<const uint8_t> area) {
     ++calls;
     return {ctl[1] != 255 && area.back() != 255, 17, area.back()};
 }
 
 #include "cut/live_readers.inc"
 
-Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t) {return fake_parse(ctl,area);}
+Code parse_code(const uint8_t* ctl, std::span<const uint8_t> area, uint64_t) {return fake_parse(ctl,area);}
 
 #include "cut/live_codes.inc"
 

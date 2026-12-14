@@ -31,12 +31,17 @@ ls_test(occ_report_list_refused SOURCES occ_report_list.cpp NO_DOCTEST CUTS occ_
 ls_test(hold_gpu SOURCES hold_gpu.cpp WARN)
 ls_test(replay_copies SOURCES replay_copies.cpp CUTS occ_payload FLAGS -O1 WARN)
 # (batch 19-20: the replay's own writes of guest memory in command order)
-ls_test(replay_write_order SOURCES replay_write_order.cpp NEEDS vulkan_headers FLAGS -O1 -Wno-missing-field-initializers
-        CUTS dw_buffer_ref memory_guest_pool wo_pool_piece inline_write wo_fill occ_payload wo_clear)
+set(write_case SOURCES replay_write_order.cpp NEEDS vulkan_headers FLAGS -O1 -Wno-missing-field-initializers
+        CUTS dw_buffer_ref memory_guest_pool wo_pool_piece inline_write wo_fill occ_payload wo_copy_cpu wo_decode_clear wo_clear)
+ls_test(replay_write_order ${write_case})
+if(LS_CARGO)
+  ls_test(replay_write_order_rust ${write_case} ${replay_nvn})
+endif()
 # (batch 17-18: RX_VK_READBACK_LATE's rules)
 ls_test(readback_late SOURCES readback_late.cpp NO_DOCTEST CUTS readback_late_wanted WARN)
 # (batch 15-16: RX_VK_PART_PLAN's walk)
-ls_test(part_plan SOURCES part_plan.cpp CUTS part_max_parts part_occ_run part_occ_report part_payload part_occ_struct part_walk
+ls_test(part_plan SOURCES part_plan.cpp CUTS part_max_parts part_occ_run part_occ_report part_draw_args part_dispatch
+        part_payload part_occ_struct wo_decode_clear part_walk part_wait
         INCLUDES "${REPO}/gpu/vk" FLAGS -O1 -Wall -Wno-unused-function -Wno-unused-variable TIMEOUT 300 ${replay_nvn})
 # (batch 21-22: the same binding kept, a split submission's uniform updates and plain-draw ends, Skip Upscaler Wait, slow
 # frames logged, the status line)
@@ -48,7 +53,7 @@ ls_test(slow_frame_limit SOURCES slow_frame_limit.cpp NO_DOCTEST CUTS slow_frame
 ls_test(status_line SOURCES status_line.cpp WARN)
 # (batch 25-26: a submission in parts maps to its last part, #997; real occlusion counts and their switch)
 ls_test(value_rec_last_part SOURCES value_rec_last_part.cpp CUTS value_rec_map WARN)
-set(occ_ring_case SOURCES occlusion_ring.cpp CUTS occ_ring occ_guard occ_batch
+set(occ_ring_case SOURCES occlusion_ring.cpp CUTS occ_ring occ_guard occ_batch occ_payload occ_counter occ_reset_counter
     FLAGS -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable WARN)
 ls_test(occlusion_ring ${occ_ring_case})
 if(LS_CARGO)

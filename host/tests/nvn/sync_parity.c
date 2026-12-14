@@ -707,8 +707,15 @@ int main(int argc, char **argv) {
     block = argc == 2 && !strcmp(argv[1], "block");
     reset(1, 21);
     CHECK(nvnSyncInitialize, 1, 0, 0);
-    CHECK(nvnQueueWaitSync, 2, 1, 0);
-    CHECK(nvnQueueWaitSync, 2, 0, 0);
+    const unsigned before = state.logs;
+    for (unsigned i = 1; i <= 9; ++i) {
+        CHECK(nvnQueueWaitSync, 2, 0, 0);
+        state.sync.fenced = 1;
+        CHECK(nvnQueueWaitSync, 2, 1, 0);
+        state.sync.fenced = 0;
+        CHECK(nvnQueueWaitSync, 2, 1, 0);
+        if (state.logs != before + (i < 8 ? i : 8)) return 1;
+    }
     CHECK(nvnQueueFenceSync, 2, 1, 0);
     if (state.sync.fence != 17 || state.held_reads != 1) return 1;
     reset(0, 0);

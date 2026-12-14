@@ -2,12 +2,31 @@
 //! allocator still chooses each guest address, in first-request order.
 
 use core::ffi::{CStr, c_char, c_void};
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicPtr, Ordering};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 type NameAt = extern "C" fn(usize) -> *const c_char;
 type Register = extern "C" fn(usize, *const c_char) -> u64;
+
+// Host calls receive a GuestContext followed by opaque user data. Its
+// first word is x0. Ignored calls and the sampler debug ID preserve x0.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_guest_preserve(_: *mut c_void, _: *mut c_void) {}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_guest_zero(x0: &mut MaybeUninit<u64>, _: *mut c_void) {
+    x0.write(0);
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_guest_one(x0: &mut MaybeUninit<u64>, _: *mut c_void) {
+    x0.write(1);
+}
 
 struct Procedure {
     index: usize,

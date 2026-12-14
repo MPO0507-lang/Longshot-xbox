@@ -3,6 +3,7 @@
 // the buffer is destroyed (retired, evicted, dropped), failures (driver, allocation) retried a frame later.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include "gpu/render/rx_nvn.h"
 #include "self_run.h"
 #include "source_text.h"
 #include "std_all.h"
@@ -27,15 +28,23 @@ template<class T> struct FaultAllocator : std::allocator<T> {
 template<class K, class V> using FaultMap = std::map<K, V, std::less<K>, FaultAllocator<std::pair<const K, V>>>;
 template<class T> T handle(uintptr_t n) { return reinterpret_cast<T>(n); }
 struct nvn_tex { uint64_t gpu = 0x1000; struct { uint32_t width = 16; } d; };
-struct nvn_view { int format = 42; };
+struct nvn_view { int format = NVN_FORMAT_R32UI; };
 struct BufferRef {
     VkBuffer buffer{}; uint64_t offset = 0, size = 64; VkDeviceAddress address = 0;
     explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
-struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; bool null_descriptor = false; } dev;
+struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; bool null_descriptor = false, maintenance5 = false; } dev;
+int astc_native() { return 0; }
+int r5g5b5a1_sampled() { return 0; }
+#ifdef LS_NVN_PARITY
+extern "C" nvn_buffer_view_fn hos_nvn_replay_buffer_view;
+nvn_buffer_view_fn* transfer_buffer_view() { return hos_nvn_replay_buffer_view; }
+#else
+nvn_buffer_view_fn* transfer_buffer_view() { return nullptr; }
+#endif
 uint64_t frame_no = 1, mem_rec_value = 1, mem_completed = 0, mapping = 0x1000;
 bool mapped = true;
-std::atomic<unsigned> lookups{0};
+std::atomic<unsigned> lookups{0}, formats{0}, blocks{0};
 unsigned creates = 0, destroyed_views = 0, destroyed_buffers = 0, writes = 0;
 uint64_t written_gpu = 0, written_size = 0;
 VkResult create_result = VK_SUCCESS;
@@ -65,19 +74,20 @@ struct Host {
     uint64_t gpu_guest(uint64_t) { return mapping; }
 } host_value;
 Host* host = &host_value;
-int view_nvn_format(const nvn_tex*, const nvn_view* v) { return v ? v->format : 42; }
+int view_nvn_format(const nvn_tex*, const nvn_view* v) { return v ? v->format : NVN_FORMAT_R32UI; }
 struct Format { VkFormat format; };
 Format vk_format(int nf) {
-    return {nf == 42 ? VK_FORMAT_R32_UINT : nf == 43 ? VK_FORMAT_R32_SFLOAT :
-            nf == 44 ? VK_FORMAT_R32G32B32_SFLOAT : VK_FORMAT_UNDEFINED};
+    formats++;
+    return {nf == NVN_FORMAT_R32UI ? VK_FORMAT_R32_UINT : nf == NVN_FORMAT_R32F ? VK_FORMAT_R32_SFLOAT :
+            nf == NVN_FORMAT_RGB32F ? VK_FORMAT_R32G32B32_SFLOAT : VK_FORMAT_UNDEFINED};
 }
-VkFormatProperties format_props(VkFormat f) {   // (format 44: the device has no texel buffers of it)
+VkFormatProperties format_props(VkFormat f) {   // (RGB32F: the device has no texel buffers of it)
     VkFormatProperties fp{};
     if (f != VK_FORMAT_R32G32B32_SFLOAT)
         fp.bufferFeatures = VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
     return fp;
 }
-int nvn_block_size(int, int* w, int* h) { *w = *h = 1; return 4; }
+int nvn_block_size(int, int* w, int* h) { blocks++; *w = *h = 1; return 4; }
 void texture_gpu_wrote(uint64_t gpu, uint64_t size) { writes++; written_gpu = gpu; written_size = size; }
 using VmaAllocation = void*;
 struct DeadMirror { uint64_t value; VkBuffer buffer; VmaAllocation alloc; };
@@ -162,16 +172,25 @@ void run(const std::string& test) {
         mapping++; assert(!get(tex)); assert(creates == 0);
         mapping += 3; auto v = get(tex); assert(v && live.at(v).offset == 4);
     } else if (test == "zero-limit") {
-        dev.props.limits.maxTexelBufferElements = 0; assert(!get(tex)); assert(creates == 0);
+        dev.props.limits.maxTexelBufferElements = 0; assert(!get(tex, nullptr, true));
+        assert(creates == 0 && lookups == 1 && writes == 1 && written_size == 64);
     } else if (test == "clamped-range") {
         dev.props.limits.maxTexelBufferElements = 8; auto v = get(tex); assert(v && live.at(v).range == 32);
-        tex.d.width = 32; assert(get(tex) == v && creates == 1);
+        tex.d.width = 32; assert(get(tex, nullptr, true) == v && creates == 1);
+        assert(writes == 1 && written_size == 128 && lookups == 2);
+    } else if (test == "width") {
+        tex.d.width = 0;
+        auto v = get(tex, nullptr, true);
+        assert(v && live.at(v).range == 4 && written_size == 4);
+        tex.d.width = UINT32_MAX;
+        assert(!get(tex, nullptr, true));
+        assert(writes == 2 && written_size == uint64_t(UINT32_MAX) * 4 && creates == 1);
     } else if (test == "unsupported") {
         dev.null_descriptor = true;
-        nvn_view v{44}; assert(!get(tex, &v)); assert(!get(tex, &v, true));
+        nvn_view v{NVN_FORMAT_RGB32F}; assert(!get(tex, &v)); assert(!get(tex, &v, true));
         assert(creates == 0 && lookups == 0 && writes == 0);
     } else if (test == "unsupported-dummy") {   // (no nullDescriptor: a valid view, never VK_NULL_HANDLE, VUID 02995)
-        nvn_view v{44}; const VkBufferView a = get(tex, &v), s = get(tex, &v, true);
+        nvn_view v{NVN_FORMAT_RGB32F}; const VkBufferView a = get(tex, &v), s = get(tex, &v, true);
         assert(a && a == s && live.at(a).format == VK_FORMAT_R32_SFLOAT && live.at(a).buffer == handle<VkBuffer>(9));
         assert(dummy_buffers == 1 && creates == 3 && lookups == 0 && writes == 0);
         live.clear();   // (the dummies live as long as the device)
@@ -191,6 +210,8 @@ void run(const std::string& test) {
         });
         for (auto& t : threads) t.join();
         assert(creates == 1 && lookups == 400 && live.size() == 1 && destroyed_buffers == 100);
+        const unsigned separate = transfer_buffer_view() ? 0u : 400u;
+        assert(formats == separate && blocks == separate);
     } else {
         auto first = get(tex); assert(first && live.at(first).buffer == first_pool.buffer);
         if (test == "remap") {
@@ -200,7 +221,7 @@ void run(const std::string& test) {
             mapping += 4; auto second = get(tex);
             assert(second && second != first && live.at(second).offset == 4);
         } else if (test == "format") {
-            nvn_view view{43}; auto second = get(tex, &view);
+            nvn_view view{NVN_FORMAT_R32F}; auto second = get(tex, &view);
             assert(second && second != first && live.at(second).format == VK_FORMAT_R32_SFLOAT);
         } else if (test == "range") {
             tex.d.width = 8; auto second = get(tex);
@@ -245,7 +266,7 @@ static int run_case(const char* name) { return fixture::run(name), 0; }
 TEST_CASE("texel buffer views: cached by binding, released with their import, failures not cached for good") {
   for (const char* c : {"healthy", "remap", "offset", "format", "range", "liveness", "late-map", "host-oom", "device-oom", "other-error",
                         "registry-commit", "view-commit", "cached-after-failure", "independent", "retirement", "eviction", "reuse-handle",
-                        "storage", "alignment", "zero-limit", "clamped-range", "invalid", "unsupported", "unsupported-dummy", "concurrent"}) {
+                        "storage", "alignment", "zero-limit", "clamped-range", "width", "invalid", "unsupported", "unsupported-dummy", "concurrent"}) {
     const SelfRun r = run_self(c);
     CHECK_MESSAGE(r.status == 0, c, ": ", r.out);
   }

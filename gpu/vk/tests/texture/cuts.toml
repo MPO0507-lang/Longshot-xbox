@@ -1,6 +1,25 @@
 # Pieces of the texture code its checks compile (tests/README.md, "Cuts"). Each is debt: a function a check needs belongs
 # in a small header it can include.
 
+[tex_storage]
+source = "gpu/vk/vk_texture.cpp"
+parts = [{block = "bool is_bc(VkFormat f)"}, {block = "bool is_astc(VkFormat f)"},
+         {block = "VkFormat linear_twin(VkFormat f)"}, {block = "VkFormat widened(VkFormat f, int* from_bpb)"},
+         {block = "uint32_t format_class(VkFormat vf,"}, {between = ["struct Key : nvn_storage_key", "std::unordered_map<Key,"]}]
+
+[tex_lookup]
+source = "gpu/vk/vk_texture.cpp"
+parts = [{block = "static nvn_storage_format texture_key_cpp("}, {block = "static nvn_storage_format texture_key("},
+         {block = "Texture* texture_get(const nvn_tex* t,"}]
+
+[tex_storage_blocks]
+source = "gpu/vk/vk_formats.cpp"
+block = "int nvn_block_size("
+
+[texel_access]
+source = "gpu/vk/vk_texture.cpp"
+parts = [{block = "static int texels_cpp("}, {block = "bool texture_read_texels("}]
+
 [tex_3d_view_flags]
 source = "gpu/vk/vk_texture.cpp"
 between = ["    if (x.type == VK_IMAGE_TYPE_3D) {\n        flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;", "    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};\n    ci.flags = flags;"]
@@ -201,11 +220,14 @@ block = "bool upload_all_zero(Texture&"
 # (image_view_retry: the texture views' making and caching, and the unswizzle's view)
 [view_retry_texture]
 source = "gpu/vk/vk_texture.cpp"
-parts = [{block = "VkFormat widened("}, {block = "VkFormat storage_view_format("}, {block = "VkFormat view_format_of("},
+parts = [{block = "VkFormat widened("}, {block = "VkFormat storage_view_format("},
+         {block = "static nvn_view_choice view_choice("}, {block = "VkFormat view_format_of("},
          {block = "VkComponentSwizzle component("}, {block = "VkImageView make_view("},
          {block = "template<class Make>\nVkImageView cached_image_view("}, {block = "VkImageView astc_target_view("},
          {block = "VkImageView astc_level_view("}, {block = "unsigned view_level("}, {block = "unsigned image_level("},
-         {block = "unsigned view_layer("}, {block = "void sampled_swizzle("}, {block = "VkImageView texture_view("}]
+         {block = "unsigned view_layer("}, {block = "nvn_swizzle sampled_swizzle_cpp("},
+         {block = "nvn_swizzle sampled_swizzle("}, {block = "static int view_range_cpp("},
+         {block = "static int texture_view_range("}, {block = "VkImageView texture_view("}]
 
 [view_retry_unswizzle]
 source = "gpu/vk/vk_texture.cpp"
@@ -438,6 +460,7 @@ replace = [["maxImageArrayLayers", "maxImageArrayLayers * 2"]]
 [tex_view_levels]
 source = "gpu/vk/vk_texture.cpp"
 parts = [{block = "unsigned view_level("}, {block = "unsigned image_level("}, {block = "unsigned view_layer("}]
+replace = [["unsigned view_level(const nvn_view* v) {", "unsigned view_level(const nvn_view* v) { ++level_reads;"]]
 
 [tex_copy_block_attachment]
 source = "gpu/vk/vk_texture.cpp"
@@ -445,15 +468,22 @@ block = "void copy_block_attachment("
 
 [xfer_sub]
 source = "gpu/vk/vk_xfer.cpp"
-block = "struct Sub {"
+block = "struct Sub : nvn_copy_box {"
 
 [xfer_clear]
 source = "gpu/vk/vk_xfer.cpp"
-parts = [{block = "bool resolve("}, {block = "void clear_tex("}]
+parts = [{block = "static int resolve_region_cpp("}, {block = "bool resolve("}, {block = "static int clear_area_cpp("},
+         {block = "void clear_tex("}]
+replace = [["const auto decode = transfer_clear_area();", "++area_calcs; const auto decode = transfer_clear_area();"]]
+
+[[xfer_clear.mutant]]
+name = "a decoded ASTC transfer keeps the guest block size"
+replace = [["if (s.tex->astc) s.bpb = 4", "if (false) s.bpb = 4"]]
 
 [xfer_copy_layout]
 source = "gpu/vk/vk_xfer.cpp"
-parts = [{block = "VkImageSubresourceLayers layers("}, {block = "VkOffset3D offset("}, {block = "VkExtent3D extent("}, {block = "bool buffer_side("}]
+parts = [{block = "VkImageSubresourceLayers layers("}, {block = "VkOffset3D offset("}, {block = "VkExtent3D extent("},
+         {block = "static int copy_layout_cpp("}, {block = "bool buffer_side("}]
 
 # (test_widen_alpha)
 [tex_widen]

@@ -4,7 +4,7 @@
 #define VK_NO_PROTOTYPES
 #include "self_run.h"
 #include <vulkan/vulkan.h>
-#include "gpu/render/nvn_api.h"
+#include "gpu/render/rx_nvn.h"
 #include "std_all.h"
 #include <exception>
 #include <new>
@@ -30,12 +30,20 @@ struct Texture {
     ViewMap views;
     PackImage* pack = nullptr;
 };
-struct nvn_texdesc { unsigned swizzle_r=0, swizzle_g=1, swizzle_b=2, swizzle_a=3; int format=42; };
-struct nvn_tex { nvn_texdesc d; };
-struct nvn_view {
-    bool set_levels=false, set_layers=false, set_swizzle=false;
-    uint32_t base_level=0, nlevels=0, min_layer=0, nlayers=0; unsigned swz[4]{0,1,2,3};
-};
+int astc_native() { return 0; }
+int r5g5b5a1_sampled() { return 0; }
+#ifdef LS_NVN_PARITY
+extern "C" nvn_view_format_fn hos_nvn_replay_view_format;
+nvn_view_format_fn* transfer_view_format() { return hos_nvn_replay_view_format; }
+extern "C" nvn_swizzle_fn hos_nvn_replay_swizzle;
+extern "C" nvn_view_range_fn hos_nvn_replay_view_range;
+nvn_swizzle_fn* transfer_swizzle() { return hos_nvn_replay_swizzle; }
+nvn_view_range_fn* transfer_view_range() { return hos_nvn_replay_view_range; }
+#else
+nvn_view_format_fn* transfer_view_format() { return nullptr; }
+nvn_swizzle_fn* transfer_swizzle() { return nullptr; }
+nvn_view_range_fn* transfer_view_range() { return nullptr; }
+#endif
 enum class ViewUse { Sample, Attachment, Storage };
 struct { VkDevice device{}; bool view_2d_of_3d=true, maintenance5=false; struct { bool bc_array_no_cube = false; } policy; } dev;   // (policy: device_policy.h's, #2821's cube rule)
 uint64_t frame_no=1;
@@ -84,7 +92,9 @@ VkImageView route(Texture& tex, const std::string& name, uint32_t level=0) {
         if (!unswizzle_view(tex, level, VK_FORMAT_R8G8B8A8_UNORM)) return VK_NULL_HANDLE;
         return tex.views.at(mix(0x5B1Cu, mix(level, (uint64_t)VK_FORMAT_R8G8B8A8_UNORM)));
     }
-    nvn_tex input; nvn_view v; v.set_levels=true; v.base_level=level; v.nlevels=1;
+    nvn_tex input{};
+    input.d.format=NVN_FORMAT_RGBA8; input.d.swizzle_g=1; input.d.swizzle_b=2; input.d.swizzle_a=3;
+    nvn_view v{}; v.set_levels=true; v.base_level=level; v.nlevels=1;
     const auto use=name=="sample" ? ViewUse::Sample : name=="storage" ? ViewUse::Storage : ViewUse::Attachment;
     return texture_view(&tex,&input,&v,VK_IMAGE_VIEW_TYPE_2D_ARRAY,use,nullptr,VK_FORMAT_UNDEFINED);
 }
@@ -161,5 +171,57 @@ TEST_CASE("a failed view is retried next frame, a permanent failure cached, a co
         CHECK(run_self(std::string("factory:") + c).status == 0);
     }
 }
+
+TEST_CASE("a volume attachment selects a single slice, an unavailable sampled view never reaches Vulkan") {
+    using namespace fixture;
+    Texture t;
+    t.type = VK_IMAGE_TYPE_3D, t.layers = 1, t.depth = 12, t.skip = 2;
+    nvn_tex guest{};
+    guest.d.format = NVN_FORMAT_RGBA8;
+    nvn_view v{};
+    v.set_layers = 1, v.min_layer = 8, v.set_levels = 1, v.base_level = 3;
+    creates.clear();
+    dev.view_2d_of_3d = false;
+    CHECK_FALSE(texture_view(&t, &guest, &v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, nullptr, VK_FORMAT_UNDEFINED));
+    CHECK(creates.empty());
+    dev.view_2d_of_3d = true;
+    REQUIRE(texture_view(&t, &guest, &v, VK_IMAGE_VIEW_TYPE_3D, ViewUse::Attachment, nullptr, VK_FORMAT_UNDEFINED));
+    REQUIRE(creates.size() == 1);
+    CHECK(creates[0].viewType == VK_IMAGE_VIEW_TYPE_2D);
+    CHECK(creates[0].subresourceRange.baseMipLevel == 1);
+    CHECK(creates[0].subresourceRange.baseArrayLayer == 5);
+    CHECK(creates[0].subresourceRange.layerCount == 1);
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("view ranges agree for trimmed levels, array spans, volumes and cube compatibility") {
+    using namespace fixture;
+    Texture t;
+    t.depth = 17;
+    for (auto image : {VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D})
+        for (auto use : {ViewUse::Sample, ViewUse::Storage, ViewUse::Attachment})
+            for (int type = VK_IMAGE_VIEW_TYPE_1D; type <= VK_IMAGE_VIEW_TYPE_CUBE_ARRAY; ++type)
+                for (unsigned flags = 0; flags < 8; ++flags) {
+                    t.type = image, t.cube = flags & 1, t.skip = flags & 2;
+                    dev.view_2d_of_3d = flags & 4;
+                    for (unsigned layers : {1u, 5u, 6u, 13u}) {
+                        t.layers = layers;
+                        for (unsigned k : {0u, 1u, 2u, 3u, 6u, 12u, 255u}) {
+                            nvn_view v{};
+                            v.set_levels = 1, v.base_level = k, v.nlevels = k == 1 ? 0 : k;
+                            v.set_layers = 1, v.min_layer = k, v.nlayers = k == 1 ? 0 : k;
+                            const nvn_view* view = k ? &v : nullptr;
+                            INFO("image " << image << " use " << (int)use << " type " << type
+                                 << " flags " << flags << " layers " << layers << " view " << k);
+                            nvn_view_range ref{}, got{};
+                            const int expected = view_range_cpp(&t, view, (VkImageViewType)type, use, ref);
+                            REQUIRE(texture_view_range(&t, view, (VkImageViewType)type, use, got) == expected);
+                            if (expected == NVN_VIEW_OK) CHECK(std::memcmp(&got, &ref, sizeof got) == 0);
+                        }
+                    }
+                }
+    dev.view_2d_of_3d = true;
+}
+#endif
 
 LS_SELF_MAIN(run_case)

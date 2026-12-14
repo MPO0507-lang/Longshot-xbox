@@ -137,10 +137,25 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 
 namespace mkwvk {
 static bool route_scene_format(VkFormat f);   // (the FPS counter footer's, below upscale_stub)
-// (EvilOOT, RX_VK_DRAW_STATS: the pointer table's regions, vk_bank.cpp)
-struct PointerEntry { uint64_t addr, size; };
-const PointerEntry* pointer_table(const NvnState& s, int stage);
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
+static nvn_bank_range stage_storage_range(const NvnState& s, const Stage& st, uint32_t index, uint32_t off) {
+    if (index == 0) return shader_bank_range(s, st.nvn_stage, off);
+    // c1 is program-local. c3+ must see each submitted word, including inline updates.
+    if (index == 1) {
+        if (const auto decode = transfer_inline_range()) return decode(st.c1.data(), st.c1.size(), off);
+    } else if (index >= 3 && index < 19 && unsigned(st.nvn_stage) < kNvnStages) {
+        if (const auto decode = transfer_user_words()) {
+            const auto& u = s.ubo[st.nvn_stage][index - 3];
+            const auto mask = decode(u.addr, u.size, off);
+            uint32_t words[3]{};
+            for (uint32_t i = 0; i < 3; ++i)
+                if (mask & (1u << i)) ub_read(u.addr + (off + 4u * i), &words[i], 4);
+            return {words[0] | uint64_t{words[1]} << 32, words[2]};
+        }
+    }
+    const uint64_t addr = stage_cbuf_word(s, st, index, off) | uint64_t{stage_cbuf_word(s, st, index, off + 4)} << 32;
+    return {addr, stage_cbuf_word(s, st, index, off + 8)};
+}
 uint64_t sampler_registrations_generation();   // (vk_bank.cpp: sampler_for's cache)
 namespace {
 // ---- (longshot) this file's per-thread objects that need a constructor or a destructor ----
@@ -2553,33 +2568,76 @@ VkResult graphics_with(VkPipelineCache cache, const VkGraphicsPipelineCreateInfo
     return guarded_graphics_held(cache, ci, pl);
 }
 
-/// A target's write mask: the state's channel mask, nothing for a target the fragment shader leaves unwritten
-/// (Maxwell keeps its texels; Vulkan writes undefined values: TOTK's maxwell.md 1.1)
-uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {
-    const Stage* fs = nullptr;
-    for (const Stage& st : p.stages)
-        if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) fs = &st;
-    if (!fs || i >= 8 || !fs->info.stores_frag_color[i]) return 0;
-    // (amd-fix) and none of the components it does not write: Vulkan writes undefined values there, AMD its
-    // export registers' garbage (NaN and saturated pixels above the game's horizon, which the bloom spread)
-    const uint32_t written = fs->info.frag_color_components[i];
-    return (s.chmask.mask >> (4 * i)) & 0xF & (!written ? 0xFu : (uint32_t)written);
+constexpr bool restart_in_use(bool restart, VkPrimitiveTopology topo) {
+    return restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&
+           topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
 }
-/// (longshot) What target_write_mask reads of a program, as one word: whether its fragment stage stores each output and which
-/// components it writes of it (6 bits each). Two programs with the same word make the same masks from the same state
-uint64_t program_wm_sig(const Program& p) {
-    if (const int64_t known = p.wm_sig.load(std::memory_order_relaxed); known >= 0) return (uint64_t)known;
+
+// Keep the standalone renderer's tables independent of the Rust translation.
+static const nvn_draw_maps& draw_maps() {
+    if (const auto* maps = transfer_draw_maps()) return *maps;
+    static constexpr auto fallback = [] {
+        nvn_draw_maps m{};
+        for (unsigned i = 0; i < std::size(m.factor); ++i) m.factor[i] = (uint8_t)mkwvk::blend_factor(i);
+        for (unsigned i = 0; i < std::size(m.op); ++i) m.op[i] = (uint8_t)mkwvk::blend_op(i);
+        for (unsigned i = 0; i < std::size(m.compare); ++i) {
+            m.compare[i] = (uint8_t)mkwvk::compare_op(i);
+            m.stencil[i] = (uint8_t)mkwvk::stencil_op(i);
+        }
+        for (unsigned i = 0; i < std::size(m.cull); ++i) {
+            m.cull[i] = i == NVN_FACE_FRONT ? VK_CULL_MODE_FRONT_BIT : i == NVN_FACE_BACK ? VK_CULL_MODE_BACK_BIT
+                      : i == NVN_FACE_FRONT_AND_BACK ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_NONE;
+            m.polygon[i] = i == 0 ? VK_POLYGON_MODE_POINT : i == 1 ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+        }
+        for (unsigned i = 0; i < std::size(m.front); ++i)
+            m.front[i] = i == NVN_FRONT_FACE_CCW ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+        for (unsigned i = 0; i < std::size(m.restart); ++i)
+            m.restart[i] = restart_in_use(true, (VkPrimitiveTopology)i);
+        return m;
+    }();
+    return fallback;
+}
+static VkColorBlendEquationEXT blend_equation(const nvn_draw_maps& maps, const nvn_blend_st& b) {
+    return {(VkBlendFactor)maps.factor[b.src_rgb], (VkBlendFactor)maps.factor[b.dst_rgb], (VkBlendOp)maps.op[b.eq_rgb],
+            (VkBlendFactor)maps.factor[b.src_a], (VkBlendFactor)maps.factor[b.dst_a], (VkBlendOp)maps.op[b.eq_a]};
+}
+
+/// Fragment metadata is complete before the program is published. Only this
+/// derived signature is shared by the pipeline workers and replay.
+static uint64_t compute_wm_sig(const Program& p) {
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
         if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) fs = &st;
+    if (!fs) return 0;
+    if (const auto decode = transfer_fragment_mask()) {
+        static_assert(sizeof(fs->info.stores_frag_color) == 8 && sizeof(fs->info.frag_color_components) == 8);
+        return decode(reinterpret_cast<const uint8_t*>(std::data(fs->info.stores_frag_color)),
+                      std::data(fs->info.frag_color_components));
+    }
     uint64_t sig = 0;
-    for (int i = 0; fs && i < 8; i++)
+    for (int i = 0; i < 8; i++)
         if (fs->info.stores_frag_color[i]) {
             const uint32_t written = fs->info.frag_color_components[i];
             sig |= (uint64_t)(1u | (written ? 2u : 0u) | (written & 0xFu) << 2) << (6 * i);
         }
-    p.wm_sig.store((int64_t)sig, std::memory_order_relaxed);   // (replay threads may ask at once: the same word)
     return sig;
+}
+inline uint64_t program_wm_sig(const Program& p) {
+    if (const int64_t known = p.wm_sig.load(std::memory_order_relaxed); known >= 0) return (uint64_t)known;
+    const uint64_t sig = compute_wm_sig(p);
+    p.wm_sig.store((int64_t)sig, std::memory_order_relaxed);   // (concurrent first readers compute the same word)
+    return sig;
+}
+/// Maxwell preserves unwritten components. Vulkan can leave undefined values
+/// there (AMD: bright pixels and NaNs spread by bloom). Slot 0 writes nothing,
+/// 1 allows every component, otherwise bits 2..5 select the written channels.
+inline uint32_t target_write_mask(uint64_t wm_sig, const NvnState& s, int i) {
+    if ((unsigned)i >= 8) return 0;
+    const uint32_t slot = (wm_sig >> (6 * i)) & 63;
+    return (s.chmask.mask >> (4 * i)) & (slot == 1 ? 0xFu : slot >> 2);
+}
+uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {
+    return (unsigned)i < 8 ? target_write_mask(program_wm_sig(p), s, i) : 0;
 }
 
 // ---- (longshot) The precompile, as TotK Recomp's (runtime/vk_pipeline.c vk_pipeline_prewarm, keys in pipeline-keys.bin): each
@@ -3385,6 +3443,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     std::vector<Want> want;
     std::unordered_map<uint64_t, size_t> by_program;
     std::vector<size_t> rec_program(recs.size());
+    const auto* vertex_formats = transfer_vertex_formats();
     for (size_t i = 0; i < recs.size(); i++) {
         const StateRec& r = recs[i];
         uint64_t h = 0xCBF29CE484222325ull;
@@ -3393,7 +3452,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
         };
         add(r.code, sizeof r.code), add(&r.mesh, 4), add(r.color_types, 8);
         for (int k = 0; k < 16; k++) {   // (the input types, not the formats: what the program key holds)
-            const uint8_t t = (uint8_t)attribute_type_of(r.vattr[k]);
+            const uint8_t t = (uint8_t)attribute_type_of(r.vattr[k], vertex_formats);
             add(&t, 1);
         }
         const auto [it, fresh] = by_program.emplace(h, want.size());
@@ -3791,8 +3850,10 @@ KeyInputs key_inputs(const Program& p, const NvnState& s, const Targets& at, VkP
     k.depth_format = (uint64_t)at.depth_format;
     k.blend_en = s.color.blend_en;
     k.eds3_blend = dev.eds3_blend, k.eds3_polygon = dev.eds3_polygon, k.eds3_clamp = dev.eds3_clamp, k.eds3_a2c = dev.eds3_a2c;
-    if (!k.eds3_blend)
-        for (int i = 0; i < at.n; i++) k.write_masks |= (uint64_t)target_write_mask(p, s, i) << (4 * i);
+    if (!k.eds3_blend && at.n > 0) {
+        const uint64_t wm_sig = program_wm_sig(p);
+        for (int i = 0; i < at.n; i++) k.write_masks |= (uint64_t)target_write_mask(wm_sig, s, i) << (4 * i);
+    }
     k.poly_mode = (uint64_t)s.poly.mode, k.depth_clamp = (uint64_t)s.depth_clamp, k.a2c = (uint64_t)s.ms.a2c;
     return k;
 }
@@ -4087,19 +4148,24 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     std::vector<VkVertexInputAttributeDescription> va;
     bool stream_used[16]{};
     bool zero_used = false;
-    if (!p.mesh && !p.fallback)
+    if (!p.mesh && !p.fallback) {
+        const auto* formats = transfer_vertex_formats();
+        static_assert(sizeof(nvn_va_st) == sizeof(s.vattr[0]));
         for (uint32_t i = 0; i < 16; i++) {
             if (!vs.loads.Generic(i)) continue;
-            const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[i]);
-            const VkFormat f = (int)i < s.nvattr ? vertex_format(a.fmt) : VK_FORMAT_UNDEFINED;
+            nvn_va_st a;
+            std::memcpy(&a, &s.vattr[i], sizeof a);
+            VkFormat f = VK_FORMAT_UNDEFINED;
+            if ((int)i < s.nvattr) f = formats ? (VkFormat)formats->vk[a.fmt] : vertex_format(a.fmt);
             if (f == VK_FORMAT_UNDEFINED || a.stream >= 15) {
                 va.push_back({i, 15, VK_FORMAT_R32_SFLOAT, 0});   // (an unset attribute reads (0, 0, 0, 1))
                 zero_used = true;
                 continue;
             }
-            va.push_back({i, a.stream, supported_vertex_format(f), a.offset & 0x3FFF});
+            va.push_back({i, a.stream, supported_vertex_format(f), a.offset & 0x3FFFu});
             stream_used[a.stream] = true;
         }
+    }
     for (uint32_t b = 0; b < 15; b++)
         if (stream_used[b])
             vb.push_back({b, s.vstream[b].stride,
@@ -4121,7 +4187,8 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         std::lock_guard lk(mu);
         for (const auto& d : va)
             if (d.binding != 15) {
-                const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[d.location]);
+                nvn_va_st a;
+                std::memcpy(&a, &s.vattr[d.location], sizeof a);
                 if (a.fmt < 256 && !seen[a.fmt]) seen[a.fmt] = true, logf("vk: vertex format NVN %#x -> vk %d", (unsigned)a.fmt, (int)d.format);
             }
     }
@@ -4138,9 +4205,10 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     ia.topology = topo;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    const auto& maps = draw_maps();
     // (dynamic: left out, or each value of them would be another library)
     rs.depthClampEnable = !dev.eds3_clamp && s.depth_clamp;
-    rs.polygonMode = dev.eds3_polygon || s.poly.mode > 1 ? VK_POLYGON_MODE_FILL : s.poly.mode == 0 ? VK_POLYGON_MODE_POINT : VK_POLYGON_MODE_LINE;
+    rs.polygonMode = dev.eds3_polygon ? VK_POLYGON_MODE_FILL : (VkPolygonMode)maps.polygon[s.poly.mode];
     rs.lineWidth = 1.0f;
     VkPipelineRasterizationProvokingVertexStateCreateInfoEXT pvs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT};
     pvs.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;   // (NVN's default, as OpenGL's)
@@ -4150,16 +4218,12 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     ms.alphaToCoverageEnable = s.ms.a2c && !dev.eds3_a2c;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     VkPipelineColorBlendAttachmentState cb[8]{};
+    const uint64_t wm_sig = at.n > 0 ? program_wm_sig(p) : 0;
     for (int i = 0; i < at.n; i++) {
-        const nvn_blend_st& b = s.blend[i];
-        cb[i].blendEnable = (s.color.blend_en >> i & 1) && at.color_format[i] ? VK_TRUE : VK_FALSE;
-        cb[i].srcColorBlendFactor = blend_factor(b.src_rgb);
-        cb[i].dstColorBlendFactor = blend_factor(b.dst_rgb);
-        cb[i].colorBlendOp = blend_op(b.eq_rgb);
-        cb[i].srcAlphaBlendFactor = blend_factor(b.src_a);
-        cb[i].dstAlphaBlendFactor = blend_factor(b.dst_a);
-        cb[i].alphaBlendOp = blend_op(b.eq_a);
-        cb[i].colorWriteMask = target_write_mask(p, s, i);
+        const auto eq = blend_equation(maps, s.blend[i]);
+        cb[i] = {(s.color.blend_en >> i & 1) && at.color_format[i] ? VK_TRUE : VK_FALSE,
+                 eq.srcColorBlendFactor, eq.dstColorBlendFactor, eq.colorBlendOp,
+                 eq.srcAlphaBlendFactor, eq.dstAlphaBlendFactor, eq.alphaBlendOp, target_write_mask(wm_sig, s, i)};
     }
     VkPipelineColorBlendStateCreateInfo bs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     bs.attachmentCount = (uint32_t)at.n;
@@ -4555,6 +4619,40 @@ VkSamplerAddressMode wrap(uint8_t w) {
     default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     }
 }
+static nvn_sampler_choice sampler_choice_cpp(const nvn_samp_par& p, const nvn_sampler_caps& caps) {
+    nvn_sampler_choice s{};
+    s.mag_filter = p.magf == NVN_MAG_FILTER_NEAREST ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    s.min_filter = (p.minf == NVN_MIN_FILTER_NEAREST || p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST ||
+                    p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_LINEAR) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    s.mip = (p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_LINEAR || p.minf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR)
+        ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    s.nearest = s.mag_filter == VK_FILTER_NEAREST || s.min_filter == VK_FILTER_NEAREST;
+    if (caps.force_linear) s.mag_filter = s.min_filter = VK_FILTER_LINEAR;
+    s.u = wrap(p.ws), s.v = wrap(p.wt), s.w = wrap(p.wr);
+    s.bias = std::clamp(p.lod_bias + caps.up_bias, -caps.bias_limit, caps.bias_limit);
+    float aniso = p.aniso;
+    // The row excludes single-level composites. Filtering across a depth edge there leaves bright lines on AMD.
+    if (caps.row_aniso && s.min_filter == VK_FILTER_LINEAR && p.minf != NVN_MIN_FILTER_LINEAR)
+        aniso = std::max(aniso, (float)caps.row_aniso);
+    s.aniso_on = aniso > 1.0f && caps.anisotropy;
+    s.aniso = std::clamp(aniso, 1.0f, caps.aniso_limit);
+    // A reference sample needs comparison even when the game disabled it. Keep the requested op when present.
+    s.op = compare_op(p.cmp_func);
+    if (caps.compare && !p.cmp_mode && (p.cmp_func < 1 || p.cmp_func > 8)) s.op = VK_COMPARE_OP_LESS_OR_EQUAL;
+    s.min_lod = std::max(0.0f, p.lod_min);
+    s.max_lod = (p.minf == NVN_MIN_FILTER_NEAREST || p.minf == NVN_MIN_FILTER_LINEAR) ? s.min_lod + 0.25f
+                                                                                     : std::max(s.min_lod, p.lod_max);
+    const bool black = !p.border[0] && !p.border[1] && !p.border[2];
+    const bool white = p.border[0] == 1.0f && p.border[1] == 1.0f && p.border[2] == 1.0f;
+    if (black && !p.border[3]) s.border = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    else if (black && p.border[3] == 1.0f) s.border = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+    else if (white && p.border[3] == 1.0f) s.border = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    else if (caps.custom_border) s.border = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    if (p.reduction && !caps.compare)
+        s.reduction = p.reduction == 1 ? VK_SAMPLER_REDUCTION_MODE_MIN : VK_SAMPLER_REDUCTION_MODE_MAX;
+    return s;
+}
+
 // (longshot) The Anisotropic filtering row (opts.anisotropy): the samplers that filter linearly between texels and have mip
 // levels get at least n-times anisotropic filtering (the game's value if it asks for more; the device's limit if n is above it):
 // surfaces seen at a slant, the ground ahead above all, keep their detail. The game asks for 1x or 2x (its log line below), which
@@ -4662,27 +4760,30 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     auto remember_failure = [&] {
         try { failed.insert(key); } catch (const std::exception&) { tracking_failed = true; }
     };
+    static const bool force_linear = env_on("RX_VK_FORCE_LINEAR");
+    const auto& limits = dev.props.limits;
+    const nvn_sampler_caps caps{limits.maxSamplerLodBias, limits.maxSamplerAnisotropy, up_bias, row_aniso, compare,
+                                force_linear, dev.features.samplerAnisotropy != 0, dev.custom_border_color};
+    const auto decode = transfer_sampler();
+    const auto choice = decode ? decode(&p, &caps) : sampler_choice_cpp(p, caps);
     VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    ci.magFilter = p.magf == NVN_MAG_FILTER_NEAREST ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    ci.minFilter = (p.minf == NVN_MIN_FILTER_NEAREST || p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST ||
-                    p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_LINEAR) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    ci.mipmapMode = (p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_LINEAR || p.minf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR)
-                        ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    ci.magFilter = (VkFilter)choice.mag_filter;
+    ci.minFilter = (VkFilter)choice.min_filter;
+    ci.mipmapMode = (VkSamplerMipmapMode)choice.mip;
     {   // (longshot: blocky halos, smoke and fog shafts come from nearest samplers, gone with every sampler linear. The nearest ones
         // named, with the game's own words for them; RX_VK_FORCE_LINEAR=1: every sampler linear, for the A/B)
-        static const bool force_linear = env_on("RX_VK_FORCE_LINEAR");
-        if (ci.magFilter == VK_FILTER_NEAREST || ci.minFilter == VK_FILTER_NEAREST) {
+        if (choice.nearest) {
             static std::atomic<int> told{0};
             if (told++ < 24)
                 logf("vk: sampler %d is nearest: min filter %u, mag filter %u, wrap %u/%u/%u, lod %g..%g bias %g, aniso %g, compare %d%s", id,
                      (unsigned)p.minf, (unsigned)p.magf, (unsigned)p.ws, (unsigned)p.wt, (unsigned)p.wr, (double)p.lod_min,
                      (double)p.lod_max, (double)p.lod_bias, (double)p.aniso, (int)compare, force_linear ? " (made linear: RX_VK_FORCE_LINEAR)" : "");
-            if (force_linear) ci.magFilter = ci.minFilter = VK_FILTER_LINEAR;
         }
     }
-    ci.addressModeU = wrap(p.ws), ci.addressModeV = wrap(p.wt), ci.addressModeW = wrap(p.wr);
-    ci.mipLodBias = std::clamp(p.lod_bias + up_bias, -dev.props.limits.maxSamplerLodBias, dev.props.limits.maxSamplerLodBias);
-    float aniso = p.aniso;
+    ci.addressModeU = (VkSamplerAddressMode)choice.u;
+    ci.addressModeV = (VkSamplerAddressMode)choice.v;
+    ci.addressModeW = (VkSamplerAddressMode)choice.w;
+    ci.mipLodBias = choice.bias;
     {   // (what the game asks for is told once for each anisotropy, filter, LOD bias and one level or not, 16 at most: not known
         // otherwise. one_level is in the key: a sampler kind first bound with an image of one level would else tell 0 for all)
         static std::mutex am;
@@ -4696,29 +4797,15 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
                  (unsigned)p.minf, ci.mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR ? "linear" : "nearest", (double)p.lod_bias, row_aniso,
                  one_level ? ", an image of one level: not the row's" : "");
     }
-    // (a linear filter with mip levels, linear or nearest between them: the game asks for both, 2x with linear levels and 1x with
-    // nearest ones, its world's materials with a LOD bias of -0.5 either way. Not for an image of one level: the game's own
-    // pictures it reads back (a half-size fog and particle layer, the scene's depth), where a 2x2 block of pixels across an
-    // object's edge has texture coordinates far apart. An anisotropic filter then takes texels along that whole span, from
-    // the sky behind a mountain's ridge into the ridge: dashed bright lines along every edge on AMD's RX 7900 XTX. With
-    // the row's 16x the game's mipmapped sampler did that to the game's composite of its half-size layer)
-    if (row_aniso && ci.minFilter == VK_FILTER_LINEAR && p.minf != NVN_MIN_FILTER_LINEAR)
-        aniso = std::max(aniso, (float)row_aniso);
-    ci.anisotropyEnable = aniso > 1.0f && dev.features.samplerAnisotropy;
-    ci.maxAnisotropy = std::clamp(aniso, 1.0f, dev.props.limits.maxSamplerAnisotropy);
-    ci.compareEnable = compare && p.cmp_mode != 0;
-    ci.compareOp = compare_op(p.cmp_func);
-    {   // (amd-fix) A depth-reference sample through a sampler that does not compare is undefined in Vulkan: NVIDIA's driver
-        // compares anyway, AMD's does not (the game samples this way: compare mode 0, function 0). A shader that compares gets
-        // a comparing sampler: the game's function when it set one, LEQUAL otherwise
-        if (compare && !ci.compareEnable) {
-            ci.compareEnable = VK_TRUE;
-            ci.compareOp = p.cmp_func >= 1 && p.cmp_func <= 8 ? compare_op(p.cmp_func) : VK_COMPARE_OP_LESS_OR_EQUAL;
-        }
+    ci.anisotropyEnable = choice.aniso_on;
+    ci.maxAnisotropy = choice.aniso;
+    ci.compareEnable = compare;
+    ci.compareOp = (VkCompareOp)choice.op;
+    if (compare) {
         static std::mutex lm;
         static std::unordered_set<uint32_t> told;
         std::lock_guard lg(lm);
-        if (compare && told.size() < 16 && told.insert((uint32_t)p.cmp_mode << 8 | p.cmp_func).second)
+        if (told.size() < 16 && told.insert((uint32_t)p.cmp_mode << 8 | p.cmp_func).second)
             logf("vk: depth-compare sampler: the game's compare mode %u function %u -> compare %s op %d (filters min %d mag %d)",
                  p.cmp_mode, p.cmp_func, ci.compareEnable ? "on" : "off", (int)ci.compareOp, (int)ci.minFilter, (int)ci.magFilter);
     }
@@ -4727,27 +4814,18 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
         // them (percentage-closer filtering), the soft edge the console's picture has
         if (ci.compareEnable) ci.magFilter = ci.minFilter = VK_FILTER_LINEAR;
     }
-    ci.minLod = std::max(0.0f, p.lod_min);
-    // (no mipmap filter: the base level only, as NVN samples it)
-    ci.maxLod = (p.minf == NVN_MIN_FILTER_NEAREST || p.minf == NVN_MIN_FILTER_LINEAR) ? ci.minLod + 0.25f
-                                                                                       : std::max(ci.minLod, p.lod_max);
+    ci.minLod = choice.min_lod;
+    ci.maxLod = choice.max_lod;
+    ci.borderColor = (VkBorderColor)choice.border;
     VkSamplerCustomBorderColorCreateInfoEXT bc{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
-    const bool black = !p.border[0] && !p.border[1] && !p.border[2];
-    const bool white = p.border[0] == 1.0f && p.border[1] == 1.0f && p.border[2] == 1.0f;
-    if (black && !p.border[3]) ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    else if (black && p.border[3] == 1.0f) ci.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
-    else if (white && p.border[3] == 1.0f) ci.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-    else if (dev.custom_border_color) {
-        ci.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    if (ci.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT) {
         std::memcpy(bc.customBorderColor.float32, p.border, 16);
         bc.format = VK_FORMAT_UNDEFINED;
         ci.pNext = &bc;
-    } else {
-        ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     }
-    if (p.reduction && !compare) {   // (min / max filtering)
-        static VkSamplerReductionModeCreateInfo rm{VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};
-        rm.reductionMode = p.reduction == 1 ? VK_SAMPLER_REDUCTION_MODE_MIN : VK_SAMPLER_REDUCTION_MODE_MAX;
+    VkSamplerReductionModeCreateInfo rm{VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};
+    if (choice.reduction) {
+        rm.reductionMode = (VkSamplerReductionMode)choice.reduction;
         rm.pNext = (void*)ci.pNext;
         ci.pNext = &rm;
     }
@@ -4844,6 +4922,11 @@ uint32_t handle_of(const NvnState& s, const Stage& st, const D& d, uint32_t k) {
         if (d.handle_program != ~0U) return stage_handle(s, st, d.handle_program, k);
     }
     const uint32_t step = 1u << d.size_shift;
+    if constexpr (requires { d.has_secondary; }) {
+        if (d.has_secondary && d.cbuf_index == 2 && d.secondary_cbuf_index == 2)
+            return stage_c2_pair(s, st, d.cbuf_offset + k * step, d.secondary_cbuf_offset + k * step,
+                                 d.shift_left, d.secondary_shift_left);
+    }
     uint32_t h = stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset + k * step);
     if constexpr (requires { d.has_secondary; }) {
         if (d.has_secondary) {
@@ -5278,7 +5361,10 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // (longshot) a graphics stage's c2 is made from its textures, samplers and images, its c0 from its storage buffers: it stands while
         // those do, whatever else was bound (a uniform buffer for each draw))
         const int bank_stage = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
-        const uint64_t gen = bank_stage > 4 ? s.bind_gen : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage];
+        // Task and mesh c0 also depend only on storage bindings until the pointer table.
+        const bool storage_prefix = index == 0 && (st.nvn_stage == 6 || st.nvn_stage == 7) && n <= kPointerTable;
+        const uint64_t gen = bank_stage > 4 && !storage_prefix ? s.bind_gen
+                             : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage];
         if (!no_bank_cache && c.at != UINT64_MAX && c.bind_gen == gen && grid_same && c.size >= n) {
             FINE_N(FC_BANK_GEN, 1);
             return {c.buf, c.at, n};
@@ -5449,7 +5535,6 @@ struct DescWriter {
         uint32_t write_idx, buf_idx;
         uint8_t nvn_stage, slot, st_index;
         uint64_t addr, size, ub_gen, bind_stamp, cap_view;
-        VkDescriptorBufferInfo cached;
     };
     std::vector<VkWriteDescriptorSet> writes;
     std::vector<VkDescriptorBufferInfo> bufs;
@@ -5848,7 +5933,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (out.ubo_delta_safe && d.index + k >= 3 && d.index + k < 3 + 16) {
                     const nvn_p_bind_buf& u = s.ubo[ns][d.index + k - 3];
                     out.ubo_entries.push_back({write_idx, buf_idx, (uint8_t)ns, (uint8_t)(d.index + k), (uint8_t)si,
-                                               u.addr, u.size, bd_ub_gen, lean_bind_stamp(), bd_cap_view, bi});
+                                               u.addr, u.size, bd_ub_gen, lean_bind_stamp(), bd_cap_view});
                 }
                 if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, out.bufs.back().range);
             }
@@ -5885,9 +5970,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (tex_desc_memo::c0_ssbo_can_read(ns, d.cbuf_index, off)) {
                         tex_desc_memo::c0_ssbo_read(s, ns, off, &addr, &size);
                     } else {
-                        addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
-                               (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
-                        size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+                        const auto range = stage_storage_range(s, st, d.cbuf_index, off);
+                        addr = range.addr;
+                        size = range.size;
                     }
                     if (!addr) {
                         out.bufs.push_back(sm_null);
@@ -5930,13 +6015,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
                 // a storage buffer named there read 0 from the driver banks and was bound to nothing
                 const bool reuse_cached_ssbo = ubo_ssbo_fast_mode == 1 && have_cached_addr_size;
-                const uint64_t addr = reuse_cached_ssbo
-                                          ? cached_addr
-                                          : (stage_cbuf_word(s, st, d.cbuf_index, off) |
-                                             (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32);
-                uint64_t size = reuse_cached_ssbo
-                                    ? cached_size
-                                    : stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+                const auto range = reuse_cached_ssbo ? nvn_bank_range{cached_addr, cached_size}
+                                                    : stage_storage_range(s, st, d.cbuf_index, off);
+                const uint64_t addr = range.addr;
+                uint64_t size = range.size;
                 if (ubo_ssbo_fast_mode == 2 && have_cached_addr_size) {
                     ubo_ssbo_fast_checks++;
                     if (cached_addr != addr || cached_size != size) {
@@ -6551,7 +6633,6 @@ void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uin
             e.ub_gen = cur_ub_gen;
             e.bind_stamp = cur_bind_stamp;
             e.cap_view = cur_cap_view;
-            e.cached = bi;
         }
         VkDescriptorBufferInfo& cur_bi = wr.bufs[e.buf_idx];
         if (bi.buffer != cur_bi.buffer || bi.offset != cur_bi.offset || bi.range != cur_bi.range) {
@@ -7685,15 +7766,17 @@ struct DynState {
 #define DYN_CHANGED(f) ((!cb.dyn_valid || std::memcmp(&d.f, &cb.dyn.f, sizeof d.f)) && (FINE_X(FC_DYN_CALLS, 1), true))
 
 constexpr int kDynF = 13, kDynU = 35;
+constexpr int kDynBlend = sizeof(nvn_ds_st), kDynMask = kDynBlend + 8 * sizeof(nvn_blend_st);
+constexpr int kDynBytes = kDynMask + sizeof(uint64_t);
 struct DynFast {
     bool on = false;
-    float fp[kDynF]{};
-    uint32_t up[kDynU]{};
-    uint8_t raw[160]{};
+    nvn_dynamic_key inputs{};
+    uint8_t raw[kDynBytes]{};
     int nb = 0;
     uint32_t wm0 = 0, wm_n = 0;
     uint64_t hooks_gen = 0;   // (the pipeline hooks' generation it was made under; 0 none)
     bool tie = false;         // (the tie bias was on for it: tie_bias_wanted)
+    mkwvk::jitter_tie::Draw tie_inputs{};   // only the NVN inputs, never the camera or hook decision
 };
 /// What this thread's command buffer has bound, which the next draw does not bind or set again: the pipeline, the vertex
 /// streams, the index buffer, the dynamic state and the graphics descriptors. One object a recording thread (bound()), so
@@ -7809,17 +7892,29 @@ bool desc_slots_kept(const DescBound& k, uint64_t reg_gen) {
         if (texture_slot_version((int)(e & 0xFFFFF)) != (uint32_t)(e >> 20)) return false;
     return true;
 }
-void desc_stages_record(DescBound& k, const NvnState& s, const Program& p) {
+void desc_record_build(DescBound& k, const NvnState& s, const Program& p, bool ubo_only) {
+    const auto& writer = dw();
+    const uint64_t* ug = state_ubo_gen(s);
+    if (ug) std::copy_n(ug, kNvnStages, k.ubo_gen);
+    else std::fill_n(k.ubo_gen, kNvnStages, 0);
+    // The delta check already matched every active texture and storage
+    // generation. The same build still owns the same resolved slot list.
+    if (ubo_only && k.prog == &p && writer.prog == &p && k.build_id == writer.build_id) return;
+    k.build_id = writer.build_id;
+    k.fp_on = desc_fp_on;
+    if (desc_fp_on) {   // Keep the slots this build resolved through other slots' churn.
+        k.fp = desc_fp();
+        k.fp_dummy = desc_fp_dummy;
+        k.samp = desc_samp_seen;
+        k.destroy = desc_destroy_seen;
+    }
     uint8_t mask = 0;
     for (const Stage& st : p.stages)
         if (st.nvn_stage >= 0 && st.nvn_stage < 8) mask |= (uint8_t)(1u << st.nvn_stage);
     k.stage_mask = mask;
-    k.build_id = dw().build_id;
-    const uint64_t* ug = state_ubo_gen(s);
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < kNvnStages; i++) {
         k.tex_gen[i] = s.tex_gen[i];
         k.ssbo_gen[i] = s.ssbo_gen[i];
-        k.ubo_gen[i] = ug ? ug[i] : 0;
     }
 }
 bool desc_stages_match(const DescBound& k, const NvnState& s, const Program& p, bool allow_ubo_diff) {
@@ -7834,6 +7929,17 @@ bool desc_stages_match(const DescBound& k, const NvnState& s, const Program& p, 
     }
     return true;
 }
+// Keep the byte representation of the bit fields on the C++ side, including
+// every byte the original dyn_same compared. Never interpret padding in Rust.
+int dyn_raw(const NvnState& s, uint64_t wm_sig, uint8_t* raw) {
+    static_assert(sizeof(s.ds) + sizeof(s.blend) == kDynMask);
+    std::memcpy(raw, &s.ds, sizeof s.ds);
+    std::memcpy(raw + kDynBlend, s.blend, sizeof s.blend);
+    // Program changes can retain the same write masks.
+    std::memcpy(raw + kDynMask, &wm_sig, sizeof wm_sig);
+    return kDynBytes;
+}
+
 /// wm_sig: what the draw's program makes of the write masks (program_wm_sig)
 int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, uint64_t wm_sig, float* fp, uint32_t* up,
              uint8_t* raw) {
@@ -7852,16 +7958,69 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
     up[19] = s.restart ? 1u : 0u, up[20] = s.raster_discard ? 1u : 0u, up[21] = s.depth_clamp ? 1u : 0u, up[22] = s.ms.a2c ? 1u : 0u;
     up[23] = (uint32_t)s.poly.cull, up[24] = (uint32_t)s.poly.front, up[25] = (uint32_t)s.poly.mode, up[26] = (uint32_t)s.poly.offset_en;
     for (int i = 0; i < 8; i++) up[27 + i] = (uint32_t)at.color_format[i];
-    static_assert(sizeof(s.ds) + sizeof(s.blend) + 8 <= 160);
-    int atb = 0;
-    std::memcpy(raw + atb, &s.ds, sizeof s.ds);
-    atb += (int)sizeof s.ds;
-    std::memcpy(raw + atb, s.blend, sizeof s.blend);
-    atb += (int)sizeof s.blend;
-    // (longshot) what the program makes of the write masks, not the program: draws change program far more often than they change that,
-    // and each program change worked the whole state out again)
-    std::memcpy(raw + atb, &wm_sig, 8);
-    return atb + 8;
+    return dyn_raw(s, wm_sig, raw);
+}
+
+// The Rust path writes no snapshot on a hit. Publish a miss only after recording the state.
+// A rare bias-only change needs a fresh key. Keep that second call site
+// from turning every draw's probe into an out-of-line call.
+[[gnu::always_inline]] inline int dyn_probe(const DynFast* old, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
+                                           bool mesh, uint64_t wm_sig, nvn_dynamic_key& next, uint8_t* raw) {
+    if (const auto probe = transfer_dynamic()) {
+        static_assert(sizeof(at.color_format) == 32 && alignof(VkFormat) == alignof(uint32_t));
+        if (old && (old->nb != kDynBytes || std::memcmp(old->raw + kDynMask, &wm_sig, sizeof wm_sig) ||
+                    std::memcmp(old->raw, &s.ds, sizeof s.ds) || std::memcmp(old->raw + kDynBlend, s.blend, sizeof s.blend)))
+            old = nullptr;
+        const nvn_dynamic_args args{
+            {at.width, at.height, (uint32_t)at.n, (uint32_t)at.depth_format, at.depth != nullptr,
+             s.color.blend_en, s.chmask.mask, (uint32_t)topo, mesh},
+            {s.ms.a2c != 0, s.poly.cull, s.poly.front, s.poly.mode, s.poly.offset_en}};
+        // The layout is checked by raster_slots in vk_replay.cpp.
+        const auto* raster = reinterpret_cast<const uint8_t*>(&s) + offsetof(NvnState, viewport);
+        if (probe(&next, old ? &old->inputs : nullptr, raster, &args, at.color_format)) return 0;
+        return dyn_raw(s, wm_sig, raw);
+    }
+    const int nb = dyn_pack(s, at, topo, mesh, wm_sig, next.fp, next.up, raw);
+    if (old && old->nb == nb && dyn_same(next.fp, kDynF, next.up, kDynU, raw, nb, old->inputs.fp, old->inputs.up, old->raw))
+        return 0;
+    return nb;
+}
+
+// A draw keeps the nonnegative origin, even outside the image. A clear
+// clips both ends. Widen before adding the signed coordinates and lengths.
+VkRect2D scissor_rect(const int32_t* s, uint32_t w, uint32_t h, bool clear) {
+    if (s[2] <= 0 || s[3] <= 0) return {{0, 0}, {w, h}};
+    const int32_t x0 = std::max(0, s[0]), y0 = std::max(0, s[1]);
+    const int64_t x1 = std::min<int64_t>(int64_t(s[0]) + s[2], w);
+    const int64_t y1 = std::min<int64_t>(int64_t(s[1]) + s[3], h);
+    return {{clear ? (int32_t)std::min<uint32_t>(x0, w) : x0, clear ? (int32_t)std::min<uint32_t>(y0, h) : y0},
+            {(uint32_t)std::max<int64_t>(0, x1 - x0), (uint32_t)std::max<int64_t>(0, y1 - y0)}};
+}
+
+void dyn_values_cpp(DynState& d, const NvnState& s, const Targets& at) {
+    // the viewport upside down (negative height): NVN's NDC has +y up, Vulkan's down
+    float vx = s.viewport[0][0], vy = s.viewport[0][1], vw = s.viewport[0][2], vh = s.viewport[0][3];
+    if (vw == 0.0f && vh == 0.0f) vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
+    d.vp = {vx, vy + vh, vw, -vh, std::clamp(s.depth_near, 0.0f, 1.0f), std::clamp(s.depth_far, 0.0f, 1.0f)};
+    d.sc = scissor_rect(s.scissor, at.width, at.height, false);
+    std::memcpy(d.blend, s.blend_color, sizeof d.blend);
+    for (int f = 0; f < 2; f++)
+        d.sref[f] = s.stencil_ref[f] & 0xFF, d.scmp[f] = s.stencil_value_mask[f] & 0xFF, d.swm[f] = s.stencil_mask[f] & 0xFF;
+    d.bias[0] = s.poly_offset[1], d.bias[1] = s.poly_offset[2], d.bias[2] = s.poly_offset[0];
+    d.bias_en = s.poly.offset_en != 0;
+}
+
+void dyn_values(DynState& d, const nvn_dynamic_key& key, const NvnState& s, const Targets& at) {
+    static_assert(alignof(DynState) >= 4 && offsetof(DynState, vp) == 0 && offsetof(DynState, sc) == 24);
+    static_assert(offsetof(DynState, blend) == 40 && offsetof(DynState, sref) == 56 && offsetof(DynState, scmp) == 64);
+    static_assert(offsetof(DynState, swm) == 72 && offsetof(DynState, bias) == 80 && offsetof(DynState, bias_en) == 92);
+    // Both paths overwrite the entire prefix. Clear the rest, including
+    // padding and unused blend slots, before the bytewise comparisons.
+    constexpr size_t prefix = offsetof(DynState, cull);
+    static_assert(prefix == 96);
+    std::memset(reinterpret_cast<unsigned char*>(&d) + prefix, 0, sizeof d - prefix);
+    if (const auto decode = transfer_raster_values()) decode(&d, &key);
+    else dyn_values_cpp(d, s, at);
 }
 
 /// (longshot) RX_VK_JITTER_TIE_BIAS: the tie bias (jitter_tie_bias.h), on unless set off
@@ -7881,39 +8040,43 @@ float tie_wide() {
 
 /// (longshot) Whether target i's blend reads what is under it (jitter_tie_bias.h's see-through draw): a written channel whose
 /// blend takes the destination as a factor or through MIN or MAX
-bool tie_reads_destination(const NvnState& s, const Targets& at, const Program& p, int i) {
+bool tie_reads_destination(const NvnState& s, const Targets& at, uint64_t wm_sig, int i, const nvn_draw_maps& maps) {
     if (!(s.color.blend_en >> i & 1) || !at.color_format[i]) return false;
-    const uint32_t wm = target_write_mask(p, s, i);
-    const nvn_blend_st& b = s.blend[i];
+    const uint32_t wm = target_write_mask(wm_sig, s, i);
+    if (!wm) return false;
+    const auto b = blend_equation(maps, s.blend[i]);
     // (SRC_ALPHA_SATURATE reads the destination's alpha for the colour; for the alpha it is 1)
     const auto reads = [](VkBlendFactor f, bool alpha) {
         return f == VK_BLEND_FACTOR_DST_COLOR || f == VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR || f == VK_BLEND_FACTOR_DST_ALPHA ||
                f == VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA || (f == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE && !alpha);
     };
-    const auto part = [&](uint32_t src, uint32_t dst, uint32_t eq, bool alpha) {
-        const VkBlendOp op = blend_op(eq);
-        return op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX || blend_factor(dst) != VK_BLEND_FACTOR_ZERO ||
-               reads(blend_factor(src), alpha);
+    const auto part = [&](VkBlendFactor src, VkBlendFactor dst, VkBlendOp op, bool alpha) {
+        return op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX || dst != VK_BLEND_FACTOR_ZERO || reads(src, alpha);
     };
     const uint32_t rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
-    return ((wm & rgb) && part(b.src_rgb, b.dst_rgb, b.eq_rgb, false)) ||
-           ((wm & VK_COLOR_COMPONENT_A_BIT) && part(b.src_a, b.dst_a, b.eq_a, true));
+    return ((wm & rgb) && part(b.srcColorBlendFactor, b.dstColorBlendFactor, b.colorBlendOp, false)) ||
+           ((wm & VK_COLOR_COMPONENT_A_BIT) && part(b.srcAlphaBlendFactor, b.dstAlphaBlendFactor, b.alphaBlendOp, true));
 }
 
 /// (longshot) Whether the draw gets the tie bias (jitter_tie_bias.h): decided before dynamic_state's fast path, which
 /// compares it too, since it depends on the depth target and the frame's jitter, which the packed state does not hold.
-/// The cheap conditions first; the scene cameras' published answer last, read without a lock
-bool tie_bias_wanted(const NvnState& s, const Targets& at, const Program& p, const program_hooks::Table* hooks,
-                     bool pipeline_hooks) {
-    if (!tie_switch_on() || sw().no_depth || !at.depth || !depth_aspect(at.depth_format)) return false;
+// All inputs here are covered by dyn_probe. A hit can still change its
+// depth texture, level, layer, mod override or camera in the current frame.
+jitter_tie::Draw tie_draw(const NvnState& s, const Targets& at, uint64_t wm_sig, const nvn_draw_maps& maps) {
     jitter_tie::Draw t;
-    t.switch_on = true;
+    if (!at.depth || !depth_aspect(at.depth_format) || !s.color.blend_en) return t;
     t.tests = s.ds.dt, t.writes = s.ds.dw;
-    t.ties_win = compare_op(s.ds.df) == VK_COMPARE_OP_LESS_OR_EQUAL;   // (LESS: the game leaves a tie to the surface)
+    t.ties_win = maps.compare[s.ds.df] == VK_COMPARE_OP_LESS_OR_EQUAL;   // (LESS: the game leaves a tie to the surface)
     t.own_bias = s.poly.offset_en != 0;
-    if (!t.tests || t.writes || !t.ties_win || t.own_bias) return false;
-    for (int i = 0; i < at.n && !t.reads_destination; i++) t.reads_destination = tie_reads_destination(s, at, p, i);
-    if (!t.reads_destination) return false;
+    if (!t.tests || t.writes || !t.ties_win || t.own_bias) return t;
+    for (int i = 0; i < at.n && !t.reads_destination; i++) t.reads_destination = tie_reads_destination(s, at, wm_sig, i, maps);
+    return t;
+}
+
+bool tie_bias_wanted(jitter_tie::Draw t, const Targets& at, const Program& p,
+                     const program_hooks::Table* hooks, bool pipeline_hooks) {
+    if (!tie_switch_on() || !t.reads_destination || sw().no_depth) return false;
+    t.switch_on = true;
     if (pipeline_hooks) {   // (a mod's bias override for it: the mod's choice stands, a zero one too)
         program_hooks::Bias b{0.0f, 0.0f, 0.0f, false};
         t.own_bias = hooks->bias(p.key, {(uint32_t)at.n, at.depth != nullptr, at.width, at.height}, b);
@@ -7926,39 +8089,35 @@ bool tie_bias_wanted(const NvnState& s, const Targets& at, const Program& p, con
     return jitter_tie::wanted(t);
 }
 
-/// (longshot) Whether a draw restarts its primitives: the game's primitive restart, for the topologies Vulkan restarts (a
-/// list, points or patches restart nothing: their restart is left off). The dynamic state's, and the widening of 8-bit indices
-/// keeps 0xFF a restart (0xFFFF) by it (u8_indices_widened), so a widened draw restarts where the 8-bit one does
-bool restart_in_use(bool restart, VkPrimitiveTopology topo) {
-    return restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&
-           topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
-}
-
 /// p: the draw's program, for its dynamic write masks
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass)
-    float df[kDynF];
-    uint32_t du[kDynU];
-    uint8_t db[160];
-    const int nb = dyn_pack(s, at, topo, mesh, program_wm_sig(p), df, du, db);
+    nvn_dynamic_key next;
+    uint8_t db[kDynBytes];
+    const uint64_t wm_sig = program_wm_sig(p);
     // (longshot) the mods' pipeline hooks (gfx.programs.overridePipeline): a bias by program, which the packed state does not
     // hold, so no fast path while any is listed. One by the targets' shape follows the packed targets: the fast path holds
     // while the hooks' generation is the one its state was made under
     const program_hooks::Table* hooks = program_hooks_now();
     const bool pipeline_hooks = hooks && !hooks->pipelines.empty();
     const uint64_t hooks_gen = pipeline_hooks ? hooks->generation : 0;
-    const bool tie = tie_bias_wanted(s, at, p, hooks, pipeline_hooks);   // (the packed state does not hold it: compared too)
-    if (!dump_on() && !(pipeline_hooks && hooks->pipelines_by_program) && cb.dyn_valid && cb.dyn_fast.on &&
-        cb.dyn_fast.hooks_gen == hooks_gen && cb.dyn_fast.tie == tie && cb.dyn_fast.nb == nb &&
-        dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw)) {
+    const bool reuse = !dump_on() && !(pipeline_hooks && hooks->pipelines_by_program) && cb.dyn_valid && cb.dyn_fast.on &&
+                       cb.dyn_fast.hooks_gen == hooks_gen;
+    int nb = dyn_probe(reuse ? &cb.dyn_fast : nullptr, s, at, topo, mesh, wm_sig, next, db);
+    const auto* tables = nb ? &draw_maps() : nullptr;
+    const auto inputs = nb ? tie_draw(s, at, wm_sig, *tables) : cb.dyn_fast.tie_inputs;
+    const bool tie = tie_bias_wanted(inputs, at, p, hooks, pipeline_hooks);
+    if (!nb && cb.dyn_fast.tie == tie) {
         ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;   // (the pass trace still sees the masks)
         FINE_N(FC_DYN_FAST, 1);
         return;
     }
+    // On a tie change the hit produced no key. Capture this draw's actual
+    // float bits (numeric equality treats opposite signs of zero as equal).
+    if (!nb) nb = dyn_probe(nullptr, s, at, topo, mesh, wm_sig, next, db);
     FINE_N(FC_DYN_FULL, 1);
     DynState d;
-    std::memset(&d, 0, sizeof d);   // (padding compared too)
     // (RX_VK_FOOTPRINT=<key>,...: those programs' draws write depth wherever they rasterize, both faces, whatever is
     // there already: with RX_VK_DUMP_EACH, each one's footprint (diagnostics))
     static const std::vector<uint64_t> footprint = [] {
@@ -7974,22 +8133,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     }();
     const bool fp = dump_on() && at.depth && depth_aspect(at.depth_format) && !footprint.empty() &&
                     std::find(footprint.begin(), footprint.end(), p.key) != footprint.end();
-    // the viewport upside down (negative height): NVN's NDC has +y up, Vulkan's down
-    float vx = s.viewport[0][0], vy = s.viewport[0][1], vw = s.viewport[0][2], vh = s.viewport[0][3];
-    if (vw == 0.0f && vh == 0.0f) vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
-    d.vp = {vx, vy + vh, vw, -vh, std::clamp(s.depth_near, 0.0f, 1.0f), std::clamp(s.depth_far, 0.0f, 1.0f)};
-    d.sc = {{0, 0}, {at.width, at.height}};
-    if (s.scissor[2] > 0 && s.scissor[3] > 0) {
-        const int32_t x0 = std::max(0, s.scissor[0]), y0 = std::max(0, s.scissor[1]);
-        const int32_t x1 = std::min<int32_t>(s.scissor[0] + s.scissor[2], (int32_t)at.width);
-        const int32_t y1 = std::min<int32_t>(s.scissor[1] + s.scissor[3], (int32_t)at.height);
-        d.sc = {{x0, y0}, {(uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0)}};
-    }
-    std::memcpy(d.blend, s.blend_color, sizeof d.blend);
-    for (int f = 0; f < 2; f++)
-        d.sref[f] = s.stencil_ref[f] & 0xFF, d.scmp[f] = s.stencil_value_mask[f] & 0xFF, d.swm[f] = s.stencil_mask[f] & 0xFF;
-    d.bias[0] = s.poly_offset[1], d.bias[1] = s.poly_offset[2], d.bias[2] = s.poly_offset[0];
-    d.bias_en = s.poly.offset_en != 0;
+    dyn_values(d, next, s, at);
     // (longshot) the mods' depth bias, by program or by the targets' shape (program_hooks.h): the Shadows system mod's on
     // the characters' and the sun's shadow maps (game/mods/shadows, gfx.programs.overridePipeline)
     if (pipeline_hooks) {
@@ -7997,21 +8141,18 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         if (hooks->bias(p.key, {(uint32_t)at.n, at.depth != nullptr, at.width, at.height}, b))
             d.bias[0] = b.constant, d.bias[1] = b.clamp, d.bias[2] = b.slope, d.bias_en = b.on;
     }
-    d.cull = sw().no_cull ? VK_CULL_MODE_NONE
-           : s.poly.cull == NVN_FACE_FRONT ? VK_CULL_MODE_FRONT_BIT
-           : s.poly.cull == NVN_FACE_BACK ? VK_CULL_MODE_BACK_BIT
-           : s.poly.cull == NVN_FACE_FRONT_AND_BACK ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_NONE;
+    const auto& maps = tables ? *tables : draw_maps();
+    d.cull = sw().no_cull || fp ? VK_CULL_MODE_NONE : maps.cull[s.poly.cull];
     // The viewport is flipped (negative height), which reverses the screen-space winding, so NVN's front face maps
     // straight across: telling Vulkan the opposite is what culled every triangle (the frame was black).
-    d.front = s.poly.front == NVN_FRONT_FACE_CCW ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
-    if (fp) d.cull = VK_CULL_MODE_NONE;
+    d.front = (VkFrontFace)maps.front[s.poly.front];
     d.topo = mesh ? VK_PRIMITIVE_TOPOLOGY_MAX_ENUM : topo;
-    d.restart = !mesh && restart_in_use(s.restart, topo);
+    d.restart = !mesh && s.restart && ((unsigned)topo >= std::size(maps.restart) || maps.restart[topo]);
     const bool depth = at.depth && depth_aspect(at.depth_format);
     const bool stencil = at.depth && has_stencil(at.depth_format);
     d.dt = !sw().no_depth && depth && s.ds.dt;
     d.dw = !sw().no_depth && depth && s.ds.dw;
-    d.dop = compare_op(s.ds.df);
+    d.dop = (VkCompareOp)maps.compare[s.ds.df];
     if (fp) d.dt = true, d.dw = true, d.dop = VK_COMPARE_OP_ALWAYS;
     {   // (longshot) A colour pass after a depth pass tests EQUAL against what another program wrote. The compiler of Intel's Windows
         // driver does not give two programs the same position to the last bit, and the ground came out in holes: the sky through
@@ -8022,13 +8163,15 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         // a flat khaki veil on Intel (Arc 155H). The prepass's colour passes the margin was made for do not blend: some have blending
         // on with ONE, ZERO (the same as off), and those keep the margin (without it, Death Mountain Trail's ground had holes).
         static const float eq_bias = dev.policy.equal_depth_bias;   // (device_policy.h: 64 on Intel's Windows driver but on Battlemage and Lunar Lake, then the switch)
-        bool blends = false;
-        for (int i = 0; i < at.n && !blends; i++) {
+        bool margin = eq_bias > 0 && d.dt && !d.dw && d.dop == VK_COMPARE_OP_EQUAL;
+        for (int i = 0; margin && s.color.blend_en && i < at.n; i++) {
             const nvn_blend_st& b = s.blend[i];
-            blends = (s.color.blend_en >> i & 1) && at.color_format[i] && target_write_mask(p, s, i) &&
-                     (blend_factor(b.src_rgb) != VK_BLEND_FACTOR_ONE || blend_factor(b.dst_rgb) != VK_BLEND_FACTOR_ZERO);
+            if ((s.color.blend_en >> i & 1) && at.color_format[i] &&
+                (maps.factor[b.src_rgb] != VK_BLEND_FACTOR_ONE || maps.factor[b.dst_rgb] != VK_BLEND_FACTOR_ZERO) &&
+                target_write_mask(wm_sig, s, i))
+                margin = false;
         }
-        if (eq_bias > 0 && d.dt && !d.dw && d.dop == VK_COMPARE_OP_EQUAL && !blends) {
+        if (margin) {
             d.dop = VK_COMPARE_OP_LESS_OR_EQUAL;
             d.bias_en = VK_TRUE;
             d.bias[0] = -eq_bias, d.bias[1] = 0.0f, d.bias[2] = 0.0f;
@@ -8043,21 +8186,24 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         }
     }
     d.st = stencil && s.ds.st;
-    d.sops[0][0] = stencil_op(s.ds.fail_f), d.sops[0][1] = stencil_op(s.ds.zpass_f), d.sops[0][2] = stencil_op(s.ds.zfail_f);
-    d.sops[1][0] = stencil_op(s.ds.fail_b), d.sops[1][1] = stencil_op(s.ds.zpass_b), d.sops[1][2] = stencil_op(s.ds.zfail_b);
-    d.scmpop[0] = compare_op(s.ds.sf_f), d.scmpop[1] = compare_op(s.ds.sf_b);
+    d.sops[0][0] = (VkStencilOp)maps.stencil[s.ds.fail_f];
+    d.sops[0][1] = (VkStencilOp)maps.stencil[s.ds.zpass_f];
+    d.sops[0][2] = (VkStencilOp)maps.stencil[s.ds.zfail_f];
+    d.sops[1][0] = (VkStencilOp)maps.stencil[s.ds.fail_b];
+    d.sops[1][1] = (VkStencilOp)maps.stencil[s.ds.zpass_b];
+    d.sops[1][2] = (VkStencilOp)maps.stencil[s.ds.zfail_b];
+    d.scmpop[0] = (VkCompareOp)maps.compare[s.ds.sf_f];
+    d.scmpop[1] = (VkCompareOp)maps.compare[s.ds.sf_b];
     d.discard = s.raster_discard && !sw().ignore_discard;
-    d.poly = s.poly.mode == 0 ? VK_POLYGON_MODE_POINT : s.poly.mode == 1 ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+    d.poly = (VkPolygonMode)maps.polygon[s.poly.mode];
     static const bool fp_lines = env_on("RX_VK_FOOTPRINT_LINES");   // (the footprints as wireframes)
     if (fp && fp_lines) d.poly = VK_POLYGON_MODE_LINE;
     d.clamp = s.depth_clamp, d.a2c = s.ms.a2c != 0;
     d.n = dev.eds3_blend ? at.n : 0;
     for (int i = 0; i < d.n; i++) {
-        const nvn_blend_st& b = s.blend[i];
         d.en[i] = (s.color.blend_en >> i & 1) && at.color_format[i] ? VK_TRUE : VK_FALSE;
-        d.eq[i] = {blend_factor(b.src_rgb), blend_factor(b.dst_rgb), blend_op(b.eq_rgb), blend_factor(b.src_a),
-                   blend_factor(b.dst_a), blend_op(b.eq_a)};
-        d.wm[i] = target_write_mask(p, s, i);
+        d.eq[i] = blend_equation(maps, s.blend[i]);
+        d.wm[i] = target_write_mask(wm_sig, s, i);
     }
     if (dump_on()) {   // (RX_VK_DUMP: the state a program draws with, once per change)
         char line[400];
@@ -8121,8 +8267,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     cb.dyn = d;
     cb.dyn_valid = true;
     cb.dyn_fast.on = true, cb.dyn_fast.nb = nb, cb.dyn_fast.hooks_gen = hooks_gen, cb.dyn_fast.tie = tie;
-    std::memcpy(cb.dyn_fast.fp, df, sizeof df);
-    std::memcpy(cb.dyn_fast.up, du, sizeof du);
+    cb.dyn_fast.tie_inputs = inputs;
+    cb.dyn_fast.inputs = next;
     std::memcpy(cb.dyn_fast.raw, db, (size_t)nb);
     cb.dyn_fast.wm0 = d.n ? (uint32_t)d.wm[0] : 0, cb.dyn_fast.wm_n = (uint32_t)d.n;
     ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;
@@ -8304,14 +8450,13 @@ void make_dummies() {
 // ---- clears: between the draws of a pass, cut by scissor 0 (as deko3d programs every clear), a channel mask with
 // a full-screen triangle (vkCmdClearAttachments has no write mask; TOTK's maxwell.md 1.3) ----
 VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h) {
-    VkRect2D r{{0, 0}, {w, h}};
-    if (s.scissor[2] > 0 && s.scissor[3] > 0) {
-        const int32_t x0 = std::clamp(s.scissor[0], 0, (int32_t)w), y0 = std::clamp(s.scissor[1], 0, (int32_t)h);
-        const int32_t x1 = std::clamp(s.scissor[0] + s.scissor[2], 0, (int32_t)w);
-        const int32_t y1 = std::clamp(s.scissor[1] + s.scissor[3], 0, (int32_t)h);
-        r = {{x0, y0}, {(uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0)}};
+    static_assert(sizeof(VkRect2D) == 16 && alignof(VkRect2D) == 4 && offsetof(VkRect2D, extent) == 8);
+    if (const auto decode = transfer_clear_rect()) {
+        VkRect2D rect;
+        decode(&rect, s.scissor, w, h);
+        return rect;
     }
-    return r;
+    return scissor_rect(s.scissor, w, h, true);
 }
 
 /// The SPIR-V of a module with its Location 0 output moved to location (masked clears of target n)
@@ -9003,9 +9148,7 @@ void probe_draw(const NvnState& s, const Program& p, int pass_draws) {
                 const uint32_t off = d.cbuf_offset + k * 16;
                 // (amd-fix) through the stage's banks as its program reads them: a storage buffer named in c1 (the program's
                 // own constants) read 0 from the driver banks and was bound to nothing
-                const uint64_t addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
-                                      (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
-                const uint64_t size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+                const auto [addr, size] = stage_storage_range(s, st, d.cbuf_index, off);
                 static thread_local std::vector<uint8_t> sb;
                 const uint64_t n = std::min<uint64_t>(size, 4ull << 20);
                 sb.resize((size_t)n);
@@ -10427,6 +10570,22 @@ bool mesh_ring_slot(uint32_t n, uint64_t* off, uint64_t* start) {
     mesh_ring_pos.store(mesh_ring_at, std::memory_order_relaxed);
     return true;
 }
+// Borrowed until the next conversion on this thread. vkCmdCopyBuffer consumes
+// exactly n entries. Keep the high-water size to avoid zeroing old entries again.
+const VkBufferCopy* mesh_copy_regions(uint64_t src, uint64_t dst, uint32_t n, uint32_t stride, uint32_t word) {
+    static_assert(sizeof(VkBufferCopy) == 24 && alignof(VkBufferCopy) == alignof(uint64_t) &&
+                  offsetof(VkBufferCopy, srcOffset) == 0 && offsetof(VkBufferCopy, dstOffset) == 8 &&
+                  offsetof(VkBufferCopy, size) == 16 && mesh_conv::kRecord == 12);
+    thread_local std::vector<VkBufferCopy> regions;
+    if (regions.size() < n) regions.resize(n);
+    if (const auto fill = transfer_mesh_copies()) {
+        fill(regions.data(), n, src, dst, stride, word);
+    } else {
+        for (uint32_t i = 0; i < n; i++)
+            regions[i] = {src + (uint64_t)i * stride + 4 * word, dst + (uint64_t)i * mesh_conv::kRecord, 4};
+    }
+    return regions.data();
+}
 bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     mesh_conv_buf = VK_NULL_HANDLE;
     if (mesh_args_rewrite() || !d.mesh || !d.indirect) return false;
@@ -10459,14 +10618,12 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     if (!dev.mesh_shader) st_mc[kMcFallback].fetch_add(1, std::memory_order_relaxed);
     end_pass(cmd);
     GprofSpan gp(cmd, "meshconv (an indirect mesh draw's arguments -> {count, 1, 1}, with its barriers)");   // (RX_VK_PASS_TIMING)
-    thread_local std::vector<VkBufferCopy> regions;
-    regions.resize(n);
-    for (uint32_t i = 0; i < n; i++) regions[i] = {args.offset + (uint64_t)i * stride + 4 * word, off + (uint64_t)i * mesh_conv::kRecord, 4};
+    const VkBufferCopy* regions = mesh_copy_regions(args.offset, off, n, stride, word);
     if (mode >= 1 && mesh_ring_filled.load(std::memory_order_acquire)) {
         // (y and z are 1 already: the copy alone, ordered after what wrote the counts and before the draw by full barriers. The
         // pass the draw opens right after starts with nothing recorded since the second: its barrier is left out)
         full_barrier(cmd, "barrier (before an indirect mesh draw's arguments)");
-        vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions.data());
+        vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions);
         full_barrier(cmd, "barrier (after an indirect mesh draw's arguments)");
     } else {
         VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -10479,7 +10636,7 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
         mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier2(cmd, &di);
-        vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions.data());
+        vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions);
         mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         mb.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, mb.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
         vkCmdPipelineBarrier2(cmd, &di);
@@ -10554,12 +10711,9 @@ void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n
     end_pass(cmd);   // (ended by the game's barrier already)
     GprofSpan gp(cmd, "meshconv batch (the indirect mesh draws' arguments after a barrier of the game's, with its barrier)");
     full_barrier(cmd, "barrier (before the indirect mesh draws' arguments)");   // (left out: the game's is right before it)
-    thread_local std::vector<VkBufferCopy> regions;
     for (const Copy& c : copies) {
-        regions.resize(c.n);
-        for (uint32_t i = 0; i < c.n; i++)
-            regions[i] = {c.args.offset + (uint64_t)i * c.stride + 4 * word, c.off + (uint64_t)i * mesh_conv::kRecord, 4};
-        vkCmdCopyBuffer(cmd, c.args.buffer, mesh_ring, c.n, regions.data());
+        const VkBufferCopy* regions = mesh_copy_regions(c.args.offset, c.off, c.n, c.stride, word);
+        vkCmdCopyBuffer(cmd, c.args.buffer, mesh_ring, c.n, regions);
         mesh_batch.e.push_back({c.op, c.off, c.start});
     }
     full_barrier(cmd, "barrier (after the indirect mesh draws' arguments)");
@@ -11597,23 +11751,39 @@ uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
     uint8_t* const copy = u8_scratch_for(bytes);
     if (!memory_u8_read(d.indirect, copy, bytes)) return 0;
     uint64_t end = 0;
-    for (uint32_t r = 0; r < records; r++) {
-        uint32_t c[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
-        std::memcpy(c, copy + (uint64_t)r * stride, sizeof c);
-        if (c[0] && c[1]) {
-            end = std::max(end, (uint64_t)c[2] + c[0]);
-            if (end > kU8MaxIndices) return 0;
+    if (const auto extent = transfer_u8_extent()) {
+        end = extent(copy, records, (uint32_t)stride);
+    } else {
+        for (uint32_t r = 0; r < records; r++) {
+            uint32_t c[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
+            std::memcpy(c, copy + (uint64_t)r * stride, sizeof c);
+            if (c[0] && c[1]) {
+                end = std::max(end, (uint64_t)c[2] + c[0]);
+                if (end > kU8MaxIndices) return 0;
+            }
         }
     }
+    if (!end || end > kU8MaxIndices) return 0;
     w.records = records;
     bytes_read = bytes;
     return end;
 }
 
+// Standalone renderer and differential reference. Keep its temporary off
+// the Rust path, which writes the widened indices straight to the stream.
+[[gnu::noinline]] static void widen_u8_cpp(uint8_t* slice, const uint8_t* src, uint64_t n, bool restart) {
+    uint16_t piece[2048];
+    for (uint64_t i = 0; i < n; i += 2048) {
+        const uint64_t m = std::min<uint64_t>(n - i, 2048);
+        for (uint64_t j = 0; j < m; j++) piece[j] = restart && src[i + j] == 0xFF ? 0xFFFF : src[i + j];
+        std::memcpy(slice + 2 * i, piece, m * 2);
+    }
+}
+
 /// (longshot) A draw's 8-bit indices as 16-bit ones in the recording's stream, for a card without 8-bit index buffers: RADV
 /// has none on GFX6 and GFX7 (GCN 1 and 2: Hawaii's R9 290 and 390, for one), where these draws were left out and the
 /// title and the game were black with sound. Read as submitted, as the quads' indices are, into the thread's scratch
-/// (u8_scratch) and widened into the stream a piece at a time; with primitive restart on, 0xFF stays a restart (0xFFFF).
+/// (u8_scratch) and widened into the stream; with primitive restart on, 0xFF stays a restart (0xFFFF).
 /// Indices or records outside the game's pools, or that the GPU writes before the draw, are not read: the draw is left out,
 /// as before (u8_in_pools, u8_gpu_written), with nothing put in the stream. An indirect draw's records: u8_records
 U8Widened u8_indices_widened(const DrawArgs& d, bool restart) {
@@ -11653,12 +11823,10 @@ U8Widened u8_indices_widened(const DrawArgs& d, bool restart) {
     }
     const uint64_t at = ra + records_room;
     uint8_t* const slice = cur->mapped + at;
-    uint16_t piece[2048];   // (widened in cached memory, then written to the stream whole)
-    for (uint64_t i = 0; i < n; i += 2048) {
-        const uint64_t m = std::min<uint64_t>(n - i, 2048);
-        for (uint64_t j = 0; j < m; j++) piece[j] = restart && src[i + j] == 0xFF ? 0xFFFF : src[i + j];
-        std::memcpy(slice + 2 * i, piece, m * 2);
-    }
+    if (const auto widen = transfer_u8_widen())
+        widen(reinterpret_cast<uint16_t*>(slice), src, (uint32_t)n, restart);
+    else
+        widen_u8_cpp(slice, src, n, restart);
     w.ib.buffer = cur->stream, w.ib.offset = at, w.ib.size = n * 2;
     return w;
 }
@@ -12216,7 +12384,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     VkPrimitiveTopology topo = kMeshDrawTopology;
-    if (!d.mesh && !topology(d.prim, topo)) {
+    if (!d.mesh && !draw_topology(d.prim, d.vk_topology, topo)) {
         static int logged[32];
         if (d.prim >= 0 && d.prim < 32 && logged[d.prim]++ < 2) logf("vk: draws of NVN primitive %d are left out", d.prim);
         SKIP_HERE();
@@ -12985,19 +13153,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (!same_desc || pre_recorded) {   // (longshot: after DLAA's commands, its pushes are gone: temporal_pre_bloom)
         FINE_SCOPE(FT_BINDDESC);
-        if (ubo_delta && !pre_recorded) {
+        const bool ubo_only = ubo_delta && !pre_recorded;
+        if (ubo_only) {
             if (!bind_descriptors_ubo_delta(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p, dirty_ubo_writes)) SKIP_HERE();
         } else {
             if (!(lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         }
+        desc_record_build(cb.desc, s, p, ubo_only);
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen, cb.desc.pgen = pgen;
         cb.desc.depth_feedback = depth_fb;
-        cb.desc.fp_on = desc_fp_on;
-        if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
-            cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
-            cb.desc.destroy = desc_destroy_seen;
-        desc_stages_record(cb.desc, s, p);
     } else {
         st_desc_reused++;
     }
@@ -13263,30 +13428,29 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool widen_u8 = d.indexed && d.itype == 0 && !dev.index_uint8 && d.prim != NVN_DRAW_PRIMITIVE_QUADS;
     const VkIndexType itype = widen_u8 ? VK_INDEX_TYPE_UINT16
                             : d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-    const bool restart_on = restart_in_use(s.restart, topo);   // (as the dynamic state's)
     if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads as two triangles each: indices made in the stream)
         if (d.indirect || d.count < 4) SKIP_HERE();
         if (d.count > (1 << 24)) SKIP_HERE();   // (longshot: 4M quads at most; the game's count sized host vectors of up to 16 GB)
         const uint32_t quads = (uint32_t)d.count / 4, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
-        std::vector<uint32_t> src(d.indexed ? (size_t)quads * 4 : 0);
-        if (d.indexed) {
-            std::vector<uint8_t> raw((size_t)quads * 4 * unit);
-            if (!memory_read_as_submitted(d.ibuf, raw.data(), raw.size())) SKIP_HERE();
-            for (size_t i = 0; i < src.size(); i++) {
-                uint32_t v = 0;
-                std::memcpy(&v, raw.data() + i * unit, unit);
-                src[i] = v;
-            }
-        }
+        // Take the submitted snapshot before reserving stream space. Expand
+        // directly into the stream without a second, widened index buffer.
+        std::vector<uint8_t> raw(d.indexed ? (size_t)quads * 4 * unit : 0);
+        if (d.indexed && !memory_read_as_submitted(d.ibuf, raw.data(), raw.size())) SKIP_HERE();
         const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
         if (at6 == UINT64_MAX) SKIP_HERE();
         uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at6);
-        for (uint32_t q = 0; q < quads; q++) {
-            const uint32_t b = q * 4;
-            const uint32_t v[4] = {d.indexed ? src[b] : (uint32_t)d.first + b, d.indexed ? src[b + 1] : (uint32_t)d.first + b + 1,
-                                   d.indexed ? src[b + 2] : (uint32_t)d.first + b + 2, d.indexed ? src[b + 3] : (uint32_t)d.first + b + 3};
-            const uint32_t tri[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
-            std::memcpy(out + q * 6, tri, sizeof tri);
+        if (const auto expand = transfer_quad_indices()) {
+            expand(out, d.indexed ? raw.data() : nullptr, quads, unit, (uint32_t)d.first);
+        } else {
+            for (uint32_t q = 0; q < quads; q++) {
+                uint32_t v[4]{};
+                for (uint32_t i = 0; i < 4; ++i) {
+                    if (d.indexed) std::memcpy(&v[i], raw.data() + (q * 4 + i) * unit, unit);
+                    else v[i] = (uint32_t)d.first + q * 4 + i;
+                }
+                const uint32_t tri[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
+                std::memcpy(out + q * 6, tri, sizeof tri);
+            }
         }
         bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();
@@ -13309,7 +13473,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!args && !(d.indexed && widen_u8)) SKIP_HERE();
         if (d.indexed) {
             // (widened: the records' copies the widening was sized from, u8_indices_widened, and their count)
-            const U8Widened w = widen_u8 ? u8_indices_widened(d, restart_on) : U8Widened{};
+            // Only turn 0xff into 0xffff when the bound draw actually restarts.
+            const U8Widened w = widen_u8 ? u8_indices_widened(d, cb.dyn.restart) : U8Widened{};
             if (w.gpu_count) cnt = w.cnt;
             const BufferRef ib = widen_u8 ? w.ib : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
@@ -13330,7 +13495,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef ib;
         {
             FINE_SCOPE(FT_VERTEX);
-            ib = widen_u8 ? u8_indices_widened(d, restart_on).ib : gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
+            ib = widen_u8 ? u8_indices_widened(d, cb.dyn.restart).ib : gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
             // (the index buffer bound at its buffer's start and the draw's own place given as its first index: a pool's

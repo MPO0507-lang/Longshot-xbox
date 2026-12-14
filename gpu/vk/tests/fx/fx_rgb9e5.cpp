@@ -2,7 +2,7 @@
 // vk_texture.cpp texture_sampled_moves_rgb, fx_load.comp/fx_store.comp's copy as C++): which inputs are drawn on, the
 // sampled view's swizzle (RX_VK_9E5_SWAP's too: FX_SWAP), and the copy in and out keeps every code, packed as Vulkan's spec.
 #include "check.h"
-#include "gpu/render/nvn_api.h"
+#include "gpu/render/rx_nvn.h"
 #include "std_all.h"
 #include <random>
 #include <utility>
@@ -78,19 +78,13 @@ struct State {
     const char* e5_why = nullptr;
     VkFormat before = VK_FORMAT_R32G32B32A32_SFLOAT;   // (the images before the upscale: full floats here)
 };
-struct nvn_texdesc {
-    unsigned swizzle_r = NVN_TEXTURE_SWIZZLE_R, swizzle_g = NVN_TEXTURE_SWIZZLE_G, swizzle_b = NVN_TEXTURE_SWIZZLE_B,
-             swizzle_a = NVN_TEXTURE_SWIZZLE_A;
-};
-struct nvn_tex {
-    nvn_texdesc d;
-    int nf = NVN_FORMAT_RGB9E5F;   // (the view's NVN format, as view_nvn_format answers for it here)
-};
-struct nvn_view {
-    unsigned set_swizzle = 0;
-    unsigned char swz[4] = {NVN_TEXTURE_SWIZZLE_R, NVN_TEXTURE_SWIZZLE_G, NVN_TEXTURE_SWIZZLE_B, NVN_TEXTURE_SWIZZLE_A};
-};
-int view_nvn_format(const nvn_tex* t, const nvn_view*) { return t->nf; }
+int view_nvn_format(const nvn_tex* t, const nvn_view*) { return t->d.format; }
+#ifdef LS_NVN_PARITY
+extern "C" nvn_swizzle_fn hos_nvn_replay_swizzle;
+nvn_swizzle_fn* transfer_swizzle() { return hos_nvn_replay_swizzle; }
+#else
+nvn_swizzle_fn* transfer_swizzle() { return nullptr; }
+#endif
 bool is_bc5(const Texture& t) { return t.bc5; }
 struct {
     bool maintenance5 = false;
@@ -196,13 +190,18 @@ TEST_CASE("the inputs drawn on, the sampled view's swizzle") {
     // 1. Whether texture_view's sampled view moves red, green or blue (texture_sampled_moves_rgb, cut from vk_texture.cpp)
     {
         Texture tex;
-        nvn_tex t;
-        nvn_view v;
+        nvn_tex t{};
+        t.d.format = NVN_FORMAT_RGB9E5F;
+        t.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, t.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+        t.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, t.d.swizzle_a = NVN_TEXTURE_SWIZZLE_A;
+        nvn_view v{};
+        v.swz[0] = NVN_TEXTURE_SWIZZLE_R, v.swz[1] = NVN_TEXTURE_SWIZZLE_G;
+        v.swz[2] = NVN_TEXTURE_SWIZZLE_B, v.swz[3] = NVN_TEXTURE_SWIZZLE_A;
         if (!swap_switch) {
             moves(false, "the scene's RGB9E5 texture with its own channels", tex, t, nullptr);
             v.set_swizzle = 1;
             moves(false, "a view that sets the same swizzle", tex, t, &v);
-            nvn_view bgr;
+            nvn_view bgr = v;
             bgr.set_swizzle = 1, bgr.swz[0] = NVN_TEXTURE_SWIZZLE_B, bgr.swz[2] = NVN_TEXTURE_SWIZZLE_R;
             moves(true, "a view of its own that swaps red and blue", tex, t, &bgr);
             nvn_view unset = bgr;
@@ -217,11 +216,34 @@ TEST_CASE("the inputs drawn on, the sampled view's swizzle") {
         } else {
             moves(true, "RX_VK_9E5_SWAP: texture_view swaps red and blue of an RGB9E5 view", tex, t, nullptr);
             nvn_tex r11 = t;
-            r11.nf = NVN_FORMAT_R11G11B10F;
+            r11.d.format = NVN_FORMAT_R11G11B10F;
             moves(false, "RX_VK_9E5_SWAP: a view of another format is left as it is", tex, r11, nullptr);
         }
     }
 }
+#ifdef LS_NVN_PARITY
+TEST_CASE("sample and texture pack channels agree for every NVN format") {
+    Texture tex;
+    nvn_tex t{};
+    t.d.swizzle_r = 2, t.d.swizzle_g = 3, t.d.swizzle_b = 4, t.d.swizzle_a = 5;
+    nvn_view v{};
+    for (unsigned flags = 0; flags < 4; ++flags) {
+        tex.bc5 = flags & 1;
+        dev.maintenance5 = flags & 2;
+        const nvn_swizzle_source src{{2, 3, 4, 5}, tex.bc5, dev.maintenance5, swap_switch, 0};
+        for (int id = 0; id <= 0x9d; ++id) {
+            for (unsigned k = 0; k < 10; ++k) {
+                v.set_swizzle = k != 0;
+                for (unsigned i = 0; i < 4; ++i) v.swz[i] = k == 9 ? 255 : (i + k) % 8;
+                const auto ref = sampled_swizzle_cpp(id, &v, src);
+                const auto got = sampled_swizzle(tex, id, &t, &v);
+                CHECK(std::memcmp(&got, &ref, sizeof got) == 0);
+            }
+        }
+    }
+    dev.maintenance5 = false;
+}
+#endif
 #ifndef FX_SWAP
 TEST_CASE("the copy in and out keeps every code, packed as the specification's conversion") {
     // 2. The whole copy in and out gives back what it was given: the darkest codes (2^-13 among them, 0 when squared into

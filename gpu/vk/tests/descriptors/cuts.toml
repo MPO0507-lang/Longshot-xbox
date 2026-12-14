@@ -20,13 +20,32 @@ block = "struct Pushed {"
 source = "gpu/vk/vk_draw.cpp"
 block = "template <class D>\nuint32_t handle_of("
 
-[sampler_params]
-source = "gpu/render/rx_nvn.h"
-between = ["typedef struct {\n    uint8_t minf, magf, ws, wt, wr,", "} nvn_samp_par;"]
-
 [sampler_pushed]
 source = "gpu/vk/vk_draw.cpp"
 block = "struct Pushed {"
+
+[texture_registration]
+source = "gpu/vk/vk_bank.cpp"
+parts = [{block = "void register_texture_copy("}, {block = "uint32_t texture_slot_version("},
+         {block = "uint64_t registrations_generation("}, {block = "void texture_released(uint64_t serial)"},
+         {block = "bool texture_of(int id,"}]
+replace = [
+  ["std::erase(it->second, id);", "++erases; std::erase(it->second, id);"],
+  ["regs_by_serial[t->serial].push_back(id);", "++inserts; regs_by_serial[t->serial].push_back(id);"],
+  ["reg_gen++;   // (after the slot's version", "reg_gen++; visible3 = slot_versions[3].load(); // (after the slot's version"],
+  ["reg_gen++;   // (after the slots' versions", "reg_gen++; visible3 = slot_versions[3].load(); visible9 = slot_versions[9].load(); // (after the slots' versions"],
+]
+
+[sampler_registration]
+source = "gpu/vk/vk_bank.cpp"
+parts = [{block = "void register_sampler_copy("}, {block = "uint32_t sampler_slot_version("},
+         {block = "uint64_t sampler_registrations_generation("}, {block = "void samplers_changed("},
+         {block = "bool sampler_of("}]
+replace = [
+  ["slot.p = par;", "slot.p = par; ++copies;"],
+  ["if (changed) samp_gen.fetch_add(1, std::memory_order_acq_rel);",
+   "if (changed) { samp_gen.fetch_add(1, std::memory_order_acq_rel); published = sampler_slot_version(id); }"],
+]
 
 [sampler_bind]
 source = "gpu/vk/vk_draw.cpp"
@@ -84,6 +103,10 @@ parts = [
   { block = "bool handle_table_count_on()" },
   { block = "void stage_handles(" },
 ]
+replace = [["const auto off = Shader::EvaluateHandleProgram(code, read_cbuf, read_offset, k);",
+            "++probes; const auto off = Shader::EvaluateHandleProgram(code, read_cbuf, read_offset, k);"],
+           ["Shader::EvaluateHandleProgram(code, read_cbuf, read_storage, k).value_or(0U)",
+            "(++evaluations, Shader::EvaluateHandleProgram(code, read_cbuf, read_storage, k).value_or(0U))"]]
 
 [[handle_stage.mutant]]
 name = "the light table's count never applied"
@@ -198,7 +221,9 @@ replace = [
 source = "gpu/vk/vk_shader.cpp"
 parts = [
   { block = "uint32_t stage_cbuf_word(" },
+  { block = "uint32_t stage_c2_pair(" },
 ]
+replace = [["if (index == 1) {", "++word_lookups; if (index == 1) {"]]
 
 [[hb_readers.mutant]]
 name = "a bound bank read from the game's memory as it is now"
@@ -226,6 +251,7 @@ replace = [
 parts = [
   { between = ["// ---- samplers (by NVN sampler parameters) ----", "VkSamplerAddressMode wrap("] },
   { block = "VkSamplerAddressMode wrap(" },
+  { block = "static nvn_sampler_choice sampler_choice_cpp(" },
   { block = "uint32_t aniso_override() {" },
   { block = "VkSampler sampler_make(int id, bool compare, bool one_level) {" },
   { block = "VkSampler sampler_for(int id, bool compare, bool one_level) {" },
@@ -301,10 +327,25 @@ between = ["struct BankCache {", "TLS_OBJECT(bank_cache,"]
 [bank_cache_range]
 source = "gpu/vk/vk_draw.cpp"
 between = ["        const bool grid_same = st.nvn_stage", "\n    }\n    if (index == 1) {\n        FINE_SCOPE(FT_C1);"]
+replace = [["FINE_N(FC_BANK_FILLS, 1);", "++fills;"]]
+
+[bank_layout]
+source = "gpu/vk/vk_bank.cpp"
+parts = [{between = ["struct CsLayout {", "\nCsLayout cs_layout_of("]}, {block = "CsLayout cs_layout_of("}]
 
 [bank_texture_fill]
 source = "gpu/vk/vk_bank.cpp"
-between = ["void driver_bank_fill(", "    if (bank != 0) return;"]
+parts = [{block = "static nvn_bank_source bank_source("}, {block = "uint32_t shader_bank_word("},
+         {block = "bool try_shader_bank_range("}, {block = "nvn_bank_range shader_bank_range("},
+         {block = "void driver_bank_fill("}, {block = "void driver_bank("}]
+replace = [
+  ["std::memset(d, 0, n);", "cpp_bytes += n; std::memset(d, 0, n);"],
+  ["if (off + 4 <= n) std::memcpy(d + off, &v, 4);", "if (off + 4 <= n) { cpp_bytes += 4; std::memcpy(d + off, &v, 4); }"],
+]
+
+[stage_storage_range]
+source = "gpu/vk/vk_draw.cpp"
+block = "static nvn_bank_range stage_storage_range("
 
 [[bank_cache_range.mutant]]
 name = "keep_unchecked_bank_tail"
@@ -315,3 +356,8 @@ output = "the wider range returned a stale texture handle"
 name = "skip_wider_bank_comparison"
 replace = [["c.bytes.size() >= n", "c.size >= n && c.bytes.size() >= n"]]
 output = "the wider read uploaded identical bytes again"
+
+[[bank_cache_range.mutant]]
+name = "the prefix includes the first pointer entry"
+replace = [["n <= kPointerTable;", "n <= kPointerTable + 16;"]]
+output = "task or mesh reused stale pointer bytes"

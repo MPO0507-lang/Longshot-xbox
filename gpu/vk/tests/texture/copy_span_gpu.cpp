@@ -3,6 +3,8 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
+static nvn_copy_layout_fn* transfer_layout() { return nullptr; }
 #include <cctype>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN

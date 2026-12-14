@@ -28,6 +28,9 @@ uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uin
     return 0;
 }
 uint32_t stage_handle(const NvnState&, const Stage&, uint32_t, uint32_t) { return 0; }
+uint32_t stage_c2_pair(const NvnState& s, const Stage& st, uint32_t a, uint32_t b, uint32_t left, uint32_t right) {
+    return (stage_cbuf_word(s, st, 2, a) << left) | (stage_cbuf_word(s, st, 2, b) << right);
+}
 #include "cut/hb_handle_of.inc"
 } // namespace mkwvk
 #include "cut/tdm_memo.inc"
@@ -158,7 +161,8 @@ TEST_CASE("the memo answers as the real resolution does") {
             d_shift.shift_left = 32;   // (no shift C++ defines: left to handle_of)
             CHECK(!tex_desc_memo::c2_can_read(ns, d_shift));
         }
-        for (uint32_t off = 0; off <= 0x800; off += 4) {
+        CHECK(!tex_desc_memo::c0_ssbo_can_read(ns, 0, UINT32_MAX - 15));
+        for (uint32_t off = 0; off <= 0xA00; off += 4) {
             if (tex_desc_memo::c0_ssbo_can_read(ns, 0, off)) {
                 uint64_t addr = 0, size = 0;
                 tex_desc_memo::c0_ssbo_read(s, ns, off, &addr, &size);

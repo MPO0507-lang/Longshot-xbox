@@ -6,11 +6,14 @@
 #include "source_text.h"
 #include "gpu/render/rx_nvn.h"
 #include <array>
+#include <atomic>
+#include <iterator>
 #include <random>
 
 namespace mkwvk {
 struct NvnState {   // (the fields the key reads)
     nvn_blend_st blend[8]{};
+    nvn_ds_st ds{};
     nvn_color_st color{};
     nvn_chmask_st chmask{0xffffffffu};
     nvn_ms_st ms{};
@@ -18,11 +21,12 @@ struct NvnState {   // (the fields the key reads)
     uint32_t vattr[16]{};
     int nvattr = 0;
     nvn_vs_st vstream[16]{};
-    bool depth_clamp = false;
+    bool depth_clamp = false, restart = false;
 };
 static_assert(sizeof(nvn_blend_st) == 8, "a target's blend state is the 8 bytes the key mixes");
 }
 namespace Shader {
+enum class AttributeType : uint8_t { Float, SignedInt, UnsignedInt, SignedScaled, UnsignedScaled };
 struct Info {
     struct { uint32_t mask = 0; bool Generic(int i) const { return (mask >> i & 1) != 0; } } loads;
     std::array<bool, 8> stores_frag_color{};
@@ -31,14 +35,228 @@ struct Info {
 }
 namespace mkwvk {
 struct Stage { VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT; Shader::Info info; };
-struct Program { uint64_t key = 0, variant = 0; bool mesh = false, fallback = false; std::vector<Stage> stages; };
+struct Program {
+    uint64_t key = 0, variant = 0;
+    bool mesh = false, fallback = false;
+    std::vector<Stage> stages;
+    mutable std::atomic<int64_t> wm_sig{-1};
+};
 struct Texture;
 #include "cut/key_targets.inc"
 ;
 struct { bool eds3_blend = false, eds3_polygon = false, eds3_clamp = false, eds3_a2c = false; } dev;
+unsigned fragment_scans, signature_reads;
+#include "cut/key_attribute.inc"
+#ifdef LS_NVN_PARITY
+extern "C" nvn_fragment_mask_fn hos_nvn_replay_fragment_mask;
+extern "C" nvn_vertex_formats_fn hos_nvn_replay_vertex_formats;
+extern "C" const nvn_draw_maps hos_nvn_replay_draw_maps_v2;
+extern "C" const int8_t hos_nvn_replay_topology[16];
+static const nvn_draw_maps* transfer_draw_maps() { return &hos_nvn_replay_draw_maps_v2; }
+static nvn_fragment_mask_fn* transfer_fragment_mask() { return hos_nvn_replay_fragment_mask; }
+#else
+static const nvn_draw_maps* transfer_draw_maps() { return nullptr; }
+static nvn_fragment_mask_fn* transfer_fragment_mask() { return nullptr; }
+#endif
+#include "cut/draw_maps.inc"
 #include "cut/key_draw.inc"
 }
 using namespace mkwvk;
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("all NVN vertex formats pair the Vulkan fetch with the shader's input type") {
+    const auto* table = hos_nvn_replay_vertex_formats();
+    REQUIRE(table != nullptr);
+    for (unsigned fmt = 0; fmt < 256; ++fmt) {
+        CAPTURE(fmt);
+        CHECK(table->vk[fmt] == vertex_format(fmt));
+        CHECK(attribute_type_of(0xffffff00u | fmt, table) == attribute_type_of(fmt));
+        CHECK(attribute_type_of(0xffffff00u | fmt, nullptr) == attribute_type_of(fmt));
+    }
+}
+#endif
+
+TEST_CASE("a program searches for the fragment stage once across targets and channel changes") {
+    Program p;
+    p.stages.resize(3);
+    p.stages[1].vk_stage = p.stages[2].vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    auto& fs = p.stages.back().info;
+    fs.stores_frag_color.fill(true);
+    fs.stores_frag_color[4] = false;
+    fs.frag_color_components = {0, 1, 2, 4, 8, 15, 16, 255};
+    NvnState s;
+    fragment_scans = 0;
+    Targets at{};
+    at.n = 8;
+    dev.eds3_blend = false;
+    signature_reads = 0;
+    for (uint32_t mask = 0; mask < 16; ++mask) {
+        s.chmask.mask = mask * 0x11111111u;
+        const auto key = key_inputs(p, s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+        for (int i = 0; i < 8; ++i) {
+            const auto written = fs.frag_color_components[i];
+            const uint32_t expected = i == 4 ? 0 : mask & (written ? written : 15u);
+            CHECK(((key.write_masks >> (4 * i)) & 15u) == expected);
+            CHECK(target_write_mask(p, s, i) == expected);
+        }
+    }
+    CHECK(signature_reads == 16 + 128); // one per key, plus the per-target reference
+    signature_reads = 0;
+    dev.eds3_blend = true;
+    CHECK(key_inputs(p, s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST).write_masks == 0);
+    dev.eds3_blend = false;
+    at.n = 0;
+    CHECK(key_inputs(p, s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST).write_masks == 0);
+    CHECK(target_write_mask(p, s, -1) == 0);
+    CHECK(target_write_mask(p, s, 8) == 0);
+    CHECK(signature_reads == 0);
+    CHECK(program_wm_sig(p) == (1ull | 7ull << 6 | 11ull << 12 | 19ull << 18 | 63ull << 30 | 3ull << 36 | 63ull << 42));
+    CHECK(fragment_scans == 1);
+}
+
+TEST_CASE("raster modes preserve winding, debug overrides and topology-specific restart") {
+    const auto& maps = draw_maps();
+    NvnState s;
+    struct { bool no_cull; } switches{};
+    const auto sw = [&] { return switches; };
+    struct {
+        VkCullModeFlags cull;
+        VkFrontFace front;
+        VkPrimitiveTopology topo;
+        VkBool32 restart;
+        VkPolygonMode poly;
+    } d{};
+    for (unsigned bits = 0; bits < 1024; ++bits) {
+        s.poly.cull = bits & 3, s.poly.front = bits >> 2 & 1, s.poly.mode = bits >> 3 & 3;
+        s.restart = bits & 32;
+        switches.no_cull = bits & 64;
+        const bool mesh = bits & 128, fp = bits & 256, fp_lines = bits & 512;
+        for (unsigned t = 0; t <= 11; ++t) {
+            const auto topo = t == 11 ? VK_PRIMITIVE_TOPOLOGY_MAX_ENUM : (VkPrimitiveTopology)t;
+#include "cut/key_raster.inc"
+            CHECK(d.cull == (fp || switches.no_cull ? 0u : (bits & 3)));
+            CHECK(d.front == (s.poly.front ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE));
+            CHECK(d.poly == (fp && fp_lines ? VK_POLYGON_MODE_LINE : s.poly.mode == 0 ? VK_POLYGON_MODE_POINT
+                               : s.poly.mode == 1 ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL));
+            CHECK(d.topo == (mesh ? VK_PRIMITIVE_TOPOLOGY_MAX_ENUM : topo));
+            CHECK(d.restart == (!mesh && s.restart && t != 0 && t != 1 && t != 3 && t != 10));
+        }
+    }
+}
+
+TEST_CASE("all packed factors, blend operations, depth and stencil functions match draw_key.h") {
+    const auto& maps = draw_maps();
+#ifdef LS_NVN_PARITY
+    CHECK(&maps == &hos_nvn_replay_draw_maps_v2);
+#endif
+    for (unsigned i = 0; i < 128; ++i) CHECK(maps.factor[i] == blend_factor(i));
+    for (unsigned i = 0; i < 8; ++i) CHECK(maps.op[i] == blend_op(i));
+    for (unsigned i = 0; i < 16; ++i) {
+        CHECK(maps.compare[i] == compare_op(i));
+        CHECK(maps.stencil[i] == stencil_op(i));
+    }
+
+    Program p;
+    p.stages.push_back({VK_SHADER_STAGE_FRAGMENT_BIT, {}});
+    p.stages.back().info.stores_frag_color.fill(true);
+    p.stages.back().info.frag_color_components = {0, 1, 2, 4, 8, 15, 16, 255};
+    NvnState s;
+    s.chmask.mask = 0xabcdef97;
+    s.ds.df = 3, s.ds.sf_f = 7, s.ds.sf_b = 14;
+    s.ds.fail_f = 1, s.ds.zpass_f = 2, s.ds.zfail_f = 3;
+    s.ds.fail_b = 4, s.ds.zpass_b = 8, s.ds.zfail_b = 15;
+    s.color.blend_en = 0x55;
+    Targets at{};
+    at.n = 8;
+    for (int i = 0; i < at.n; ++i) {
+        if (i != 2) at.color_format[i] = VK_FORMAT_R8G8B8A8_UNORM;
+        s.blend[i] = {(unsigned)i, 1u + i, 9u + i, 16u + i, 97u + i, (unsigned)i, 7u - i};
+    }
+    struct {
+        VkCompareOp dop, scmpop[2];
+        VkStencilOp sops[2][3];
+        int n;
+        VkBool32 en[8];
+        VkColorBlendEquationEXT eq[8];
+        VkColorComponentFlags wm[8];
+    } d{};
+    dev.eds3_blend = true;
+    signature_reads = 0;
+#include "cut/key_dynamic.inc"
+    CHECK(signature_reads == 1);
+    dev.eds3_blend = false;
+    CHECK(d.dop == compare_op(3));
+    CHECK((d.scmpop[0] == compare_op(7) && d.scmpop[1] == compare_op(14)));
+    CHECK((d.sops[0][0] == stencil_op(1) && d.sops[0][1] == stencil_op(2) && d.sops[0][2] == stencil_op(3)));
+    CHECK((d.sops[1][0] == stencil_op(4) && d.sops[1][1] == stencil_op(8) && d.sops[1][2] == stencil_op(15)));
+    REQUIRE(d.n == 8);
+    for (int i = 0; i < d.n; ++i) {
+        const auto& eq = d.eq[i];
+        CHECK(d.en[i] == VkBool32(i % 2 == 0 && i != 2));
+        CHECK(d.wm[i] == target_write_mask(p, s, i));
+        CHECK((eq.srcColorBlendFactor == blend_factor(1 + i) && eq.dstColorBlendFactor == blend_factor(9 + i)));
+        CHECK((eq.srcAlphaBlendFactor == blend_factor(16 + i) && eq.dstAlphaBlendFactor == blend_factor(97 + i)));
+        CHECK((eq.colorBlendOp == blend_op(i) && eq.alphaBlendOp == blend_op(7 - i)));
+    }
+}
+
+TEST_CASE("the Intel EQUAL margin only checks blending for a read-only EQUAL depth pass") {
+    const auto& maps = draw_maps();
+    Program p;
+    p.stages.push_back({VK_SHADER_STAGE_FRAGMENT_BIT, {}});
+    p.stages.back().info.stores_frag_color.fill(true);
+    NvnState s;
+    s.color.blend_en = 255;
+    Targets at{};
+    at.n = 8;
+    for (int i = 0; i < at.n; ++i) {
+        at.color_format[i] = VK_FORMAT_R8G8B8A8_UNORM;
+        s.blend[i].src_rgb = NVN_BLEND_FUNC_ONE;
+        s.blend[i].dst_rgb = NVN_BLEND_FUNC_ZERO;
+    }
+    unsigned mask_reads = 0;
+    const uint64_t wm_sig = program_wm_sig(p);
+    auto apply = [&](float eq_bias, bool test, bool write, VkCompareOp op) {
+        struct {
+            bool dt, dw;
+            VkCompareOp dop;
+            VkBool32 bias_en = VK_FALSE;
+            float bias[3] = {1, 2, 3};
+        } d{test, write, op};
+#include "cut/key_depth_margin.inc"
+        if (d.bias_en) {
+            CHECK(d.dop == VK_COMPARE_OP_LESS_OR_EQUAL);
+            CHECK((d.bias[0] == -eq_bias && d.bias[1] == 0 && d.bias[2] == 0));
+        } else {
+            CHECK(d.dop == op);
+            CHECK((d.bias[0] == 1 && d.bias[1] == 2 && d.bias[2] == 3));
+        }
+        return d.bias_en != VK_FALSE;
+    };
+    CHECK_FALSE(apply(0, true, false, VK_COMPARE_OP_EQUAL));
+    CHECK_FALSE(apply(64, false, false, VK_COMPARE_OP_EQUAL));
+    CHECK_FALSE(apply(64, true, true, VK_COMPARE_OP_EQUAL));
+    CHECK_FALSE(apply(64, true, false, VK_COMPARE_OP_LESS_OR_EQUAL));
+    CHECK(mask_reads == 0);
+    CHECK(apply(64, true, false, VK_COMPARE_OP_EQUAL)); // ONE, ZERO terrain
+    CHECK(mask_reads == 0);
+    s.blend[7].src_rgb = NVN_BLEND_FUNC_SRC_ALPHA;
+    CHECK_FALSE(apply(64, true, false, VK_COMPARE_OP_EQUAL)); // haze
+    CHECK(mask_reads == 1);
+    s.chmask.mask &= 0x0fffffffu;
+    CHECK(apply(64, true, false, VK_COMPARE_OP_EQUAL));
+    s.chmask.mask = ~0u;
+    at.color_format[7] = VK_FORMAT_UNDEFINED;
+    CHECK(apply(64, true, false, VK_COMPARE_OP_EQUAL));
+    at.color_format[7] = VK_FORMAT_R8G8B8A8_UNORM;
+    s.color.blend_en = 0;
+    CHECK(apply(64, true, false, VK_COMPARE_OP_EQUAL));
+    s.color.blend_en = 128;
+    s.blend[7].src_rgb = NVN_BLEND_FUNC_ONE;
+    s.blend[7].dst_rgb = NVN_BLEND_FUNC_ONE;
+    CHECK_FALSE(apply(64, true, false, VK_COMPARE_OP_EQUAL));
+    CHECK(mask_reads == 3);
+}
 
 struct Case {   // (an ordinary program's draw into one RGBA8 target with D24S8, every dynamic state)
     uint64_t key = 0x0123456789ABCDEF, variant = 0xFEDCBA9876543210;
@@ -194,6 +412,18 @@ TEST_CASE("the keys on players' disks: restated, from draw_key.h alone and from 
 }
 
 TEST_CASE("the NVN to Vulkan maps that moved with the key") {
+    for (int prim = -1; prim <= 16; ++prim) {
+        VkPrimitiveTopology expected = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+        VkPrimitiveTopology actual = expected;
+        const bool ok = topology(prim, expected);
+#ifdef LS_NVN_PARITY
+        const int mapped = hos_nvn_replay_topology[std::min((uint32_t)prim, 15u)];
+#else
+        const int mapped = -2;
+#endif
+        CHECK(draw_topology(prim, mapped, actual) == ok);
+        CHECK(actual == expected);
+    }
     VkPrimitiveTopology t = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
     const std::pair<int, VkPrimitiveTopology> topologies[] = {
         {NVN_DRAW_PRIMITIVE_POINTS, VK_PRIMITIVE_TOPOLOGY_POINT_LIST}, {NVN_DRAW_PRIMITIVE_TRIANGLES, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST},

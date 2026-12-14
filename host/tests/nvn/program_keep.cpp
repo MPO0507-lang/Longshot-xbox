@@ -51,6 +51,8 @@ TEST_CASE("a released program keeps its code for the recordings that bind it, an
         {"shared", {{"HOS_NVN_PROG_KEEP", "0"}}, nullptr},
         {"compute", {}, nullptr},
         {"compute", {{"HOS_NVN_PROG_KEEP", "0"}}, "code"},
+        {"cs_during", {}, nullptr},
+        {"cs_during", {{"HOS_NVN_PROG_KEEP", "0"}}, "code"},
         {"cs_torn", {}, nullptr},
         {"cs_torn", {{"HOS_NVN_PROG_KEEP", "0"}}, "code"},
         {"cs_rewritten", {}, nullptr},

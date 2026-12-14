@@ -635,11 +635,12 @@ void programs_index(std::vector<NoteRef> notes, const std::unordered_set<uint64_
     if (index_ready.load(std::memory_order_acquire)) return;
     const auto t0 = Clock::now();
     std::unordered_set<uint64_t> seen;
+    const auto* formats = transfer_vertex_formats();
     for (const NoteRef& n : notes) {
         index_notes[n.prog].push_back({n.at, n.variant, n.key});
         // (the types alone make the key: one signature for all the formats of the same types)
         uint64_t h = 0xCBF29CE484222325ull;
-        for (int i = 0; i < 16; i++) h = (h ^ (uint64_t)attribute_type_of(n.vattr[i])) * 1099511628211ull;
+        for (int i = 0; i < 16; i++) h = (h ^ (uint64_t)attribute_type_of(n.vattr[i], formats)) * 1099511628211ull;
         for (int i = 0; i < 8; i++) h = (h ^ n.color_types[i]) * 1099511628211ull;
         if (!seen.insert(h).second) continue;
         Signature sig;

@@ -4,7 +4,8 @@
 //! change a translated program and nothing else:
 //!
 //! - `gpu/vk/eden`, `gpu/vk/sirit`, `gpu/vk/compat`, every file: the recompiler, the SPIR-V emitter, what they build with;
-//! - `vk_shader.cpp` (what drives them), `vk_bank.cpp` (the constant banks they read), `vk_state.h` (what those read).
+//! - `vk_shader.cpp` (what drives them), `vk_bank.cpp` (the constant banks they read), `vk_state.h` (what those read),
+//!   and the NVN shader inputs in Rust. Other replay changes can reuse the same translated programs.
 //!
 //! A C or C++ file is stamped by its tokens ([`normal`]): its comments, blank lines and indentation leave the stamp as
 //! it is, as they leave the compiled translator. Any other file, and one the scanner is not sure of, byte for byte, so a
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 const DIRS: [&str; 3] = ["eden", "sirit", "compat"];
 const FILES: [&str; 3] = ["vk_shader.cpp", "vk_bank.cpp", "vk_state.h"];
+const NVN: &str = "game/crates/hos-nvn/src/records/replay/shader.rs";
 const C_FAMILY: [&str; 9] = [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".inl"];
 /// Before a normal form in the hash, so it is never taken for a file's bytes.
 const NORMAL_TAG: &[u8] = b"\0tokens 1\0";
@@ -203,7 +205,7 @@ fn tokens(d: &[u8]) -> std::result::Result<Vec<u8>, Unsure> {
     Ok(out)
 }
 
-/// What the stamp hashes of a file (`rel`, its path below gpu/vk; `data`, Unix line ends).
+/// What the stamp hashes of a file given its relative path and data with Unix line ends.
 pub fn normal(rel: &str, data: &[u8]) -> Vec<u8> {
     let lower = rel.to_lowercase();
     if !C_FAMILY.iter().any(|e| lower.ends_with(e)) {
@@ -215,7 +217,7 @@ pub fn normal(rel: &str, data: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The stamped files below gpu/vk, in the stamp's order: the folders' files sorted, then [`FILES`] as listed.
+/// The stamp reads sorted folders, then [`FILES`] as listed, then the Rust shader module.
 pub fn files(vk: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = DIRS
         .iter()
@@ -225,14 +227,15 @@ pub fn files(vk: &Path) -> Vec<PathBuf> {
         .collect();
     found.sort();
     found.extend(FILES.iter().map(|f| vk.join(f)));
+    found.push(vk.ancestors().nth(2).unwrap_or(vk).join(NVN));
     found
 }
 
-/// `LONGSHOT_SHADER_STAMP`'s 16 hex digits for the translator below `vk`.
+/// `LONGSHOT_SHADER_STAMP`'s 16 hex digits for the translator.
 pub fn stamp(vk: &Path) -> Result<String> {
     let mut h = sha1_smol::Sha1::new();
     for f in files(vk) {
-        let rel = f.strip_prefix(vk).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        let rel = f.strip_prefix(vk).unwrap_or(Path::new(NVN)).to_string_lossy().replace('\\', "/");
         let data = std::fs::read(&f).at(&f)?;
         h.update(rel.as_bytes());
         h.update(&normal(&rel, &crlf_to_lf(&data)));

@@ -2,7 +2,7 @@
 
 use core::ffi::c_void;
 use core::mem::{MaybeUninit, offset_of};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, Ordering};
 
 #[repr(C)]
 struct Builder {
@@ -115,11 +115,47 @@ extern "C" fn hos_nvn_queue_error(info: Option<&mut MaybeUninit<u8>>) -> u64 {
     0
 }
 
-// Shared by submitters. This diagnostic count does not publish queue contents.
+#[repr(C)]
+struct Submission {
+    submits: u64,
+    sequence: u64,
+}
+
+/// # Safety
+/// The host validates 0..=64 handles. The possibly unaligned input stays
+/// readable until copied to a disjoint buffer. Null is valid only for n == 0.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn copy_handles(dst: *mut u64, src: *const u8, n: usize) {
+    // SAFETY: both spans cover n handles. The common single handle needs
+    // no variable-size copy.
+    unsafe {
+        match n {
+            0 => {}
+            1 => dst.write(src.cast::<u64>().read_unaligned()),
+            _ => dst.cast::<u8>().copy_from_nonoverlapping(src, n * 8),
+        }
+    }
+}
+
+/// # Safety
+/// The input and destination satisfy copy_handles. The queue counter is
+/// aligned and shared. The token source is a separate host atomic.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-extern "C" fn hos_nvn_queue_submit(count: &AtomicU64) -> u64 {
-    count.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+unsafe extern "C" fn hos_nvn_submit_start(
+    dst: *mut u64,
+    src: *const u8,
+    n: usize,
+    count: *mut u64,
+    tokens: &AtomicI64,
+) -> Submission {
+    // SAFETY: snapshot before updating even a queue that overlaps the array.
+    unsafe { copy_handles(dst, src, n) };
+    // SAFETY: only the diagnostic count is shared. It publishes no contents.
+    let submits = unsafe { AtomicU64::from_ptr(count) }.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    // Preserve the host interlocked increment. Its low word also numbers log lines.
+    let sequence = tokens.fetch_add(1, Ordering::SeqCst).wrapping_add(1) as u64;
+    Submission { submits, sequence }
 }
 
 #[repr(C)]
@@ -135,6 +171,28 @@ const _: () = {
 
 const QUEUED: u32 = 1;
 const SIGNALED: u32 = 3;
+
+// Neither wait publishes work. Match the host's signed 32-bit diagnostic
+// counters, including the first sample after wrap.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_wait_sync_log(serial: &mut MaybeUninit<i32>) -> i32 {
+    static CALLS: AtomicI32 = AtomicI32::new(0);
+    let n = CALLS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if n > 40 && n % 5000 != 0 {
+        return 0;
+    }
+    serial.write(n);
+    1
+}
+
+// All queues replay in submit order. A future fence cannot be waited on here.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_queue_wait_warning(fenced: u32) -> i32 {
+    static UNFENCED: AtomicI32 = AtomicI32::new(0);
+    i32::from(fenced == 0 && UNFENCED.fetch_add(1, Ordering::Relaxed).wrapping_add(1) <= 8)
+}
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -304,16 +362,43 @@ extern "C" fn hos_nvn_queue_finish(host: &WaitHost) {
 }
 
 #[test]
+#[allow(unsafe_code)]
 fn shared_queue_counts_each_submission_across_wraparound() {
     let count = AtomicU64::new(u64::MAX - 99);
+    let tokens = AtomicI64::new(0);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 for _ in 0..1000 {
-                    hos_nvn_queue_submit(&count);
+                    // SAFETY: empty submission, both counters live throughout.
+                    unsafe {
+                        hos_nvn_submit_start(core::ptr::null_mut(), core::ptr::null(), 0, count.as_ptr(), &tokens);
+                    }
                 }
             });
         }
     });
     assert_eq!(count.into_inner(), 3900);
+    assert_eq!(tokens.into_inner(), 4000);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn submit_snapshots_before_counting() {
+    let tokens = AtomicI64::new(u32::MAX as i64);
+    let mut dst = [0; 64];
+    let mut queue = [17u64; 65];
+    let base = queue.as_mut_ptr();
+    // SAFETY: the aligned queue counter is the first handle. Each snapshot
+    // completes before any atomic access, with no concurrent writer here.
+    unsafe {
+        let one = hos_nvn_submit_start(dst.as_mut_ptr(), base.cast(), 1, base, &tokens);
+        assert_eq!((dst[0], dst[1], one.submits, one.sequence), (17, 0, 18, 1 << 32));
+        let unaligned = base.cast::<u8>().add(1);
+        let expected = unaligned.cast::<u64>().read_unaligned();
+        hos_nvn_submit_start(dst.as_mut_ptr(), unaligned, 1, base, &tokens);
+        assert_eq!((dst[0], dst[1]), (expected, 0));
+        hos_nvn_submit_start(dst.as_mut_ptr(), unaligned, 64, base, &tokens);
+        assert_eq!(dst[63], unaligned.add(63 * 8).cast::<u64>().read_unaligned());
+    }
 }

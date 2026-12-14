@@ -1,6 +1,7 @@
 //! Device state and clock conversions. Guest object state and the mode used
 //! by shader preparation have different lifetimes.
 
+use core::ffi::c_void;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -106,17 +107,25 @@ extern "C" fn hos_nvn_device_property(index: u32) -> i32 {
     LIMITS.get(index as usize).copied().unwrap_or(-1)
 }
 
-// Sign extension is intentional, including the missing-texture sentinel -1.
+// Borrow just the argument registers. The device in x0 is replaced by the
+// result. All IDs are signed 32-bit, including the missing-texture sentinel -1.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-extern "C" fn hos_nvn_texture_handle(texture: i32, sampler: i32) -> u64 {
-    if texture == 0 { 0 } else { texture as u64 | hos_nvn_sampler_handle(sampler) }
+extern "C" fn hos_nvn_guest_image_handle(x: &mut [u64; 2], _: *mut c_void) {
+    x[0] = x[1] as i32 as u64;
 }
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-extern "C" fn hos_nvn_sampler_handle(sampler: i32) -> u64 {
-    (sampler as u64) << 20
+extern "C" fn hos_nvn_guest_sampler_handle(x: &mut [u64; 2], _: *mut c_void) {
+    x[0] = (x[1] as i32 as u64) << 20;
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_guest_texture_handle(x: &mut [u64; 3], _: *mut c_void) {
+    let texture = x[1] as i32;
+    x[0] = if texture == 0 { 0 } else { texture as u64 | (x[2] as i32 as u64) << 20 };
 }
 
 #[allow(unsafe_code)]

@@ -3,6 +3,7 @@
 #include "check.h"
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 
 struct DynState { uint32_t topo, restart; };
 struct CmdBound { DynState dyn{}; bool dyn_valid = false; } cb;
@@ -22,6 +23,8 @@ void run(bool mesh, uint32_t topo, uint32_t restart) {
     int cmd = 1;
     DynState d{};
     struct { uint32_t restart; } s{restart};
+    struct { uint8_t restart[11]; } maps{};
+    for (unsigned i = 0; i < std::size(maps.restart); ++i) maps.restart[i] = restart_in_use(true, i);
 #include "cut/mesh_dyn_state.inc"
     ;
 #include "cut/mesh_dyn_commands.inc"

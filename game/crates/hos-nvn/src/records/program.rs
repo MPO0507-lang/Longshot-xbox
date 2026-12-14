@@ -32,6 +32,114 @@ const _: () = {
 // including inactive stages, without first copying it to an aligned local.
 type ProgramBytes = [u8; size_of::<Program>()];
 
+// Preserve the renderer's six bits per target. A stored output with no
+// component information permits all four channels. Explicit masks, even
+// ones with only high bits set, must still restrict the NVN channel mask.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_fragment_mask(stores: &[u8; 8], components: &[u8; 8]) -> u64 {
+    let mut signature = 0;
+    for (i, (&stored, &written)) in stores.iter().zip(components).enumerate() {
+        if stored != 0 {
+            let slot = if written == 0 { 1 } else { 3 | (written & 15) << 2 };
+            signature |= u64::from(slot) << (6 * i);
+        }
+    }
+    signature
+}
+
+// Pick keys include even inactive attributes. Compute ignores all vertex and colour inputs.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_pick_key(
+    serial: u64,
+    count: i32,
+    attributes: &[u32; 16],
+    colors: Option<&[u8; 8]>,
+) -> u64 {
+    let mix = |hash: u64, value| hash.wrapping_mul(1_099_511_628_211) ^ value;
+    let inputs = match colors {
+        None => 0x5eed,
+        Some(colors) => {
+            let h = attributes.iter().fold(0x9e37, |h, &word| mix(h, u64::from(word)));
+            mix(mix(h, count as u64), u64::from_le_bytes(*colors))
+        }
+    };
+    mix(inputs, serial)
+}
+
+#[repr(C)]
+struct PickInputs {
+    program: Program,
+    attributes: [u32; 16],
+    colors: [u8; 8],
+    textures: [u64; 8],
+    stage_mask: u32,
+    attribute_count: i32,
+}
+
+const _: () = {
+    assert!(size_of::<PickInputs>() == 256 && offset_of!(PickInputs, attributes) == 112);
+    assert!(offset_of!(PickInputs, colors) == 176 && offset_of!(PickInputs, textures) == 184);
+    assert!(offset_of!(PickInputs, stage_mask) == 248 && offset_of!(PickInputs, attribute_count) == 252);
+};
+
+fn stage_signature(program: &Program) -> u64 {
+    let mut hash = (u64::from(program.stage_count) << 32) | u64::from(program.magic);
+    for [data, control] in program.stages {
+        hash = hash.wrapping_mul(1_099_511_628_211) ^ data ^ (control << 1);
+    }
+    hash ^ program.serial
+}
+
+// Different bytes under one serial can still have the same legacy signature.
+// Keep both hashes off the common path, including the call frame on Win64.
+#[cold]
+#[inline(never)]
+extern "C" fn same_stage_signature(a: &Program, b: &Program) -> i32 {
+    i32::from(stage_signature(a) == stage_signature(b))
+}
+
+// The renderer has matched serial, kind, input count and registration and
+// uniform epochs. A rebind may still match the stages named by direct answers.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_match_pick(
+    saved: &PickInputs,
+    program: &Program,
+    attributes: &[u32; 16],
+    colors: &[u8; 8],
+    textures: Option<&[u64; 8]>,
+) -> i32 {
+    if let Some(textures) = textures {
+        let mut mask = saved.stage_mask as u8;
+        while mask != 0 {
+            let stage = mask.trailing_zeros() as usize;
+            if saved.textures[stage] != textures[stage] {
+                return 0;
+            }
+            mask &= mask - 1;
+        }
+    }
+    if colors != &saved.colors {
+        return 0;
+    }
+    // Fixed reductions vectorize without two out-of-line comparisons on Windows.
+    let mut attrs = 0;
+    for (a, b) in attributes.iter().zip(&saved.attributes) {
+        attrs |= a ^ b;
+    }
+    if attrs != 0 {
+        return 0;
+    }
+    let old = &saved.program;
+    let mut diff = u64::from((program.magic ^ old.magic) | (program.stage_count ^ old.stage_count));
+    for (a, b) in program.stages.iter().zip(&old.stages) {
+        diff |= (a[0] ^ b[0]) | (a[1] ^ b[1]);
+    }
+    if diff == 0 { 1 } else { same_stage_signature(program, old) }
+}
+
 #[repr(C)]
 struct Applied {
     bound: u32,

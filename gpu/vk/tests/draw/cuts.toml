@@ -172,6 +172,7 @@ source = "gpu/vk/vk_draw.cpp"
 parts = [
   { block = "bool tie_switch_on(" },
   { block = "bool tie_reads_destination(" },
+  { block = "jitter_tie::Draw tie_draw(" },
   { block = "bool tie_bias_wanted(" },
 ]
 
@@ -184,27 +185,42 @@ replace = [
 [tie_dyn_types]
 source = "gpu/vk/vk_draw.cpp"
 parts = [
+  { between = ["struct DynState {", "// (cb: the thread's CmdBound"] },
   { between = ["#define DYN_CHANGED(f)", "\n"] },
   { between = ["constexpr int kDynF", "/// What this thread's command buffer"] },
 ]
 
+[dyn_probe]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{block = "int dyn_raw("}, {block = "int dyn_pack("}, {block = "[[gnu::always_inline]] inline int dyn_probe("},
+         {block = "VkRect2D scissor_rect("}, {block = "void dyn_values_cpp("}, {block = "void dyn_values("}]
+
+[draw_clear_rect]
+source = "gpu/vk/vk_draw.cpp"
+block = "VkRect2D clear_rect("
+
 [tie_state_head]
 source = "gpu/vk/vk_draw.cpp"
-parts = [
-  { between = ["    const bool tie = tie_bias_wanted(", "\n"] },
-  { between = ["    if (!dump_on() && !(pipeline_hooks", "    FINE_N(FC_DYN_FULL, 1);"] },
-]
+between = ["    const bool reuse = !dump_on() && !(pipeline_hooks", "    FINE_N(FC_DYN_FULL, 1);"]
 
 [[tie_state_head.mutant]]
 name = "the fast path ignores the tie decision"
 replace = [
-  ["cb.dyn_fast.tie == tie && ", ""],
+  [" && cb.dyn_fast.tie == tie", ""],
 ]
+
+[[tie_state_head.mutant]]
+name = "reuses state across pipeline hook updates"
+replace = [["cb.dyn_fast.hooks_gen == hooks_gen", "true"]]
+
+[[tie_state_head.mutant]]
+name = "program hooks reuse a bias from another draw"
+replace = [["!(pipeline_hooks && hooks->pipelines_by_program) && ", ""]]
 
 [tie_state_tail]
 source = "gpu/vk/vk_draw.cpp"
 parts = [
-  { between = ["    d.bias[0] = s.poly_offset[1]", "    // (longshot) the mods' depth bias"] },
+  { between = ["    dyn_values(d, next, s, at);", "    // (longshot) the mods' depth bias"] },
   { between = ["        if (tie) {", "    }\n    d.st = stencil"] },
   { between = [
     "    if (DYN_CHANGED(bias)) vkCmdSetDepthBias(",
@@ -239,6 +255,7 @@ source = "gpu/vk/vk_draw.cpp"
 parts = [
   { block = "bool tie_switch_on(" },
   { block = "bool tie_reads_destination(" },
+  { block = "jitter_tie::Draw tie_draw(" },
   { block = "bool tie_bias_wanted(" },
 ]
 
@@ -251,6 +268,10 @@ name = "a dispatch counted as a draw pass's work"
 replace = [
   ["#define vkCmdDispatch(...) (::mkwvk::note_other_work(),", "#define vkCmdDispatch(...) (::mkwvk::note_work(),"],
 ]
+
+[pb_flags]
+source = "gpu/vk/vk_replay.cpp"
+between = ["struct BarrierFlags {", "BarrierFlags st_barrier_flags;"]
 
 [pb_barriers]
 source = "gpu/vk/vk_texture.cpp"
@@ -361,13 +382,20 @@ replace = [
 
 [same_prog]
 source = "gpu/vk/vk_shader.cpp"
-block = "bool prog_same("
+parts = [{block = "uint64_t program_pick_key("}, {block = "uint64_t prog_stage_sig("},
+         {between = ["struct ProgFast {", "// (longshot) The stages whose bindings"]},
+         {between = ["thread_local ProgFast prog_fast", "const Program* program_for("]}]
+replace = [["uint64_t h = (uint64_t)p.nstage", "++signatures; uint64_t h = (uint64_t)p.nstage"]]
 
 [[same_prog.mutant]]
 name = "the colour types not compared"
 replace = [
-  ["if (ct[i] != cct[i]) return false;", "(void)cct;"],
+  ["const auto& saved = f.inputs;", "const auto& saved = f.inputs; ct = saved.ct;"],
 ]
+
+[[same_prog.mutant]]
+name = "a stale serial reaches the stage comparison"
+replace = [["kind != f.kind || prog.serial != cached.serial ||", "kind != f.kind ||"]]
 
 [dol_header]
 source = "gpu/vk/draw_overhead_lean.h"
@@ -495,6 +523,10 @@ between = [
   "\n        return;\n    }\n",
 ]
 end_first = true
+
+[[uint8_quads.mutant]]
+name = "a final partial quad consumes four more indices"
+replace = [["(uint32_t)d.count / 4", "((uint32_t)d.count + 3) / 4"]]
 
 # (RX_VK_CLEAR_LOAD_OP, clear_load_op.cpp: the clears that wait for their pass, and the functions they go through)
 
@@ -636,11 +668,11 @@ between = ["    if (!vertex_complete) occ.drop(kOccVertexInput);", "\n}\n\n/// A
 
 [u8_restart]
 source = "gpu/vk/vk_draw.cpp"
-block = "bool restart_in_use("
+block = "constexpr bool restart_in_use("
 
 [u8_helpers]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{block = "bool restart_in_use("}, {between = ["bool u8_gpu_written(", "/// (longshot, a diagnostic for the temporal upscaler's motion:"]}]
+parts = [{block = "constexpr bool restart_in_use("}, {between = ["bool u8_gpu_written(", "/// (longshot, a diagnostic for the temporal upscaler's motion:"]}]
 
 [u8_notes]
 source = "gpu/vk/vk_memory.cpp"

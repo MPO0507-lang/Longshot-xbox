@@ -9,6 +9,9 @@
 #include "std_all.h"
 #include <utility>
 #include "compat/longshot_env.h"
+#include "gpu/render/rx_nvn.h"
+#include "draw_key.h"
+#include "jitter_tie_bias.h"
 
 // Only the collaborators outside pipeline-state construction are stood in.
 namespace Shader {
@@ -23,6 +26,7 @@ struct Stage {
     VkShaderStageFlagBits vk_stage;
     VkShaderModule module = VK_NULL_HANDLE;
     Shader::Info info{};
+    int nvn_stage = 0;
 };
 struct Program {
     uint64_t key = 1;
@@ -34,11 +38,8 @@ struct Program {
 constexpr uint32_t kPushSize = 128;   // (vk_draw.cpp's is the SPIR-V back end's: no push is made here)
 bool cmd_fast_on() { return true; }   // (RX_VK_CMD_FAST, as shipped)
 bool program_modules_dropped(const Program&) { return false; }
-// Plain fields model the state consumed below; NVN's packed command ABI is not under test.
-struct nvn_va_st { uint32_t fmt = 0, stream = 0, offset = 0; };
-struct nvn_blend_st { uint32_t src_rgb = 0, dst_rgb = 0, eq_rgb = 0, src_a = 0, dst_a = 0, eq_a = 0; };
 struct NvnState {
-    nvn_va_st vattr[16]{};
+    uint32_t vattr[16]{};
     int nvattr = 0;
     struct Stream { uint32_t stride = 0, divisor = 0; } vstream[16];
     struct Buffer { uint64_t address = 0, size = 0; } vbuf[16];
@@ -47,6 +48,7 @@ struct NvnState {
     struct { bool a2c = false; } ms;
     struct { uint32_t blend_en = 0; } color;
     nvn_blend_st blend[8]{};
+    uint64_t tex_gen[8]{}, ssbo_gen[8]{};
 };
 struct Texture;
 #include "cut/pstate_targets.inc"
@@ -63,11 +65,21 @@ struct {
 void logf(const char*, ...) {}
 void pin_subgroup(VkPipelineShaderStageCreateInfo&) {}
 thread_local VkShaderModule rt_xfb_vertex = VK_NULL_HANDLE;   // (the ray tracing's transform feedback capture: unset here)
-VkFormat vertex_format(int fmt) { return fmt == 1 ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_UNDEFINED; }
+unsigned format_requests, format_searches;
+VkFormat vertex_format(int fmt) { ++format_searches; return mkwvk::vertex_format(fmt); }
+#ifdef LS_NVN_PARITY
+extern "C" const nvn_draw_maps hos_nvn_replay_draw_maps_v2;
+const nvn_draw_maps* transfer_draw_maps() { return &hos_nvn_replay_draw_maps_v2; }
+extern "C" nvn_vertex_formats_fn hos_nvn_replay_vertex_formats;
+const nvn_vertex_formats* transfer_vertex_formats() { ++format_requests; return hos_nvn_replay_vertex_formats(); }
+#else
+const nvn_draw_maps* transfer_draw_maps() { return nullptr; }
+const nvn_vertex_formats* transfer_vertex_formats() { ++format_requests; return nullptr; }
+#endif
+#include "cut/draw_maps.inc"
 VkFormat supported_vertex_format(VkFormat fmt) { return fmt; }
-VkBlendFactor blend_factor(int) { return VK_BLEND_FACTOR_ONE; }
-VkBlendOp blend_op(int) { return VK_BLEND_OP_ADD; }
-uint32_t target_write_mask(const Program&, const NvnState&, int) { return 15; }
+uint64_t program_wm_sig(const Program&) { return 0; }
+uint32_t target_write_mask(uint64_t, const NvnState&, int) { return 15; }
 bool depth_aspect(VkFormat) { return false; }
 bool has_stencil(VkFormat) { return false; }
 bool gpl_libs_cached() { return false; }
@@ -96,21 +108,28 @@ struct Observed {
     bool vertex_input = false, input_assembly = false;
     uint32_t bindings = 0, attributes = 0;
     VkVertexInputBindingDescription binding{};
+    std::vector<VkVertexInputAttributeDescription> inputs;
+    VkPipelineColorBlendAttachmentState color{};
     VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+    VkPolygonMode polygon = VK_POLYGON_MODE_MAX_ENUM;
     std::vector<VkDynamicState> dynamic;
     std::vector<VkShaderStageFlagBits> stages;
 } observed;
 std::vector<std::pair<VkPipeline, bool>> stride_modes;
 VkResult graphics_with(VkPipelineCache, const VkGraphicsPipelineCreateInfo* ci, VkPipeline* out) {
     ++observed.calls;
+    if (ci->pColorBlendState && ci->pColorBlendState->attachmentCount)
+        observed.color = ci->pColorBlendState->pAttachments[0];
     observed.vertex_input = ci->pVertexInputState != nullptr;
     observed.input_assembly = ci->pInputAssemblyState != nullptr;
     if (const auto* vi = ci->pVertexInputState) {
         observed.bindings = vi->vertexBindingDescriptionCount;
         observed.attributes = vi->vertexAttributeDescriptionCount;
         if (observed.bindings) observed.binding = vi->pVertexBindingDescriptions[0];
+        if (observed.attributes) observed.inputs.assign(vi->pVertexAttributeDescriptions, vi->pVertexAttributeDescriptions + observed.attributes);
     }
     if (ci->pInputAssemblyState) observed.topology = ci->pInputAssemblyState->topology;
+    if (ci->pRasterizationState) observed.polygon = ci->pRasterizationState->polygonMode;
     observed.dynamic.assign(ci->pDynamicState->pDynamicStates,
                             ci->pDynamicState->pDynamicStates + ci->pDynamicState->dynamicStateCount);
     for (uint32_t i = 0; i < ci->stageCount; ++i) observed.stages.push_back(ci->pStages[i].stage);
@@ -130,6 +149,91 @@ VkResult graphics_with(VkPipelineCache, const VkGraphicsPipelineCreateInfo* ci, 
 #include "cut/pstate_cmd_bound.inc"
 ;
 CmdBound bound_state{};
+namespace {
+constexpr int kNvnStages = 8;
+struct { const Program* prog; uint64_t build_id; } writer;
+auto& dw() { return writer; }
+uint64_t stamps[8]{};
+const uint64_t* generations = stamps;
+const uint64_t* state_ubo_gen(const NvnState&) { return generations; }
+unsigned fingerprint_reads, slot_version;
+bool desc_fp_on = true, desc_fp_dummy = false;
+uint64_t desc_samp_seen = 2, desc_destroy_seen = 3;
+uint64_t sampler_registrations_generation() { return desc_samp_seen; }
+uint64_t texture_destroy_generation() { return desc_destroy_seen; }
+uint32_t texture_slot_version(int) { return slot_version; }
+const std::vector<uint64_t>& desc_fp() {
+    static const std::vector<uint64_t> slots{7, 9};
+    ++fingerprint_reads;
+    return slots;
+}
+#include "cut/pstate_descriptors.inc"
+
+TEST_CASE("uniform-only publication keeps the same build's slot and stage checks") {
+    Program p, other;
+    p.stages.push_back({VK_SHADER_STAGE_FRAGMENT_BIT});
+    p.stages[0].nvn_stage = 1;
+    NvnState s{};
+    CmdBound cb{};
+    auto& k = cb.desc;
+    writer = {&p, 1};
+    desc_record_build(k, s, p, false);
+    k.prog = &p;
+    fingerprint_reads = 0;
+    for (unsigned i = 1; i <= 128; ++i) {
+        stamps[1] = i;
+        ++s.tex_gen[7];   // unused by this program
+        REQUIRE(desc_stages_match(k, s, p, true));
+        CHECK_FALSE(desc_stages_match(k, s, p, false));
+        desc_record_build(k, s, p, true);
+        CHECK(desc_stages_match(k, s, p, false));
+        CHECK(desc_slots_kept(k, 0));
+    }
+    CHECK(fingerprint_reads == 0);
+    CHECK(desc_slots_kept(k, 1));
+    k.fp_dummy = true;
+    CHECK_FALSE(desc_slots_kept(k, 1));
+    k.fp_dummy = false;
+    ++slot_version;
+    CHECK_FALSE(desc_slots_kept(k, 0));
+    --slot_version;
+    ++desc_samp_seen;
+    CHECK_FALSE(desc_slots_kept(k, 0));
+    --desc_samp_seen;
+    ++desc_destroy_seen;
+    CHECK_FALSE(desc_slots_kept(k, 0));
+    ++s.ssbo_gen[1];
+    CHECK_FALSE(desc_stages_match(k, s, p, true));
+    ++writer.build_id;
+    desc_record_build(k, s, p, true);
+    CHECK(desc_slots_kept(k, 0));
+    CHECK(desc_stages_match(k, s, p, false));
+    generations = nullptr;
+    desc_record_build(k, s, p, true);
+    CHECK(k.ubo_gen[1] == 0);
+    CHECK_FALSE(desc_stages_match(k, s, p, false));
+    generations = stamps;
+    other.stages.push_back({VK_SHADER_STAGE_MESH_BIT_EXT});
+    other.stages[0].nvn_stage = 7;
+    writer.prog = &other;
+    desc_record_build(k, s, other, true);
+    CHECK(k.stage_mask == (1 << 7));
+    CHECK(k.tex_gen[7] == s.tex_gen[7]);
+    k.prog = &other;
+    cb.reset();
+    ++s.tex_gen[7];
+    desc_record_build(k, s, other, false);
+    CHECK(k.tex_gen[7] == s.tex_gen[7]);
+    writer.prog = &p;
+    ++s.tex_gen[7];
+    desc_record_build(k, s, other, true);
+    CHECK(k.tex_gen[7] == s.tex_gen[7]);
+    writer = {};
+    desc_destroy_seen = 3;
+    stamps[1] = 0;
+    fingerprint_reads = 0;
+}
+}
 struct BufferRef {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
@@ -137,7 +241,6 @@ struct BufferRef {
 };
 #include "cut/pstate_kept_vertex.inc"
 KeptVertex kept_vb[16]{};
-#include "draw_key.h"
 using mkwvk::vertex_bind_reuse;
 using mkwvk::vertex_set_same;
 using mkwvk::vertex_bind_range;
@@ -209,7 +312,9 @@ TEST_CASE("fallback, native mesh and ordinary pipelines' state; the vertex cache
         for (int part : {-1, 0}) {
             if (p.mesh && part == 0) continue; // Native mesh has no vertex-input library.
             observed = {};
+            format_requests = 0;
             const auto pipeline = build_graphics(p, state, targets, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, part, nullptr);
+            CHECK(format_requests == unsigned(kind == 0));
             if (part == -1) pipelines[kind] = pipeline;
             check(pipeline != VK_NULL_HANDLE && observed.calls == 1, name, part, "pipeline creation reached once");
             check(observed.vertex_input == !p.mesh, name, part, "vertex-input state presence");
@@ -251,4 +356,62 @@ TEST_CASE("fallback, native mesh and ordinary pipelines' state; the vertex cache
     replay_vertex_binding(ordinary, pipelines[0], state);
     check(vertex_binds == 2 && model_stride_valid, "sequence", -1, "native mesh without vertex-input state preserves strides");
     check(binding_errors == 0, "sequence", -1, "intercepted bind arguments are intact");
+}
+
+TEST_CASE("static polygon modes and the dynamic pipeline placeholder") {
+    Program p;
+    p.stages.push_back({VK_SHADER_STAGE_VERTEX_BIT});
+    NvnState s{};
+    Targets targets{};
+    for (bool enabled : {true, false}) {
+        dev.eds3_polygon = enabled;
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            observed = {};
+            s.poly.mode = mode;
+            REQUIRE(build_graphics(p, s, targets, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, -1, nullptr) != VK_NULL_HANDLE);
+            CHECK(dynamic(VK_DYNAMIC_STATE_POLYGON_MODE_EXT) == enabled);
+            CHECK(observed.polygon == (enabled || mode > 1 ? VK_POLYGON_MODE_FILL
+                                      : mode == 0 ? VK_POLYGON_MODE_POINT : VK_POLYGON_MODE_LINE));
+        }
+    }
+}
+
+TEST_CASE("ordinary input uses one table and reserves stream 15 for missing or invalid attributes") {
+    NvnState s{};
+    s.nvattr = 3;
+    s.color.blend_en = 1;
+    s.blend[0] = {0, 5, 6, 16, 97, 3, 5};
+    const nvn_va_st inputs[] = {{1, 0x7fff, 2}, {1, 1, 15}, {255, 2, 3}, {1, 3, 4}};
+    static_assert(sizeof(nvn_va_st) == sizeof(s.vattr[0]));
+    std::memcpy(s.vattr, inputs, sizeof inputs);
+    Program p;
+    p.stages.push_back({VK_SHADER_STAGE_VERTEX_BIT});
+    p.stages.back().info.loads.mask = 15;
+    observed = {};
+    format_requests = format_searches = 0;
+    Targets targets{};
+    targets.n = 1;
+    targets.color_format[0] = VK_FORMAT_R8G8B8A8_UNORM;
+    REQUIRE(build_graphics(p, s, targets, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, -1, nullptr) != VK_NULL_HANDLE);
+    const auto& c = observed.color;
+    CHECK((c.blendEnable && c.colorWriteMask == 15));
+    CHECK((c.srcColorBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA && c.dstColorBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA));
+    CHECK((c.srcAlphaBlendFactor == VK_BLEND_FACTOR_SRC1_COLOR && c.dstAlphaBlendFactor == VK_BLEND_FACTOR_CONSTANT_COLOR));
+    CHECK((c.colorBlendOp == VK_BLEND_OP_REVERSE_SUBTRACT && c.alphaBlendOp == VK_BLEND_OP_MAX));
+    CHECK(format_requests == 1);
+#ifdef LS_NVN_PARITY
+    CHECK(format_searches == 0);
+#else
+    CHECK(format_searches == 3);
+#endif
+    CHECK(observed.bindings == 2);
+    REQUIRE(observed.inputs.size() == 4);
+    CHECK(observed.inputs[0].binding == 2);
+    CHECK(observed.inputs[0].format == VK_FORMAT_R8_UNORM);
+    CHECK(observed.inputs[0].offset == 0x3fff);
+    for (unsigned i = 1; i < 4; ++i) {
+        CHECK(observed.inputs[i].binding == 15);
+        CHECK(observed.inputs[i].format == VK_FORMAT_R32_SFLOAT);
+        CHECK(observed.inputs[i].offset == 0);
+    }
 }

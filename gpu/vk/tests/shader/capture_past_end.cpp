@@ -3,6 +3,8 @@
 // (compute 79116b290d46542f, 0x104680 bytes) translate, and branches more than 8 MiB of lowered code apart become JMP/JCAL.
 #include "check.h"
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
+#include <span>
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
 #include "shader_recompiler/frontend/ampere/program_address_map.h"
 #include "shader_recompiler/frontend/ampere/program_capture.h"
@@ -19,6 +21,23 @@ void logf(const char* fmt, ...) {
     logged.push_back(line);
 }
 struct { bool native_mma = false; } dev;
+
+static unsigned hashes;
+static const uint8_t* parsed_area;
+static struct { int (*gpu_read)(uint64_t, void*, uint64_t); } guest, *host = &guest;
+#ifdef LS_NVN_PARITY
+extern "C" nvn_stage_end_fn hos_nvn_replay_stage_end;
+extern "C" nvn_code_key_fn hos_nvn_replay_code_key;
+extern "C" nvn_stage_info_fn hos_nvn_replay_stage_info;
+static bool rust = true;
+nvn_stage_end_fn* transfer_stage_end() { return rust ? hos_nvn_replay_stage_end : nullptr; }
+nvn_code_key_fn* transfer_code_key() { return rust ? hos_nvn_replay_code_key : nullptr; }
+nvn_stage_info_fn* transfer_stage_info() { return rust ? hos_nvn_replay_stage_info : nullptr; }
+#else
+nvn_stage_end_fn* transfer_stage_end() { return nullptr; }
+nvn_code_key_fn* transfer_code_key() { return nullptr; }
+nvn_stage_info_fn* transfer_stage_info() { return nullptr; }
+#endif
 
 #include "cut/shader_parse_code.inc"
 
@@ -65,7 +84,148 @@ static Package package(uint16_t stage, const std::vector<Instruction>& code) {
     if (stage == 5) for (int k = 0; k < 3; k++) std::memcpy(p.ctl.data() + 0x58 + 4 * k, &one, 4);
     return p;
 }
-static Code parse(const Package& p) { return parse_code(p.ctl.data(), p.area); }
+static Code parse(const Package& p) {
+    return parse_code(p.ctl.data(), p.area, code_key(p.ctl.data(), p.area.data(), uint32_t(p.area.size())));
+}
+
+TEST_CASE("creation hashes a complete stage once and discards a partial area") {
+    static Package p;
+    static bool partial;
+    static unsigned reads;
+    guest.gpu_read = [](uint64_t at, void* dst, uint64_t n) {
+        ++reads;
+        const auto& src = at == 1 ? p.ctl : p.area;
+        if (n != src.size()) return 0;
+        const bool short_read = partial && at == 2;
+        std::memcpy(dst, src.data(), n - short_read);
+        return int(!short_read);
+    };
+    for (uint16_t stage : {0, 1, 5, 6, 7}) {
+        p = package(stage, {nop, nop, exit_pt});
+        partial = false;
+        hashes = reads = 0;
+        const auto head = read_code_head({2, 1});
+        REQUIRE(head.ok);
+        CHECK(reads == 2);
+        CHECK(hashes == 1);
+        CHECK(head.stage == stage);
+        CHECK(head.key == hash_bytes(p.area.data(), p.area.size(), hash_bytes(p.ctl.data(), kControlSize)));
+        CHECK(head.has_words == (stage == 1));
+        if (stage == 1) CHECK(head.words.has(0x43424140u));
+        if (stage != 5) CHECK(std::memcmp(head.sph, p.area.data(), sizeof head.sph) == 0);
+        partial = true;
+        hashes = reads = 0;
+        CHECK_FALSE(read_code_head({2, 1}).ok);
+        CHECK(reads == 2);
+        CHECK(hashes == 0);
+        p.ctl[0] = 0;
+        reads = 0;
+        CHECK_FALSE(read_code_head({2, 1}).ok);
+        CHECK(reads == 1);
+    }
+}
+
+TEST_CASE("a seed reuses the bounded bytes and key, and the result outlives the seed") {
+    for (uint16_t stage : {1, 5}) {
+        const auto p = package(stage, {nop, nop, exit_pt});
+        const auto expected = parse(p);
+        REQUIRE(expected.ok);
+        SeedStage st{};
+        seed.blob.assign(3, 0);
+        st.control = seed.blob.size();
+        seed.blob.insert(seed.blob.end(), p.ctl.begin(), p.ctl.end());
+        st.code = seed.blob.size();
+        seed.blob.insert(seed.blob.end(), p.area.begin(), p.area.end());
+        seed.blob.insert(seed.blob.end(), 7, 0xff);
+        const auto* control = seed.blob.data() + st.control;
+        const auto* area = seed.blob.data() + st.code;
+        REQUIRE(control_end(control, &st.end));
+        REQUIRE(st.end == p.area.size());
+        hashes = 0;
+        st.key = code_key(control, area, st.end);
+        CHECK(st.key == hash_bytes(area, st.end, hash_bytes(control, kControlSize)));
+        const auto c = stage_of_seed(st);
+        CHECK(parsed_area == area);
+        CHECK(hashes == 1);
+        seed = Seed{};
+        CHECK(c.ok);
+        CHECK(c.key == expected.key);
+        CHECK(c.code == expected.code);
+        CHECK(c.c1 == expected.c1);
+        if (stage == 1) CHECK(c.words.has(0x43424140u));
+    }
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("NVN2 controls preserve every bit of the code key and reject invalid bounds") {
+    auto p = package(5, {exit_pt});
+    for (unsigned bit = 0; bit < kControlSize * 8; ++bit) {
+        p.ctl[bit / 8] ^= 1u << (bit % 8);
+        uint32_t a = 0xababababu, b = a;
+        rust = false;
+        const bool ok = control_end(p.ctl.data(), &a);
+        const auto key = code_key(p.ctl.data(), p.area.data(), uint32_t(p.area.size()));
+        const auto want = stage_info(p.ctl.data(), p.area);
+        rust = true;
+        const auto got = stage_info(p.ctl.data(), p.area);
+        CHECK(std::memcmp(&got, &want, sizeof got) == 0);
+        CHECK(control_end(p.ctl.data(), &b) == ok);
+        CHECK(a == b);
+        CHECK(code_key(p.ctl.data(), p.area.data(), uint32_t(p.area.size())) == key);
+        p.ctl[bit / 8] ^= 1u << (bit % 8);
+    }
+    for (uint32_t end : {0u, 15u, 16u, 16u << 20, (16u << 20) + 1, UINT32_MAX}) {
+        std::memcpy(p.ctl.data() + 0x44, &end, 4);
+        CHECK(hos_nvn_replay_stage_end(p.ctl.data()) == (end >= 16 && end <= (16u << 20) ? end : 0));
+    }
+}
+#endif
+
+TEST_CASE("NVN2 compute spills require matching thread and warp sizes within 64 KiB") {
+    auto p = package(5, {exit_pt});
+    for (uint32_t local : {0u, 0xd80u, 65536u, 65537u, 0x80000001u}) {
+        for (uint32_t warp : {local * 32, local * 32 + 1}) {
+            std::memcpy(p.ctl.data() + 0x68, &local, 4);
+            std::memcpy(p.ctl.data() + 0x50, &warp, 4);
+            p.ctl[0x5c] = 8;
+            p.ctl[0x65] = 7;
+            const auto code = parse(p);
+            REQUIRE(code.ok);
+            CHECK(code.shared_memory == 0x700);
+            CHECK(code.local[1] == 8);
+            CHECK(code.local_memory == (local <= 65536 && warp == local * 32 ? local : 0));
+        }
+    }
+}
+
+TEST_CASE("task and mesh share packed limits but only mesh accepts a complete geometry header") {
+    for (uint16_t stage : {6, 7}) {
+        auto p = package(stage, {nop, nop, exit_pt});
+        const uint32_t at = 129, tag = 0x010c1081;
+        const uint32_t available = uint32_t(p.area.size()) - at;
+        std::memcpy(p.ctl.data() + 0x64, &at, 4);
+        std::memcpy(p.area.data() + at, &tag, 4);
+        p.ctl[0x58] = 8;
+        p.ctl[0x5b] = 1;
+        p.ctl[0x5f] = 3;
+        p.ctl[0x60] = 7;
+        p.ctl[0x63] = 2;
+        for (uint32_t size : {79u, 80u, available, available + 1, UINT32_MAX}) {
+            std::memcpy(p.ctl.data() + 0x68, &size, 4);
+            const auto info = stage_info(p.ctl.data(), p.area);
+            CHECK(info.prim_at == (stage == 7 && size >= 80 && size <= available ? at : UINT32_MAX));
+            CHECK(info.mesh_threads == 8);
+            CHECK(info.payload_bytes == 256);
+            CHECK(info.max_primitives == 7);
+            CHECK(info.max_vertices == 512);
+            CHECK(info.topology == 3);
+            CHECK_FALSE(info.early);
+        }
+        std::memcpy(p.ctl.data() + 0x68, &available, 4);
+        p.area[at] ^= 1;
+        CHECK(stage_info(p.ctl.data(), p.area).prim_at == UINT32_MAX);
+    }
+}
 
 static void check(bool ok, const std::string& what, const std::string& got = "") {
     CHECK_MESSAGE(ok, what, got.empty() ? "" : ": got ", got);

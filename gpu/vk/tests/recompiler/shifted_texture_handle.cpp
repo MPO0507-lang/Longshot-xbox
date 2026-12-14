@@ -62,6 +62,7 @@ static u32 ReadCbufCached(Environment& env, u32 bank, u32 offset) { return env.R
 struct NvnState {};
 struct Stage {};
 static u32 stage_cbuf_word(const NvnState&, const Stage&, u32 bank, u32 offset) { return cbuf_word(bank, offset); }
+static u32 stage_c2_pair(const NvnState&, const Stage&, u32, u32, u32, u32) { std::abort(); }
 static u32 stage_handle(const NvnState&, const Stage&, u32 program, u32 index = 0) { return 0x100 + program + index; }
 struct HostTranslateInfo { bool support_handle_table_arrays{}, dynamic{}; };
 static std::optional<ConstBufferAddr> cbuf_addr(const HostTranslateInfo& info) {

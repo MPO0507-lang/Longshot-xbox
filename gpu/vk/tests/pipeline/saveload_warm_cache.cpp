@@ -338,7 +338,8 @@ static std::unordered_set<uint64_t> index_kept;
 static std::unordered_map<uint64_t, std::vector<uint64_t>> index_compute_variants;
 static std::mutex jobs_mu;
 static bool workers_started = false;
-static inline uint32_t attribute_type_of(uint32_t a) { return a & 0xFFu; }
+static const uint8_t* transfer_vertex_formats() { return nullptr; }
+static inline uint32_t attribute_type_of(uint32_t a, const uint8_t*) { return a & 0xFFu; }
 static inline std::vector<std::pair<uint64_t, uint64_t>> compute_variants_learned() { return {{0x9999, 7}}; }
 static inline int workers_cap(bool) { return 0; }
 static inline void load_worker(int) {}

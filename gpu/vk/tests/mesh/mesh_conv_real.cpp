@@ -3,6 +3,7 @@
 #include "std_all.h"
 #include "check.h"
 #include "gpu/vk/mesh_conv.h"
+#include <mutex>
 
 using VkCommandBuffer = void*;
 using VkBuffer = uint64_t;
@@ -16,7 +17,9 @@ constexpr int VK_ACCESS_2_TRANSFER_READ_BIT = 2, VK_ACCESS_2_TRANSFER_WRITE_BIT 
 constexpr int VK_PIPELINE_BIND_POINT_COMPUTE = 1, VK_SHADER_STAGE_COMPUTE_BIT = 1;
 struct VkMemoryBarrier2 { int type; int srcStageMask = 0, srcAccessMask = 0, dstStageMask = 0, dstAccessMask = 0; };
 struct VkDependencyInfo { int type; int memoryBarrierCount = 0; VkMemoryBarrier2* pMemoryBarriers = nullptr; };
-struct VkBufferCopy { uint64_t srcOffset, dstOffset, size; };
+// Count value initialization before the region writer overwrites the same entries.
+size_t initialized = 0;
+struct VkBufferCopy { uint64_t srcOffset = (++initialized, 0), dstOffset, size; };
 struct DrawArgs {
     bool mesh = true;
     uint64_t indirect = 1, count_addr = 0;
@@ -48,11 +51,19 @@ int mesh_mode = 2;
 std::atomic<bool> mesh_ring_filled{true};
 std::atomic<uint64_t> mesh_ring_pos{0};
 mesh_conv::Batch mesh_batch;
-enum { kMcOne, kMcBatched, kMcStale, kMcFallback, kMcNoMesh, kMcCount };
+enum { kMcOne, kMcBatched, kMcBatches, kMcBatchItems, kMcStale, kMcFallback, kMcCount };
 std::atomic<int64_t> st_mc[kMcCount];
 bool mesh_args_rewrite() { return false; }
-uint32_t mesh_count_word() { return 0; }
-BufferRef gpu_buffer_bind(uint64_t, uint64_t, bool) { return {1, 16}; }
+std::mutex mesh_ring_mu;
+uint64_t mesh_ring_at = 0;
+bool mesh_ring_make() { return false; }
+uint32_t word_index = 0;
+uint32_t mesh_count_word() { return word_index; }
+uint64_t bound_bytes = 0;
+BufferRef gpu_buffer_bind(uint64_t addr, uint64_t size, bool) {
+    bound_bytes = size;
+    return addr ? BufferRef{1, 16} : BufferRef{};
+}
 bool mesh_ring_slot(uint32_t, uint64_t* off, uint64_t* start) { *off = 48; *start = 48; return true; }
 void end_pass(VkCommandBuffer) {}
 struct GprofSpan { GprofSpan(VkCommandBuffer, const char*) {} };
@@ -91,7 +102,68 @@ template<class... T> void logf(const char*, T...) {}
 enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };   // (vk_internal.h's)
 template<class... T> void logf_at(int, const char*, T...) {}
 
+#ifdef LS_NVN_PARITY
+extern "C" nvn_mesh_copies_fn hos_nvn_replay_mesh_copies;
+nvn_mesh_copies_fn* transfer_mesh_copies() { return hos_nvn_replay_mesh_copies; }
+#else
+nvn_mesh_copies_fn* transfer_mesh_copies() { return nullptr; }
+#endif
+
 #include "cut/mesh_conv_real.inc"
+
+TEST_CASE("changing mesh draw sizes copies only x words and reuses the largest region list") {
+    VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(1);
+    constexpr struct {
+        int max, stride;
+        uint32_t word, records;
+        uint64_t step, batch_offset;
+    } draws[] = {{4097, 16, 3, 4096, 16, 0}, {0, 0, 1, 1, 8, 49152}, {4096, -1, 2, 4096, 8, 49200}};
+    for (bool batch : {false, true}) {
+        dev.mesh_shader = batch;
+        mesh_ring_at = kMeshRing - 16;   // wrap, then reserve 4096 records and one 48-byte slot
+        for (const auto& [max, stride, word, n, step, batch_offset] : draws) {
+            DrawArgs d;
+            d.max = max;
+            d.stride = stride;
+            word_index = word;
+            initialized = 0;
+            copies.clear();
+            if (batch) {
+                d.op = &d;
+                const mesh_conv::Item items[] = {{nullptr, 0, 3, 8}, {d.op, d.indirect, d.max, d.stride}};
+                mesh_conv_batch(cmd, items, 2);
+                REQUIRE(mesh_batch.e.size() == 1);
+            }
+            REQUIRE(mesh_indirect_convert(cmd, d));
+            if (batch) CHECK_FALSE(mesh_batch.live());
+            REQUIRE(copies.size() == n);
+            CHECK(bound_bytes == (n - 1) * step + 4 * (word + 1));
+            CHECK(mesh_conv_off == (batch ? batch_offset : 48u));
+            for (size_t i = 0; i < n; ++i) {
+                CHECK(copies[i].srcOffset == 16 + i * step + 4 * word);
+                CHECK(copies[i].dstOffset == mesh_conv_off + i * 12);
+                CHECK(copies[i].size == 4);
+            }
+            if (max == 4096) CHECK(initialized == 0);
+        }
+    }
+    dev.mesh_shader = false;
+    word_index = 0;
+    mesh_batch.clear();
+}
+
+TEST_CASE("a failed initial ring fill still fills the slot before copying its counts") {
+    fills.clear();
+    copies.clear();
+    mesh_ring_filled = false;
+    const bool converted = mesh_indirect_convert(reinterpret_cast<VkCommandBuffer>(1), DrawArgs{});
+    mesh_ring_filled = true;
+    REQUIRE(converted);
+    REQUIRE(fills.size() == 1);
+    CHECK((fills[0].buffer == mesh_ring && fills[0].offset == 48 && fills[0].size == 24 && fills[0].data == 1));
+    REQUIRE(copies.size() == 2);
+    CHECK((copies[0].dstOffset == 48 && copies[1].dstOffset == 60));
+}
 
 TEST_CASE("the fallback copies, publishes and dispatches the converted arguments") {
     VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(1);

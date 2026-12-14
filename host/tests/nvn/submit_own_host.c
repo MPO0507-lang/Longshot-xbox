@@ -14,6 +14,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define WINDOW 0x100000ull
 uint8_t *fx_mem;
 #define A64_MEM fx_mem
+#define HOS_SPACE_END WINDOW
 #define CMD_G 0x1000ull    /* (the command buffer object) */
 #define QUEUE_G 0x2000ull  /* (the queue) */
 #define LIST_G 0x3000ull   /* (the submit's handle array) */
@@ -35,7 +36,9 @@ int fx_replayed_reads(void) {
     return fx_tex_reads == 3 && fx_buf_reads == 1;
 #endif
 }
+static _Thread_local unsigned cmd_reads, handle_checks;
 static void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (a == CMD_G) ++cmd_reads;
     if (a == TEX_G) ++fx_tex_reads;
     if (a == BUFS_G) ++fx_buf_reads;
     if (a == PROG_G) fx_prog_span = n;
@@ -65,7 +68,13 @@ static void hos_log(const char *fmt, ...) {
 }
 static void *hos_xrealloc(void *p, size_t n, const char *what) { (void)what; p = realloc(p, n); if (!p) exit(4); return p; }
 static void *hos_xcalloc(size_t n, size_t m, const char *what) { (void)what; void *p = calloc(n, m); if (!p) exit(4); return p; }
-static void *hos_xmalloc(size_t n, const char *what) { (void)what; void *p = malloc(n); if (!p) exit(4); return p; }
+static unsigned node_allocations;
+static void *hos_xmalloc(size_t n, const char *what) {
+    if (!strcmp(what, "native NVN: recording node")) ++node_allocations;
+    void *p = malloc(n);
+    if (!p) exit(4);
+    return p;
+}
 /* (a case's: the takes of one lock, resolve_lock, that had to wait, counted) */
 static SRWLOCK *fx_watched;
 volatile LONG fx_waits;
@@ -91,7 +100,11 @@ static void fx_cas_at(const volatile void *p) {
         __atomic_add_fetch(&fx_cas_late, 1, __ATOMIC_SEQ_CST);
 }
 #define __atomic_compare_exchange_n(p, e, d, w, s, f) (fx_cas_at(p), __atomic_compare_exchange_n(p, e, d, w, s, f))
-#define hos_nvn_publish_mark(p, token, to) (fx_cas_at(p), hos_nvn_publish_mark(p, token, to))
+static _Thread_local unsigned fx_mark_calls;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static uint64_t fx_publish(const uint64_t *, const int *, size_t, uint64_t, uint64_t);
+#define hos_nvn_publish_marks fx_publish
+#endif
 
 /* ---- the back end: submits queued; the fixture replays them when a case says (the render thread behind the game) ---- */
 typedef struct { int n; uint64_t h[64]; } fx_job_t;
@@ -135,25 +148,80 @@ static volatile LONG64 seg_bytes, seg_count;
 static uint64_t held_count(void);   /* (the held submits come after the copies in this file) */
 #include "cut/nvn_own_types.inc"
 static int count_only;
+static _Thread_local unsigned fx_pool_calls;
 static void fx_pool_put(void *b, unsigned cls) {
+    ++fx_pool_calls;
     if (count_only) ++fx_frees;
     else pool_put(b, cls);
 }
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static size_t fx_recycle(void *eligible, size_t count) {
+    ++fx_pool_calls;
+    if (!count_only) return hos_nvn_recycle_copies(eligible, count);
+    fx_frees += (int)count;
+    return 0;   /* keep the same submitted blocks readable as fx_pool_put */
+}
+#define hos_nvn_recycle_copies fx_recycle
+#endif
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
 static SRWLOCK cmd_lock = SRWLOCK_INIT;   /* (recording_lists': the one command buffer, slot 1) */
 static uint32_t cmd_next = 2;
 static cmd_rec *cmd_slot(uint32_t s) { return s == 1 ? &host_rec : NULL; }
 static void check_handle(uint64_t h);
-static unsigned fx_retire_scans;
+static unsigned nwatch_handles, watches;
+static const char *watch_action;
+static void watch_handle_called(Ctx *c, uint64_t h, const char *how, unsigned n) {
+    if (!c || !h || n != 1 || strcmp(how, watch_action)) die("incorrect handle watch");
+    ++watches;
+    /* A recording may change a later word before it is read. */
+    if (watches < c->x[1]) memcpy(fx_mem + c->x[2] + 8 * watches, &h, sizeof h);
+}
+static unsigned fx_retire_scans, fx_bucket_visits, fx_remove_calls, fx_release_visits;
 static _Thread_local unsigned fx_prior_checks, fx_copy_checks, fx_copy_callbacks;
+static _Thread_local unsigned fx_segment_updates;
+static _Thread_local unsigned fx_inline_calls;
+static LONG64 fx_add(volatile LONG64 *p, LONG64 delta) {
+    if (p == &seg_bytes) ++fx_segment_updates;
+    return InterlockedAdd64(p, delta);
+}
+#undef InterlockedAdd64
+#define InterlockedAdd64 fx_add
 #define pool_put fx_pool_put
+#define hos_nvn_inline_recording(...) (++fx_inline_calls, hos_nvn_inline_recording(__VA_ARGS__))
+#define hos_nvn_inline_programs(...) (++fx_inline_calls, hos_nvn_inline_programs(__VA_ARGS__))
+#define hos_nvn_prog_record(...) (++fx_inline_calls, hos_nvn_prog_record(__VA_ARGS__))
 #include "cut/nvn_own_host.inc"
+#undef hos_nvn_prog_record
+#undef hos_nvn_inline_programs
+#undef hos_nvn_inline_recording
 #undef pool_put
+#undef hos_nvn_recycle_copies
+#undef InterlockedAdd64
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+#undef hos_nvn_publish_marks
+static uint64_t fx_publish(const uint64_t *own, const int *made, size_t n, uint64_t token, uint64_t to) {
+    ++fx_mark_calls;
+    if (!fx_cas_watch) return hos_nvn_publish_marks(own, made, n, token, to);
+    /* A batch cannot intercept individual Rust atomics. Redirect each occurrence
+       after the watched claim to storage that exposes an attempted publication. */
+    copy_prefix late = {.queued = token};
+    uint64_t batch[64];
+    int live = (__atomic_load_n(fx_cas_watch, __ATOMIC_ACQUIRE) & SUBMIT_MARK) != 0;
+    for (size_t i = 0; i < n; ++i) {
+        batch[i] = own[i];
+        if (own[i] != (uintptr_t)(fx_cas_watch + 1)) continue;
+        if (!live) batch[i] = (uintptr_t)(&late + 1);
+        live = 0;
+    }
+    const uint64_t copies = hos_nvn_publish_marks(batch, made, n, token, to);
+    if (late.queued != token) ++fx_cas_late;
+    return copies;
+}
 static uint64_t mark_position(uint64_t q) { return hos_nvn_mark_position(q, &held_gen, held_flush_after); }
 #endif
 static void check_handle(uint64_t h) {
+    ++handle_checks;
     if (((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC) die("command handle %#llx is not a live recording", (unsigned long long)h);
 }
 
@@ -194,23 +262,294 @@ int fx_recording_pool(void) {
     }
     cmd_rec r = {0};
     const size_t used = 65536 - OP_RESERVE;
+    uint8_t *seed = NULL;
+    if (!pool_off()) {
+        seed = hos_xmalloc(65536, "seed recording pool");
+        pool_put(seed, 16);
+    }
+    fx_segment_updates = 0;
     cmd_reserve_rec(&r, used);
     uint8_t *first = r.seg;
+    if (seed && first != seed) return 0;
     memset(first, 0xab, used);
     r.cur += used;
     cmd_reserve_rec(&r, 0);
-    if (r.seg != first || r.end - r.seg != 65536) return 0;
+    if (r.seg != first || r.end - r.seg != 65536 || fx_segment_updates != 1) return 0;
+    fx_segment_updates = 0;
     cmd_reserve_rec(&r, 1);
+    printf("segment byte counter updates on growth: %u\n", fx_segment_updates);
+    if (fx_segment_updates != 1) return 0;
     if (r.end - r.seg != 131072 || (size_t)(r.cur - r.seg) != used || seg_bytes != 131072 || seg_count != 1) return 0;
     for (size_t i = 0; i < used; ++i) if (r.seg[i] != 0xab) return 0;
     if (!pool_off()) {
         unsigned cls;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        void *block = hos_nvn_pool_take(65535, &cls);
+#else
         void *block = pool_get(65535, &cls, "reuse");
+#endif
         if (block != first || cls != 16) return 0;
         free(block);
     }
     free(r.seg);
     return 1;
+}
+int fx_recording_copies(void) {
+    const nvn_op_hdr ops[] = {{NOP_BEGIN, 8}, {NOP_END, 8}};
+    const uint64_t ids[] = {7, 0x100000007ull, 11};
+    const LONG64 before = copy_bytes;
+    for (unsigned k = 1; k <= 3; ++k) {
+        /* 56, 64 and 72 bytes. Only the last needs the next size class. */
+        const unsigned cls = pool_off() ? POOL_MAX + 1 : k == 3 ? 7 : 6;
+        void *seed = NULL;
+        if (!pool_off()) {
+            seed = hos_xmalloc((size_t)1 << cls, "seed recording copy");
+            memset(seed, 0xab, (size_t)1 << cls);
+            pool_put(seed, cls);
+        }
+        progs_count(ids, k, 1);
+        uint8_t *copy = flatten((const uint8_t *)ops, sizeof ops, ids, k);
+        copy_prefix *p = (copy_prefix *)copy - 1;
+        if ((seed && p != seed) || p->cls != cls || p->magic != COPY_MAGIC || p->queued ||
+            p->bytes != sizeof *p + sizeof ops || p->nprogs != k || copy_bytes - before != 48 + 8 * k ||
+            memcmp(copy, ops, sizeof ops) || memcmp(copy_progs(p), ids, 8 * k)) return 0;
+        AcquireSRWLockExclusive(&copy_lock);
+        dead_copy_add(p, 0, 0);
+        free_dead_copies(0);
+        copy_unlock_let_go();
+        if (copy_bytes != before || prog_used) return 0;
+    }
+    /* Two passes before unlocking append to the same list. Only copies
+       1 and 3 belong to the submit. The zero-serial original still costs bytes. */
+    copy_prefix *copies[4];
+    for (unsigned k = 0; k < 4; ++k) {
+        progs_count(ids, k, 1);
+        copies[k] = (copy_prefix *)flatten((const uint8_t *)ops, sizeof ops, ids, k) - 1;
+    }
+    const uint64_t expected[] = {7, 7, 0x100000007ull, 11, 7, 0x100000007ull};
+    AcquireSRWLockExclusive(&copy_lock);
+    for (unsigned k = 0; k < 4; ++k) dead_copy_add(copies[k], 0, k & 1);
+    free_dead_copies(1);
+    int ok = ndead == 2 && nlet_go == 4 && !memcmp(let_go, expected, 4 * sizeof *let_go) && copy_bytes - before == 112;
+    free_dead_copies(0);
+    ok &= !ndead && nlet_go == 6 && !memcmp(let_go, expected, sizeof expected) && copy_bytes == before && prog_used == 3;
+    copy_unlock_let_go();
+    return ok && !nlet_go && !prog_used;
+}
+static void fx_release_middle(unsigned step, int sweep, unsigned stride) {
+    const nvn_op_hdr ops[] = {{NOP_BEGIN, 8}, {NOP_END, 8}};
+    const uint64_t ids[] = {7, 0x100000007ull, 11};
+    uint64_t handles[34];
+    const unsigned shift = rec_shift;
+    if (stride == 4096) rec_shift = 12;
+    nvn_cmd cmd = {.ctl = CTL_G + sweep, .ctl_size = 34 * stride};
+    for (unsigned i = 0; i < 34; ++i) {
+        const unsigned count = i % 2 ? 3 : 2;
+        cmd.ctl_used = ((i * step) % 34) * stride;
+        progs_count(ids, count, 1);
+        uint8_t *copy = flatten((const uint8_t *)ops, sizeof ops, ids, count);
+        handles[i] = (uintptr_t)copy;
+        rec_node *n = recording_node(&cmd, copy);
+        AcquireSRWLockExclusive(&copy_lock);
+        rec_node **bucket = &rec_buckets[rec_bucket(n->ctl)];
+        n->next = *bucket;
+        *bucket = n;
+        ++ncopies;
+        live_handle_add(handles[i]);
+        ReleaseSRWLockExclusive(&copy_lock);
+    }
+    fx_remove_calls = fx_release_visits = 0;
+    ++fx_pushed;
+    if (sweep) {
+        /* Bucket zero is in the first slice. Change either word of an unaligned mark. */
+        for (unsigned i = 1; i < 33; ++i) fx_mem[cmd.ctl + i * stride + (i % 2 ? 0 : 8)] ^= 1;
+        AcquireSRWLockExclusive(&copy_lock);
+        if (sweep_overwritten_copies() != 32) die("changed control marks");
+        copy_unlock_let_go();
+    } else release_copies(CTL_G + stride, CTL_G + 33 * stride);
+    printf("Rust calls to %s 32 of 34 handles: %u\n", sweep ? "sweep" : stride == 4096 ? "unmap" : "remove", fx_remove_calls);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_remove_calls != 1) die("expected a single removal pass");
+#endif
+    if (nlive != 2 || ncopies != 2 || ndead != 32) die("release range counts");
+    printf("host release visits: %u / 32\n", fx_release_visits);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_release_visits != (pool_off() ? 32u : 16u)) die("incorrect standalone node count");
+#endif
+    if (dead_first != fx_pushed) die("release boundary position");
+    for (size_t i = 0; i < ndead; ++i)
+        if (dead[i].own || dead[i].after != fx_pushed) die("release ownership or position");
+    release_copies(1, 2);
+    if (ndead != 32) die("release before replay");
+    unsigned remaining = 32;
+    for (unsigned i = 0; i < 34; ++i) {
+        const unsigned slot = (i * step) % 34;
+        const int survives = !slot || slot == 33;
+        const copy_prefix *p = (copy_prefix *)(uintptr_t)handles[i] - 1;
+        if (live_handle_seen(handles[i]) != survives || p->magic != (survives ? COPY_MAGIC : 0)) die("release boundary");
+        if (!survives && dead[stride == 4096 ? slot - 1 : --remaining].p != p) die("release order");
+    }
+    /* A second release can grow a full array with earlier entries pending. */
+    copy_prefix *first = dead[0].p;
+    ++fx_pushed;
+    release_copies(CTL_G, CTL_G + 34 * stride);
+    if (ndead != 34 || dead[0].p != first || dead_first != fx_pushed - 1 ||
+        dead[31].after != fx_pushed - 1 || dead[32].after != fx_pushed || dead[33].after != fx_pushed)
+        die("release lost the pending batch");
+    fx_replayed = fx_pushed - 1;
+    fx_pool_calls = 0;
+    release_copies(1, 2);
+    printf("host pool calls for 32 retirements: %u\n", fx_pool_calls);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_pool_calls != 1) die("expected one pool return batch");
+#endif
+    if (ndead != 2 || dead_first != fx_pushed) die("second release retired early");
+    fx_replayed = fx_pushed;
+    release_copies(1, 2);
+    rec_shift = shift;
+    if (nlive || ncopies || ndead || prog_used || copy_bytes) die("survivor retirement");
+}
+static void fx_sweep_wrap(void) {
+    /* The first slice ran in fx_release_middle. Advance to the slice crossing bucket zero. */
+    const unsigned start = REC_BUCKETS / SWEEP_SLICE * SWEEP_SLICE;
+    const unsigned stop = start + SWEEP_SLICE - REC_BUCKETS;
+    const unsigned bins[] = {start, REC_BUCKETS - 1, 0, stop - 1, start - 1, stop, 1, 2, 3};
+    const uint64_t address[] = {8, 24, 40, WINDOW - 16, 56, 72, WINDOW - 15, UINT64_MAX - 7, 88};
+    const nvn_op_hdr ops[] = {{NOP_BEGIN, 8}, {NOP_END, 8}};
+    uint64_t handles[9];
+    AcquireSRWLockExclusive(&copy_lock);
+    for (unsigned i = 1; i < REC_BUCKETS / SWEEP_SLICE; ++i) sweep_overwritten_copies();
+    for (unsigned i = 0; i < 9; ++i) {
+        /* Place the links directly to isolate traversal from the address hash. */
+        rec_node *n = calloc(1, sizeof *n);
+        if (!n) exit(4);
+        n->copy = flatten((const uint8_t *)ops, sizeof ops, NULL, 0);
+        n->ctl = address[i];
+        n->marked = i != 8;
+        rec_buckets[bins[i]] = n;
+        ++ncopies;
+        handles[i] = (uintptr_t)n->copy;
+        live_handle_add(handles[i]);
+    }
+    if (sweep_overwritten_copies() != 4 || ncopies != 5 || nlive != 5 || ndead != 4) die("wrapped sweep counts");
+    for (unsigned i = 0; i < 9; ++i) {
+        if (live_handle_has(handles[i]) != (i >= 4)) die("swept outside the slice or readable marks");
+        if (i < 4 && dead[i].p != (copy_prefix *)(uintptr_t)handles[i] - 1) die("wrapped sweep order");
+    }
+    copy_unlock_let_go();
+    release_copies(0, UINT64_MAX);
+    release_copies(1, 2);
+    if (nlive || ncopies || ndead || copy_bytes) die("wrapped sweep retirement");
+}
+int fx_recording_nodes(void) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    /* A mixed suffix crosses two pool lock boundaries. Fallback blocks
+       reach free in removal order, pooled blocks come back in reverse. */
+    enum { N = 131 };
+    dead_copy entries[N];
+    copy_prefix *blocks[N];
+    size_t heap = 0;
+    for (unsigned i = 0; i < N; ++i) {
+        const int pooled = !pool_off() && i % 3;
+        heap += !pooled;
+        blocks[i] = hos_xcalloc(1, pooled ? 256 : sizeof(copy_prefix), "retired recording");
+        blocks[i]->cls = pooled ? 8 : POOL_MAX + 1;
+        entries[i] = (dead_copy){blocks[i], 0, 0};
+    }
+    AcquireSRWLockExclusive(&copy_lock);
+    const size_t discard = hos_nvn_recycle_copies(entries, N);
+    ReleaseSRWLockExclusive(&copy_lock);
+    if (discard != heap) die("heap fallback count");
+    size_t end = N;
+    for (unsigned i = N; i--;)
+        if (pool_off() || !(i % 3)) {
+            if (entries[--end].p != blocks[i]) die("heap fallback order");
+            free(blocks[i]);
+        }
+    for (unsigned i = 0; i < N; ++i)
+        if (!pool_off() && i % 3) {
+            unsigned cls;
+            if (hos_nvn_pool_take(256, &cls) != blocks[i] || cls != 8) die("recycled recording order");
+            free(blocks[i]);
+        }
+    printf("mixed retirement: %zu heap, %zu pooled\n", heap, N - heap);
+#endif
+    fx_mem = calloc(1, WINDOW);
+    rec_buckets = calloc(REC_BUCKETS, sizeof *rec_buckets);
+    if (!fx_mem || !rec_buckets) exit(4);
+    /* Exercise repeated growth inside a single retirement batch. */
+    cap_dead = 2;
+    dead = hos_xcalloc(cap_dead, sizeof *dead, "retirement fixture");
+    fx_release_middle(13, 1, 64);
+    fx_sweep_wrap();
+    node_allocations = 0;
+    const nvn_op_hdr ops[] = {{NOP_BEGIN, 8}, {NOP_END, 8}};
+    const uint64_t ids[] = {7, 0x100000007ull, 11, 12, 13, 14, 15};
+    for (int sweep = 0; sweep < 2; ++sweep) {
+        for (unsigned k = 2; k <= 7; ++k) {
+            progs_count(ids, k, 1);
+            uint8_t *copy = flatten((const uint8_t *)ops, sizeof ops, ids, k);
+            copy_prefix *p = (copy_prefix *)copy - 1;
+            nvn_cmd cmd = {.ctl = CTL_G, .ctl_size = 128, .ctl_used = 64};
+            if (!sweep && k == 2) cmd.ctl_size = 64;   /* exhausted, tied to the base */
+            if (!sweep && k == 3) cmd.ctl_size = 96;   /* partial descriptor */
+            if (!sweep && k == 4) cmd.ctl = 0;
+            memset(fx_mem + CTL_G, 0, 128);
+            rec_node *n = recording_node(&cmd, copy);
+            const uint64_t *mark = (const uint64_t *)(fx_mem + CTL_G + 64);
+            const uint64_t at = !cmd.ctl ? UINT64_MAX : cmd.ctl_size == 64 ? CTL_G : CTL_G + 64;
+            const int marked = sweep || k >= 5;
+            if (cmd.ctl_used != 128 || n->ctl != at || n->copy != copy || n->marked != marked ||
+                mark[0] != (marked ? COPY_MARK : 0) || mark[1] != (marked ? (uintptr_t)copy : 0) ||
+                fx_mem[CTL_G]) die("recording descriptor");
+            int fits = 0;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+            /* 64 and 104 bytes lack room. 72 through 96 fit with their serials in 128 bytes. */
+            fits = !pool_off() && k >= 3 && k <= 6;
+#endif
+            if (n->embedded != fits || (fits && (void *)n != (void *)(copy_progs(p) + k))) die("node placement");
+            p->queued = SUBMIT_MARK | 7;
+            AcquireSRWLockExclusive(&copy_lock);
+            rec_node **bucket = &rec_buckets[rec_bucket(n->ctl)];
+            n->next = *bucket;
+            *bucket = n;
+            ++ncopies;
+            live_handle_add((uintptr_t)copy);
+            if (!cmd.ctl) unlink_recording(bucket, 0);   /* no guest range can cover the sentinel */
+            if (sweep) {
+                for (unsigned i = 0; i < REC_BUCKETS; i += SWEEP_SLICE) sweep_overwritten_copies();
+                if (!ncopies) die("swept a live mark");
+                fx_mem[CTL_G + 64] ^= 1;
+                for (unsigned i = 0; i < REC_BUCKETS; i += SWEEP_SLICE) sweep_overwritten_copies();
+            }
+            copy_unlock_let_go();
+            if (!sweep) {
+                fx_bucket_visits = fx_remove_calls = 0;
+                if (k == 6) release_copies(0, UINT64_MAX);
+                else release_copies(CTL_G, CTL_G + 128);
+                if (k == 6 && fx_bucket_visits + fx_remove_calls != 1) die("unexpected full-range work");
+            }
+            fx_bucket_visits = fx_remove_calls = 0;
+            release_copies(0, UINT64_MAX);
+            if (nlive || ncopies || ndead != 1 || p->magic || prog_used != k ||
+                memcmp(copy, ops, sizeof ops) || memcmp(copy_progs(p), ids, 8 * k)) die("unsettled recording");
+            __atomic_store_n(&p->queued, 0, __ATOMIC_RELEASE);
+            release_copies(0, UINT64_MAX);
+            if (k == 2 && !sweep) printf("two full ranges with only pending retirement: %u visits\n", fx_bucket_visits);
+            if (fx_bucket_visits || fx_remove_calls) die("walked empty recording buckets");
+            if (ndead || prog_used || copy_bytes) die("settled recording");
+        }
+    }
+    printf("recording node allocations: %u / 12\n", node_allocations);
+    unsigned expected = 12;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (!pool_off()) expected = 4;
+#endif
+    if (node_allocations != expected) die("recording node allocation count");
+    fx_release_middle(1, 0, 64);
+    fx_release_middle(13, 0, 64);   /* interleaved addresses put a survivor inside the removed run */
+    fx_release_middle(13, 0, 4096);   /* 32 occupied buckets, in page order */
+    return 0;
 }
 void fx_open(void) {
     count_only = 1;
@@ -256,6 +595,13 @@ uint64_t fx_recording(void) {   /* (the game's: deferred texture binds of stage 
     return fx_end((nvn_cmd *)(fx_mem + CMD_G));
 }
 void fx_present(void) { const uint64_t none = 0; rx_nvn_submit(&none, 0); }
+int fx_invalid_commands(int truncated, int submit) {
+    fx_open();
+    Ctx c = {.x = {submit ? QUEUE_G : CMD_G, 2, truncated ? WINDOW - 8 : 0}};
+    if (submit) n_nvnQueueSubmitCommands(&c, NULL);
+    else n_nvnCommandBufferCallCommands(&c, NULL);
+    return 0;
+}
 uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by another: what the call adds to GetCommandMemoryUsed) */
     Ctx c;
     memset(&c, 0, sizeof c);
@@ -269,7 +615,54 @@ uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by a
     n_nvnCommandBufferBeginRecording(&c, NULL);
     const uint64_t hw0 = o->hw_used;
     inline_recording(o, called);
-    return o->hw_used - hw0;
+    const uint64_t charge = o->hw_used - hw0;
+    for (int copy = 0; copy <= 1; ++copy) {
+        watch_action = copy ? "copied" : "called";
+        nwatch_handles = 1;
+        const uint64_t start = o->hw_used;
+        void (*invoke)(Ctx *, void *) = copy ? n_nvnCommandBufferCopyCommands : n_nvnCommandBufferCallCommands;
+        c.x[1] = c.x[2] = 0;
+        cmd_reads = handle_checks = watches = 0;
+        invoke(&c, NULL);
+        if (cmd_reads || handle_checks || watches || o->hw_used != start) die("empty inline batch changed state");
+        c.x[1] = 8, c.x[2] = LIST_G + copy;   /* also exercise an unaligned array */
+        memset(fx_mem + c.x[2], 0, 64);
+        memcpy(fx_mem + c.x[2], &called, sizeof called);
+        invoke(&c, NULL);
+        printf("%s: command lookups %u, handle checks %u, watches %u\n", watch_action, cmd_reads, handle_checks, watches);
+        if (cmd_reads != 1 || handle_checks != 8 || watches != 8 || o->hw_used - start != 8 * charge)
+            die("incorrect inline batch");
+    }
+    /* A recording with a serial tail. All 33 filter indices are distinct. */
+    nwatch_handles = 0;
+    o->recording = 0;
+    n_nvnCommandBufferBeginRecording(&c, NULL);
+    c.x[1] = PROG_G, c.x[2] = 0x1f;
+    for (unsigned i = 0; i < 33; ++i) {
+        fx_prog()->serial = 42 + i;
+        n_nvnCommandBufferBindProgram(&c, NULL);
+    }
+    cmd_boundary(o, &host_rec, NOP_END);
+    o->recording = 0;
+    const unsigned count = host_rec.nprogs;
+    if (count != 33 && count != 0) die("inline source serials");
+    const size_t bytes = (size_t)(host_rec.cur - host_rec.seg);
+    uint8_t *batch = flatten(host_rec.seg, bytes, host_rec.progs, count);
+    n_nvnCommandBufferBeginRecording(&c, NULL);
+    const int64_t moved = prog_moved;
+    const uint64_t before = o->hw_used;
+    fx_inline_calls = 0;
+    inline_recording(o, (uintptr_t)batch);
+    printf("Rust calls to inline %u program serials: %u\n", count, fx_inline_calls);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (fx_inline_calls != 1) die("expected one inline call");
+#endif
+    if (host_rec.nprogs != count || prog_moved != moved + (count != 0) ||
+        o->hw_used - before != 33 * charge || memcmp(host_rec.seg + 8, batch + 8, bytes - 16))
+        die("inline transfer mismatch");
+    for (unsigned i = 0; i < count; ++i)
+        if (host_rec.progs[i] != 42 + i) die("inline serial order");
+    return charge;
 }
 void fx_submit(uint64_t h) {   /* (the game's nvnQueueSubmitCommands of one handle) */
     Ctx c;
@@ -287,6 +680,25 @@ void fx_submit_twice(uint64_t h) {   /* (one nvnQueueSubmitCommands naming the r
     n_nvnQueueSubmitCommands(&c, NULL);
 }
 int fx_mark_batch(void) {
+    /* One or eight different originals, and the final slot of a full batch. */
+    const uint64_t token = SUBMIT_MARK | 13;
+    copy_prefix originals[64] = {0};
+    uint64_t handles[64];
+    int made[64] = {0};
+    for (int n = 1; n <= 64; n *= 8) {
+        for (int i = 0; i < n; ++i) {
+            originals[i].queued = token;
+            handles[i] = (uintptr_t)(&originals[i] + 1);
+        }
+        fx_mark_calls = 0;
+        mark_held(handles, made, n, token, 11);
+        printf("Rust mark calls for %d originals: %u\n", n, fx_mark_calls);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        if (fx_mark_calls != 1) return 0;
+#endif
+        for (int i = 0; i < n; ++i)
+            if (originals[i].queued != 11) return 0;
+    }
     fx_arrays(1);
     uint64_t prior = fx_recording(), a = fx_recording(), b = fx_recording();
     fx_submit(prior);

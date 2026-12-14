@@ -10,6 +10,7 @@ namespace mkwvk {
 
 /// NVN's stages: vertex 0, fragment 1, geometry 2, tessellation 3 / 4, compute 5; NVN2's task 6 and mesh 7
 constexpr int kNvnStages = 8;
+constexpr uint32_t kPointerTable = 0x880;   // c0 byte offset, after the task and mesh storage bindings
 
 struct NvnState {
     nvn_prog prog{};
@@ -60,6 +61,7 @@ struct NvnState {
 // texture / sampler pool registrations (by handle id), as nvn_register_* keep them in the WebGPU renderer
 void register_texture(int id, const nvn_tex* t, const nvn_view* v);
 void register_sampler(int id, const nvn_samp_par* p);
+nvn_sampler_fn* transfer_sampler();
 /// (the same with a copy already checked: the replay thread's, in order with the submits)
 void register_texture_copy(int id, const nvn_tex& t, const nvn_view* v);
 void register_sampler_copy(int id, const nvn_samp_par& p);
@@ -70,7 +72,8 @@ bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view);
 void cs_slot_counts(const NvnState& s, uint32_t* tex, uint32_t* img);   // (longshot) the compute program's slot counts
 /// (longshot) set while a seed compute program is translated: its control section, which the c0 layout is read from in place of
 /// the bound program's (vk_bank.cpp)
-extern thread_local const uint8_t* seed_cs_control;
+void set_seed_cs_control(const uint8_t* control);
+bool has_seed_cs_control();
 bool sampler_of(int id, nvn_samp_par* p);
 /// Changes whenever a texture slot may resolve to another texture (a registration, a texture finalized)
 uint64_t registrations_generation();
@@ -86,8 +89,31 @@ void samplers_changed();
 
 /// One word of a driver constant bank (c0 / c2) as the NVN driver lays it out for the bound state
 uint32_t driver_bank_word(const NvnState& s, int bank, int stage, uint32_t offset);
+uint32_t shader_bank_word(const NvnState& s, int bank, int stage, uint32_t offset);
+bool try_shader_bank_range(const NvnState& s, int stage, uint32_t offset, nvn_bank_range& result);
+nvn_bank_range shader_bank_range(const NvnState& s, int stage, uint32_t offset);
 /// The first n bytes of a driver bank (what driver_bank_word gives, in one pass)
 void driver_bank_fill(const NvnState& s, int bank, int stage, uint8_t* d, uint32_t n);
+nvn_handle_bank_fn* transfer_handle_bank();
+nvn_constant_bank_fn* transfer_constant_bank();
+nvn_pointer_table_fn* transfer_pointer_table();
+nvn_control_layout_fn* transfer_control_layout();
+nvn_bank_word_fn* transfer_bank_word();
+nvn_bank_range_fn* transfer_bank_range();
+nvn_pick_key_fn* transfer_pick_key();
+nvn_match_pick_fn* transfer_match_pick();
+nvn_stage_end_fn* transfer_stage_end();
+nvn_code_key_fn* transfer_code_key();
+nvn_stage_info_fn* transfer_stage_info();
+nvn_handle_pair_fn* transfer_handle_pair();
+nvn_inline_range_fn* transfer_inline_range();
+nvn_user_words_fn* transfer_user_words();
+nvn_sampler_store_fn* transfer_sampler_store();
+nvn_texture_store_fn* transfer_texture_store();
+nvn_texture_answer_fn* transfer_texture_answer();
+nvn_handle_table_fn* transfer_handle_table();
+using PointerEntry = nvn_bank_range;
+const PointerEntry* pointer_table(const NvnState& s, int stage);
 /// A driver bank whole (0xA00 bytes)
 void driver_bank(const NvnState& s, int bank, int stage, uint8_t d[0xA00]);
 

@@ -11,15 +11,23 @@ ls_test(draw_stream_visibility SOURCES draw_stream_visibility.cpp NO_DOCTEST CUT
         dsv_stream dsv_flush dsv_begin dsv_submit NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk"
         FLAGS -Wno-missing-field-initializers WARN TIMEOUT 300)
 # (batch 11: the jitter tie bias: the rule and tie_bias_wanted; dynamic_state's bias over draws and frames)
-ls_test(jitter_tie_bias SOURCES jitter_tie_bias.cpp NO_DOCTEST CUTS tie_fns NEEDS vulkan_headers FLAGS -Wno-unused-parameter WARN)
-ls_test(jitter_tie_bias_replay SOURCES jitter_tie_bias.cpp NO_DOCTEST CUTS tie_camera tie_camera_fsr3 tie_fns_replay tie_dyn_types
-        tie_state_head tie_state_tail DEFINES TIE_REPLAY NEEDS vulkan_headers
+ls_test(jitter_tie_bias SOURCES jitter_tie_bias.cpp NO_DOCTEST CUTS tie_fns draw_maps NEEDS vulkan_headers FLAGS -Wno-unused-parameter WARN)
+set(tie_replay_case SOURCES jitter_tie_bias.cpp NO_DOCTEST CUTS tie_camera tie_camera_fsr3 tie_fns_replay tie_dyn_types
+        dyn_probe tie_state_head tie_state_tail draw_maps NEEDS vulkan_headers
         FLAGS -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function WARN)
+ls_test(jitter_tie_bias_replay ${tie_replay_case} DEFINES TIE_REPLAY)
+if(LS_CARGO)
+  ls_test(jitter_tie_bias_replay_rust ${tie_replay_case} LIBS ls_hos_nvn DEFINES TIE_REPLAY LS_NVN_PARITY)
+endif()
 ls_test(mask_history_retire SOURCES mask_history_retire.cpp CUTS mask_retire)
 ls_test(mesh_args_cleanup SOURCES mesh_args_cleanup.cpp NO_DOCTEST CUTS mesh_args FLAGS -O0 WARN)
 ls_test(history_guard SOURCES history_guard.cpp CUTS history_guard FLAGS -Wall -Wextra)
 # (batch 15-16: the pass start's and the game's barriers, vk_work.h's counts; the pass hazard; the last picks' textures)
-ls_test(pass_barrier SOURCES pass_barrier.cpp NO_DOCTEST CUTS pb_work pb_macros pb_barriers NEEDS vulkan_headers
+if(LS_CARGO)
+  set(pb_parity LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
+ls_test(pass_barrier SOURCES pass_barrier.cpp NO_DOCTEST CUTS pb_work pb_macros pb_barriers pb_flags NEEDS vulkan_headers
+        ${pb_parity}
         MUTANTS "the counts shared between threads" FLAGS -O1 -Wno-missing-field-initializers -Wno-unused-parameter -Wno-unused-function
         WARN TIMEOUT 120)
 ls_test(pass_hazard SOURCES pass_hazard.cpp NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
@@ -27,7 +35,11 @@ ls_test(pass_hazard SOURCES pass_hazard.cpp NEEDS vulkan_headers INCLUDES "${REP
 ls_test(recording_admission SOURCES recording_admission.cpp NO_DOCTEST NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" FLAGS -O1
         CUTS dsv_sim_turf_sample ra_recording_res ra_pool dsv_stream ra_bank_cache dsv_begin ra_bank_branch ra_descriptors)
 # (batch 21: the same program, pipeline and dynamic state kept)
-ls_test(same_draw SOURCES same_draw.cpp CUTS same_prog NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
+set(same_draw_case SOURCES same_draw.cpp CUTS same_prog tie_dyn_types dyn_probe draw_clear_rect NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
+ls_test(same_draw ${same_draw_case})
+if(LS_CARGO)
+  ls_test(same_draw_rust ${same_draw_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
 # (batch 25-26: vertex streams; RX_VK_CMD_FAST; RX_VK_DRAW_OVERHEAD_LEAN)
 ls_test(vertex_bind SOURCES vertex_bind.cpp NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
 ls_test(cmd_fast SOURCES cmd_fast.cpp CUTS cmdfast_tpl cmdfast_push cmdfast_pass cmdfast_hazards NEEDS vulkan_headers
@@ -38,7 +50,11 @@ ls_test(draw_overhead_lean SOURCES draw_overhead_lean.cpp CUTS dol_header dol_pu
         -Wno-unused-but-set-variable -Wno-unused-function WARN)
 # (batch 23-24: the table tracker's limit; the file's thread_locals light)
 ls_test(tls_objects OPTIMIZE SOURCES tls_objects.cpp)
-ls_test(uint8_quads SOURCES uint8_quads.cpp CUTS uint8_quads u8_restart FLAGS -Wno-unused-variable)
+set(quads_case SOURCES uint8_quads.cpp CUTS uint8_quads FLAGS -Wno-unused-variable)
+ls_test(uint8_quads ${quads_case})
+if(LS_CARGO)
+  ls_test(uint8_quads_rust ${quads_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
 # (RX_VK_CLEAR_LOAD_OP: full-rect clears wait for their pass and go out as its LOAD_OP_CLEAR)
 ls_test(clear_load_op SOURCES clear_load_op.cpp CUTS clo_pending clo_pass_open clo_match clo_begin clo_pending_clears
         clo_after_draws clo_hazards clo_color clo_depth clo_end clo_flush clo_depth_loop clo_reader NEEDS vulkan_headers
@@ -50,8 +66,12 @@ foreach(mode IN ITEMS rebase bind)
   else()
     set(rebase_value 1)
   endif()
-  ls_test(u8_draw_${mode} SOURCES u8_draw.cpp NO_DOCTEST CUTS u8_tail u8_helpers ARGS ${mode} ENV RX_VK_INDEX_REBASE=${rebase_value}
+  set(u8_case SOURCES u8_draw.cpp NO_DOCTEST CUTS u8_tail u8_helpers ARGS ${mode} ENV RX_VK_INDEX_REBASE=${rebase_value}
           FLAGS -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter -Wno-unused-but-set-variable)
+  ls_test(u8_draw_${mode} ${u8_case})
+  if(LS_CARGO)
+    ls_test(u8_draw_${mode}_rust ${u8_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+  endif()
 endforeach()
 ls_test(u8_notes SOURCES u8_notes.cpp NO_DOCTEST CUTS u8_notes)
 ls_test(u8_gpu_write SOURCES u8_gpu_write.cpp NO_DOCTEST CUTS u8_gpu_write)

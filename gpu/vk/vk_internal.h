@@ -423,6 +423,7 @@ VkResult memory_sparse_bind(const VkBindSparseInfo& si, bool idle, uint64_t* sig
 void memory_sparse_done(uint64_t value);   // (vk_memory.cpp: the CPU waits until the binds' timeline reaches it)
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)
 uint64_t memory_page_stamp(uint64_t gpu); // (that address's page only)
+nvn_pool_bounds gpu_pool_bounds(uint64_t gpu);
 uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holding that address ends, 0: in none (vk_memory.cpp)
 uint64_t gpu_pool_start(uint64_t gpu); // (EvilOOT) and where it begins
 uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool);   // (longshot) how much of a range from gpu one import can hold (vk_memory.cpp)
@@ -559,6 +560,8 @@ uint64_t memory_pages_collected();                  // (statistics)
 /// An NVN format as Vulkan stores it (vk_formats.cpp): ASTC is decoded to RGBA8, block_w x block_h
 /// Bytes per block and block size of an NVN format (ASTC blocks are 16 bytes)
 int nvn_block_size(int format, int* bw, int* bh);
+int astc_native();
+int r5g5b5a1_sampled();
 
 struct VkFormatInfo {
     VkFormat format;
@@ -566,6 +569,18 @@ struct VkFormatInfo {
     int block_w, block_h;
 };
 VkFormatInfo vk_format(int nvn_format);
+nvn_vk_format_fn* transfer_format();
+nvn_game_barrier_fn* transfer_game_barrier();
+nvn_mesh_copies_fn* transfer_mesh_copies();
+nvn_fragment_mask_fn* transfer_fragment_mask();
+const nvn_vertex_formats* transfer_vertex_formats();
+nvn_quad_indices_fn* transfer_quad_indices();
+nvn_u8_extent_fn* transfer_u8_extent();
+nvn_u8_widen_fn* transfer_u8_widen();
+const nvn_draw_maps* transfer_draw_maps();
+nvn_dynamic_fn* transfer_dynamic();
+nvn_raster_values_fn* transfer_raster_values();
+nvn_clear_rect_fn* transfer_clear_rect();
 bool is_depth_format(VkFormat f);
 bool has_stencil(VkFormat f);
 

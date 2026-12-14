@@ -3,15 +3,46 @@
 // (RX_VK_CAPTURE=0) keeps every answer raw. One process each: canonical_answer reads the switch once.
 #include "check.h"
 #include <memory>
+#include <span>
+#include "flat_map.h"
 #include "vk_shader.h"
 namespace mkwvk {
 static uint32_t handles[3]{};
+static unsigned reads;
 static uint8_t answers[4]{0, 2, 2, 2};
 uint32_t driver_bank_word(const NvnState&, int, int, uint32_t offset) { return handles[offset / 8]; }
-uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t, uint32_t offset) { return handles[offset / 8]; }
-uint32_t stage_handle(const NvnState&, const Stage&, uint32_t, uint32_t) { std::abort(); }
-uint8_t texture_answer(uint32_t h) { return h ? answers[h] : 0xff; }
+uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t, uint32_t offset) { ++reads; return handles[offset / 8]; }
+uint32_t stage_c2_pair(const NvnState& s, const Stage& st, uint32_t a, uint32_t b, uint32_t left, uint32_t right) {
+    return (stage_cbuf_word(s, st, 2, a) << left) | (stage_cbuf_word(s, st, 2, b) << right);
+}
+uint32_t stage_handle(const NvnState&, const Stage&, uint32_t program, uint32_t) {
+    if (program != 7) std::abort();
+    ++reads;
+    return handles[0];
+}
+uint8_t texture_answer(uint32_t h) { return h ? answers[h & 0xfffff] : 0xff; }
 uint32_t texture_slot_version(int id) { return 10 + id; }
+static unsigned classifications, selections;
+static const Program* selected;
+void logf(const char*, ...) {}
+const program_hooks::Table* program_hooks_now() { return nullptr; }
+const Program* mesh_program_for(const NvnState&, const uint8_t*, bool) { std::abort(); }
+uint64_t registrations_generation() { return 0; }
+uint64_t ub_generation() { return 0; }
+uint64_t turf_program_key(uint64_t key, bool actor) { return key ^ uint64_t(actor); }
+#ifdef LS_NVN_PARITY
+extern "C" nvn_pick_key_fn hos_nvn_replay_pick_key;
+extern "C" nvn_match_pick_fn hos_nvn_replay_match_pick;
+nvn_pick_key_fn* transfer_pick_key() { return hos_nvn_replay_pick_key; }
+nvn_match_pick_fn* transfer_match_pick() { return hos_nvn_replay_match_pick; }
+#else
+nvn_pick_key_fn* transfer_pick_key() { return nullptr; }
+nvn_match_pick_fn* transfer_match_pick() { return nullptr; }
+#endif
+const Program* program_pick(const NvnState&, ProgramKind, const uint8_t*, bool) {
+    ++selections;
+    return selected;
+}
 #include "cut/program_answers.inc"
 }   // namespace mkwvk
 using namespace mkwvk;
@@ -41,6 +72,122 @@ static std::unique_ptr<Program> sampled(bool depth, bool integer = false, bool f
 }
 static NvnState s{};
 static void record(Program& p) { record_answers(p, s); }
+
+TEST_CASE("changing bindings reuse a ready variant until its answers change") {
+    unbind();
+    bind();
+    auto a = image(ImageFormat::Typeless, false);
+    record(*a);
+    a->ready = true;
+    selected = a.get();
+    NvnState draw{};
+    draw.has_prog = true;
+    uint8_t colors[8]{};
+    classifications = selections = reads = 0;
+    auto pick = [&] {
+        ++draw.bind_gen;
+        ++draw.tex_gen[0];
+        return program_for(draw, ProgramKind::Graphics, colors);
+    };
+    for (unsigned i = 0; i < 128; ++i) {
+        handles[0] = 1 + (i & 1);
+        REQUIRE(pick() == a.get());
+    }
+    std::printf("128 picks: %u slow, %u descriptor reads, %u classifications\n", selections, reads, classifications);
+    CHECK(selections == 1);
+    CHECK(reads == 3 * 128);
+    CHECK(classifications == 3);
+    reads = 0;
+    ++draw.bind_gen;
+    CHECK(program_for(draw, ProgramKind::Graphics, colors) == a.get());
+    CHECK(reads == 0);
+    handles[0] = 0;
+    CHECK(pick() == a.get());
+    CHECK(reads == 4);   // slot zero still needs the original sampler bits
+    auto b = sampled(false);
+    b->stages[0].info.texture_descriptors[0].cbuf_index = 3;
+    handles[0] = 1;
+    answers[1] = 131;
+    record(*b);
+    b->ready = true;
+    selected = b.get();
+    CHECK(pick() == b.get());
+    CHECK(selections == 2);
+    reads = 0;
+    ++draw.bind_gen;
+    CHECK(program_for(draw, ProgramKind::Graphics, colors) == b.get());
+    CHECK(reads == 1);
+    reads = 0;
+    handles[0] = 2;
+    answers[2] = 131;
+    CHECK(pick() == b.get());
+    CHECK(reads == 2);   // a user bank must be read again during validation
+    CHECK(selections == 2);
+    picks.clear();
+    prog_fast[0] = prog_fast[1] = {};
+    selected = nullptr;
+    unbind();
+}
+
+TEST_CASE("a changed pick uses each direct c2 answer once") {
+    unbind();
+    bind();
+    auto p = image(ImageFormat::Typeless, false);
+    record(*p);
+    std::vector<uint32_t> now;
+    handles[0] = 0x300002;
+    reads = 0;
+    answer_handles(s, *p, now);
+    CHECK(still_valid(s, *p, now));
+    CHECK(reads == 3);
+    answers[2] = 131;
+    CHECK_FALSE(still_valid(s, *p, now));
+    CHECK(reads == 3);
+    answers[2] = 2;
+    reads = 0;
+    CHECK(still_valid(s, *p, std::span{now}.first(5)));
+    CHECK(reads == 1);
+
+    // At slot zero the sampler bits still distinguish a bound handle from none.
+    for (uint32_t h : {0u, 0x300000u}) {
+        handles[0] = h;
+        answer_handles(s, *p, now);
+        reads = 0;
+        CHECK(still_valid(s, *p, now) == (h == 0));
+        CHECK(reads == 1);
+    }
+    // Only the directly bound pair may use the saved ID. A user word can change.
+    auto& d = p->stages[0].info.texture_descriptors[0];
+    d.has_secondary = true;
+    d.secondary_cbuf_index = 2;
+    d.secondary_cbuf_offset = 8;
+    d.secondary_shift_left = 20;
+    handles[0] = 1;
+    answer_handles(s, *p, now);
+    reads = 0;
+    CHECK(still_valid(s, *p, now));
+    CHECK(reads == 0);
+    d.secondary_cbuf_index = 3;
+    answer_handles(s, *p, now);
+    reads = 0;
+    CHECK(still_valid(s, *p, now));
+    CHECK(reads == 2);
+    d.has_secondary = false;
+    d.cbuf_index = 3;
+    answer_handles(s, *p, now);
+    handles[0] = 2;
+    answers[2] = 131;
+    CHECK_FALSE(still_valid(s, *p, now));
+    d.cbuf_index = 2;
+    d.handle_program = 7;
+    handles[0] = 1;
+    answer_handles(s, *p, now);
+    reads = 0;
+    handles[0] = 2;
+    CHECK_FALSE(still_valid(s, *p, now));
+    CHECK(reads == 1);
+    unbind();
+}
 
 #ifdef ANSWERS_STRICT   // (not STRICT: Windows' headers define that one)
 TEST_CASE("RX_VK_CAPTURE=0: every answer compared and recorded raw") {

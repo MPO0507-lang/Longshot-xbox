@@ -143,8 +143,25 @@ static void memory_stamp_gpu(uint64_t guest_addr, uint64_t size) { stamps.push_b
 std::vector<Range> u8_clear_writes;
 void u8_writes_note_gpu(uint64_t gpu, uint64_t size, const uint8_t* = nullptr) { u8_clear_writes.push_back({gpu, size}); }
 #include "cut/inline_write.inc"
-#include "cut/wo_fill.inc"
 #include "cut/occ_payload.inc"
+#ifdef LS_NVN_PARITY
+extern "C" nvn_clear_buffer_fn hos_nvn_replay_clear_buffer;
+extern "C" nvn_copy_cpu_fn hos_nvn_replay_copy_cpu;
+extern "C" nvn_fill_cpu_fn hos_nvn_replay_fill_cpu;
+static const nvn_replay_ops test_ops = [] {
+    nvn_replay_ops ops{};
+    ops.clear_buffer = hos_nvn_replay_clear_buffer;
+    ops.copy_cpu = hos_nvn_replay_copy_cpu;
+    ops.fill_cpu = hos_nvn_replay_fill_cpu;
+    return ops;
+}();
+static std::atomic<const nvn_replay_ops*> replay_ops{&test_ops};
+#else
+static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
+#endif
+#include "cut/wo_decode_clear.inc"
+#include "cut/wo_copy_cpu.inc"
+#include "cut/wo_fill.inc"
 static void clear_buf(VkCommandBuffer cmd, uint64_t dst, uint64_t size, uint32_t value) {   // (replay()'s NOP_CLEAR_BUF case)
     nvn_p_clear_buf p{};
     p.dst = dst, p.size = size, p.value = value;
@@ -252,6 +269,92 @@ TEST_CASE("the replay's writes of guest memory keep command order") {
     CHECK(broken.empty());
 }
 
+TEST_CASE("out-of-pool copies keep forward chunk order and stop at either failure") {
+    constexpr uint64_t chunk = 65536;
+    static int fail, calls;
+    static bool valid;
+    static std::vector<uint8_t> data;
+    const auto read = [](uint64_t at, void* dst, uint64_t n) -> int {
+        if (calls >= 6 || (calls & 1) || at != calls / 2 * chunk || n != (at == 2 * chunk ? 3 : chunk))
+            return valid = false;
+        if (++calls == fail) return 0;
+        std::memcpy(dst, data.data() + at, n);
+        return 1;
+    };
+    const auto write = [](uint64_t at, const void* src, uint64_t n) -> int {
+        if (calls >= 6 || !(calls & 1) || at != calls / 2 * chunk + 1 || n != (at == 2 * chunk + 1 ? 3 : chunk))
+            return valid = false;
+        if (++calls == fail) return 0;
+        std::memcpy(data.data() + at, src, n);
+        return 1;
+    };
+    const auto ops = replay_ops.load();
+    const auto copy = ops ? ops->copy_cpu : copy_buffer_cpu;
+    for (fail = 0; fail <= 6; ++fail) {
+        data = bytes(2 * chunk + 4, 17);
+        auto expected = data;
+        valid = true;
+        calls = 0;
+        copy(0, 1, 0, read, write);
+        CHECK(calls == 0);
+        copy(0, 1, data.size() - 1, read, write);
+        CHECK(valid);
+        CHECK(calls == (fail ? fail : 6));
+        const int written = fail ? (fail - 1) / 2 : 3;
+        for (int i = 0; i < written; ++i) {
+            auto* p = expected.data() + i * chunk;
+            std::memmove(p + 1, p, i == 2 ? 3 : chunk);
+        }
+        CHECK(data == expected);
+    }
+}
+
+TEST_CASE("a clear crossing into a gap keeps its word phase through full and partial CPU writes") {
+    for (uint64_t phase = 0; phase < 4; ++phase) {
+        reset();
+        const auto start = 0x30000 - phase;
+        const auto size = phase + 8195;
+        clear_buf(kCb, start, size, 0x11223344);
+        REQUIRE(cpu_writes.size() == 3);
+        CHECK(cpu_writes[0].n == 4096);
+        CHECK(cpu_writes[1].n == 4096);
+        CHECK(cpu_writes[2].n == 3);
+        CHECK(covers(cpu_writes, 0x30000, 8195));
+        CHECK(covers(stamps, start, phase));
+        submit();
+        CHECK(holds(start, cleared(size, 0x11223344)));
+        CHECK(guest[start - 1] == old_byte(start - 1));
+        CHECK(guest[start + size] == old_byte(start + size));
+        CHECK(broken.empty());
+    }
+}
+
+TEST_CASE("buffer clear planning never mirrors and replay respects the configured limit") {
+    for (uint64_t size : {0ull, 1ull, 3ull, 4ull, 8ull, 255ull, 256ull, 257ull, ~0ull}) {
+        const nvn_p_clear_buf cmd{0x10400, size, 0x12345678, 0};
+        const auto* a = reinterpret_cast<const uint8_t*>(&cmd);
+        for (uint32_t n = 0; n <= sizeof cmd; ++n) {
+            const auto c = payload<nvn_p_clear_buf>(a, n);
+            CHECK(decode_buffer_clear(a, n) == (c.size ? NVN_CLEAR_GPU : NVN_CLEAR_EMPTY));
+            for (uint64_t limit : {0ull, 8ull, 256ull, 257ull}) {
+                uint32_t words[64];
+                std::fill_n(words, 64, ~0u);
+                nvn_p_clear_buf out;
+                const auto action = decode_buffer_clear(a, n, &out, words, limit);
+                const bool mirror = c.size && c.size <= limit;
+                CHECK(action == (mirror ? NVN_CLEAR_MIRROR : c.size ? NVN_CLEAR_GPU : NVN_CLEAR_EMPTY));
+                CHECK(!std::memcmp(&c, &out, sizeof c));
+                const auto changed = std::count(words, words + 64, c.value);
+#ifdef LS_NVN_PARITY
+                CHECK(changed == (mirror ? (std::min<uint64_t>(c.size, 256) + 3) / 4 : 0));
+#else
+                CHECK(changed == (mirror ? 64 : 0));
+#endif
+            }
+        }
+    }
+}
+
 TEST_CASE("NOP_CLEAR_BUF keeps command order; small clears also on the CPU, in stream order") {
     // (address, size, value; a draw reads it first; on the CPU and stamped as the GPU's: 1 yes, 0 no, -1 not asked; fills
     // (-1: not asked), and no copy with them; no room in the stream)
@@ -260,7 +363,9 @@ TEST_CASE("NOP_CLEAR_BUF keeps command order; small clears also on the CPU, in s
                        C{0x10202, 0x3ff, 0x11223344, true, 0, 1, -1, false},    // (unaligned)
                        C{0x1fffd, 0x107, 0xa1b2c3d4, false, -1, -1, -1, false}, // (two pools from unaligned: the value's phase kept)
                        C{0x10400, 0x400, 0x5a5a0f0f, false, -1, 1, 1, false},   // (aligned in one pool: one fill)
-                       C{0x10400, 16, 0x01020304, false, 1, 0, 1, false},       // (small: the counters' clears)
+                       C{0x10400, 8, 0x01020304, false, 1, 0, 1, false},        // (small: the counters' clears)
+                       C{0x10401, 7, 0x01020304, false, 1, 0, -1, false},
+                       C{0x10400, 16, 0x01020304, false, 1, 0, 1, false},
                        C{0x1fff8, 16, 0x01020304, false, 1, 0, 2, false},       // (small, two pools: a fill each)
                        C{0x30100, 0x400, 0x77777777, false, 1, 0, 0, false},    // (outside every pool)
                        C{0x10202, 0x3ff, 0x11223344, false, 1, 0, 0, true}}) {  // (unaligned, no room: the whole on the CPU)

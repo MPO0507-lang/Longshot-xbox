@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "../render/rx_nvn.h"
 
 namespace mesh_conv {
 
@@ -47,11 +48,7 @@ constexpr bool still_holds(uint64_t pos, uint64_t start, uint64_t ring) { return
 // ---- the batch at a barrier of the game's (RX_VK_MESH_CONV=2) ----
 
 /// An indirect mesh draw the batch converts: its op in the stream (what identifies it when draw() gets to it) and its arguments
-struct Item {
-    const void* op = nullptr;
-    uint64_t indirect = 0;
-    int32_t max = 0, stride = 0;
-};
+using Item = nvn_mesh_item;
 
 /// What a stream op does to the batch's arguments read early, at the barrier, instead of at the draw. (Stop is 0, so that a
 /// table entry nobody set is Stop)
@@ -97,12 +94,12 @@ inline Stop scan(const Ops& ops, const uint8_t* p, const uint8_t* end, std::vect
     uint64_t bytes = 0;
     for (;;) {
         if (at) *at = p;
-        if (p == end) return kStopEnd;
+        if (p == end || (end && end - p < 8)) return kStopEnd;
         uint32_t h[2];
         std::memcpy(h, p, sizeof h);
         if (h[0] == ops.end) return kStopEnd;
         if (h[0] == ops.barrier) return kStopBarrier;
-        if (h[1] < 8) return kStopEnd;   // (a broken record: nothing after it is read)
+        if (h[1] < 8 || (end && h[1] > size_t(end - p))) return kStopEnd;
         switch (kind_of(ops, h[0])) {
         case OpKind::Stop:
             if (stop_op) *stop_op = h[0];

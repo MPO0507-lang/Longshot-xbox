@@ -117,7 +117,7 @@ inline constexpr uint32_t kSsboTable[kNvnStages] = {0x110, 0x510, 0x410, 0x210, 
 [[gnu::always_inline]] inline bool c0_ssbo_can_read(int ns, uint32_t cbuf_index, uint32_t off) {
     if ((unsigned)ns >= (unsigned)kNvnStages || cbuf_index != 0) return false;
     const uint32_t base = kSsboTable[ns];
-    return base != 0 && off >= base && off + 16u <= base + 256u && ((off - base) & 15u) == 0;
+    return base != 0 && off - base < 256u && ((off - base) & 15u) == 0;
 }
 
 [[gnu::always_inline]] inline void c0_ssbo_read(const NvnState& s, int ns, uint32_t off, uint64_t* addr_out,

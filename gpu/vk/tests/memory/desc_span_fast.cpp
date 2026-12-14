@@ -2,6 +2,7 @@
 // the non-wiping tex_desc_memo.h, ub_overlay's empty exit (vk_replay.cpp) and update_ubo_descriptors' skip (vk_draw.cpp),
 // each against the switch off; over stub vk_state.h, vk_internal.h, vk_shader.h and vk_texture.h (desc_span_stubs/).
 #include "gpu/vk/compat/longshot_env.h"
+#include "gpu/render/rx_nvn.h"
 #include "check.h"
 #include "std_all.h"
 #include <utility>
@@ -478,6 +479,8 @@ static uint64_t test_alloc(uint64_t, uint64_t) {
     g_alloc_calls++;
     return 0;
 }
+static nvn_ub_gap_fn* transfer_ub_gap() { return nullptr; }
+static nvn_ub_word_fn* transfer_ub_word() { return nullptr; }
 #include "cut/ds_ub_overlay.inc"
 
 TEST_CASE("ub_overlay leaves at once with nothing to overlay") {
@@ -497,6 +500,20 @@ TEST_CASE("ub_overlay leaves at once with nothing to overlay") {
     EXPECT(ub_overlay(0x2000, 16, buf, test_alloc, 16) == 0);
     EXPECT(g_alloc_calls == 1);
     EXPECT(buf[0] == 1 && buf[1] == 2 && buf[2] == 3 && buf[3] == 4 && buf[4] == 0xAA);
+    g_cap_view_reads = 0;
+    EXPECT(ub_overlay(0x2000, 16, buf, test_alloc, 16) == 0);
+    CHECK(g_cap_view_reads == 1);
+    CHECK(g_alloc_calls == 1);
+    g_cap_view_reads = 0;
+    EXPECT(ub_overlay(0x2100, 16, buf, test_alloc, 16) == UINT64_MAX);
+    CHECK(g_cap_view_reads == 0);
+    CHECK(g_alloc_calls == 1);
+    // A view change while allocating invalidates the copy for the next lookup.
+    ++g_cap_view;
+    auto changing = [](uint64_t, uint64_t) { ++g_cap_view; return uint64_t{0}; };
+    EXPECT(ub_overlay(0x2000, 16, buf, changing, 16) == 0);
+    EXPECT(ub_overlay(0x2000, 16, buf, test_alloc, 16) == 0);
+    EXPECT(g_alloc_calls == 2);
 }
 } // namespace ub_test
 namespace ubo_test {
@@ -535,11 +552,12 @@ static void init_writer(DescWriter& w, const NvnState& s, const Program& p) {
         const VkDescriptorBufferInfo bi = uniform_range(s, p.stages[0], slot);
         w.bufs.push_back(bi);
         const nvn_p_bind_buf& u = s.ubo[0][k];
-        w.ubo_entries.push_back({k, k, 0, (uint8_t)slot, 0, u.addr, u.size, g_ub_gen, g_bind_stamp, g_cap_view, bi});
+        w.ubo_entries.push_back({k, k, 0, (uint8_t)slot, 0, u.addr, u.size, g_ub_gen, g_bind_stamp, g_cap_view});
     }
 }
 
 TEST_CASE("update_ubo_descriptors resolves only changed UBOs, the same as without the switch") {
+    EXPECT(sizeof(DescWriter::UboEntry) == 56);
     Program p;
     p.stages.push_back(Stage{0});
     NvnState s{};

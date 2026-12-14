@@ -371,28 +371,18 @@ NV(nvnDeviceRegisterFastClearColor) { RET(0); }   /* "not registered": the game 
 NV(nvnDeviceRegisterFastClearColori) { RET(0); }
 NV(nvnDeviceRegisterFastClearColorui) { RET(0); }
 NV(nvnDeviceRegisterFastClearDepth) { RET(0); }
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-NV(nvnDeviceGetImageHandle) { RET(hos_nvn_texture_handle(I(1), 0)); }
-NV(nvnDeviceGetTexelFetchHandle) { RET(hos_nvn_texture_handle(I(1), 0)); }
-NV(nvnDeviceGetSeparateTextureHandle) { RET(hos_nvn_texture_handle(I(1), 0)); }
-NV(nvnDeviceGetSeparateSamplerHandle) { RET(hos_nvn_sampler_handle(I(1))); }
-#else
+/* Device handles use only x0 through x2. The table selects the Rust handlers directly. */
 NV(nvnDeviceGetImageHandle) { RET((uint64_t)I(1)); }
 NV(nvnDeviceGetTexelFetchHandle) { RET((uint64_t)I(1)); }
 NV(nvnDeviceGetSeparateTextureHandle) { RET((uint64_t)I(1)); }
 NV(nvnDeviceGetSeparateSamplerHandle) { RET((uint64_t)I(1) << 20); }
-#endif
 /* combined handle = texture id (20 bits) | sampler id << 20: the Maxwell layout, which the shaders' handle reads expect */
 NV(nvnDeviceGetTextureHandle) {
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    RET(hos_nvn_texture_handle(I(1), I(2)));
-#else
     const int t = I(1), s = I(2);
     /* The SDK sign-extends both ids before combining them, and texture 0 always means no handle.
        A missing texture can have id -1 (Castle Town's guard house): it stays the all-ones sentinel,
        rather than stopping the game here. Keep the signed ids, including their upper bits. */
     RET(t ? (uint64_t)t | (uint64_t)s << 20 : 0);
-#endif
 }
 NV(nvnDeviceInstallDebugCallback) {}
 NV(nvnDeviceSetWindowOriginMode) {
@@ -1763,7 +1753,6 @@ NV(nvnSamplerGetCompare) { sampler_pair(c, hos_nvn_sampler_get_modes(&sampler_ob
 NV(nvnSamplerGetBorderColor) { hos_nvn_sampler_get_border(sampler_object(c, 0), sampler_color(c)); }
 NV(nvnSamplerGetMaxAnisotropy) { retf(c, hos_nvn_sampler_get_anisotropy(&sampler_object(c, 0)->p)); }
 NV(nvnSamplerGetReductionFilter) { RET(hos_nvn_sampler_get_modes(&sampler_object(c, 0)->p).reduction); }
-NV(nvnSamplerGetDebugID) { RET(U64(0)); }
 #else
 #define SB(x) (&((nvn_samp_builder *)(x))->p)
 #define CSB(x) (&((const nvn_samp_builder *)(x))->p)
@@ -1813,8 +1802,8 @@ NV(nvnSamplerGetCompare) { *(int *)P(1) = CSP(P(0))->cmp_mode; *(int *)P(2) = CS
 NV(nvnSamplerGetBorderColor) { memcpy(PN(1, 16), CSP(P(0))->border, 16); }
 NV(nvnSamplerGetMaxAnisotropy) { retf(c, CSP(P(0))->aniso); }
 NV(nvnSamplerGetReductionFilter) { RET(CSP(P(0))->reduction); }
-NV(nvnSamplerGetDebugID) { RET(U64(0)); }
 #endif
+NV(nvnSamplerGetDebugID) { RET(U64(0)); }
 
 /* ---- programs: the stages' code addresses and control sections (translated by the replay) ---- */
 static nvn_prog *program_object(Ctx *c) {
@@ -2329,15 +2318,6 @@ static int pool_off(void) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
 _Static_assert(POOL_MIN == 6 && POOL_MAX == 26 && POOL_KEEP == (64ull << 20), "hos-nvn recording pool");
 static unsigned pool_class(size_t n) { return hos_nvn_pool_class(n); }
-static void *pool_get(size_t n, unsigned *cls, const char *what) {
-    if (pool_off()) {
-        *cls = POOL_MAX + 1;
-        return hos_xmalloc(n, what);
-    }
-    void *block = hos_nvn_pool_take(n, cls);
-    if (block) return block;
-    return hos_xmalloc(*cls > POOL_MAX ? n : (size_t)1 << *cls, what);
-}
 static void pool_put(void *b, unsigned cls) {
     if (b && !hos_nvn_pool_put(b, cls)) free(b);
 }
@@ -2390,34 +2370,48 @@ typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t *progs; uint
 #define PSEEN 64   /* (rec_prog's filter: PSEEN words before progs, in its allocation; none while nothing is listed) */
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
-static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
+static cmd_rec *cmd_chunks[CMD_CHUNKS];
 static SRWLOCK cmd_lock = SRWLOCK_INIT;
-static uint32_t cmd_next = 1, *cmd_free;     /* (slot 0: none) */
+static uint32_t cmd_next = 1;   /* (slot 0: none) */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+_Static_assert(CMD_CHUNK_BITS == 10 && CMD_CHUNKS == 4096 && offsetof(cmd_rec, owner) == 0 &&
+               offsetof(cmd_rec, seg) == 8 && offsetof(cmd_rec, cur) == 16 && offsetof(cmd_rec, end) == 24 &&
+               offsetof(cmd_rec, progs) == 32 && offsetof(cmd_rec, nprogs) == 40 &&
+               offsetof(cmd_rec, cap_progs) == 44 && offsetof(cmd_rec, plock) == 48, "hos-nvn command slot");
+static uint32_t cmd_available;
+#else
+static uint32_t *cmd_free;
 static size_t ncmd_free, cap_cmd_free;
+#endif
 static cmd_rec *cmd_slot(uint32_t s) {
     if (!s || (s >> CMD_CHUNK_BITS) >= CMD_CHUNKS) return NULL;
-    cmd_rec *k = cmd_chunks[s >> CMD_CHUNK_BITS];
+    cmd_rec *k = __atomic_load_n(&cmd_chunks[s >> CMD_CHUNK_BITS], __ATOMIC_ACQUIRE);
     return k ? &k[s & ((1u << CMD_CHUNK_BITS) - 1)] : NULL;
 }
 static cmd_rec *cmd_adopt(nvn_cmd *o) {
     const uint64_t me = h2g(o);
     AcquireSRWLockExclusive(&cmd_lock);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    const uint32_t s = hos_nvn_cmd_claim(cmd_chunks, sizeof(cmd_rec), &cmd_next, &cmd_available, me, hos_xcalloc);
+    if (!s) die("too many command buffers");
+    cmd_rec *r = cmd_slot(s);
+#else
     const uint32_t s = ncmd_free ? cmd_free[--ncmd_free] : cmd_next++;
     if ((s >> CMD_CHUNK_BITS) >= CMD_CHUNKS) die("too many command buffers");
     if (!cmd_chunks[s >> CMD_CHUNK_BITS]) {
         cmd_rec *k = (cmd_rec *)hos_xcalloc((size_t)1 << CMD_CHUNK_BITS, sizeof *k, "native NVN: command buffer table");
-        cmd_chunks[s >> CMD_CHUNK_BITS] = k;
+        __atomic_store_n(&cmd_chunks[s >> CMD_CHUNK_BITS], k, __ATOMIC_RELEASE);
     }
     cmd_rec *r = cmd_slot(s);
-    memset(r, 0, sizeof *r);
-    r->owner = me;
+    __atomic_store_n(&r->owner, me, __ATOMIC_RELEASE);
+#endif
     ReleaseSRWLockExclusive(&cmd_lock);
     o->slot = s;
     return r;
 }
 static cmd_rec *cmd_host(nvn_cmd *o) {
     cmd_rec *r = cmd_slot(o->slot);
-    if (r && r->owner == h2g(o)) return r;
+    if (r && __atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) == h2g(o)) return r;
     static volatile LONG told;
     if (o->slot && InterlockedIncrement(&told) <= 4)
         hos_log("nvn: command buffer %#llx names slot %u, which is not its own: a new one", (unsigned long long)h2g(o), o->slot);
@@ -2426,8 +2420,9 @@ static cmd_rec *cmd_host(nvn_cmd *o) {
 static volatile LONG64 seg_bytes, seg_count;   /* (the command buffers' segments, for the recordings' log line) */
 static void rec_progs_let_go(cmd_rec *r);
 static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffer back */
-    cmd_rec *r = cmd_slot(o->slot);
-    if (!r || r->owner != h2g(o)) {
+    const uint32_t slot = o->slot;
+    cmd_rec *r = cmd_slot(slot);
+    if (!r || __atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != h2g(o)) {
         o->slot = 0;
         return;
     }
@@ -2439,12 +2434,17 @@ static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffe
         pool_put(r->seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(r->end - r->seg)));
     }
     AcquireSRWLockExclusive(&cmd_lock);
-    memset(r, 0, sizeof *r);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    hos_nvn_cmd_recycle(r, slot, &cmd_available);
+#else
+    __atomic_store_n(&r->owner, 0, __ATOMIC_RELEASE);
+    memset((uint8_t *)r + offsetof(cmd_rec, seg), 0, offsetof(cmd_rec, plock) - offsetof(cmd_rec, seg));
     if (ncmd_free == cap_cmd_free) {
         cap_cmd_free = cap_cmd_free ? cap_cmd_free * 2 : 256;
         cmd_free = (uint32_t *)hos_xrealloc(cmd_free, cap_cmd_free * sizeof *cmd_free, "native NVN: command buffer table");
     }
-    cmd_free[ncmd_free++] = o->slot;
+    cmd_free[ncmd_free++] = slot;
+#endif
     ReleaseSRWLockExclusive(&cmd_lock);
     o->slot = 0;
 }
@@ -2492,36 +2492,43 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { nvn_op_hdr h = {op
 static void cmd_reserve_rec(cmd_rec *o, size_t need) {
     if (o->seg && need <= PTRDIFF_MAX && need + OP_RESERVE <= (size_t)(o->end - o->cur)) return;
     const size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
+    const size_t old = o->seg ? (size_t)(o->end - o->seg) : 0;
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
     _Static_assert(OP_RESERVE == 24, "hos-nvn recording reserve");
-    const size_t cap = hos_nvn_segment_capacity(used, need);
-    if (!cap) die("recording segment too large");
+    const nvn_segment_growth growth = hos_nvn_segment_grow(o->seg, old, used, need, pool_off(), hos_xmalloc);
+    if (!growth.base) die("recording segment too large");
+    if (growth.discard) free(growth.discard);
+    uint8_t *b = growth.base;
+    const size_t cap = growth.capacity;
 #else
     if (need > PTRDIFF_MAX - OP_RESERVE || used > PTRDIFF_MAX - OP_RESERVE - need) die("recording segment too large");
-    size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
-    if (!cap) cap = 64 << 10;
+    size_t cap = old ? old : 64 << 10;
     while (used + need + OP_RESERVE > cap) cap *= 2;
     if (cap > PTRDIFF_MAX) die("recording segment too large");
-#endif
     unsigned cls;
     uint8_t *b = (uint8_t *)pool_get(cap, &cls, "native NVN: recording buffer");
     if (o->seg) {
         memcpy(b, o->seg, used);
-        InterlockedAdd64(&seg_bytes, -(LONG64)(o->end - o->seg));
-        pool_put(o->seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(o->end - o->seg)));
-    } else {
-        InterlockedIncrement64(&seg_count);
+        pool_put(o->seg, pool_off() ? POOL_MAX + 1 : pool_class(old));
     }
-    InterlockedAdd64(&seg_bytes, (LONG64)cap);
+#endif
+    if (!old) InterlockedIncrement64(&seg_count);
+    InterlockedAdd64(&seg_bytes, (LONG64)cap - (LONG64)old);
     o->seg = b, o->cur = b + used, o->end = b + cap;
 }
-static uint8_t *cmd_alloc(nvn_cmd *o, size_t size) {
-    if (size > SIZE_MAX - 7) die("record too large");
-    size = (size + 7) & ~(size_t)7;
-    cmd_rec *r = cmd_host(o);
+/* Reserve an already aligned byte count. Fixed-size writers that know the driver's
+   charge update both counters while writing the record. */
+static uint8_t *cmd_space_rec(cmd_rec *r, size_t size) {
     cmd_reserve_rec(r, size);
     uint8_t *p = r->cur;
     r->cur += size;
+    return p;
+}
+static uint8_t *cmd_space(nvn_cmd *o, size_t size) { return cmd_space_rec(cmd_host(o), size); }
+static uint8_t *cmd_alloc(nvn_cmd *o, size_t size) {
+    if (size > SIZE_MAX - 7) die("record too large");
+    size = (size + 7) & ~(size_t)7;
+    uint8_t *p = cmd_space(o, size);
     o->cmd_used += size;
     o->hw_used += size;
     o->last_rec = size;
@@ -2530,7 +2537,9 @@ static uint8_t *cmd_alloc(nvn_cmd *o, size_t size) {
 }
 /* the game sums GetCommandMemoryUsed over recordings to size its resource heaps: report the real encoding's size where
    it is known (Maxwell methods of a real recording, from the reference) instead of our record's */
+#if !defined(A64_RUNTIME) || defined(LS_NVN_C)
 static void hw_fix(nvn_cmd *o, uint64_t bytes) { o->hw_used += bytes; o->hw_used -= o->last_rec; o->last_rec = bytes; }
+#endif
 
 NV(nvnCommandBufferAddCommandMemory) {
     nvn_cmd *o = cmd_object(c);
@@ -2550,7 +2559,7 @@ NV(nvnCommandBufferAddCommandMemory) {
    looking at the others (a scan of every copy at each call was ~4% of TOTK's frame threads: ~22000 live copies). By
    4 KiB page a 2 MiB range walked ~500 buckets under the exclusive lock the recording threads also take
    (totk-pc-recomp dc69797: 1.4.3 field walk 72-77 -> 78-80 fps with 64 KiB blocks). HOS_NVN_REC_SHIFT=12 (system/host-settings:nvn_rec_shift): by page. */
-typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; int marked; } rec_node;
+typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; int marked, embedded; } rec_node;
 #define REC_BUCKETS 65536u
 static rec_node **rec_buckets;
 static size_t ncopies;
@@ -2667,7 +2676,9 @@ static int recording_lists(uint64_t serial) {
            since the recording may have ended or grown after the first load. */
         if (!__atomic_load_n(&r->nprogs, __ATOMIC_ACQUIRE)) continue;
         AcquireSRWLockShared(&r->plock);
-        if (r->nprogs) found = hos_nvn_prog_listed(r->progs, r->nprogs, serial);
+        /* In-place appends publish one more immutable word without taking plock. */
+        const uint32_t count = __atomic_load_n(&r->nprogs, __ATOMIC_ACQUIRE);
+        if (count) found = hos_nvn_prog_listed(r->progs, count, serial);
 #else
         AcquireSRWLockShared(&r->plock);
         for (uint32_t i = 0; i < r->nprogs && !found; i++) found = r->progs[i] == serial;
@@ -2718,6 +2729,18 @@ static void progs_count(const uint64_t *s, size_t n, int32_t d) {
    allocation, made at the first bind listed: with HOS_NVN_PROG_KEEP=0 a slot has neither. plock: recording_lists reads
    the list; only this thread writes it, so no other thread's lock is taken here. Counted at the recording's end: counted at each bind, 12 of a
    recording's 14 binds took prog_lock exclusively on the recording threads, 0.84 ms at p99 in the Market) */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static void publish_progs(void *slot, uint64_t *grown, uint32_t cap) {
+    cmd_rec *r = (cmd_rec *)slot;
+    uint64_t *old = r->progs;
+    AcquireSRWLockExclusive(&r->plock);
+    r->progs = grown;
+    r->cap_progs = cap;
+    __atomic_store_n(&r->nprogs, r->nprogs + 1, __ATOMIC_RELEASE);
+    ReleaseSRWLockExclusive(&r->plock);
+    if (old) free(old - PSEEN);
+}
+#else
 static uint64_t *append_prog(void *slot, uint64_t serial) {
     cmd_rec *r = (cmd_rec *)slot;
     uint64_t *grown = NULL, *old = NULL;
@@ -2737,13 +2760,15 @@ static uint64_t *append_prog(void *slot, uint64_t serial) {
     if (old) free(old - PSEEN);
     return r->progs - PSEEN;
 }
+#endif
 static void rec_prog(cmd_rec *r, uint64_t serial) {
-    const uint64_t *filter = r->progs ? r->progs - PSEEN : NULL;
     uint64_t *seen = &prog_seen[serial % PROG_SLOTS];
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
     _Static_assert(PSEEN == 64, "hos-nvn program filter");
-    hos_nvn_prog_track(r, serial, filter, seen, append_prog);
+    if (!hos_nvn_prog_record(r, serial, seen, hos_xrealloc, publish_progs))
+        die("too many programs in one recording");
 #else
+    const uint64_t *filter = r->progs ? r->progs - PSEEN : NULL;
     const unsigned h = (unsigned)((serial * 0x9E3779B97F4A7C15ull) >> 58);
     if (filter && filter[h] == serial) return;
     append_prog(r, serial)[h] = serial;
@@ -2751,10 +2776,16 @@ static void rec_prog(cmd_rec *r, uint64_t serial) {
     while (had < serial && !__atomic_compare_exchange_n(seen, &had, serial, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
 #endif
 }
-static void rec_progs_let_go(cmd_rec *r) {   /* (a recording begun again before its end, or the command buffer's slot back:
-                                                 its list, never counted) */
+/* A finished recording already moved its counts to its copy. A restarted
+   or released recording has no counts to transfer. Only the writer uses
+   the filter. Readers of the list itself still synchronize on plock. */
+static void rec_progs_let_go(cmd_rec *r) {
     if (!r->nprogs) return;
-    memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: begun again, its binds are listed anew) */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    hos_nvn_prog_clear(r->progs - PSEEN, r->nprogs == 1 ? r->progs[0] : 0);
+#else
+    memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);
+#endif
     AcquireSRWLockExclusive(&r->plock);
     __atomic_store_n(&r->nprogs, 0, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&r->plock);
@@ -2871,6 +2902,7 @@ static void copy_unlock_let_go(void) {   /* (copy_lock held: let go, then the le
     if (n) progs_count(s, n, -1);
     if (s != few) free(s);
 }
+#if !defined(A64_RUNTIME) || defined(LS_NVN_C)
 static void retire_copy(copy_prefix *p) {
     const size_t k = p->nprogs;
     InterlockedAdd64(&copy_bytes, -(LONG64)(p->bytes + k * 8));
@@ -2885,6 +2917,7 @@ static void retire_copy(copy_prefix *p) {
     }
     pool_put(p, p->cls);
 }
+#endif
 static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: submit_handle's copies alone) */
     const uint64_t done = rx_nvn_replayed();
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
@@ -2894,9 +2927,18 @@ static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: sub
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
     _Static_assert(sizeof(dead_copy) == 24 && offsetof(dead_copy, after) == 8 && offsetof(dead_copy, own) == 16,
                    "hos-nvn dead copy");
+    nvn_retirement retired = {let_go, nlet_go, cap_let_go, 0, hos_xrealloc};
     const size_t pending = hos_nvn_retire(dead, ndead, done, own_only, &held_gen, held_flush_after,
-                                          &dead_first, &dead_first_owned);
-    while (ndead > pending) retire_copy(dead[--ndead].p);
+                                          &dead_first, &dead_first_owned, &retired);
+    if (pending == SIZE_MAX) die("too many retired program serials");
+    if (pending == ndead) return;
+    let_go = retired.serials;
+    nlet_go = retired.len;
+    cap_let_go = retired.capacity;
+    InterlockedAdd64(&copy_bytes, -(LONG64)retired.bytes);
+    const size_t discard = hos_nvn_recycle_copies(dead + pending, ndead - pending);
+    for (size_t i = 0; i < discard; ++i) free(dead[--ndead].p);
+    ndead = pending;
 #else
     uint64_t first = UINT64_MAX;
     for (size_t i = 0; i < ndead;) {
@@ -2917,12 +2959,15 @@ static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: sub
     dead_first = first;
 #endif
 }
+static void *dead_grow(size_t *capacity) {   /* copy_lock held, including across a Rust removal pass */
+    if (cap_dead > PTRDIFF_MAX / sizeof *dead / 2) die("too many retired recordings");
+    cap_dead = cap_dead ? cap_dead * 2 : 1024;
+    dead = (dead_copy *)hos_xrealloc(dead, cap_dead * sizeof *dead, "native NVN: recording copies let go");
+    *capacity = cap_dead;
+    return dead;
+}
 static void dead_reserve(size_t count) {   /* copy_lock held, at most 64 new entries per submission */
-    if (count > cap_dead - ndead) {
-        if (cap_dead > PTRDIFF_MAX / sizeof *dead / 2) die("too many retired recordings");
-        cap_dead = cap_dead ? cap_dead * 2 : 1024;
-        dead = (dead_copy *)hos_xrealloc(dead, cap_dead * sizeof *dead, "native NVN: recording copies let go");
-    }
+    if (count > cap_dead - ndead) dead_grow(&cap_dead);
 }
 static void dead_copy_add(copy_prefix *p, uint64_t after, int own) {   /* (copy_lock held) */
     dead_reserve(1);
@@ -2935,15 +2980,55 @@ static void dead_copy_add(copy_prefix *p, uint64_t after, int own) {   /* (copy_
     if (own && after < dead_first_owned) dead_first_owned = after;
 #endif
 }
+/* Under copy_lock. An embedded node lives in its copy until replay permits retirement. */
+static void queue_recording_release(rec_node **link, uint64_t after) {
+    rec_node *n = *link;
+    copy_prefix *p = (copy_prefix *)n->copy - 1;
+    dead_copy_add(p, after, 0);
+    *link = n->next;
+    if (!n->embedded) free(n);
+    ncopies--;
+}
+static void unlink_recording(rec_node **link, uint64_t after) {
+    uint8_t *copy = (*link)->copy;
+    copy_prefix *p = (copy_prefix *)copy - 1;
+    __atomic_store_n(&p->magic, 0, __ATOMIC_RELEASE);
+    live_handle_remove((uint64_t)(uintptr_t)copy);
+    queue_recording_release(link, after);
+}
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static size_t finish_releases(const nvn_releases *out, rec_node *removed) {
+    const size_t count = out->len - ndead;
+    if (!count) return 0;
+    ndead = out->len;
+    ncopies -= count;
+    if (out->after < dead_first) dead_first = out->after;
+    while (removed) {
+        rec_node *next = removed->next;
+        free(removed);
+        removed = next;
+    }
+    return count;
+}
+#endif
 static void release_copies(uint64_t lo, uint64_t hi) {
-    if (hi <= lo || !rec_buckets) return;
+    if (hi <= lo || !__atomic_load_n(&rec_buckets, __ATOMIC_ACQUIRE)) return;
     const uint64_t after = rx_nvn_pushed() + held_count();   /* (held submits name them too) */
     AcquireSRWLockExclusive(&copy_lock);
     free_dead_copies(0);
-    /* (a range over 4 GiB: every bucket once instead of every block) */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    /* A one-page miss needs neither a Rust call nor a table walk. */
+    if (ncopies && ((lo >> rec_shift) != ((hi - 1) >> rec_shift) || rec_buckets[rec_bucket(lo)])) {
+        nvn_releases out = {dead, ndead, cap_dead, after, dead_grow};
+        rec_node *removed = hos_nvn_release_range(rec_buckets, rec_shift, lo, hi, live_handles, live_cap, &nlive, &out);
+        finish_releases(&out, removed);
+    }
+#else
+    /* With no live nodes, only the retirement pass above is needed. A large
+       range visits each bucket at most once after it exceeds the table size. */
     const uint64_t pages = ((hi - 1) >> rec_shift) - (lo >> rec_shift) + 1;
     const uint64_t steps = pages > REC_BUCKETS ? REC_BUCKETS : pages;
-    for (uint64_t k = 0; k < steps; k++) {
+    for (uint64_t k = 0; k < steps && ncopies; k++) {
         const unsigned b = pages > REC_BUCKETS ? (unsigned)k : rec_bucket(((lo >> rec_shift) + k) << rec_shift);
         for (rec_node **pn = &rec_buckets[b]; *pn;) {
             rec_node *n = *pn;
@@ -2951,15 +3036,10 @@ static void release_copies(uint64_t lo, uint64_t hi) {
                 pn = &n->next;
                 continue;
             }
-            copy_prefix *p = (copy_prefix *)n->copy - 1;
-            p->magic = 0;   /* (no submit names it any more) */
-            live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(p, after, 0);
-            *pn = n->next;
-            free(n);
-            ncopies--;
+            unlink_recording(pn, after);
         }
     }
+#endif
     copy_unlock_let_go();
 }
 /* Copies whose control memory the game reused for other data: the console driver's handle is a descriptor written in
@@ -2984,6 +3064,15 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     static unsigned next_slice;   /* (the next slice's first bucket) */
     const unsigned from = next_slice;
     next_slice = (next_slice + SWEEP_SLICE) % REC_BUCKETS;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    _Static_assert(REC_BUCKETS == 65536 && SWEEP_SLICE == 2688 && COPY_MARK == 0x4b52414d59504f43ull,
+                   "hos-nvn recording sweep");
+    if (ncopies) {
+        nvn_releases out = {dead, ndead, cap_dead, after, dead_grow};
+        rec_node *removed = hos_nvn_sweep(rec_buckets, from, A64_MEM, HOS_SPACE_END, live_handles, live_cap, &nlive, &out);
+        swept = finish_releases(&out, removed);
+    }
+#else
     for (unsigned s = 0; s < SWEEP_SLICE; s++) {
         const unsigned b = (from + s) % REC_BUCKETS;
         for (rec_node **pn = &rec_buckets[b]; *pn;) {
@@ -3003,16 +3092,11 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
                 pn = &n->next;
                 continue;
             }
-            copy_prefix *pre = (copy_prefix *)n->copy - 1;
-            pre->magic = 0;
-            live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(pre, after, 0);
-            *pn = n->next;
-            free(n);
-            ncopies--;
+            unlink_recording(pn, after);
             swept++;
         }
     }
+#endif
     static int logged;
     if (!swept || logged == 12) return 0;
     logged++;
@@ -3047,9 +3131,7 @@ NV(nvnCommandBufferGetCommandMemoryFree) { const nvn_cmd *o = cmd_object(c); RET
 
 static void cmd_boundary(nvn_cmd *o, cmd_rec *r, uint32_t op) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    cmd_reserve_rec(r, 8);
-    hos_nvn_boundary(r->cur, o, op);
-    r->cur += 8;
+    hos_nvn_boundary(cmd_space_rec(r, 8), o, op);
 #else
     (void)r;
     if (op == NOP_BEGIN) o->rec_start = o->cmd_used;
@@ -3070,15 +3152,16 @@ NV(nvnCommandBufferBeginRecording) {
 /* the recording, BEGIN to END, is contiguous in the command buffer's segment: one copy of it, and after it the serials of the
    programs it binds (HOS_NVN_PROG_KEEP; counted by the caller) */
 static uint8_t *flatten(const uint8_t *p, size_t n, const uint64_t *progs, size_t nprogs) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    _Static_assert(sizeof(copy_prefix) == 32 && offsetof(copy_prefix, queued) == 24 &&
+                   offsetof(copy_prefix, nprogs) == 20 && COPY_MAGIC == 0x59504f43444d43ull, "hos-nvn copy prefix");
+    uint8_t *out = hos_nvn_copy_recording(p, n, progs, nprogs, pool_off(), hos_xmalloc);
+    if (!out) die("invalid recording size");
+#else
     if ((n & 7) || nprogs > UINT32_MAX || n > PTRDIFF_MAX - sizeof(copy_prefix) - nprogs * 8)
         die("invalid recording size");
     unsigned cls;
     uint8_t *out = (uint8_t *)pool_get(sizeof(copy_prefix) + n + nprogs * 8, &cls, "native NVN: recording copy");
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    _Static_assert(sizeof(copy_prefix) == 32 && offsetof(copy_prefix, queued) == 24 &&
-                   offsetof(copy_prefix, nprogs) == 20 && COPY_MAGIC == 0x59504f43444d43ull, "hos-nvn copy prefix");
-    hos_nvn_flatten(out, p, n, progs, (uint32_t)nprogs, cls);
-#else
     memcpy(out + sizeof(copy_prefix), p, n);
     copy_prefix *pre = (copy_prefix *)out;
     pre->nprogs = (uint32_t)nprogs;
@@ -3094,11 +3177,31 @@ static uint8_t *flatten(const uint8_t *p, size_t n, const uint64_t *progs, size_
 static uint8_t *recording_copy(cmd_rec *r) {   /* (EndRecording's: its serials, counted now, are the copy's) */
     progs_count(r->progs, r->nprogs, 1);   /* (before the list empties: the list or the count has each serial throughout) */
     uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg), r->progs, r->nprogs);
-    if (r->nprogs) memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: the next recording counts its own) */
-    AcquireSRWLockExclusive(&r->plock);
-    __atomic_store_n(&r->nprogs, 0, __ATOMIC_RELEASE);
-    ReleaseSRWLockExclusive(&r->plock);
+    rec_progs_let_go(r);
     return copy;
+}
+/* Tie the copy to the descriptor's position in control memory before publication. */
+static rec_node *recording_node(nvn_cmd *o, uint8_t *copy) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    _Static_assert(sizeof(rec_node) == 32 && _Alignof(rec_node) == 8 && offsetof(rec_node, copy) == 8 &&
+                   offsetof(rec_node, next) == 16 && offsetof(rec_node, marked) == 24 &&
+                   offsetof(rec_node, embedded) == 28, "hos-nvn recording node");
+    rec_node *n = hos_nvn_record_node(o, copy, hos_xmalloc);
+    if (!n) die("recording node allocation failed");
+#else
+    const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
+    o->ctl_used += 64;
+    rec_node *n = (rec_node *)hos_xmalloc(sizeof *n, "native NVN: recording node");
+    n->ctl = o->ctl ? at : ~0ull;
+    n->copy = copy;
+    n->marked = o->ctl && o->ctl_used <= o->ctl_size;
+    n->embedded = 0;
+#endif
+    if (n->marked) {
+        const uint64_t mark[2] = {COPY_MARK, (uint64_t)(uintptr_t)copy};
+        memcpy(gw(n->ctl, sizeof mark), mark, sizeof mark);
+    }
+    return n;
 }
 /* (the watches below) the guest's call chain, by frame pointers: "lr < caller < ..." */
 static void guest_chain(Ctx *c, char *b, size_t cap) {
@@ -3108,13 +3211,33 @@ static void guest_chain(Ctx *c, char *b, size_t cap) {
         n += snprintf(b + n, cap - n, " < %llx", (unsigned long long)G64(fp + 8)), fp = G64(fp);
 }
 /* (HOS_NVN_WATCH_DRAW: watch_draw below) */
+static SRWLOCK watch_draw_lock = SRWLOCK_INIT;
 static void *watch_draw_cmd;
 static uint64_t watch_handles[16];
-static int nwatch_handles;
-static void watch_handle_called(Ctx *c, uint64_t h, const char *how) {
+static unsigned nwatch_handles;
+/* Multiple recorders can finish at once. Claim the matching command once,
+   then publish the initialized, immutable prefix before anyone can read it. */
+static __attribute__((noinline, cold)) void watch_recording(void *cmd, uint64_t h) {
+    AcquireSRWLockExclusive(&watch_draw_lock);
+    const unsigned n = __atomic_load_n(&nwatch_handles, __ATOMIC_RELAXED);
+    const int claimed = n < 16 && __atomic_compare_exchange_n(&watch_draw_cmd, &cmd, NULL, 0,
+                                                              __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    if (claimed) {
+        watch_handles[n] = h;
+        __atomic_store_n(&nwatch_handles, n + 1, __ATOMIC_RELEASE);
+    }
+    ReleaseSRWLockExclusive(&watch_draw_lock);
+    if (claimed) hos_log("nvn: watched draw's recording is %llx", (unsigned long long)h);
+}
+static __attribute__((noinline, cold)) void watch_handle_called(Ctx *c, uint64_t h, const char *how, unsigned n) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    const unsigned lines = hos_nvn_watch_calls(watch_handles, n, h);
+    for (unsigned i = 0; i < lines; ++i) {
+#else
     static volatile LONG logged;
-    for (int i = 0; i < nwatch_handles; i++) {
+    for (unsigned i = 0; i < n; i++) {
         if (watch_handles[i] != h || InterlockedIncrement(&logged) > 60) continue;
+#endif
         char b[400];
         guest_chain(c, b, sizeof b);
         hos_log("nvn: watched recording %llx %s at %.3f s from %s", (unsigned long long)h, how, hos_now_ns() * 1e-9, b);
@@ -3130,23 +3253,15 @@ NV(nvnCommandBufferEndRecording) {
     cmd_boundary(o, r, NOP_END);
     o->recording = 0;
     uint8_t *copy = recording_copy(r);
-    /* the copy is tied to the control memory position the console driver's descriptor would take */
-    const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
-    o->ctl_used += 64;
-    rec_node *n = (rec_node *)malloc(sizeof *n);
-    n->ctl = o->ctl ? at : ~0ull;
-    n->copy = copy;
-    n->marked = 0;
-    if (o->ctl && o->ctl_used <= o->ctl_size) {   /* (the mark in the descriptor's place: see sweep_overwritten_copies) */
-        const uint64_t mark[2] = {COPY_MARK, (uint64_t)(uintptr_t)copy};
-        memcpy(gw(at, sizeof mark), mark, sizeof mark);
-        n->marked = 1;
-    }
+    rec_node *n = recording_node(o, copy);
     AcquireSRWLockExclusive(&copy_lock);
     if (!rec_buckets) {
+        /* Process lifetime. Only release_copies' early check reads the pointer
+           outside copy_lock. Bucket contents still require the lock. */
+        static rec_node *buckets[REC_BUCKETS];
         const int shift = HOS_SETTING_START(nvn_rec_shift, 0);   /* (system/host-settings, HOS_NVN_REC_SHIFT's; 0 Auto: 16) */
         if (shift >= 12 && shift <= 24) rec_shift = (unsigned)shift;
-        rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
+        __atomic_store_n(&rec_buckets, buckets, __ATOMIC_RELEASE);
     }
     const unsigned b = rec_bucket(n->ctl);
     n->next = rec_buckets[b];
@@ -3172,11 +3287,8 @@ NV(nvnCommandBufferEndRecording) {
                     __atomic_load_n(&seg_bytes, __ATOMIC_RELAXED) / 1048576.0);
         if (away) hos_vcore_back();
     }
-    if (watch_draw_cmd && watch_draw_cmd == (void *)o && nwatch_handles < 16) {
-        watch_handles[nwatch_handles++] = (uint64_t)(uintptr_t)copy;
-        watch_draw_cmd = NULL;
-        hos_log("nvn: watched draw's recording is %llx", (unsigned long long)(uintptr_t)copy);
-    }
+    if (__atomic_load_n(&watch_draw_cmd, __ATOMIC_RELAXED) == o && __atomic_load_n(&nwatch_handles, __ATOMIC_RELAXED) < 16)
+        watch_recording(o, (uint64_t)(uintptr_t)copy);
     RET((uint64_t)(uintptr_t)copy);
 }
 NV(nvnCommandBufferIsRecording) {
@@ -3198,7 +3310,7 @@ static void check_handle(uint64_t h) {
         live = live_handle_has(h);
         ReleaseSRWLockShared(&copy_lock);
     }
-    if (!live || ((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC)
+    if (!live || __atomic_load_n(&((const copy_prefix *)(uintptr_t)h - 1)->magic, __ATOMIC_ACQUIRE) != COPY_MAGIC)
         die("command handle %#llx is not a live recording", (unsigned long long)h);
 }
 /* a called recording is copied into the caller at the call (it is complete now; the game may retire it before the
@@ -3211,12 +3323,17 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     const size_t n = total - 16;
     cmd_rec *r = cmd_host(o);
     cmd_reserve_rec(r, n);
+    const uint8_t *src = (const uint8_t *)(uintptr_t)h + 8;
+    const uint32_t programs = pre->nprogs;
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    const size_t hw = hos_nvn_inline(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
+    _Static_assert(PROG_SLOTS == 65536 && sizeof(nvn_op_hdr) == 8, "hos-nvn program tail");
+    const size_t hw = programs ? hos_nvn_inline_programs(r->cur, src, n, programs, r, prog_seen, hos_xrealloc, publish_progs)
+                               : hos_nvn_inline_recording(r->cur, src, n);
+    if (hw == SIZE_MAX) die("too many programs in one recording");
 #else
-    memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
+    memcpy(r->cur, src, n);
+    for (uint32_t i = 0; i < programs; i++) rec_prog(r, copy_progs(pre)[i]);
 #endif
-    for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);   /* (its program binds are the caller's now) */
     if (pre->nprogs) __atomic_fetch_add(&prog_moved, 1, __ATOMIC_SEQ_CST);   /* (after they are listed: nvn_program_bound) */
 #if !defined(A64_RUNTIME) || defined(LS_NVN_C)
     size_t hw = n;   /* (longshot) a program bind's record carries the program: charged as its pointer record, as at the bind */
@@ -3233,20 +3350,24 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     o->hw_used += hw;
     o->last_rec = 0;
 }
-NV(nvnCommandBufferCallCommands) {
-    const uint64_t *h = (const uint64_t *)PN(2, 8ull * (uint32_t)I(1));
-    for (int i = 0; i < I(1); i++) {
-        if (nwatch_handles) watch_handle_called(c, h[i], "called");
-        inline_recording(cmd_object(c), h[i]);
+/* Both calls inline at record time. Check the array once, but read each
+   handle in order: recording can update guest memory shared with the array. */
+static void inline_commands(Ctx *c, const char *how) {
+    const int count = I(1);
+    const uint8_t *handles = PN(2, 8ull * (uint32_t)count);
+    if (count > 0 && !handles) die("null command handle array");
+    nvn_cmd *o = NULL;
+    for (int i = 0; i < count; ++i) {
+        uint64_t h;
+        memcpy(&h, handles + 8ull * i, sizeof h);
+        const unsigned n = __atomic_load_n(&nwatch_handles, __ATOMIC_ACQUIRE);
+        if (n) watch_handle_called(c, h, how, n);
+        if (!o) o = cmd_object(c);
+        inline_recording(o, h);
     }
 }
-NV(nvnCommandBufferCopyCommands) {
-    const uint64_t *h = (const uint64_t *)PN(2, 8ull * (uint32_t)I(1));
-    for (int i = 0; i < I(1); i++) {
-        if (nwatch_handles) watch_handle_called(c, h[i], "copied");
-        inline_recording(cmd_object(c), h[i]);
-    }
-}
+NV(nvnCommandBufferCallCommands) { inline_commands(c, "called"); }
+NV(nvnCommandBufferCopyCommands) { inline_commands(c, "copied"); }
 
 /* records: payload after the header, zeroed */
 #if !defined(A64_RUNTIME) || defined(LS_NVN_C)
@@ -3302,9 +3423,15 @@ NV(nvnCommandBufferWaitEvent) {
 #endif
 }
 NV(nvnCommandBufferWaitSync) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    int32_t k;
+    if (!hos_nvn_wait_sync_log(&k)) return;
+#else
     static volatile LONG n;
     const LONG k = InterlockedIncrement(&n);
-    if (k <= 40 || k % 5000 == 0) hos_log("nvn: CommandBufferWaitSync #%ld (lr %#llx)", (long)k, (unsigned long long)c->x[30]);
+    if (k > 40 && k % 5000 != 0) return;
+#endif
+    hos_log("nvn: CommandBufferWaitSync #%ld (lr %#llx)", (long)k, (unsigned long long)c->x[30]);
 }
 /* (longshot) nvnCommandBufferPushComputeConstants(cmdbuf, int ?, offset, size, const void* data): compute push
    constants, which NVN2 compute programs read from their driver bank (c0) after the workgroup counts. The game pushes a
@@ -3331,11 +3458,12 @@ NV(nvnCommandBufferPushComputeConstants) {
 NV(nvnQueueWaitSync) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
     const nvn_sync *s = c->x[1] ? sync_object(c, 1) : NULL;
+    if (s && hos_nvn_queue_wait_warning(s->fenced))
 #else
     const nvn_sync *s = (const nvn_sync *)P(1);
-#endif
     static volatile LONG n;
     if (s && !s->fenced && InterlockedIncrement(&n) <= 8)
+#endif
         hos_log("nvn: QueueWaitSync on a sync not fenced yet (%p, lr %#llx): not waited for", (void *)s,
                 (unsigned long long)c->x[30]);
 }
@@ -3549,6 +3677,10 @@ NV(nvnCommandBufferSetScissor) {
 NV(nvnCommandBufferSetScissors) {
     const int first = I(1), n = I(2);
     const uint8_t *v = (n > 1 || (first == 0 && n > 0)) ? bind_span(c, 3, n, 16) : P(3);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    const int diff = n > 1 ? hos_nvn_scissor_warning(v, n) : 0;
+    if (diff) hos_log("nvn: SetScissors: scissor %d differs (index 0 used)", (int)((uint32_t)first + (uint32_t)diff));
+#else
     for (int i = 1; i < n; i++)
         if (memcmp(v + 16 * (size_t)i, v, 16)) {
             static int once;
@@ -3556,6 +3688,7 @@ NV(nvnCommandBufferSetScissors) {
                 hos_log("nvn: SetScissors: scissor %d differs (index 0 used)", (int)((uint32_t)first + (uint32_t)i));
             break;
         }
+#endif
     if (first == 0 && n > 0) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
         hos_nvn_state4(cmd_alloc(cmd_object(c), 8 + sizeof(nvn_p_scissor)), NOP_SCISSOR, v);
@@ -3625,7 +3758,7 @@ NV(nvnCommandBufferSetRasterizerDiscard) {
    state into the command memory here, so a program the game sets again (nvnProgramSetShaders) or finalizes after the bind leaves
    the draws recorded before as they were. Read from the object at the replay instead, a submission still queued for the render
    thread (or held at an event wait) drew with what the game set later. HOS_NVN_PROG_COPY=0: the pointer alone, as before. The
-   bind's size for GetCommandMemoryUsed stays the pointer record's (hw_fix) */
+   bind's size for GetCommandMemoryUsed stays the pointer record's */
 NV(nvnCommandBufferBindProgram) {
     static int copy_on_seen = -1;   /* (two recording threads may set it at once: the same value) */
     int copy_on = __atomic_load_n(&copy_on_seen, __ATOMIC_RELAXED);
@@ -3633,26 +3766,28 @@ NV(nvnCommandBufferBindProgram) {
     nvn_cmd *o = cmd_object(c);
     if (copy_on && c->x[1]) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-        uint8_t *dst = cmd_alloc(o, 8 + sizeof(nvn_p_bind_program_at));
-        hos_nvn_bind_program(dst, PN(1, sizeof(nvn_prog)), I(2), 1);
+        cmd_rec *owner = cmd_host(o);
+        uint8_t *dst = cmd_space_rec(owner, 8 + sizeof(nvn_p_bind_program_at));
+        hos_nvn_emit_program(dst, o, PN(1, sizeof(nvn_prog)), I(2), 1);
         const nvn_p_bind_program_at *r = (const nvn_p_bind_program_at *)(dst + 8);
 #else
+        cmd_rec *owner = NULL;
         nvn_p_bind_program_at *r = REC(o, NOP_BIND_PROGRAM, nvn_p_bind_program_at);
         r->b.prog = (const nvn_prog *)PN(1, sizeof(nvn_prog));
         r->b.stages = I(2);
         memcpy(&r->prog, r->b.prog, sizeof r->prog);
-#endif
         hw_fix(o, 8 + sizeof(nvn_p_bind_program));
+#endif
         static int keep_seen = -1;   /* (HOS_NVN_PROG_KEEP: the serial counted while the recording lives, rec_prog) */
         int keep_on = __atomic_load_n(&keep_seen, __ATOMIC_RELAXED);
         if (keep_on < 0) __atomic_store_n(&keep_seen, keep_on = env_on_or("HOS_NVN_PROG_KEEP", 1), __ATOMIC_RELAXED);
-        if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);
+        if (keep_on && r->prog.serial) rec_prog(owner ? owner : cmd_host(o), r->prog.serial);
         return;
     }
     /* The pointer-only replay reads the whole program as well. */
     const nvn_prog *live = PN(1, sizeof(nvn_prog));
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    hos_nvn_bind_program(cmd_alloc(o, 8 + sizeof(nvn_p_bind_program)), live, I(2), 0);
+    hos_nvn_emit_program(cmd_space(o, 8 + sizeof(nvn_p_bind_program)), o, live, I(2), 0);
 #else
     nvn_p_bind_program *r = REC(o, NOP_BIND_PROGRAM, nvn_p_bind_program);
     r->prog = live;
@@ -3681,13 +3816,13 @@ NV(nvnCommandBufferBindVertexAttribState) {
     const void *src = bind_span(c, 2, n, 4);
     nvn_cmd *o = cmd_object(c);
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    hos_nvn_vertex(cmd_alloc(o, 16 + 4 * (size_t)n), src, NOP_BIND_VATTR, 0, n);
+    hos_nvn_emit_vertices(cmd_space(o, 16 + 8 * ((size_t)(n + 1) / 2)), o, src, NOP_BIND_VATTR, 0, n);
 #else
     nvn_p_bind_vattr *r = RECN(o, NOP_BIND_VATTR, nvn_p_bind_vattr, st, n);
     r->first = 0, r->n = n;
     if (n) memcpy(r->st, src, 4 * (size_t)n);
-#endif
     hw_fix(o, 68);   /* the driver writes all 16 attribute formats: 17 words */
+#endif
 }
 NV(nvnCommandBufferBindVertexStreamState) {
     const int n = I(1);
@@ -3695,13 +3830,13 @@ NV(nvnCommandBufferBindVertexStreamState) {
     const void *src = bind_span(c, 2, n, 8);
     nvn_cmd *o = cmd_object(c);
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    hos_nvn_vertex(cmd_alloc(o, 16 + 8 * (size_t)n), src, NOP_BIND_VSTREAM, 0, n);
+    hos_nvn_emit_vertices(cmd_space(o, 16 + 8 * (size_t)n), o, src, NOP_BIND_VSTREAM, 0, n);
 #else
     nvn_p_bind_vstream *r = RECN(o, NOP_BIND_VSTREAM, nvn_p_bind_vstream, st, n);
     r->first = 0, r->n = n;
     if (n) memcpy(r->st, src, 8 * (size_t)n);
-#endif
     hw_fix(o, 4 * (16 + (uint64_t)n));
+#endif
 }
 /* (longshot) BindVertexBuffer(s)' first and count, before anything is read or recorded: first 0 to 16, the count 0 to
    16 - first, each compared alone (first + n, a sum of two of the game's ints, can overflow) */
@@ -3711,35 +3846,40 @@ static void vbufs_check(int first, int n) {
 static void bind_vbufs(nvn_cmd *o, int first, int n, const NVNbufferRange *rg) {
     vbufs_check(first, n);
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    hos_nvn_vertex(cmd_alloc(o, 16 + sizeof *rg * (size_t)n), rg, NOP_BIND_VBUF, first, n);
+    hos_nvn_emit_vertices(cmd_space(o, 16 + sizeof *rg * (size_t)n), o, rg, NOP_BIND_VBUF, first, n);
 #else
     nvn_p_bind_vbuf *r = RECN(o, NOP_BIND_VBUF, nvn_p_bind_vbuf, r, n);
     r->first = first, r->n = n;
     if (n) memcpy(r->r, rg, sizeof *rg * (size_t)n);   /* (no range: rg may be NULL) */
-#endif
     hw_fix(o, 24 * (uint64_t)n);
+#endif
 }
 NV(nvnCommandBufferBindVertexBuffers) {   /* (first and the count, then the whole array, before a read) */
     const int first = I(1), n = I(2);
     vbufs_check(first, n);
     bind_vbufs(cmd_object(c), first, n, (const NVNbufferRange *)bind_span(c, 3, n, sizeof(NVNbufferRange)));
 }
-NV(nvnCommandBufferBindVertexBuffer) { NVNbufferRange r = {U64(2), U64(3)}; bind_vbufs(cmd_object(c), I(1), 1, &r); }
-static void bind_buf(nvn_cmd *o, uint32_t op, int stage, int first, int n, const NVNbufferRange *ranges) {
+NV(nvnCommandBufferBindVertexBuffer) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    /* One allocation, still n independent commands. last_rec describes just the final one. */
-    uint8_t *p = cmd_alloc(o, (8 + sizeof(nvn_p_bind_buf)) * (size_t)n);
-    hos_nvn_buffers(p, ranges, op, stage, first, n);
-    hw_fix(o, 20 * (uint64_t)n);
-    o->last_rec = 20;
+    nvn_cmd *o = cmd_object(c);
+    vbufs_check(I(1), 1);
+    hos_nvn_bind_vertex_buffer(cmd_space(o, 16 + sizeof(NVNbufferRange)), o, c->x);
 #else
+    NVNbufferRange r = {U64(2), U64(3)};
+    bind_vbufs(cmd_object(c), I(1), 1, &r);
+#endif
+}
+/* Immediate buffer binds produce one independent command per range. */
+#if !defined(A64_RUNTIME) || defined(LS_NVN_C)
+static void bind_buf(nvn_cmd *o, uint32_t op, int stage, int first, int n, const void *ranges) {
     for (int i = 0; i < n; ++i) {
+        NVNbufferRange range;
+        memcpy(&range, (const uint8_t *)ranges + (size_t)i * sizeof range, sizeof range);
         nvn_p_bind_buf *r = REC(o, op, nvn_p_bind_buf);
         r->stage = stage, r->index = (int)((uint32_t)first + (uint32_t)i);
-        r->addr = ranges[i].address, r->size = ranges[i].size;
+        r->addr = range.address, r->size = range.size;
         hw_fix(o, 20);
     }
-#endif
 }
 NV(nvnCommandBufferBindUniformBuffer) {
     const NVNbufferRange r = {U64(3), U64(4)};
@@ -3749,10 +3889,31 @@ NV(nvnCommandBufferBindStorageBuffer) {
     const NVNbufferRange r = {U64(3), U64(4)};
     bind_buf(cmd_object(c), NOP_BIND_SSBO, I(1), I(2), 1, &r);
 }
+#else
+static void bind_one_buffer(Ctx *c, uint32_t op) {
+    nvn_cmd *o = cmd_object(c);
+    hos_nvn_bind_buffer(cmd_space(o, 8 + sizeof(nvn_p_bind_buf)), o, c->x, op);
+}
+NV(nvnCommandBufferBindUniformBuffer) { bind_one_buffer(c, NOP_BIND_UBO); }
+NV(nvnCommandBufferBindStorageBuffer) { bind_one_buffer(c, NOP_BIND_SSBO); }
+#endif
 static void bind_bufs(Ctx *c, uint32_t op) {
     const int n = I(3);
-    const NVNbufferRange *r = (const NVNbufferRange *)bind_span(c, 4, n > 0 ? n : 0, sizeof *r);
-    if (n > 0) bind_buf(cmd_object(c), op, I(1), I(2), n, r);
+    const void *r = bind_span(c, 4, n > 0 ? n : 0, sizeof(NVNbufferRange));
+    if (n <= 0) return;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    nvn_cmd *o = cmd_object(c);
+    /* A guest range may name the command itself. The first read precedes
+       cmd_host, which may adopt a slot. Later reads see prior charges. */
+    const int overlap = (uintptr_t)r < (uintptr_t)o + sizeof *o &&
+                        (uintptr_t)o < (uintptr_t)r + (size_t)n * sizeof(NVNbufferRange);
+    NVNbufferRange first;
+    if (overlap) memcpy(&first, r, sizeof first);
+    uint8_t *dst = cmd_space(o, (8 + sizeof(nvn_p_bind_buf)) * (size_t)n);
+    hos_nvn_bind_ranges(dst, o, r, c->x, op, (unsigned)n, overlap ? &first : NULL);
+#else
+    bind_buf(cmd_object(c), op, I(1), I(2), n, r);
+#endif
 }
 NV(nvnCommandBufferBindUniformBuffers) { bind_bufs(c, NOP_BIND_UBO); }
 NV(nvnCommandBufferBindStorageBuffers) { bind_bufs(c, NOP_BIND_SSBO); }
@@ -3763,14 +3924,14 @@ static void bind_bufs_deferred(Ctx *c, int ssbo) {
     const void *src = bind_span(c, 4, n, sizeof(NVNbufferRange));
     nvn_cmd *o = cmd_object(c);
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    uint8_t *p = cmd_alloc(o, 32 + sizeof(NVNbufferRange) * (size_t)n);
-    hos_nvn_bind_array(p, src, NOP_BIND_BUFS, I(1), I(2), n, U64(4), ssbo);
+    uint8_t *p = cmd_space(o, 32 + sizeof(NVNbufferRange) * (size_t)n);
+    hos_nvn_emit_array(p, o, src, NOP_BIND_BUFS, I(1), I(2), n, U64(4), ssbo);
 #else
     nvn_p_bind_bufs *r = RECN(o, NOP_BIND_BUFS, nvn_p_bind_bufs, r, n);
     r->ssbo = ssbo, r->stage = I(1), r->first = I(2), r->n = n, r->src = U64(4);
     if (n) memcpy(r->r, src, sizeof(NVNbufferRange) * (size_t)n);
-#endif
     hw_fix(o, 16 + 16 * (uint64_t)n);
+#endif
 }
 NV(nvnCommandBufferBindUniformBuffersDeferred) { bind_bufs_deferred(c, 0); }
 NV(nvnCommandBufferBindStorageBuffersDeferred) { bind_bufs_deferred(c, 1); }
@@ -3778,13 +3939,13 @@ static void bind_handles(nvn_cmd *o, uint32_t op, int stage, int first, int n, c
                          uint64_t hw) {
     if (n < 0 || n > 32) die("bind of %d handles", n);
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    hos_nvn_bind_array(cmd_alloc(o, 32 + 8 * (size_t)n), h, op, stage, first, n, src, 0);
+    hos_nvn_emit_array(cmd_space(o, 32 + 8 * (size_t)n), o, h, op, stage, first, n, src, hw != 0);
 #else
     nvn_p_bind_handles *r = RECN(o, op, nvn_p_bind_handles, h, n);
     r->stage = stage, r->first = first, r->n = n, r->src = src;
     memcpy(r->h, h, 8 * (size_t)n);
-#endif
     hw_fix(o, hw ? hw : 16 + 4 * (uint64_t)n);
+#endif
 }
 /* HOS_NVN_WATCH_TEX=<handle hex> (debugging): who binds that texture handle, as guest call chains (frame pointers),
    each new chain logged once (64 of them, then one line says new ones no longer are). Every texture bind tests
@@ -3854,13 +4015,33 @@ static const uint64_t *bind_array(Ctx *c) {
     const uint64_t *h = (const uint64_t *)bind_span(c, 4, n, 8);
     return h ? h : none;
 }
-NV(nvnCommandBufferBindTexture) { const uint64_t h = U64(3); watch_tex(c, &h, 1); bind_handles(cmd_object(c), NOP_BIND_TEX, I(1), I(2), 1, &h, 0, 0); }
-NV(nvnCommandBufferBindTextures) { const uint64_t *h = bind_array(c); watch_tex(c, h, I(3)); bind_handles(cmd_object(c), NOP_BIND_TEX, I(1), I(2), I(3), h, 0, 0); }
+NV(nvnCommandBufferBindTexture) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    watch_tex(c, &c->x[3], 1);
+    nvn_cmd *o = cmd_object(c);
+    hos_nvn_bind_combined(cmd_space(o, 40), o, c->x);
+#else
+    const uint64_t h = U64(3);
+    watch_tex(c, &h, 1);
+    bind_handles(cmd_object(c), NOP_BIND_TEX, I(1), I(2), 1, &h, 0, 0);
+#endif
+}
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static void bind_separate_handle(Ctx *c, uint32_t op) {
+    nvn_cmd *o = cmd_object(c);
+    hos_nvn_bind_separate(cmd_space(o, 40), o, c->x, op);
+}
+NV(nvnCommandBufferBindImage) { bind_separate_handle(c, NOP_BIND_IMG); }
+NV(nvnCommandBufferBindSeparateTexture) { bind_separate_handle(c, NOP_BIND_TEX); }
+NV(nvnCommandBufferBindSeparateSampler) { bind_separate_handle(c, NOP_BIND_SAMP); }
+#else
 NV(nvnCommandBufferBindImage) { const uint64_t h = U64(3); bind_handles(cmd_object(c), NOP_BIND_IMG, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindImages) { bind_handles(cmd_object(c), NOP_BIND_IMG, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 NV(nvnCommandBufferBindSeparateTexture) { const uint64_t h = U64(3); bind_handles(cmd_object(c), NOP_BIND_TEX, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindSeparateTextures) { bind_handles(cmd_object(c), NOP_BIND_TEX, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 NV(nvnCommandBufferBindSeparateSampler) { const uint64_t h = U64(3); bind_handles(cmd_object(c), NOP_BIND_SAMP, I(1), I(2), 1, &h, 0, 24); }
+#endif
+NV(nvnCommandBufferBindTextures) { const uint64_t *h = bind_array(c); watch_tex(c, h, I(3)); bind_handles(cmd_object(c), NOP_BIND_TEX, I(1), I(2), I(3), h, 0, 0); }
+NV(nvnCommandBufferBindImages) { bind_handles(cmd_object(c), NOP_BIND_IMG, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateTextures) { bind_handles(cmd_object(c), NOP_BIND_TEX, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 NV(nvnCommandBufferBindSeparateSamplers) { bind_handles(cmd_object(c), NOP_BIND_SAMP, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 /* NVN 55 *Deferred binds (what the inline fast paths call: always, see nvn_cmd.inline_cur): the console driver only
    records the game's handle array and reads it at submit; the game fills material tables after recording */
@@ -3917,39 +4098,56 @@ NV(nvnCommandBufferDrawArraysInstanced) {
 }
 /* HOS_NVN_WATCH_DRAW=<index count> (debugging): who records indexed draws of that size (the first 60, call chains);
    the recording that holds one is followed: each call of it is logged (the first 60) */
-static void watch_draw(Ctx *c, int count) {
-    static int want = -1;
+static int watch_draw_count = -1;
+static __attribute__((noinline, cold)) void watch_draw_slow(Ctx *c, int count) {
     static int64_t after;
     static volatile LONG logged;
+    AcquireSRWLockExclusive(&watch_draw_lock);
+    int want = __atomic_load_n(&watch_draw_count, __ATOMIC_RELAXED);
     if (want < 0) {   /* (<count>,<after s>: from that much time on) */
         const char *e = getenv("HOS_NVN_WATCH_DRAW");
         want = e ? atoi(e) : 0;
         after = hos_now_ns() + (e && strchr(e, ',') ? (int64_t)(atof(strchr(e, ',') + 1) * 1e9) : 0);
+        __atomic_store_n(&watch_draw_count, want, __ATOMIC_RELAXED);
     }
-    if (!want || count != want || hos_now_ns() < after) return;
+    const int64_t start = after;
+    ReleaseSRWLockExclusive(&watch_draw_lock);
+    if (!want || count != want || hos_now_ns() < start) return;
     const char *only = getenv("HOS_NVN_WATCH_DRAW_THREAD");   /* (only draws recorded on threads of that name) */
     if (only && (!hos_self() || !strstr(hos_thread_name(hos_self()), only))) return;
     if (InterlockedIncrement(&logged) > 60) return;
-    watch_draw_cmd = P(0);
+    __atomic_store_n(&watch_draw_cmd, P(0), __ATOMIC_RELAXED);
     char b[400];
     guest_chain(c, b, sizeof b);
     hos_log("nvn: draw of %d indices recorded from %s", count, b);
 }
+static inline void watch_draw(Ctx *c, int count) {
+    const int want = __atomic_load_n(&watch_draw_count, __ATOMIC_RELAXED);
+    if (__builtin_expect(want != 0, 0) && (want < 0 || count == want)) watch_draw_slow(c, count);
+}
+/* Indexed draws use 5, 6 or 8 registers including the command buffer. */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+static void draw_idx(Ctx *c, unsigned argc) {
+    nvn_cmd *o = cmd_object(c);
+    watch_draw(c, I(3));
+    hos_nvn_draw_indexed(cmd_space(o, 8 + sizeof(nvn_p_draw_idx)), o, c->x, argc);
+}
+NV(nvnCommandBufferDrawElements) { draw_idx(c, 5); }
+NV(nvnCommandBufferDrawElementsBaseVertex) { draw_idx(c, 6); }
+NV(nvnCommandBufferDrawElementsInstanced) { if (I(7) > 0) draw_idx(c, 8); }
+#else
 static void draw_idx(Ctx *c, int base_vertex, int base_instance, int instances, uint64_t hw) {
     nvn_cmd *o = cmd_object(c);
     watch_draw(c, I(3));
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    hos_nvn_draw_idx(cmd_alloc(o, 8 + sizeof(nvn_p_draw_idx)), c->x, base_vertex, base_instance, instances);
-#else
     nvn_p_draw_idx *r = REC(o, NOP_DRAW_IDX, nvn_p_draw_idx);
     r->prim = I(1), r->itype = I(2), r->count = I(3), r->ibuf = U64(4);
     r->base_vertex = base_vertex, r->base_instance = base_instance, r->instances = instances;
-#endif
     hw_fix(o, hw);
 }
 NV(nvnCommandBufferDrawElements) { draw_idx(c, 0, 0, 1, 48); }
 NV(nvnCommandBufferDrawElementsBaseVertex) { draw_idx(c, I(5), 0, 1, 44); }
 NV(nvnCommandBufferDrawElementsInstanced) { if (I(7) > 0) draw_idx(c, I(5), I(6), I(7), 44); }
+#endif
 NV(nvnCommandBufferDispatchCompute) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
     hos_nvn_dispatch(cmd_alloc(cmd_object(c), 8 + sizeof(nvn_p_dispatch)), c->x);
@@ -4137,8 +4335,12 @@ NV(nvnCommandBufferSetCopyRowStride) {
 /* (longshot) the buffer stride between layers of a 3D / array copy; the game sets 0 (tightly packed, the default the
    replay assumes). A real stride is logged: the replay would need it. */
 NV(nvnCommandBufferSetCopyImageStride) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (hos_nvn_stride_warning(U64(1)))
+#else
     static int once;
     if (U64(1) && !__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
+#endif
         hos_log("nvn: SetCopyImageStride(%lld): not replayed (layers copied tightly packed)", (long long)U64(1));
 }
 NV(nvnCommandBufferSetBlendColor) {
@@ -4152,10 +4354,25 @@ NV(nvnCommandBufferSetBlendColor) {
 
 /* hints and state with no effect on the picture here: lines and points come out of the shaders, ZCull and the tiled
    cache are Tegra hardware; non-default values are reported once */
-NV(nvnCommandBufferSetLineWidth) { if (F(0) != 1.0f) { static int once; if (!once++) hos_log("nvn: SetLineWidth %g: lines are one pixel", F(0)); } }
+NV(nvnCommandBufferSetLineWidth) {
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (hos_nvn_line_warning(F(0)))
+#else
+    static int once;
+    if (F(0) != 1.0f && !__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
+#endif
+        hos_log("nvn: SetLineWidth %g: lines are one pixel", F(0));
+}
 NV(nvnCommandBufferSetPointSize) {}
 NV(nvnCommandBufferSetDepthBounds) {
-    if (BOOL(1) && (F(0) > 0.0f || F(1) < 1.0f)) { static int once; if (!once++) hos_log("nvn: SetDepthBounds [%g, %g]: no depth bounds test", F(0), F(1)); }
+    if (!BOOL(1)) return;
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    if (hos_nvn_bounds_warning(F(0), F(1)))
+#else
+    static int once;
+    if ((F(0) > 0.0f || F(1) < 1.0f) && !__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
+#endif
+        hos_log("nvn: SetDepthBounds [%g, %g]: no depth bounds test", F(0), F(1));
 }
 NV(nvnCommandBufferSetTiledCacheAction) {}
 NV(nvnCommandBufferSetTiledCacheTileSize) {}
@@ -4515,25 +4732,15 @@ static void copies_after(const uint64_t *h, copy_set made, int n, uint64_t after
    later: the held marks are written under held_lock, in flush order); not held, it is pushed already */
 static copy_set mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    copy_set copies = 0;
+    return n ? hos_nvn_publish_marks(own, made, (size_t)n, tok, to) : 0;
 #else
-    copy_set copies = made;
-#endif
     for (int i = 0; i < n; i++) {
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-        if (made[i] == 1) copies |= UINT64_C(1) << i;
-        const int first = made[i] != -1;
-#else
         int first = 1;   /* (a recording twice here is marked at its first only: once marked, a release may let it go) */
         for (int j = 0; j < i; j++) first &= made[j] || own[j] != own[i];
-#endif
         if (!first) continue;
         if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */
         if (made[i] == 2 && !(to & HELD_MARK)) continue;
         volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-        hos_nvn_publish_mark(q, made[i] == 2 ? 0 : tok, to);
-#else
         if (made[i]) {
             for (uint64_t o = __atomic_load_n(q, __ATOMIC_ACQUIRE); !(o & SUBMIT_MARK) && o != to;)
                 if (__atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) break;
@@ -4541,9 +4748,9 @@ static copy_set mark_held(const uint64_t *own, const int *made, int n, uint64_t 
         }
         uint64_t o = tok;
         __atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
-#endif
     }
-    return copies;
+    return made;
+#endif
 }
 /* After the push, inside the game's submit (its recordings are live until it returns): the marks, and the copies, let go once
    the replay passes after (rx_nvn_pushed() then) */
@@ -4561,17 +4768,24 @@ NV(nvnQueueSubmitCommands) {
 #endif
     uint64_t h[64], own[64];
     int made[64];
-    const uint64_t tok = SUBMIT_MARK | (uint64_t)InterlockedIncrement64(&submit_tokens);
     if (n < 0 || n > 64) die("submit of %d handles", n);
-    memcpy(h, PN(2, 8 * (size_t)n), 8 * (size_t)n);
+    const void *handles = PN(2, 8 * (size_t)n);
+    if (n && !handles) die("null command handle array");
 #if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    const uint64_t submits = hos_nvn_queue_submit(&q->submits);
+    const nvn_submission batch = hos_nvn_submit_start(h, handles, (size_t)n, &q->submits, &submit_tokens);
+    const uint64_t submits = batch.submits, tok = SUBMIT_MARK | batch.sequence;
 #else
-    const uint64_t submits = ++q->submits;
+    const uint64_t tok = SUBMIT_MARK | (uint64_t)InterlockedIncrement64(&submit_tokens);
+    if (n) memcpy(h, handles, 8 * (size_t)n);
+    const uint64_t submits = __atomic_add_fetch(&q->submits, 1, __ATOMIC_RELAXED);
 #endif
     {   /* (which queues submit, 60 lines then every 20000: the game's queues are replayed on one, in arrival order) */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+        const LONG i = (LONG)(uint32_t)batch.sequence;
+#else
         static volatile LONG k;
         const LONG i = InterlockedIncrement(&k);
+#endif
         if (i <= 60 || i % 20000 == 0)
             hos_log("nvn: QueueSubmitCommands #%ld: queue %p (its #%llu), %d handles (lr %#llx)", (long)i, (void *)q,
                     (unsigned long long)submits, n, (unsigned long long)c->x[30]);
@@ -4592,17 +4806,17 @@ NV(nvnQueueSubmitCommands) {
         return;
     }
     AcquireSRWLockExclusive(&held_lock);
-    if (nheld == (LONG)(sizeof held / sizeof *held)) held_go();   /* (full: what is held goes now) */
+    if (__atomic_load_n(&nheld, __ATOMIC_RELAXED) == (LONG)(sizeof held / sizeof *held)) held_go();
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    hos_nvn_hold(held, &nheld, __atomic_load_n(&held_gen, __ATOMIC_RELAXED), h, own, made, (size_t)n, tok);
+#else
     held_submit *e = &held[nheld];
     e->n = n;
     memcpy(e->h, h, 8 * (size_t)n);
-#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
-    e->made = mark_held(own, made, n, tok, HELD_MARK | held_gen);
-#else
     memcpy(e->made, made, sizeof *made * (size_t)n);
     mark_held(own, made, n, tok, HELD_MARK | held_gen);   /* (held: the flush pushes it; its copies go then, held_go) */
-#endif
     __atomic_store_n(&nheld, nheld + 1, __ATOMIC_RELEASE);
+#endif
     ReleaseSRWLockExclusive(&held_lock);
 }
 
@@ -5613,34 +5827,43 @@ NV(nvnTexturePoolRegisterImage) {
 
 /* ---- the procs ---- */
 typedef struct { const char *name; void (*fn)(Ctx *, void *); } nvn_impl;
+/* Register-only handlers can be host-call targets themselves. Each name
+   still gets its own guest address, even when the handler is shared. */
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+_Static_assert(offsetof(Ctx, x) == 0 && sizeof(((Ctx *)0)->x[0]) == 8 && _Alignof(Ctx) >= _Alignof(uint64_t),
+               "NVN guest register prefix");
+#define NVN_REGISTERS(name, handler) {#name, hos_nvn_guest_##handler}
+#else
+#define NVN_REGISTERS(name, handler) {#name, n_##name}
+#endif
 static const nvn_impl impls[] = {
-/* table: every NV() above (regenerated from the NV() lines of this file) */
+/* One entry per NV() above, in the same order in both builds. */
     {"nvnDeviceBuilderSetDefaults", n_nvnDeviceBuilderSetDefaults},
     {"nvnDeviceBuilderSetFlags", n_nvnDeviceBuilderSetFlags},
     {"nvnDeviceInitialize", n_nvnDeviceInitialize},
     {"nvnDeviceFinalize", n_nvnDeviceFinalize},
     {"nvnDeviceGetProcAddress", n_nvnDeviceGetProcAddress},
     {"nvnDeviceGetInteger", n_nvnDeviceGetInteger},
-    {"nvnDeviceRegisterFastClearColor", n_nvnDeviceRegisterFastClearColor},
-    {"nvnDeviceRegisterFastClearColori", n_nvnDeviceRegisterFastClearColori},
-    {"nvnDeviceRegisterFastClearColorui", n_nvnDeviceRegisterFastClearColorui},
-    {"nvnDeviceRegisterFastClearDepth", n_nvnDeviceRegisterFastClearDepth},
-    {"nvnDeviceGetImageHandle", n_nvnDeviceGetImageHandle},
-    {"nvnDeviceGetTextureHandle", n_nvnDeviceGetTextureHandle},
-    {"nvnDeviceGetTexelFetchHandle", n_nvnDeviceGetTexelFetchHandle},
-    {"nvnDeviceGetSeparateTextureHandle", n_nvnDeviceGetSeparateTextureHandle},
-    {"nvnDeviceGetSeparateSamplerHandle", n_nvnDeviceGetSeparateSamplerHandle},
-    {"nvnDeviceInstallDebugCallback", n_nvnDeviceInstallDebugCallback},
+    NVN_REGISTERS(nvnDeviceRegisterFastClearColor, zero),
+    NVN_REGISTERS(nvnDeviceRegisterFastClearColori, zero),
+    NVN_REGISTERS(nvnDeviceRegisterFastClearColorui, zero),
+    NVN_REGISTERS(nvnDeviceRegisterFastClearDepth, zero),
+    NVN_REGISTERS(nvnDeviceGetImageHandle, image_handle),
+    NVN_REGISTERS(nvnDeviceGetTextureHandle, texture_handle),
+    NVN_REGISTERS(nvnDeviceGetTexelFetchHandle, image_handle),
+    NVN_REGISTERS(nvnDeviceGetSeparateTextureHandle, image_handle),
+    NVN_REGISTERS(nvnDeviceGetSeparateSamplerHandle, sampler_handle),
+    NVN_REGISTERS(nvnDeviceInstallDebugCallback, preserve),
     {"nvnDeviceSetWindowOriginMode", n_nvnDeviceSetWindowOriginMode},
     {"nvnDeviceSetDepthMode", n_nvnDeviceSetDepthMode},
     {"nvnDeviceGetWindowOriginMode", n_nvnDeviceGetWindowOriginMode},
     {"nvnDeviceGetDepthMode", n_nvnDeviceGetDepthMode},
-    {"nvnDeviceFinalizeCommandHandle", n_nvnDeviceFinalizeCommandHandle},
+    NVN_REGISTERS(nvnDeviceFinalizeCommandHandle, preserve),
     {"nvnDeviceGetCurrentTimestampInNanoseconds", n_nvnDeviceGetCurrentTimestampInNanoseconds},
     {"nvnDeviceGetTimestampInNanoseconds", n_nvnDeviceGetTimestampInNanoseconds},
-    {"nvnDeviceSetDebugLabel", n_nvnDeviceSetDebugLabel},
-    {"nvnDeviceIsExternalDebuggerAttached", n_nvnDeviceIsExternalDebuggerAttached},
-    {"nvnDeviceSetIntermediateShaderCache", n_nvnDeviceSetIntermediateShaderCache},
+    NVN_REGISTERS(nvnDeviceSetDebugLabel, preserve),
+    NVN_REGISTERS(nvnDeviceIsExternalDebuggerAttached, zero),
+    NVN_REGISTERS(nvnDeviceSetIntermediateShaderCache, preserve),
     {"nvnMemoryPoolBuilderSetDefaults", n_nvnMemoryPoolBuilderSetDefaults},
     {"nvnMemoryPoolBuilderSetDevice", n_nvnMemoryPoolBuilderSetDevice},
     {"nvnMemoryPoolBuilderSetStorage", n_nvnMemoryPoolBuilderSetStorage},
@@ -5651,9 +5874,9 @@ static const nvn_impl impls[] = {
     {"nvnMemoryPoolGetSize", n_nvnMemoryPoolGetSize},
     {"nvnMemoryPoolMap", n_nvnMemoryPoolMap},
     {"nvnMemoryPoolGetBufferAddress", n_nvnMemoryPoolGetBufferAddress},
-    {"nvnMemoryPoolFlushMappedRange", n_nvnMemoryPoolFlushMappedRange},
+    NVN_REGISTERS(nvnMemoryPoolFlushMappedRange, preserve),
     {"nvnMemoryPoolInvalidateMappedRange", n_nvnMemoryPoolInvalidateMappedRange},
-    {"nvnMemoryPoolSetDebugLabel", n_nvnMemoryPoolSetDebugLabel},
+    NVN_REGISTERS(nvnMemoryPoolSetDebugLabel, preserve),
     {"nvnMemoryPoolMapVirtual", n_nvnMemoryPoolMapVirtual},
     {"nvnBufferBuilderSetDevice", n_nvnBufferBuilderSetDevice},
     {"nvnBufferBuilderSetDefaults", n_nvnBufferBuilderSetDefaults},
@@ -5665,16 +5888,16 @@ static const nvn_impl impls[] = {
     {"nvnBufferGetMemoryPool", n_nvnBufferGetMemoryPool},
     {"nvnBufferGetMemoryOffset", n_nvnBufferGetMemoryOffset},
     {"nvnBufferGetSize", n_nvnBufferGetSize},
-    {"nvnBufferFlushMappedRange", n_nvnBufferFlushMappedRange},
+    NVN_REGISTERS(nvnBufferFlushMappedRange, preserve),
     {"nvnBufferInvalidateMappedRange", n_nvnBufferInvalidateMappedRange},
-    {"nvnBufferSetDebugLabel", n_nvnBufferSetDebugLabel},
+    NVN_REGISTERS(nvnBufferSetDebugLabel, preserve),
     {"nvnTexturePoolInitialize", n_nvnTexturePoolInitialize},
-    {"nvnTexturePoolFinalize", n_nvnTexturePoolFinalize},
-    {"nvnTexturePoolSetDebugLabel", n_nvnTexturePoolSetDebugLabel},
+    NVN_REGISTERS(nvnTexturePoolFinalize, preserve),
+    NVN_REGISTERS(nvnTexturePoolSetDebugLabel, preserve),
     {"nvnTexturePoolRegisterTexture", n_nvnTexturePoolRegisterTexture},
     {"nvnSamplerPoolInitialize", n_nvnSamplerPoolInitialize},
-    {"nvnSamplerPoolFinalize", n_nvnSamplerPoolFinalize},
-    {"nvnSamplerPoolSetDebugLabel", n_nvnSamplerPoolSetDebugLabel},
+    NVN_REGISTERS(nvnSamplerPoolFinalize, preserve),
+    NVN_REGISTERS(nvnSamplerPoolSetDebugLabel, preserve),
     {"nvnSamplerPoolRegisterSampler", n_nvnSamplerPoolRegisterSampler},
     {"nvnTextureBuilderSetDefaults", n_nvnTextureBuilderSetDefaults},
     {"nvnTextureBuilderSetDevice", n_nvnTextureBuilderSetDevice},
@@ -5700,7 +5923,7 @@ static const nvn_impl impls[] = {
     {"nvnTextureBuilderGetFlags", n_nvnTextureBuilderGetFlags},
     {"nvnTextureBuilderGetStorageSize", n_nvnTextureBuilderGetStorageSize},
     {"nvnTextureBuilderGetStorageAlignment", n_nvnTextureBuilderGetStorageAlignment},
-    {"nvnTextureBuilderGetZCullStorageSize", n_nvnTextureBuilderGetZCullStorageSize},
+    NVN_REGISTERS(nvnTextureBuilderGetZCullStorageSize, zero),
     {"nvnTextureBuilderGetTarget", n_nvnTextureBuilderGetTarget},
     {"nvnTextureBuilderGetWidth", n_nvnTextureBuilderGetWidth},
     {"nvnTextureBuilderGetHeight", n_nvnTextureBuilderGetHeight},
@@ -5724,14 +5947,14 @@ static const nvn_impl impls[] = {
     {"nvnTextureGetTarget", n_nvnTextureGetTarget},
     {"nvnTextureGetStride", n_nvnTextureGetStride},
     {"nvnTextureGetStorageSize", n_nvnTextureGetStorageSize},
-    {"nvnTextureGetZCullStorageSize", n_nvnTextureGetZCullStorageSize},
+    NVN_REGISTERS(nvnTextureGetZCullStorageSize, zero),
     {"nvnTextureGetTextureAddress", n_nvnTextureGetTextureAddress},
     {"nvnTextureGetMemoryOffset", n_nvnTextureGetMemoryOffset},
     {"nvnTextureGetDebugID", n_nvnTextureGetDebugID},
-    {"nvnTextureSetDebugLabel", n_nvnTextureSetDebugLabel},
+    NVN_REGISTERS(nvnTextureSetDebugLabel, preserve),
     {"nvnTextureGetSwizzle", n_nvnTextureGetSwizzle},
     {"nvnTextureCompare", n_nvnTextureCompare},
-    {"nvnTextureGetRawStorageClass", n_nvnTextureGetRawStorageClass},
+    NVN_REGISTERS(nvnTextureGetRawStorageClass, one),
     {"nvnTextureViewSetDefaults", n_nvnTextureViewSetDefaults},
     {"nvnTextureViewSetLevels", n_nvnTextureViewSetLevels},
     {"nvnTextureViewSetLayers", n_nvnTextureViewSetLayers},
@@ -5748,8 +5971,8 @@ static const nvn_impl impls[] = {
     {"nvnTextureReadTexelsStrided", n_nvnTextureReadTexelsStrided},
     {"nvnTextureWriteTexels", n_nvnTextureWriteTexels},
     {"nvnTextureWriteTexelsStrided", n_nvnTextureWriteTexelsStrided},
-    {"nvnTextureFlushTexels", n_nvnTextureFlushTexels},
-    {"nvnTextureInvalidateTexels", n_nvnTextureInvalidateTexels},
+    NVN_REGISTERS(nvnTextureFlushTexels, preserve),
+    NVN_REGISTERS(nvnTextureInvalidateTexels, preserve),
     {"nvnSamplerBuilderSetDefaults", n_nvnSamplerBuilderSetDefaults},
     {"nvnSamplerBuilderSetDevice", n_nvnSamplerBuilderSetDevice},
     {"nvnSamplerBuilderSetMinMagFilter", n_nvnSamplerBuilderSetMinMagFilter},
@@ -5768,7 +5991,7 @@ static const nvn_impl impls[] = {
     {"nvnSamplerBuilderGetReductionFilter", n_nvnSamplerBuilderGetReductionFilter},
     {"nvnSamplerInitialize", n_nvnSamplerInitialize},
     {"nvnSamplerFinalize", n_nvnSamplerFinalize},
-    {"nvnSamplerSetDebugLabel", n_nvnSamplerSetDebugLabel},
+    NVN_REGISTERS(nvnSamplerSetDebugLabel, preserve),
     {"nvnSamplerGetMinMagFilter", n_nvnSamplerGetMinMagFilter},
     {"nvnSamplerGetWrapMode", n_nvnSamplerGetWrapMode},
     {"nvnSamplerGetLodClamp", n_nvnSamplerGetLodClamp},
@@ -5777,15 +6000,15 @@ static const nvn_impl impls[] = {
     {"nvnSamplerGetBorderColor", n_nvnSamplerGetBorderColor},
     {"nvnSamplerGetMaxAnisotropy", n_nvnSamplerGetMaxAnisotropy},
     {"nvnSamplerGetReductionFilter", n_nvnSamplerGetReductionFilter},
-    {"nvnSamplerGetDebugID", n_nvnSamplerGetDebugID},
+    NVN_REGISTERS(nvnSamplerGetDebugID, preserve),
     {"nvnProgramInitialize", n_nvnProgramInitialize},
     {"nvnProgramFinalize", n_nvnProgramFinalize},
     {"nvnProgramSetShaders", n_nvnProgramSetShaders},
     {"nvnProgramSetShadersExt", n_nvnProgramSetShadersExt},
-    {"nvnProgramSetDebugLabel", n_nvnProgramSetDebugLabel},
+    NVN_REGISTERS(nvnProgramSetDebugLabel, preserve),
     {"nvnSyncInitialize", n_nvnSyncInitialize},
     {"nvnSyncFinalize", n_nvnSyncFinalize},
-    {"nvnSyncSetDebugLabel", n_nvnSyncSetDebugLabel},
+    NVN_REGISTERS(nvnSyncSetDebugLabel, preserve),
     {"nvnQueueFenceSync", n_nvnQueueFenceSync},
     {"nvnSyncWait", n_nvnSyncWait},
     {"nvnEventBuilderSetDefaults", n_nvnEventBuilderSetDefaults},
@@ -5808,16 +6031,16 @@ static const nvn_impl impls[] = {
     {"nvnQueueGetError", n_nvnQueueGetError},
     {"nvnQueueFlush", n_nvnQueueFlush},
     {"nvnQueueFinish", n_nvnQueueFinish},
-    {"nvnQueueSetDebugLabel", n_nvnQueueSetDebugLabel},
+    NVN_REGISTERS(nvnQueueSetDebugLabel, preserve),
     {"nvnCommandBufferInitialize", n_nvnCommandBufferInitialize},
     {"nvnCommandBufferFinalize", n_nvnCommandBufferFinalize},
     {"nvnCommandBufferSetMemoryCallback", n_nvnCommandBufferSetMemoryCallback},
     {"nvnCommandBufferSetMemoryCallbackData", n_nvnCommandBufferSetMemoryCallbackData},
     {"nvnCommandBufferGetMemoryCallback", n_nvnCommandBufferGetMemoryCallback},
     {"nvnCommandBufferGetMemoryCallbackData", n_nvnCommandBufferGetMemoryCallbackData},
-    {"nvnCommandBufferSetCommandMemoryCallbackEnabled", n_nvnCommandBufferSetCommandMemoryCallbackEnabled},
-    {"nvnCommandBufferSetControlMemoryCallbackEnabled", n_nvnCommandBufferSetControlMemoryCallbackEnabled},
-    {"nvnCommandBufferSetDebugLabel", n_nvnCommandBufferSetDebugLabel},
+    NVN_REGISTERS(nvnCommandBufferSetCommandMemoryCallbackEnabled, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetControlMemoryCallbackEnabled, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetDebugLabel, preserve),
     {"nvnCommandBufferAddCommandMemory", n_nvnCommandBufferAddCommandMemory},
     {"nvnCommandBufferAddControlMemory", n_nvnCommandBufferAddControlMemory},
     {"nvnCommandBufferGetControlMemorySize", n_nvnCommandBufferGetControlMemorySize},
@@ -5897,7 +6120,7 @@ static const nvn_impl impls[] = {
     {"nvnCommandBufferBarrier", n_nvnCommandBufferBarrier},
     {"nvnCommandBufferSetTexturePool", n_nvnCommandBufferSetTexturePool},
     {"nvnCommandBufferSetSamplerPool", n_nvnCommandBufferSetSamplerPool},
-    {"nvnCommandBufferSetShaderScratchMemory", n_nvnCommandBufferSetShaderScratchMemory},
+    NVN_REGISTERS(nvnCommandBufferSetShaderScratchMemory, preserve),
     {"nvnCommandBufferCopyBufferToTexture", n_nvnCommandBufferCopyBufferToTexture},
     {"nvnCommandBufferCopyTextureToBuffer", n_nvnCommandBufferCopyTextureToBuffer},
     {"nvnCommandBufferCopyTextureToTexture", n_nvnCommandBufferCopyTextureToTexture},
@@ -5907,36 +6130,36 @@ static const nvn_impl impls[] = {
     {"nvnCommandBufferSetCopyImageStride", n_nvnCommandBufferSetCopyImageStride},
     {"nvnCommandBufferSetBlendColor", n_nvnCommandBufferSetBlendColor},
     {"nvnCommandBufferSetLineWidth", n_nvnCommandBufferSetLineWidth},
-    {"nvnCommandBufferSetPointSize", n_nvnCommandBufferSetPointSize},
+    NVN_REGISTERS(nvnCommandBufferSetPointSize, preserve),
     {"nvnCommandBufferSetDepthBounds", n_nvnCommandBufferSetDepthBounds},
-    {"nvnCommandBufferSetTiledCacheAction", n_nvnCommandBufferSetTiledCacheAction},
-    {"nvnCommandBufferSetTiledCacheTileSize", n_nvnCommandBufferSetTiledCacheTileSize},
-    {"nvnCommandBufferSetSubpixelPrecisionBias", n_nvnCommandBufferSetSubpixelPrecisionBias},
-    {"nvnCommandBufferDiscardColor", n_nvnCommandBufferDiscardColor},
-    {"nvnCommandBufferDiscardDepthStencil", n_nvnCommandBufferDiscardDepthStencil},
-    {"nvnCommandBufferSaveZCullData", n_nvnCommandBufferSaveZCullData},
-    {"nvnCommandBufferRestoreZCullData", n_nvnCommandBufferRestoreZCullData},
-    {"nvnCommandBufferSetAlphaRef", n_nvnCommandBufferSetAlphaRef},
-    {"nvnCommandBufferSetSampleMask", n_nvnCommandBufferSetSampleMask},
-    {"nvnCommandBufferSetConservativeRasterEnable", n_nvnCommandBufferSetConservativeRasterEnable},
-    {"nvnCommandBufferSetConservativeRasterDilate", n_nvnCommandBufferSetConservativeRasterDilate},
-    {"nvnCommandBufferSetPatchSize", n_nvnCommandBufferSetPatchSize},
-    {"nvnCommandBufferPushDebugGroupStatic", n_nvnCommandBufferPushDebugGroupStatic},
-    {"nvnCommandBufferPushDebugGroupDynamic", n_nvnCommandBufferPushDebugGroupDynamic},
-    {"nvnCommandBufferPushDebugGroup", n_nvnCommandBufferPushDebugGroup},
-    {"nvnCommandBufferPopDebugGroup", n_nvnCommandBufferPopDebugGroup},
-    {"nvnCommandBufferPopDebugGroupId", n_nvnCommandBufferPopDebugGroupId},
-    {"nvnCommandBufferInsertDebugMarkerStatic", n_nvnCommandBufferInsertDebugMarkerStatic},
-    {"nvnCommandBufferInsertDebugMarkerDynamic", n_nvnCommandBufferInsertDebugMarkerDynamic},
-    {"nvnCommandBufferInsertDebugMarker", n_nvnCommandBufferInsertDebugMarker},
+    NVN_REGISTERS(nvnCommandBufferSetTiledCacheAction, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetTiledCacheTileSize, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetSubpixelPrecisionBias, preserve),
+    NVN_REGISTERS(nvnCommandBufferDiscardColor, preserve),
+    NVN_REGISTERS(nvnCommandBufferDiscardDepthStencil, preserve),
+    NVN_REGISTERS(nvnCommandBufferSaveZCullData, preserve),
+    NVN_REGISTERS(nvnCommandBufferRestoreZCullData, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetAlphaRef, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetSampleMask, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetConservativeRasterEnable, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetConservativeRasterDilate, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetPatchSize, preserve),
+    NVN_REGISTERS(nvnCommandBufferPushDebugGroupStatic, preserve),
+    NVN_REGISTERS(nvnCommandBufferPushDebugGroupDynamic, preserve),
+    NVN_REGISTERS(nvnCommandBufferPushDebugGroup, preserve),
+    NVN_REGISTERS(nvnCommandBufferPopDebugGroup, preserve),
+    NVN_REGISTERS(nvnCommandBufferPopDebugGroupId, preserve),
+    NVN_REGISTERS(nvnCommandBufferInsertDebugMarkerStatic, preserve),
+    NVN_REGISTERS(nvnCommandBufferInsertDebugMarkerDynamic, preserve),
+    NVN_REGISTERS(nvnCommandBufferInsertDebugMarker, preserve),
     {"nvnBlendStateSetDefaults", n_nvnBlendStateSetDefaults},
     {"nvnBlendStateSetBlendTarget", n_nvnBlendStateSetBlendTarget},
     {"nvnBlendStateSetBlendFunc", n_nvnBlendStateSetBlendFunc},
     {"nvnBlendStateSetBlendEquation", n_nvnBlendStateSetBlendEquation},
     {"nvnBlendStateSetAdvancedMode", n_nvnBlendStateSetAdvancedMode},
-    {"nvnBlendStateSetAdvancedOverlap", n_nvnBlendStateSetAdvancedOverlap},
-    {"nvnBlendStateSetAdvancedPremultipliedSrc", n_nvnBlendStateSetAdvancedPremultipliedSrc},
-    {"nvnBlendStateSetAdvancedNormalizedDst", n_nvnBlendStateSetAdvancedNormalizedDst},
+    NVN_REGISTERS(nvnBlendStateSetAdvancedOverlap, preserve),
+    NVN_REGISTERS(nvnBlendStateSetAdvancedPremultipliedSrc, preserve),
+    NVN_REGISTERS(nvnBlendStateSetAdvancedNormalizedDst, preserve),
     {"nvnColorStateSetDefaults", n_nvnColorStateSetDefaults},
     {"nvnColorStateSetBlendEnable", n_nvnColorStateSetBlendEnable},
     {"nvnColorStateSetLogicOp", n_nvnColorStateSetLogicOp},
@@ -5950,7 +6173,7 @@ static const nvn_impl impls[] = {
     {"nvnMultisampleStateSetAlphaToCoverageDither", n_nvnMultisampleStateSetAlphaToCoverageDither},
     {"nvnMultisampleStateSetRasterSamples", n_nvnMultisampleStateSetRasterSamples},
     {"nvnMultisampleStateSetSampleLocationsEnable", n_nvnMultisampleStateSetSampleLocationsEnable},
-    {"nvnMultisampleStateSetSampleLocations", n_nvnMultisampleStateSetSampleLocations},
+    NVN_REGISTERS(nvnMultisampleStateSetSampleLocations, preserve),
     {"nvnPolygonStateSetDefaults", n_nvnPolygonStateSetDefaults},
     {"nvnPolygonStateSetCullFace", n_nvnPolygonStateSetCullFace},
     {"nvnPolygonStateSetFrontFace", n_nvnPolygonStateSetFrontFace},
@@ -5979,8 +6202,8 @@ static const nvn_impl impls[] = {
     {"nvnWindowBuilderGetNativeWindow", n_nvnWindowBuilderGetNativeWindow},
     {"nvnWindowBuilderGetPresentInterval", n_nvnWindowBuilderGetPresentInterval},
     {"nvnWindowInitialize", n_nvnWindowInitialize},
-    {"nvnWindowFinalize", n_nvnWindowFinalize},
-    {"nvnWindowSetDebugLabel", n_nvnWindowSetDebugLabel},
+    NVN_REGISTERS(nvnWindowFinalize, preserve),
+    NVN_REGISTERS(nvnWindowSetDebugLabel, preserve),
     {"nvnWindowSetNumActiveTextures", n_nvnWindowSetNumActiveTextures},
     {"nvnWindowGetNumActiveTextures", n_nvnWindowGetNumActiveTextures},
     {"nvnWindowGetPresentInterval", n_nvnWindowGetPresentInterval},
@@ -5993,8 +6216,8 @@ static const nvn_impl impls[] = {
     {"nvnProgramBuilderSetDevice", n_nvnProgramBuilderSetDevice},
     {"nvnProgramBuilderSetShaders", n_nvnProgramBuilderSetShaders},
     {"nvnProgramInitializeFromBuilder", n_nvnProgramInitializeFromBuilder},
-    {"nvnCommandBufferSetRecordingMode", n_nvnCommandBufferSetRecordingMode},
-    {"nvnCommandBufferSetComputeOverlapMode", n_nvnCommandBufferSetComputeOverlapMode},
+    NVN_REGISTERS(nvnCommandBufferSetRecordingMode, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetComputeOverlapMode, preserve),
     {"nvnNativeImageBuilderSetDefaults", n_nvnNativeImageBuilderSetDefaults},
     {"nvnNativeImageBuilderSetDevice", n_nvnNativeImageBuilderSetDevice},
     {"nvnNativeImageBuilderSetFormat", n_nvnNativeImageBuilderSetFormat},
@@ -6009,16 +6232,16 @@ static const nvn_impl impls[] = {
     {"nvnTextureInitializeFromNativeImage", n_nvnTextureInitializeFromNativeImage},
     {"nvnSyncInitializeFromNativeSyncHandle", n_nvnSyncInitializeFromNativeSyncHandle},
     {"nvnTextureGetSparseTileLayout", n_nvnTextureGetSparseTileLayout},
-    {"nvnQueueBuilderSetPrimaryQueue", n_nvnQueueBuilderSetPrimaryQueue},
-    {"nvnQueueBuilderSetQueuePriority", n_nvnQueueBuilderSetQueuePriority},
-    {"nvnCommandBufferSetGraphicsWorkloadPriority", n_nvnCommandBufferSetGraphicsWorkloadPriority},
-    {"nvnCommandBufferSetComputeWorkloadPriority", n_nvnCommandBufferSetComputeWorkloadPriority},
-    {"nvnCommandBufferInsertDebugMarkerGraphics", n_nvnCommandBufferInsertDebugMarkerGraphics},
-    {"nvnCommandBufferInsertDebugMarkerCompute", n_nvnCommandBufferInsertDebugMarkerCompute},
-    {"nvnCommandBufferPushDebugGroupGraphics", n_nvnCommandBufferPushDebugGroupGraphics},
-    {"nvnCommandBufferPushDebugGroupCompute", n_nvnCommandBufferPushDebugGroupCompute},
-    {"nvnCommandBufferPopDebugGroupGraphics", n_nvnCommandBufferPopDebugGroupGraphics},
-    {"nvnCommandBufferPopDebugGroupCompute", n_nvnCommandBufferPopDebugGroupCompute},
+    NVN_REGISTERS(nvnQueueBuilderSetPrimaryQueue, preserve),
+    NVN_REGISTERS(nvnQueueBuilderSetQueuePriority, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetGraphicsWorkloadPriority, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetComputeWorkloadPriority, preserve),
+    NVN_REGISTERS(nvnCommandBufferInsertDebugMarkerGraphics, preserve),
+    NVN_REGISTERS(nvnCommandBufferInsertDebugMarkerCompute, preserve),
+    NVN_REGISTERS(nvnCommandBufferPushDebugGroupGraphics, preserve),
+    NVN_REGISTERS(nvnCommandBufferPushDebugGroupCompute, preserve),
+    NVN_REGISTERS(nvnCommandBufferPopDebugGroupGraphics, preserve),
+    NVN_REGISTERS(nvnCommandBufferPopDebugGroupCompute, preserve),
     {"nvnTextureGetMemoryPool", n_nvnTextureGetMemoryPool},
     {"nvnTextureBuilderGetMemoryPool", n_nvnTextureBuilderGetMemoryPool},
     {"nvnBufferBuilderGetMemoryPool", n_nvnBufferBuilderGetMemoryPool},
@@ -6039,13 +6262,14 @@ static const nvn_impl impls[] = {
     {"nvnCommandBufferDrawMeshTasks", n_nvnCommandBufferDrawMeshTasks},
     {"nvnCommandBufferDrawMeshTasksIndirect", n_nvnCommandBufferDrawMeshTasksIndirect},
     {"nvnCommandBufferMultiDrawMeshTasksIndirectCount", n_nvnCommandBufferMultiDrawMeshTasksIndirectCount},
-    {"nvnCommandBufferBindShadingRateImage", n_nvnCommandBufferBindShadingRateImage},
-    {"nvnCommandBufferShadingRateImagePalette", n_nvnCommandBufferShadingRateImagePalette},
-    {"nvnCommandBufferSetGeometryProcessingMode", n_nvnCommandBufferSetGeometryProcessingMode},
-    {"nvnCommandBufferSetStencilCullCriteria", n_nvnCommandBufferSetStencilCullCriteria},
+    NVN_REGISTERS(nvnCommandBufferBindShadingRateImage, preserve),
+    NVN_REGISTERS(nvnCommandBufferShadingRateImagePalette, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetGeometryProcessingMode, preserve),
+    NVN_REGISTERS(nvnCommandBufferSetStencilCullCriteria, preserve),
     {"nvnTexturePoolRegisterImage", n_nvnTexturePoolRegisterImage},
 /* end of table */
 };
+#undef NVN_REGISTERS
 
 /* (mkw-recomp) A proc not implemented here: logged at its first call and answered 0 (initializers: 1, success),
    so the game goes on and the log lists what is left. HOS_NVN_STRICT=1: it stops the game, as in TOTKPort. */

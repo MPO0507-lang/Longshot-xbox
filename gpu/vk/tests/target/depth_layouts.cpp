@@ -6,6 +6,7 @@
 #include "check.h"
 #include "source_text.h"
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
 constexpr VkImageLayout UNDEF = VK_IMAGE_LAYOUT_UNDEFINED, GEN = VK_IMAGE_LAYOUT_GENERAL, ATT = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                         RO = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, SRC = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                         DST = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -341,14 +342,19 @@ TEST_CASE("begin_pass and clear_depth_stencil: optimal depth layouts, Rule 5, th
 }
 
 namespace xfer {
-struct NVNcopyRegion { int32_t xoffset, yoffset, zoffset, width, height, depth; };
-struct nvn_texdesc { uint32_t format = 0; };
-struct nvn_tex { uint64_t gpu = 0; nvn_texdesc d{}; };
-struct nvn_view { uint8_t set_levels : 1, set_layers : 1, set_format : 1; uint8_t base_level, nlevels; uint16_t min_layer, nlayers; };
-struct nvn_p_copy_bt { uint64_t buf; const nvn_tex* tex; nvn_view view; uint8_t has_view; NVNcopyRegion r; int32_t flags; };
-struct nvn_p_copy_tt { const nvn_tex *src, *dst; nvn_view sv, dv; uint8_t has_sv, has_dv; NVNcopyRegion sr, dr; int32_t flags; };
-struct nvn_p_clear_tex { const nvn_tex* tex; nvn_view view; uint8_t has_view, is_uint; NVNcopyRegion r; int32_t mask; union { float f[4]; uint32_t u[4]; } c; };
-constexpr int NVN_COPY_FLAGS_LINEAR_FILTER_BIT = 1;
+#ifdef LS_NVN_PARITY
+extern "C" nvn_clear_area_fn hos_nvn_replay_clear_area;
+extern "C" nvn_copy_action_fn hos_nvn_replay_copy_action;
+extern "C" nvn_bc_copy_fn hos_nvn_replay_bc_copy;
+nvn_bc_copy_fn* transfer_bc_copy() { return hos_nvn_replay_bc_copy; }
+static nvn_copy_action_fn* choose_copy = hos_nvn_replay_copy_action;
+nvn_copy_action_fn* transfer_copy_action() { return choose_copy; }
+nvn_clear_area_fn* transfer_clear_area() { return hos_nvn_replay_clear_area; }
+#else
+nvn_copy_action_fn* transfer_copy_action() { return nullptr; }
+nvn_bc_copy_fn* transfer_bc_copy() { return nullptr; }
+nvn_clear_area_fn* transfer_clear_area() { return nullptr; }
+#endif
 struct Texture {
   VkImage image = VK_NULL_HANDLE;
   VkFormat format = VK_FORMAT_UNDEFINED;
@@ -364,14 +370,12 @@ struct Texture {
        image_empty = false;
 };
 struct TextureAttachment { VkImageView view = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; VkImage blocks = VK_NULL_HANDLE; };
-struct Sub {
+struct Sub : nvn_copy_box {
+  Sub() : nvn_copy_box{} { layers = d = 1; }
   Texture* tex = nullptr;
   VkImageAspectFlags aspect = 0;
-  uint32_t level = 0, layer = 0, layers = 1;
-  int32_t x = 0, y = 0, z = 0;
-  uint32_t w = 0, h = 0, d = 1, bpb = 4;
-  int bw = 1, bh = 1, nvn_format = 0;
-  uint32_t down = 0;
+  uint32_t bpb = 4;
+  int bw = 1, bh = 1;
 };
 struct BufferRef { VkBuffer buffer = reinterpret_cast<VkBuffer>(0x99); uint64_t offset = 0; explicit operator bool() const { return buffer != VK_NULL_HANDLE; } };
 struct NvnState { int64_t copy_stride = 0; };
@@ -381,33 +385,63 @@ struct HostStub {
 } host_obj, *host = &host_obj;
 struct { VkPhysicalDevice physical = VK_NULL_HANDLE; } dev;
 struct GprofSpan { uint64_t bytes = 0; GprofSpan(VkCommandBuffer, const char*) {} };
-bool env_on(const char*) { return false; }
+bool env_on(const char* key) { return !std::strcmp(key, "RX_VK_LOG_COPY"); }
 void logf(const char*, ...) {}
-void warn(int, const char*) {}
+unsigned skips, barriers, writes, probes, blits, resolves, physical_queries, bc_skips, encodes;
+VkFilter selected_filter;
+void warn(int code, const char*) {
+  if (code == 13) ++skips;
+  if (code == 10) ++bc_skips;
+}
 void log_big_copy(const char*, const Texture*, uint32_t, uint32_t, int, int, uint32_t, uint32_t, uint64_t) {}
 void end_pass(VkCommandBuffer) {}
-void full_barrier(VkCommandBuffer, const char* = "") {}
-void texture_written(Texture*, const char* = "?") {}
+void full_barrier(VkCommandBuffer, const char* = "") { ++barriers; }
+void texture_written(Texture*, const char* = "?") { ++writes; }
 void memory_stamp_gpu(uint64_t, uint64_t) {}
 void texture_gpu_wrote(uint64_t, uint64_t) {}
 void copy_block_attachment(VkCommandBuffer, const Texture&, VkImage, uint32_t, uint32_t, bool) {}
-bool texture_for_copy(Texture*) { return true; }
-bool texture_copy_into_bc(VkCommandBuffer, Texture*, uint32_t, uint32_t, int, int, Texture*, uint32_t, uint32_t, int, int, uint32_t, uint32_t, uint32_t) { return false; }
-bool texels_fit(const nvn_tex*, const NVNcopyRegion*, uint64_t, uint64_t) { return false; }
-void texture_read_texels(const nvn_tex*, unsigned, unsigned, const NVNcopyRegion*, uint8_t*, uint64_t, uint64_t, bool) {}
+std::vector<Texture*> prepared;
+Texture* refused;
+bool texture_for_copy(Texture* t) {
+  prepared.push_back(t);
+  if (t == refused) return false;
+  t->image_empty = false;
+  if (t->format == VK_FORMAT_BC5_UNORM_BLOCK || t->format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK)
+    t->format = VK_FORMAT_BC3_UNORM_BLOCK;
+  return true;
+}
+bool texture_copy_into_bc(VkCommandBuffer, Texture*, uint32_t, uint32_t, int, int, Texture*, uint32_t, uint32_t, int, int, uint32_t, uint32_t, uint32_t) {
+  ++encodes;
+  return true;
+}
+bool texture_read_texels(const nvn_tex*, unsigned, unsigned, const NVNcopyRegion*, uint8_t*, uint64_t, uint64_t, bool, uint64_t) { return false; }
 struct VkFmtInfo { bool astc = false; };
 VkFmtInfo vk_format(int) { return {}; }
-int view_nvn_format(const nvn_tex*, const nvn_view*) { return 0; }
+unsigned default_formats, layer_formats;
+int view_nvn_format(const nvn_tex*, const nvn_view* v) {
+  if (!v) ++default_formats;
+  else if (v->set_layers && v->min_layer == 1) ++layer_formats;
+  return 0;
+}
 unsigned view_level(const nvn_view* v) { return v && v->set_levels ? v->base_level : 0; }
 unsigned view_layer(const nvn_view* v) { return v && v->set_layers ? v->min_layer : 0; }
 VkImageSubresourceLayers layers(const Sub& s) { return {s.aspect, s.level, s.layer, s.layers}; }
 VkOffset3D offset(const Sub& s) { return {s.x, s.y, s.z}; }
 VkExtent3D extent(const Sub& s) { return {s.w, s.h, s.d}; }
-bool size_compatible(const Sub& a, const Sub& b) { return a.bpb == b.bpb && a.bw == b.bw && a.bh == b.bh; }
-VkFormatFeatureFlags tiling_features(VkFormat) { return VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT; }
-int format_class(VkFormat) { return 0; }
-void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat, VkFormatProperties* fp) {
-  fp->optimalTilingFeatures = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+constexpr VkFormatFeatureFlags supported = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+VkFormatFeatureFlags allowed = supported;
+bool cache_features;
+VkFormat last_queried;
+void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat f, VkFormatProperties* fp) {
+  ++physical_queries;
+  last_queried = f;
+  fp->optimalTilingFeatures = allowed;
+}
+#include "cut/depth_tiling.inc"
+VkFormatFeatureFlags tiling_features(VkFormat f) {
+  ++probes;
+  return cache_features ? cached_tiling_features(f) : allowed;
 }
 bool buffer_side(const NvnState&, const Sub&, uint64_t, uint64_t& size, VkBufferImageCopy&, BufferRef& span, bool) {
   size = 64 * 64 * 4, span = BufferRef{};
@@ -432,8 +466,12 @@ void texture_transition_layout(VkCommandBuffer, Texture* tex, VkImageLayout targ
 void vkCmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout l, uint32_t, const VkBufferImageCopy*) { b2t = l; }
 void vkCmdCopyImageToBuffer(VkCommandBuffer, VkImage, VkImageLayout l, VkBuffer, uint32_t, const VkBufferImageCopy*) { t2b = l; }
 void vkCmdCopyImage(VkCommandBuffer, VkImage, VkImageLayout sl, VkImage, VkImageLayout dl, uint32_t, const VkImageCopy*) { copy_src = sl, copy_dst = dl; }
-void vkCmdBlitImage(VkCommandBuffer, VkImage, VkImageLayout sl, VkImage, VkImageLayout dl, uint32_t, const VkImageBlit*, VkFilter) { blit_src = sl, blit_dst = dl; }
-void vkCmdResolveImage(VkCommandBuffer, VkImage, VkImageLayout sl, VkImage, VkImageLayout dl, uint32_t, const VkImageResolve*) { copy_src = sl, copy_dst = dl; }
+void vkCmdBlitImage(VkCommandBuffer, VkImage, VkImageLayout sl, VkImage, VkImageLayout dl, uint32_t, const VkImageBlit*, VkFilter f) {
+  ++blits, selected_filter = f, blit_src = sl, blit_dst = dl;
+}
+void vkCmdResolveImage(VkCommandBuffer, VkImage, VkImageLayout sl, VkImage, VkImageLayout dl, uint32_t, const VkImageResolve*) {
+  ++resolves, copy_src = sl, copy_dst = dl;
+}
 void vkCmdClearDepthStencilImage(VkCommandBuffer, VkImage, VkImageLayout l, const VkClearDepthStencilValue*, uint32_t, const VkImageSubresourceRange*) { clear_ds = l; }
 void vkCmdClearColorImage(VkCommandBuffer, VkImage, VkImageLayout l, const VkClearColorValue*, uint32_t, const VkImageSubresourceRange*) { clear_col = l; }
 void vkCmdBeginRendering(VkCommandBuffer, const VkRenderingInfo* ri) { if (ri->pDepthAttachment) rend_ds = ri->pDepthAttachment->imageLayout; }
@@ -442,6 +480,153 @@ void vkCmdEndRendering(VkCommandBuffer) {}
 #include "cut/depth_xfer.inc"
 }  // namespace xfer
 
+TEST_CASE("BC transfers prepare the destination first and query the resulting source format") {
+  using namespace xfer;
+  Texture src, dst;
+  nvn_tex from{}, to{};
+  from.gpu = reinterpret_cast<uintptr_t>(&src), to.gpu = reinterpret_cast<uintptr_t>(&dst);
+  NvnState state;
+  const NVNcopyRegion region{0, 0, 0, 64, 64, 1};
+  nvn_p_copy_tt p{&from, &to, {}, {}, 0, 0, region, region, 0};
+  auto copy = [&] {
+    prepared.clear();
+    bc_skips = barriers = writes = blits = encodes = 0;
+    copy_t2t(VK_NULL_HANDLE, state, p);
+  };
+  src.bc = true;
+  src.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+  dst.format = VK_FORMAT_R8G8B8A8_UNORM;
+  dev.physical = reinterpret_cast<VkPhysicalDevice>(1);
+  cache_features = true;
+  physical_queries = 0;
+  for (int i = 0; i < 4; ++i) {
+    copy();
+    CHECK(prepared.empty());
+    CHECK((blits == 1 && selected_filter == VK_FILTER_NEAREST && writes == 1 && barriers == 2));
+  }
+  CHECK(physical_queries == 1);
+  dev.physical = reinterpret_cast<VkPhysicalDevice>(2);
+  allowed = 0;
+  copy();
+  CHECK((physical_queries == 2 && bc_skips == 1 && !writes && !blits));
+  dev.physical = reinterpret_cast<VkPhysicalDevice>(1);
+  allowed = supported;
+  copy();
+  CHECK((physical_queries == 2 && blits == 1 && prepared.empty()));
+  src.format = VK_FORMAT_BC5_UNORM_BLOCK;
+  copy();
+  CHECK((prepared == std::vector<Texture*>{&src}));
+  CHECK((physical_queries == 3 && last_queried == VK_FORMAT_BC3_UNORM_BLOCK && writes == 1));
+  src.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+  src.image_empty = true;
+  copy();
+  CHECK((prepared == std::vector<Texture*>{&src}));
+  CHECK((src.format == VK_FORMAT_BC3_UNORM_BLOCK && physical_queries == 3 && blits == 1));
+  src.bc_resized = true;
+  copy();
+  CHECK((bc_skips == 1 && !blits && !writes && barriers == 2));
+  src.bc_resized = false;
+  dst.bc = true;
+  dst.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+  refused = &dst;
+  copy();
+  CHECK((prepared == std::vector<Texture*>{&dst, &src}));
+  CHECK((bc_skips == 1 && !writes && !barriers));
+  refused = nullptr;
+  copy();
+  CHECK((prepared == std::vector<Texture*>{&dst, &src}));
+  CHECK((!bc_skips && writes == 1 && barriers == 2 && !encodes && !blits));
+  src.bc = false;
+  src.format = VK_FORMAT_R8G8B8A8_UNORM;
+  copy();
+  CHECK((prepared == std::vector<Texture*>{&dst}));
+  CHECK((encodes == 1 && writes == 1 && barriers == 2));
+  p.dr.width = 32;
+  copy();
+  CHECK((bc_skips == 1 && !encodes && !blits && !writes && barriers == 2));
+  cache_features = false;
+}
+
+TEST_CASE("texture copies validate blits before recording or marking a destination written") {
+  using namespace xfer;
+  Texture src, dst;
+  nvn_tex from{}, to{};
+  from.gpu = reinterpret_cast<uintptr_t>(&src), to.gpu = reinterpret_cast<uintptr_t>(&dst);
+  NvnState state;
+  nvn_p_copy_tt p{&from, &to, {}, {}, 0, 0, {0, 0, 0, 64, 64, 1}, {0, 0, 0, 32, 32, 1}, NVN_COPY_FLAGS_LINEAR_FILTER_BIT};
+  auto copy = [&] {
+    probes = skips = barriers = writes = blits = resolves = 0;
+    copy_t2t(VK_NULL_HANDLE, state, p);
+    CHECK(barriers == 2);
+    CHECK(writes == (skips ? 0u : 1u));
+  };
+  src.format = dst.format = VK_FORMAT_R8G8B8A8_UNORM;
+  allowed = supported;
+  copy();
+  CHECK((blits == 1 && selected_filter == VK_FILTER_LINEAR));
+  CHECK(probes == (transfer_copy_action() ? 1u : 3u));
+  dst.format = VK_FORMAT_B8G8R8A8_UNORM;
+  copy();
+  CHECK((blits == 1 && selected_filter == VK_FILTER_LINEAR));
+  CHECK(probes == (transfer_copy_action() ? 2u : 3u));
+  dst.format = src.format;
+  allowed = supported & ~VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+  copy();
+  CHECK((blits == 1 && selected_filter == VK_FILTER_NEAREST));
+  for (auto bit : {VK_FORMAT_FEATURE_BLIT_SRC_BIT, VK_FORMAT_FEATURE_BLIT_DST_BIT}) {
+    allowed = supported & ~bit;
+    copy();
+    CHECK((skips == 1 && !blits));
+  }
+  allowed = supported;
+  src.format = dst.format = VK_FORMAT_R8_UINT;
+  copy();
+  CHECK((blits == 1 && selected_filter == VK_FILTER_NEAREST));
+  dst.format = VK_FORMAT_R8_SINT;
+  copy();
+  CHECK((skips == 1 && !blits));
+  src.format = dst.format = VK_FORMAT_R8_UNORM;
+  src.samples = VK_SAMPLE_COUNT_4_BIT;
+  copy();
+  CHECK((skips == 1 && !blits));
+  p.dr = p.sr;
+  copy();
+  CHECK((resolves == 1 && !probes && !blits));
+  src.samples = VK_SAMPLE_COUNT_1_BIT;
+  copy();
+  CHECK((!resolves && !probes && !blits));
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("copy decisions agree across format classes, block widths, samples and scaling") {
+  using namespace xfer;
+  Texture src, dst;
+  Sub s, d;
+  s.tex = &src, d.tex = &dst;
+  const VkFormat formats[]{VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R8_UINT,
+                           VK_FORMAT_B8G8R8_UINT, VK_FORMAT_R8_SINT, VK_FORMAT_R64G64_SINT, VK_FORMAT_S8_UINT};
+  for (auto a : formats) for (auto b : formats) {
+    src.format = a, dst.format = b;
+    for (unsigned bits = 0; bits < 256; ++bits) {
+      src.samples = bits & 1 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+      dst.samples = bits & 2 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+      const bool same_size = bits & 4, color = bits & 8;
+      d.bw = bits & 16 ? 4 : 1;
+      d.down = bits & 32 ? 2 : 0;
+      const uint32_t flags = bits & 64 ? NVN_COPY_FLAGS_LINEAR_FILTER_BIT : 0;
+      allowed = bits & 128 ? supported : supported & ~VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+      choose_copy = nullptr;
+      const int reference = copy_action(s, d, same_size, color, flags);
+      choose_copy = hos_nvn_replay_copy_action;
+      probes = 0;
+      REQUIRE(copy_action(s, d, same_size, color, flags) == reference);
+      CHECK(probes <= (a == b ? 1u : 2u));
+    }
+  }
+  allowed = supported;
+}
+#endif
+
 TEST_CASE("vk_xfer: depth copies and clears in TRANSFER_SRC/DST, a same-image copy in GENERAL, colour in GENERAL") {
   using namespace xfer;
   const VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(0x1);
@@ -449,7 +634,8 @@ TEST_CASE("vk_xfer: depth copies and clears in TRANSFER_SRC/DST, a same-image co
   Texture d1{reinterpret_cast<VkImage>(0x11), VK_FORMAT_D32_SFLOAT, VK_IMAGE_TYPE_2D, DEPTH, ATT};
   Texture d2{reinterpret_cast<VkImage>(0x12), VK_FORMAT_D32_SFLOAT, VK_IMAGE_TYPE_2D, DEPTH, ATT};
   Texture c1{reinterpret_cast<VkImage>(0x13), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, GEN};
-  nvn_tex nt_d1{reinterpret_cast<uintptr_t>(&d1), {}}, nt_d2{reinterpret_cast<uintptr_t>(&d2), {}}, nt_c1{reinterpret_cast<uintptr_t>(&c1), {}};
+  nvn_tex nt_d1{}, nt_d2{}, nt_c1{};
+  nt_d1.gpu = reinterpret_cast<uintptr_t>(&d1), nt_d2.gpu = reinterpret_cast<uintptr_t>(&d2), nt_c1.gpu = reinterpret_cast<uintptr_t>(&c1);
   const NVNcopyRegion full{0, 0, 0, 64, 64, 1}, half{0, 0, 0, 32, 32, 1};
   nvn_p_copy_bt bt{0x1000, &nt_d1, {}, 0, full, 0}, btc{0x1000, &nt_c1, {}, 0, full, 0};
   copy_b2t(cmd, st, bt, true);
@@ -466,7 +652,9 @@ TEST_CASE("vk_xfer: depth copies and clears in TRANSFER_SRC/DST, a same-image co
   nvn_view v1{};
   v1.set_layers = 1, v1.min_layer = 1;
   nvn_p_copy_tt tts{&nt_d1, &nt_d1, {}, v1, 0, 1, full, full, 0};
+  default_formats = layer_formats = 0;
   copy_t2t(cmd, st, tts);
+  CHECK((default_formats == 1 && layer_formats == 1));
   CHECK((copy_src == GEN && copy_dst == GEN && d1.layout == GEN));
   nvn_p_clear_tex cd{&nt_d1, {}, 0, 0, full, 0xf, {{1.0f, 0, 0, 0}}}, cdp{&nt_d1, {}, 0, 0, half, 0xf, {{1.0f, 0, 0, 0}}},
       cc{&nt_c1, {}, 0, 0, full, 0xf, {{0, 0, 0, 0}}};

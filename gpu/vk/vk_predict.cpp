@@ -176,9 +176,9 @@ std::vector<std::unique_ptr<PipeNote>> predict_pipelines(const std::vector<std::
     // another program key (graphics_key), so no draw asks for that pipeline. The skinned programs' three variants by their bone
     // inputs (seed_program) all took the one layout their signature's notes had most, and two of the three could never be drawn
     // with it: each a pipeline of its own modules, a full compile. Exact modules' candidates always fit: their notes drew them)
-    const auto vertex_fits = [](const Face& f, const PipeNote& n) {
+    const auto vertex_fits = [formats = transfer_vertex_formats()](const Face& f, const PipeNote& n) {
         uint8_t types[16];
-        for (int i = 0; i < 16; i++) types[i] = (uint8_t)attribute_type_of(n.s.vattr[i]);
+        for (int i = 0; i < 16; i++) types[i] = (uint8_t)attribute_type_of(n.s.vattr[i], formats);
         return types_fit(f.vs_in, f.vs_locs, types, 16);
     };
     const auto output_fits = [](const Face& f, const PipeNote& n) {

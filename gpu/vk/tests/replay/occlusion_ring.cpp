@@ -6,6 +6,7 @@
 #include "src_rules.h"
 #include "gpu/render/rx_nvn.h"
 #include <regex>
+#include <span>
 #define EXPECT(x) CHECK_MESSAGE((x), #x)
 typedef struct VkQueryPool_T* VkQueryPool;
 typedef struct VkCommandBuffer_T* VkCommandBuffer;
@@ -30,9 +31,10 @@ struct {
 } dev;
 struct NvnState {
     bool render_enabled = true, raster_discard = false;
+    struct { uint32_t mask = 0; } chmask;   // (no colour written: the game's depth-only boxes)
+    uint64_t samples_passed = 0;
     uint64_t occ_next = 0, occ_first = 0, occ_limit = 0;
     bool occ_on = false, occ_overflow = false, occ_color = false;
-    struct { uint32_t mask = 0; } chmask;   // (no colour written: the game's depth-only boxes)
 };
 struct DrawArgs {
     bool indirect = false;
@@ -46,7 +48,7 @@ std::vector<Q> gpu(1 << 16);
 std::map<uint64_t, uint64_t> guest;
 uint64_t done_value = 0, rec_part_next = 0;
 uint64_t completed() { return done_value; }
-size_t guest_reads;
+size_t guest_reads, retries_left;
 struct {
     static int gpu_read(uint64_t a, void* d, uint64_t n) {
         ++guest_reads;
@@ -56,10 +58,17 @@ struct {
     }
     uint64_t gpu_guest(uint64_t a) { return a; }
 } host_obj, *host = &host_obj;
-int guest_cpu_write(uint64_t a, const void* s, uint64_t n) { uint64_t v = 0; std::memcpy(&v, s, n); guest[a] = v; return 0; }
+int guest_cpu_write(uint64_t a, const void* s, uint64_t n) {
+    EXPECT(retries_left == 0);
+    uint64_t v = 0;
+    std::memcpy(&v, s, n);
+    guest[a] = v;
+    return 0;
+}
 void memory_cpu_owned(uint64_t, uint64_t) {}
 bool env_on(const char*) { return false; }
-bool occ_queries_on() { return true; }
+static bool queries_enabled = true;
+bool occ_queries_on() { return queries_enabled; }
 void occ_draw_counts(uint64_t out[3]);
 int resets = 0, reads = 0;
 std::vector<uint64_t> sent_in(1 << 16);   // (each query's submission value, 0: not taken since its reset)
@@ -76,6 +85,10 @@ void vkResetQueryPool(VkDevice, VkQueryPool, uint32_t first, uint32_t n) {
 }
 VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool, uint32_t first, uint32_t n, size_t, void* data, uint64_t stride, int) {
     reads++;
+    if (retries_left) {
+        EXPECT(n <= retries_left);
+        retries_left -= n;
+    }
     VkResult r = VK_SUCCESS;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t* w = (uint64_t*)((char*)data + i * stride);
@@ -135,22 +148,44 @@ void gpu_copies() {
         }
     copies_recorded.clear();
 }
-static size_t sum_visits, scratch_zeros, room_visits;
+static size_t sum_visits, scratch_zeros, room_visits, span_visits, take_calls, publish_calls;
 #ifdef LS_NVN_PARITY
-extern "C" int hos_nvn_query_sum(uint64_t*, size_t);
 extern "C" void hos_nvn_query_copy(uint64_t*, const volatile uint64_t*, uint64_t, size_t);
 extern "C" void hos_nvn_query_clear(volatile uint64_t*, size_t);
 extern "C" uint64_t hos_nvn_report_next(nvn_report_slot*, uint64_t*, uint64_t);
-extern "C" int hos_nvn_query_room(uint64_t*, uint64_t, uint64_t, uint64_t (*)());
-extern "C" int hos_nvn_report_current(const nvn_report_slot*, uint64_t, uint64_t, uint64_t, int (*)(uint64_t, void*, uint64_t));
+extern "C" nvn_report_visible_fn hos_nvn_report_visible;
+extern "C" nvn_query_publish_fn hos_nvn_query_publish;
+extern "C" size_t hos_nvn_query_span(const nvn_query_report*, size_t, size_t);
+extern "C" int hos_nvn_query_begin(void*, uint64_t*, uint64_t, uint64_t, uint64_t (*)());
+extern "C" void hos_nvn_query_reset(void*, int);
+extern "C" int hos_nvn_query_take(void*, int, int (*)());
+extern "C" nvn_reset_counter_fn hos_nvn_reset_counter;
+extern "C" nvn_counter_fn hos_nvn_replay_counter;
 static const nvn_replay_ops test_ops = [] {
     nvn_replay_ops ops{};
-    ops.query_sum = hos_nvn_query_sum;
     ops.query_copy = hos_nvn_query_copy;
     ops.query_clear = hos_nvn_query_clear;
     ops.report_next = hos_nvn_report_next;
-    ops.report_current = hos_nvn_report_current;
-    ops.query_room = hos_nvn_query_room;
+    ops.report_visible = hos_nvn_report_visible;
+    ops.query_span = [](const nvn_query_report* rows, size_t count, size_t known) {
+        const auto n = hos_nvn_query_span(rows, count, known);
+        span_visits += n - known + (n < count);
+        return n;
+    };
+    ops.query_publish = [](const nvn_query_report* reports, size_t count, uint64_t* pairs, size_t queries,
+                           uint64_t done, uint64_t part, const nvn_report_slot* slots, nvn_query_stats* stats,
+                           decltype(&host_obj.gpu_read) read, decltype(&guest_cpu_write) write, nvn_query_retry retry) {
+        ++publish_calls;
+        return hos_nvn_query_publish(reports, count, pairs, queries, done, part, slots, stats, read, write, retry);
+    };
+    ops.query_begin = hos_nvn_query_begin;
+    ops.query_reset = hos_nvn_query_reset;
+    ops.query_take = [](void* state, int color, int (*count_color)()) {
+        ++take_calls;
+        return hos_nvn_query_take(state, color, count_color);
+    };
+    ops.reset_counter = hos_nvn_reset_counter;
+    ops.counter = hos_nvn_replay_counter;
     return ops;
 }();
 static std::atomic<const nvn_replay_ops*> replay_ops{&test_ops};
@@ -158,6 +193,7 @@ static std::atomic<const nvn_replay_ops*> replay_ops{&test_ops};
 static std::atomic<const nvn_replay_ops*> replay_ops{nullptr};
 #endif
 #include "cut/occ_ring.inc"
+#include "cut/occ_payload.inc"
 #include "cut/occ_guard.inc"
 struct Program { bool fallback_task = false; } prog;
 uint32_t task_batch = 0;
@@ -182,7 +218,14 @@ void gpu_runs() {
 }
 NvnState S;
 uint64_t value = 10;   // (rec_cur_value)
-void reset(NvnState& s = S) { occ_counter_reset(s, value); }
+void reset(NvnState& s = S, uint64_t type = NVN_COUNTER_TYPE_SAMPLES_PASSED, uint32_t avail = sizeof(nvn_p_counter)) {
+    const nvn_p_counter c0{type, 0};
+    const auto* a = reinterpret_cast<const uint8_t*>(&c0);
+    const uint64_t rec_cur_value = value;
+    switch (uint32_t op = NOP_RESET_COUNTER; op) {
+#include "cut/occ_reset_counter.inc"
+    }
+}
 std::vector<uint32_t> draws(int n, NvnState& s = S) {
     std::vector<uint32_t> q;
     for (int i = 0; i < n; i++) {
@@ -193,7 +236,9 @@ std::vector<uint32_t> draws(int n, NvnState& s = S) {
     return q;
 }
 void report(uint64_t addr, uint64_t ts, NvnState& s = S) {
-    const OccRun run = occ_close(s, true);
+    nvn_counter_clock clock{1.0, 4096, 0, 0};
+    uint64_t words[2];
+    const auto run = counter_words(s, NVN_COUNTER_TYPE_SAMPLES_PASSED, clock, 0, [] { return uint64_t{}; }, words);
     guest[addr] = 4096, guest[addr + 8] = ts;   // (the replay's "visible", and its timestamp)
     occ_reported(run, addr, ts, false, value);
 }
@@ -202,6 +247,11 @@ void ran(const std::vector<uint32_t>& q, std::vector<uint64_t> counts) {
 }
 uint64_t oldest_other(const NvnState& a, const NvnState& b) { return b.occ_on ? b.occ_first : UINT64_MAX; (void)a; }
 void begin(NvnState& s, const NvnState& other) { occ_begin_buffer(s, value, oldest_other(s, other)); }
+bool occ_room(uint64_t oldest_open) {
+    NvnState empty{};
+    occ_begin_buffer(empty, 0, oldest_open);
+    return empty.occ_limit != 0;
+}
 
 TEST_CASE("occlusion counts: summed once done, visible when not known for sure, one numbering, read from the copies") {
     occ_pool = (VkQueryPool)1;
@@ -215,13 +265,13 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     EXPECT(a.size() == 3 && a[0] == 0 && a[2] == 2);
     report(0x100, 7);
     occ_collect();
-    EXPECT(guest[0x100] == 4096 && occ_pending.size() == 1 && resets == 0);   // (not run: waits, nothing reset)
+    EXPECT(guest[0x100] == 4096 && occ_pending.live().size() == 1 && resets == 0);   // (not run: waits, nothing reset)
     ran({a[0], a[1]}, {0, 5});
     occ_collect();
-    EXPECT(guest[0x100] == 4096 && occ_pending.size() == 1);   // (two of three ended: waits)
+    EXPECT(guest[0x100] == 4096 && occ_pending.live().size() == 1);   // (two of three ended: waits)
     ran({a[2]}, {0});
     occ_collect();
-    EXPECT(guest[0x100] == 5 && occ_pending.empty());   // (written as soon as its queries are done...)
+    EXPECT(guest[0x100] == 5 && occ_pending.live().empty());   // (written as soon as its queries are done...)
     EXPECT(gpu[0].avail && resets == 0 && occ_freeing.size() == 1);   // (... reset only once the submission is: not yet)
     occ_next_all = kOccPool - kOccBuffer + 1;   // (the ring's room counts them: a command buffer's worth past them is too much)
     EXPECT(!occ_room(UINT64_MAX));
@@ -243,10 +293,10 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     report(0x300, 9);
     gpu[c[0]] = {0, true};
     occ_collect();
-    EXPECT(occ_pending.size() == 1);   // (the GPU not past it yet: waits)
+    EXPECT(occ_pending.live().size() == 1);   // (the GPU not past it yet: waits)
     done_value = 12;
     occ_collect();
-    EXPECT(guest[0x300] == 4096 && occ_pending.empty());
+    EXPECT(guest[0x300] == 4096 && occ_pending.live().empty());
     value = 13;
     reset();
     auto d = draws(1);
@@ -268,17 +318,32 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     ran(e1, {0});
     done_value = 14;
     occ_collect();
-    EXPECT(guest[0x480] == 4096 && occ_pending.empty());
+    EXPECT(guest[0x480] == 4096 && occ_pending.live().empty());
     reset();
     auto e2 = draws(1);
     report(0x4c0, 31);
-    occ_slot_visible(0x4c0);
-    EXPECT(guest[0x4c0] == 4096);
+    // Both reports supersede the pending count even when neither needs a write.
+    const uint64_t repeated[] = {0, 8, 0x4c0, 1, 0, 0x4c0};
+    auto visible = [&] {
+        if (const auto decode = replay_ops.load()) {
+            occ_st.ahead += decode->report_visible(occ_slots.data(), &occ_seq, repeated, 2, 0, 0, kOccVisible,
+                                                   host->gpu_read, guest_cpu_write);
+        } else {
+            occ_slot_visible(repeated[2]);
+            occ_slot_visible(repeated[5]);
+        }
+    };
+    const uint64_t writes_before = occ_st.ahead;
+    occ_seq = UINT64_MAX - 1;
+    visible();
+    EXPECT(guest[0x4c0] == 4096 && occ_st.ahead == writes_before);
+    EXPECT(occ_seq == 0 && occ_slot(0x4c0).seq == 0);
     guest[0x4c0] = 0;   // (even if something wrote the word since)
-    occ_slot_visible(0x4c0);
+    visible();
+    EXPECT(occ_seq == 2 && occ_slot(0x4c0).seq == 2 && occ_st.ahead == writes_before + 1);
     ran(e2, {0});
     occ_collect();
-    EXPECT(guest[0x4c0] == 4096 && occ_pending.empty());
+    EXPECT(guest[0x4c0] == 4096 && occ_pending.live().empty());
     {
         uint64_t other = 0x5010;
         while (&occ_slot(other) != &occ_slot(0x5000)) other += 0x10;
@@ -290,19 +355,19 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         report(other, 34);
         ran(x1, {0}), ran(x2, {0});
         occ_collect();
-        EXPECT(guest[0x5000] == 4096 && guest[other] == 0 && occ_pending.empty());
+        EXPECT(guest[0x5000] == 4096 && guest[other] == 0 && occ_pending.live().empty());
     }
     value = 40;
     reset();
     auto v = draws(1);
     report(0x4e0, 32);
-    EXPECT(occ_pending.back().value == 40);
+    EXPECT(occ_pending.live().back().value == 40);
     done_value = 39;   // (an earlier value done, as a present's)
     occ_collect();
-    EXPECT(occ_pending.size() == 1 && guest[0x4e0] == 4096);
+    EXPECT(occ_pending.live().size() == 1 && guest[0x4e0] == 4096);
     done_value = 40;
     occ_collect();
-    EXPECT(occ_pending.empty() && guest[0x4e0] == 4096);
+    EXPECT(occ_pending.live().empty() && guest[0x4e0] == 4096);
     (void)v;
     value = 41;
     std::vector<std::vector<uint32_t>> runs;
@@ -324,12 +389,12 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     ran(after, {0});
     reads = resets = 0;
     occ_collect();
-    EXPECT(reads == 1 && resets == 0 && occ_pending.size() == 2 && occ_freeing.size() == 1);
+    EXPECT(reads == 1 && resets == 0 && occ_pending.live().size() == 2 && occ_freeing.size() == 1);
     for (int i = 0; i < 40; i++) EXPECT(guest[0x1000 + 16 * i] == (uint64_t)(i % 2));
     EXPECT(guest[0x800] == 4096 && guest[0x810] == 4096);
     ran(later, {9});
     occ_collect();
-    EXPECT(guest[0x800] == 9 && guest[0x810] == 0 && occ_pending.empty() && occ_freeing.size() == 2 && resets == 0);
+    EXPECT(guest[0x800] == 9 && guest[0x810] == 0 && occ_pending.live().empty() && occ_freeing.size() == 2 && resets == 0);
     done_value = 41;   // (the first batch's submission done, the second's not: one reset, in order)
     occ_collect();
     EXPECT(resets == 1 && occ_freeing.size() == 1 && !gpu[runs[0][0]].avail && gpu[after[0]].avail);
@@ -345,7 +410,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     ran(f, zeros);
     done_value = 43;
     occ_collect();
-    EXPECT(guest[0x700] == 4096 && occ_pending.empty() && !gpu[f[0]].avail);
+    EXPECT(guest[0x700] == 4096 && occ_pending.live().empty() && !gpu[f[0]].avail);
     reset();
     auto box = draws(1);
     S.chmask.mask = 0xf;
@@ -356,16 +421,16 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     report(0x780, 41);
     ran(box, {0});
     occ_collect();
-    EXPECT(guest[0x780] == 4096 && occ_pending.empty() && !gpu[box[0]].avail);
+    EXPECT(guest[0x780] == 4096 && occ_pending.live().empty() && !gpu[box[0]].avail);
     value = 44;
     reset();
     auto g = draws(2);
     reset();
-    EXPECT(occ_pending.size() == 1 && occ_pending.front().addr == 0);
+    EXPECT(occ_pending.live().size() == 1 && occ_pending.live().front().addr == 0);
     ran(g, {1, 1});
     done_value = 44;
     occ_collect();
-    EXPECT(occ_pending.empty() && !gpu[g[0]].avail);
+    EXPECT(occ_pending.live().empty() && !gpu[g[0]].avail);
     occ_end_buffer(S);
     {
         NvnState A = S, B = S;
@@ -398,8 +463,27 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         auto qb2 = take(B, 2);
         report(0x2020, 62, B);
         occ_end_buffer(B);
+        const auto splits = occ_st.split, first_a = A.occ_first;
+        const auto pending = occ_pending.live().size();
         begin(A, B);
         EXPECT(A.occ_overflow && A.occ_first == A.occ_next);   // (split: its count would not be the game's)
+        EXPECT(occ_st.split == splits + 1 && occ_pending.live().size() == pending + 1);
+        const auto& abandoned = occ_pending.live().back();
+        EXPECT(!abandoned.addr && abandoned.first == first_a && abandoned.n == 2);
+        EXPECT(abandoned.value == value && abandoned.part == rec_part_next);
+        // A queue switch during an empty run still invalidates its count once.
+        // Disabling new queries never revives or retires that run a second time.
+        NvnState empty = A;
+        empty.occ_overflow = false;
+        empty.occ_first = --empty.occ_next;
+        begin(empty, A);
+        EXPECT(empty.occ_overflow && empty.occ_first == occ_next_all && occ_st.split == splits + 2);
+        queries_enabled = false;
+        empty.occ_first = --empty.occ_next;
+        begin(empty, A);
+        queries_enabled = true;
+        EXPECT(!empty.occ_limit && empty.occ_next == occ_next_all && empty.occ_first == occ_next_all);
+        EXPECT(occ_st.split == splits + 2 && occ_pending.live().size() == pending + 1);
         auto qa3 = take(A, 1);
         EXPECT(qa3.empty());
         report(0x2030, 63, A);
@@ -407,7 +491,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         ran(qa, {0, 0, 0}), ran(qb, {0, 0}), ran(qa2, {0, 0}), ran(qb2, {4, 0});
         done_value = 50;
         for (int i = 0; i < 4; i++) occ_collect();   // (out of order: a gap ends a batch)
-        EXPECT(occ_pending.empty());
+        EXPECT(occ_pending.live().empty());
         EXPECT(guest[0x2000] == 0 && guest[0x2010] == 0 && guest[0x2020] == 4 && guest[0x2030] == 4096);
         for (uint32_t x : in_use) EXPECT(!gpu[x].avail);   // (all freed)
         begin(A, B);
@@ -417,7 +501,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         occ_state_copied(C);
         EXPECT(!C.occ_on && C.occ_first == C.occ_next);
         occ_end_buffer(A);
-        occ_pending.clear();
+        occ_pending.consume(occ_pending.live().size());
         occ_next_all = A.occ_first + kOccPool - kOccBuffer + 1;
         B.occ_on = false;
         begin(B, A);
@@ -429,7 +513,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         occ_end_buffer(S);
     }
     {
-        occ_pending.clear();
+        occ_pending.consume(occ_pending.live().size());
         for (auto& q : gpu) q = {};
         S.occ_on = false, S.occ_overflow = false;
         begin(S, none);
@@ -459,7 +543,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         gpu_runs();
         done_value = 60;
         occ_collect();
-        EXPECT(occ_pending.empty());
+        EXPECT(occ_pending.live().empty());
         EXPECT(guest[0x3000] == 0);      // (drew, hidden)
         EXPECT(guest[0x3010] == 4096);   // (returned after the pass began: no query, not a 0)
         EXPECT(guest[0x3020] == 4096);   // (zero_buffer for a stream: its count means nothing)
@@ -471,7 +555,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         EXPECT(guest[0x3040] == 3);
         occ_end_buffer(S);
     }
-    occ_pending.clear();
+    occ_pending.consume(occ_pending.live().size());
     S.occ_on = false;
     occ_next_all = kOccPool - 2;
     S.occ_next = 0;
@@ -500,13 +584,13 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     S.occ_limit = 0;
     reset();
     EXPECT(!S.occ_on && draws(2).empty());
-    occ_pending.clear();
-    occ_pending.push_back({0, 0, 1000, 1, value, rec_part_next});
+    occ_pending.consume(occ_pending.live().size());
+    occ_pending.push_back({0, 0, 1000, 1, value, rec_part_next, 0, 0});
     occ_next_all = 1000 + kOccPool - kOccBuffer + 1;
     EXPECT(!occ_room(UINT64_MAX));
     occ_next_all = 1000 + kOccPool - kOccBuffer;
     EXPECT(occ_room(UINT64_MAX));
-    occ_pending.clear();
+    occ_pending.consume(occ_pending.live().size());
     {
         for (auto& q : gpu) q = {};
         for (auto& v : sent_in) v = 0;
@@ -524,12 +608,12 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         ran(a, {0, 2, 0});
         reads = 0;
         occ_collect();
-        EXPECT(guest[0xA00] == 4096 && occ_pending.size() == 1 && reads == 0);   // (done, not copied yet: waits, no pool read)
+        EXPECT(guest[0xA00] == 4096 && occ_pending.live().size() == 1 && reads == 0);   // (done, not copied yet: waits, no pool read)
         occ_copy_part(cmd);
         EXPECT(copies == 1 && host_barriers == 1 && occ_part_hi == 0 && occ_part_lo == UINT64_MAX);
         gpu_copies();
         occ_collect();
-        EXPECT(guest[0xA00] == 2 && occ_pending.empty() && reads == 0);
+        EXPECT(guest[0xA00] == 2 && occ_pending.live().empty() && reads == 0);
         done_value = 70;
         occ_collect();   // (reset once the submission is done: their words read "not copied" again)
         EXPECT(!gpu[a[0]].avail && host_mem[2 * a[0]] == kOccUnread && host_mem[2 * a[0] + 1] == 0);
@@ -542,10 +626,10 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         gpu_copies();
         ran({b[1]}, {0});
         occ_collect();
-        EXPECT(guest[0xA10] == 4096 && occ_pending.size() == 1 && reads == 0);
+        EXPECT(guest[0xA10] == 4096 && occ_pending.live().size() == 1 && reads == 0);
         done_value = 71;
         occ_collect();
-        EXPECT(guest[0xA10] == 0 && occ_pending.empty() && reads == 1);
+        EXPECT(guest[0xA10] == 0 && occ_pending.live().empty() && reads == 1);
         value = 72;
         reset();
         auto c = draws(1);
@@ -554,10 +638,10 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         ran(c, {7});
         reads = 0;
         occ_collect();
-        EXPECT(guest[0xA20] == 4096 && occ_pending.size() == 1 && reads == 0);
+        EXPECT(guest[0xA20] == 4096 && occ_pending.live().size() == 1 && reads == 0);
         done_value = 72;
         occ_collect();
-        EXPECT(guest[0xA20] == 7 && occ_pending.empty() && reads == 1);
+        EXPECT(guest[0xA20] == 7 && occ_pending.live().empty() && reads == 1);
         value = 73;
         reset();
         draws(1);
@@ -566,7 +650,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         gpu_copies();
         done_value = 73;
         occ_collect();
-        EXPECT(guest[0xA30] == 4096 && occ_pending.empty());
+        EXPECT(guest[0xA30] == 4096 && occ_pending.live().empty());
         value = 74;
         reset();
         auto e = draws(1);
@@ -575,11 +659,11 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         host_mem[2 * e[0] + 1] = 1;
         reads = 0;
         occ_collect();
-        EXPECT(guest[0xA40] == 4096 && occ_pending.size() == 1 && reads == 0);
+        EXPECT(guest[0xA40] == 4096 && occ_pending.live().size() == 1 && reads == 0);
         occ_copy_part(cmd);
         gpu_copies();
         occ_collect();
-        EXPECT(guest[0xA40] == 0 && occ_pending.empty() && reads == 0);
+        EXPECT(guest[0xA40] == 0 && occ_pending.live().empty() && reads == 0);
         done_value = 74;
         occ_collect();
         occ_end_buffer(S);
@@ -596,7 +680,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         ran(w2, {0, 3});
         gpu_copies();
         occ_collect();
-        EXPECT(guest[0xA50] == 3 && occ_pending.empty() && reads == 0);
+        EXPECT(guest[0xA50] == 3 && occ_pending.live().empty() && reads == 0);
         done_value = 75;
         occ_collect();
         EXPECT(host_mem[2 * (kOccPool - 1)] == kOccUnread && host_mem[1] == 0);
@@ -618,16 +702,62 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
             guest[addr + 8] = n;
             for (uint64_t i = 0; i < n; ++i)
                 gpu[(first + i) % kOccPool] = {UINT64_MAX, mode != 1 || i != n / 2};
-            occ_reported({first, n, true}, addr, n, false, value);
+            occ_reported({first, n, true, false}, addr, n, false, value);
             first += n;
         }
-        sum_visits = 0;
+        sum_visits = publish_calls = 0;
+        const auto retries_before = occ_st.fell_back;
+        // Every missing mapped word must be recovered before the first guest write.
+        if (mode == 2) retries_left = kOccRun * (kOccRun + 1) / 2;
         occ_collect();
-        EXPECT(occ_pending.empty() && occ_freeing.empty());
+        EXPECT(retries_left == 0);
+        EXPECT(occ_pending.live().empty() && occ_freeing.empty());
         for (uint64_t n = 1; n <= kOccRun; ++n)
             EXPECT(guest[0x9000 + n * 16] == (mode == 1 ? 4096 : 0 - n));
         std::printf("query results: mode %u, %zu second-pass visits\n", mode, sum_visits);
-        EXPECT(sum_visits == (replay_ops.load() ? kOccRun : kOccRun * (kOccRun + 1) / 2));
+        std::printf("query publication calls: %zu\n", publish_calls);
+        EXPECT(publish_calls == (replay_ops.load() ? 1 : 0));
+        EXPECT(sum_visits == (replay_ops.load() ? 0 : kOccRun * (kOccRun + 1) / 2));
+        EXPECT(occ_st.fell_back - retries_before == (mode == 2 ? kOccRun * (kOccRun + 1) / 2 : 0));
+        occ_host = nullptr;
+    }
+    // Keep a blocked suffix while consuming a prefix, append behind it and
+    // stop at the gap. A report without a waitable value cannot be retired early.
+    for (bool copied : {false, true}) {
+        occ_host = copied ? host_mem.data() : nullptr;
+        const auto retries_before = occ_st.fell_back;
+        const uint64_t first = UINT64_MAX - 2;
+        const uint64_t a = 0x19000;
+        const auto queue = [&](uint64_t i, uint64_t q) {
+            guest[a + 16 * i] = 4096;
+            guest[a + 16 * i + 8] = i;
+            const auto at = q % kOccPool;
+            gpu[at] = {i, i != 1 && i != 4};
+            host_mem[2 * at] = i;
+            host_mem[2 * at + 1] = gpu[at].avail;
+            occ_reported({q, 1, true, true}, a + 16 * i, i, false, i == 1 ? 0 : value);
+        };
+        const auto before_unknown = occ_st.unknown, before_lag = occ_st.lag;
+        const auto before_color = occ_st.creal, before_zero = occ_st.czero;
+        for (unsigned i = 0; i < 5; ++i) queue(i, first + i);
+        ++rec_part_next;
+        occ_collect();
+        EXPECT(occ_pending.live().size() == 4 && occ_pending.live().front().first == first + 1);
+        EXPECT(guest[a] == 0 && guest[a + 32] == 4096 && occ_st.czero == before_zero + 1);
+        queue(5, 6);
+        occ_collect();
+        EXPECT(occ_pending.live().size() == 5 && guest[a + 80] == 4096);
+        EXPECT(occ_st.fell_back == retries_before);
+        gpu[(first + 1) % kOccPool].avail = true;
+        host_mem[2 * ((first + 1) % kOccPool) + 1] = 1;
+        occ_collect();
+        EXPECT(occ_st.fell_back == retries_before + copied);
+        EXPECT(occ_pending.live().size() == 1 && occ_pending.live().front().first == 6);
+        EXPECT(guest[a + 16] == 1 && guest[a + 48] == 3 && guest[a + 64] == 4096);
+        EXPECT(occ_st.unknown == before_unknown + 1 && occ_st.creal == before_color + 3);
+        EXPECT(occ_st.lag == before_lag + 4 && guest[a + 80] == 4096);
+        occ_collect();
+        EXPECT(occ_pending.live().empty() && guest[a + 80] == 5);
         occ_host = nullptr;
     }
     // Reuse the larger scratch allocation. Either word of the copy can arrive first.
@@ -637,7 +767,7 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     for (uint64_t t = 0; t < 32; ++t) {
         guest[addr] = 4096;
         guest[addr + 8] = ++value;
-        occ_reported({start, kOccRun, true}, addr, value, false, value);
+        occ_reported({start, kOccRun, true, false}, addr, value, false, value);
         for (uint64_t i = 0; i < kOccRun; ++i) {
             const auto at = (start + i) % kOccPool;
             sent_in[at] = value;
@@ -646,11 +776,11 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         }
         host_mem[2 + t % 2] = t % 2 ? 0 : kOccUnread;
         occ_collect();
-        EXPECT(guest[addr] == 4096 && occ_pending.size() == 1 && reads == 0);
+        EXPECT(guest[addr] == 4096 && occ_pending.live().size() == 1 && reads == 0);
         host_mem[2] = 101 + t;
         host_mem[3] = 1;
         occ_collect();
-        EXPECT(guest[addr] == kOccRun * (kOccRun - 1 + 2 * t) / 2 && occ_pending.empty());
+        EXPECT(guest[addr] == kOccRun * (kOccRun - 1 + 2 * t) / 2 && occ_pending.live().empty());
         EXPECT(occ_freeing.size() == 1 && resets == 2 * (int)t && reads == 0);
         done_value = value;
         occ_collect();
@@ -671,10 +801,10 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
         guest[addr + 8] = guest[other + 8] = t;
         for (unsigned i = 0; i < 4; ++i) {
             gpu[i] = {i, true};
-            occ_reported({i, 1, true}, i == 1 ? other : addr, t, false, value);
+            occ_reported({i, 1, true, false}, i == 1 ? other : addr, t, false, value);
         }
         occ_collect();
-        EXPECT(guest[addr] == 3 && guest[other] == kOccVisible && occ_pending.empty());
+        EXPECT(guest[addr] == 3 && guest[other] == kOccVisible && occ_pending.live().empty());
     }
     EXPECT(occ_st.stale == stale + 384);
     std::printf("report slots: %zu timestamp reads, 384 stale\n", guest_reads);
@@ -683,15 +813,16 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     // Two queues report out of order. Completed batches still awaiting reset
     // and a third queue's open run both constrain the next buffer.
     constexpr uint64_t base = 1ull << 42, capacity = kOccPool - kOccBuffer;
+    ++value;
     occ_freeing.push_back({base + 64, 64, 1});
     occ_freeing.push_back({base, 64, 2});
     for (unsigned i = 0; i < 1536; ++i)
-        occ_pending.push_back({0, 0, base + 128 + (i + 768) % 1536, 1, 3, 0});
+        occ_pending.push_back({0, 0, base + 128 + (i + 768) % 1536, 1, value, 0, 0, 0});
     room_visits = 0;
     occ_next_all = base + 1664;
     for (unsigned i = 0; i < 64; ++i) {
         EXPECT(occ_room(base - 16));
-        occ_pending.push_back({0, 0, occ_next_all++, 1, 4, 0});
+        occ_pending.push_back({0, 0, occ_next_all++, 1, value, 0, 0, 0});
     }
     std::printf("query capacity: %zu records inspected in 64 buffers\n", room_visits);
     EXPECT(room_visits == (replay_ops.load() ? 1538 : 100448));
@@ -705,22 +836,203 @@ TEST_CASE("occlusion counts: summed once done, visible when not known for sure, 
     EXPECT(occ_room(UINT64_MAX));
     ++occ_next_all;
     EXPECT(!occ_room(UINT64_MAX));
-    occ_pending.clear();
+    // A gap separates three batches. Keep polling the pool while the first
+    // submission stalls, then publish each batch on its own recording.
+    gpu[896].avail = false;
+    reads = resets = span_visits = 0;
+    for (int i = 0; i < 8; ++i) occ_collect();
+    EXPECT(reads == 8 && resets == 0 && occ_pending.live().size() == 1600);
+    done_value = value;
+    occ_collect();
+    EXPECT(occ_pending.live().size() == 832 && occ_pending.live().front().first == base + 128);
+    occ_collect();
+    EXPECT(occ_pending.live().size() == 64 && occ_pending.live().front().first == base + 1664);
+    occ_collect();
+    EXPECT(occ_pending.live().empty() && reads == 11 && resets == 3);
+    std::printf("query ranges: %zu records inspected in 11 polls\n", span_visits);
+    EXPECT(span_visits == (replay_ops.load() ? 769 + 769 + 64 : 9 * 769 + 769 + 64));
     EXPECT(occ_room(UINT64_MAX));
+}
+
+TEST_CASE("reset compares the entire counter type and retires only an abandoned range") {
+    NvnState s;
+    s.samples_passed = 70;
+    s.occ_on = s.occ_color = s.occ_overflow = true;
+    s.occ_first = 7, s.occ_next = 12, s.occ_limit = 24;
+    REQUIRE(occ_pending.live().empty());
+    reset(s, NVN_COUNTER_TYPE_SAMPLES_PASSED | NVN_COUNTER_WRITTEN);
+    reset(s, NVN_COUNTER_TYPE_SAMPLES_PASSED, 0);
+    EXPECT(s.samples_passed == 70 && s.occ_first == 7 && s.occ_color && s.occ_overflow && occ_pending.live().empty());
+    reset(s, NVN_COUNTER_TYPE_SAMPLES_PASSED | NVN_COUNTER_WRITTEN, 4);
+    EXPECT(!s.samples_passed && s.occ_on && s.occ_first == 12 && !s.occ_color && !s.occ_overflow);
+    reset(s);
+    REQUIRE(occ_pending.live().size() == 1);
+    const auto& freed = occ_pending.live().front();
+    EXPECT(freed.first == 7 && freed.n == 5 && freed.value == value && !freed.addr && freed.part == rec_part_next);
+    occ_pending.consume(1);
+}
+
+TEST_CASE("counter commands close before the tick and own both guest words before retirement") {
+    const auto pool = occ_pool;
+    occ_pool = (VkQueryPool)1;
+    REQUIRE(occ_pending.live().empty());
+    static NvnState s;
+    static unsigned phase;
+    static bool samples;
+    static uint64_t seq;
+    struct Clock {
+        static uint64_t ticks() {
+            EXPECT(phase == 0 && s.occ_on == !samples && seq == occ_seq);
+            phase = 1;
+            return 5000;
+        }
+        static uint64_t gpu_guest(uint64_t addr) { return addr + 0x1000; }
+    } clock;
+    const auto* host = &clock;
+    static const auto getenv = [](const char*) -> const char* { return nullptr; };
+    const uint64_t ts_anchor_ns = 60000, rec_cur_value = 720;
+    static const auto settings_start = [] { struct Config { int timestamp_scale_milli = 0; }; return Config{}; };
+    const auto dump_on = [] { return false; };
+    const auto dump_seq = [] { return 0; };
+    unsigned written = 0, owned = 0;
+    for (uint64_t type : {uint64_t{1}, 1 | uint64_t(NVN_COUNTER_WRITTEN), uint64_t{0}, uint64_t{1} << 34 | 1}) {
+        const nvn_p_counter input{type, UINT64_MAX - 7};
+        const auto* a = reinterpret_cast<const uint8_t*>(&input);
+        const uint32_t avail = sizeof input;
+        samples = (uint32_t)type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
+        const bool flag = (type & NVN_COUNTER_WRITTEN) != 0;
+        s.occ_first = 7, s.occ_next = 12, s.occ_on = true, s.occ_overflow = false;
+        seq = occ_seq;
+        phase = 0;
+        auto guest_cpu_write = [&](uint64_t at, const uint64_t* rec, uint64_t bytes) {
+            EXPECT(phase == 1 && seq == occ_seq);
+            EXPECT(at == (flag ? 0 : input.addr) && bytes == (flag ? 8 : 16));
+            if (!flag) EXPECT(rec[0] == (samples ? kOccVisible : 0));
+            EXPECT(rec[flag ? 0 : 1] == 1344);  // (60000 + (160000 - 60000) / 10) * 12 / 625
+            ++written;
+            phase = 2;
+            return 0;
+        };
+        auto memory_cpu_owned = [&](uint64_t guest_addr, uint64_t bytes) {
+            EXPECT(phase == 2 && seq == occ_seq && occ_pending.live().empty());
+            EXPECT(guest_addr == 0xff8 && bytes == 16);
+            ++owned;
+            phase = 3;
+        };
+        switch (uint32_t op = NOP_REPORT_COUNTER; op) {
+#include "cut/occ_counter.inc"
+        }
+        EXPECT(phase == 3 && occ_seq == seq + 1);
+        const auto pending = occ_pending.live();
+        REQUIRE(pending.size() == size_t(samples));
+        if (samples) {
+            const auto& r = pending.front();
+            EXPECT(r.addr == (flag ? 0 : input.addr) && r.first == 7 && r.n == 5);
+            EXPECT(r.ts == 1344 && r.seq == occ_seq && r.value == rec_cur_value);
+            occ_pending.consume(1);
+        }
+    }
+    EXPECT(written == 4 && owned == 4);
+    occ_pool = pool;
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("counter clocks use the same anchor, rounding and fixed counts across reports") {
+    static uint64_t now;
+    const auto ticks = [] { return now; };
+    for (double scale : {0.0, 0.001, 0.1, 1.0, 1.25}) {
+        for (bool global : {false, true}) {
+            for (int fixed : {-1, 0, 4096}) {
+                nvn_counter_clock ref{scale, fixed, 0, (uint8_t)global}, rust = ref;
+                for (uint64_t t : {0ull, 1ull, 41ull, 177ull, 0x10000003ull, (1ull << 49) + 99, ~0ull}) {
+                    if (scale > 1 && t == UINT64_MAX) continue;  // outside the C++ integer conversion range
+                    now = t;
+                    const uint64_t anchor = t & 1 ? 3001 : 0;
+                    NvnState s;
+                    s.samples_passed = (1ull << 32) + 7;
+                    s.occ_on = s.occ_color = true;
+                    s.occ_first = UINT64_MAX - 4, s.occ_next = 3, s.occ_overflow = t == 41;
+                    NvnState copy = s;
+                    uint64_t a[2], b[2];
+                    replay_ops.store(nullptr);
+                    const auto oracle = counter_words(s, 1, ref, anchor, ticks, a);
+                    replay_ops.store(&test_ops);
+                    const auto actual = counter_words(copy, 1, rust, anchor, ticks, b);
+                    EXPECT(a[0] == b[0] && a[1] == b[1] && ref.base == rust.base);
+                    EXPECT(oracle.first == actual.first && oracle.n == actual.n && oracle.counted == actual.counted &&
+                           oracle.color == actual.color && !copy.occ_on && !copy.occ_overflow);
+                }
+            }
+        }
+    }
+}
+#endif
+
+TEST_CASE("occlusion runs: a planner reset never frees queries, and a copied queue inherits none") {
+    NvnState s{};
+    s.occ_next = kOccPool - 1;
+    s.occ_limit = s.occ_next + 2;
+    const auto pending = occ_pending.live().size();
+    const auto lo = occ_part_lo, hi = occ_part_hi;
+    const auto pool = occ_pool;
+    occ_pool = (VkQueryPool)1;
+    DrawArgs da;
+    take_calls = 0;
+    for (int i = 0; i < 1024; ++i) occ_take(s, da);
+    EXPECT(!da.occ_pool && s.occ_next == kOccPool - 1);
+    occ_counter_reset(s, 42, true);
+    s.render_enabled = false;
+    occ_take(s, da);
+    s.render_enabled = true;
+    s.raster_discard = true;
+    occ_take(s, da);
+    s.raster_discard = false;
+    EXPECT(!da.occ_pool && !s.occ_color && s.occ_next == s.occ_first);
+    EXPECT(!take_calls);
+    occ_take(s, da, true);
+    EXPECT(da.occ_pool == occ_pool && da.occ_query == kOccPool - 1);
+    EXPECT(!occ_close(s, false).counted && s.occ_on);
+    NvnState plan = s;
+    occ_counter_reset(plan, 42, true);
+    EXPECT(occ_pending.live().size() == pending && plan.occ_on && plan.occ_first == kOccPool);
+    const auto empty = occ_close(plan, true);
+    EXPECT(empty.counted && !empty.n && !empty.color && empty.first == kOccPool);
+    occ_take(s, da, true);
+    EXPECT(da.occ_query == 0 && s.occ_next == s.occ_limit);
+    DrawArgs full;
+    occ_take(s, full, true);
+    s.chmask.mask = 1;
+    occ_take(s, full, true);
+    EXPECT(!full.occ_pool && s.occ_overflow && s.occ_color);
+    for (int i = 0; i < 1024; ++i) occ_take(s, full, true);
+    EXPECT(take_calls == (replay_ops.load() ? 4 : 0));
+    EXPECT(!full.occ_pool && s.occ_next == s.occ_limit);
+    NvnState copy = s;
+    occ_state_copied(copy);
+    EXPECT(!copy.occ_on && !copy.occ_overflow && !copy.occ_color && copy.occ_first == s.occ_next);
+    const auto unknown = occ_close(s, true);
+    EXPECT(!unknown.counted && unknown.color && unknown.n == 2 && unknown.first == kOccPool - 1);
+    EXPECT(!s.occ_on && !s.occ_overflow && s.occ_color && !occ_close(s, true).color);
+    occ_counter_reset(s, 42);
+    EXPECT(!s.occ_on && !s.occ_color && s.occ_first == s.occ_next);
+    EXPECT(occ_pending.live().size() == pending && occ_part_lo == lo && occ_part_hi == hi);
+    occ_pool = pool;
 }
 
 TEST_CASE("the wiring: every draw takes its query before it is recorded; each draw command right after its query's issue") {
     const std::string replay = read_repo_file("gpu/vk/vk_replay.cpp"), draw = read_repo_file("gpu/vk/vk_draw.cpp");
     CHECK(src_has(src_block(replay, "bool occ_copy_wanted()"), "return dev.policy.occ_copy;"));
     const std::string loop = src_block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p");
-    for (const char* c : {"case NOP_DRAW: {", "case NOP_DRAW_IDX: {", "case NOP_DRAW_INDIRECT: {", "case NOP_DRAW_MESH: {"}) {
-        CAPTURE(c);
-        const std::string body = src_block(loop, c);
-        src_in_order(body, {"occ_take(s, da);", "if (s.render_enabled && !s.raster_discard) {"});
-        CHECK(!src_has(body.substr(std::min(body.size(), body.find("occ_take(s, da);"))), "DrawArgs da;"));
-    }
+    const auto mesh = src_block(loop, "case NOP_DRAW_MESH: {");
+    CHECK(src_has(mesh, "[[fallthrough]];"));
+    CHECK(!src_has(mesh, "break;"));
+    const auto draws = src_block(loop, "case NOP_DRAW: case NOP_DRAW_IDX: case NOP_DRAW_INDIRECT: {");
+    src_in_order(draws, {"DrawArgs da;", "occ_take(s, da);", "if (s.render_enabled && !s.raster_discard) {",
+                        "decode_draw(da, h.op, a, avail);", "if (da.mesh) da.op = p;", "draw(cmd, s, da);", "s.samples_passed += 16;"});
+    CHECK(!src_has(draws.substr(std::min(draws.size(), draws.find("occ_take(s, da);"))), "DrawArgs da;"));
     src_in_order(src_block(loop, "case NOP_REPORT_COUNTER: {"),
-                 {"occ_close(s, ", "occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);"});
+                 {"counter_words(s, ", "guest_cpu_write(", "memory_cpu_owned(",
+                  "occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);"});
     CHECK(src_has(src_block(loop, "case NOP_RESET_COUNTER: {"), "occ_counter_reset(s, rec_cur_value);"));
     CHECK(!src_has(replay, "occ_value"));
     const std::string handle = src_block(replay, "const uint8_t* replay_handle(");

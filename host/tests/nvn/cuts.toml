@@ -62,6 +62,8 @@ parts = [
   {block = "static nvn_queue *queue_object("},
   {block = "static nvn_queue_builder *queue_builder("},
   {block = "static void put_hdr("},
+  {block = "static uint8_t *cmd_space_rec("},
+  {block = "static uint8_t *cmd_space("},
   {block = "static uint8_t *cmd_alloc("},
   {block = "static void hw_fix("},
   {between = ["/* records: payload after the header, zeroed */", "NV(nvnCommandBufferSignalEvent)"]},
@@ -99,16 +101,28 @@ parts = [
   {between = ["NV(nvnCommandBufferClearColor) {", "/* rendering on when the two NVNcounterData"]},
   {between = ["NV(nvnCommandBufferSetRasterizerDiscard)", "/* (longshot) The program as it is at the bind"]},
   {block = "NV(nvnCommandBufferSetBlendColor) {"},
+  {block = "NV(nvnCommandBufferSetLineWidth) {"},
+  {block = "NV(nvnCommandBufferSetDepthBounds) {"},
   {block = "NV(nvnCommandBufferBindProgram) {"},
   {between = ["static void bind_state(", "NV(nvnCommandBufferBindVertexAttribState)"]},
   {block = "NV(nvnCommandBufferBindVertexAttribState) {"},
   {block = "NV(nvnCommandBufferBindVertexStreamState) {"},
   {between = ["static void bind_vbufs(", "/* HOS_NVN_WATCH_TEX=<handle hex>"]},
   {between = ["NV(nvnCommandBufferBindTexture) {", "/* HOS_NVN_WATCH_DRAW="]},
-  {between = ["static void draw_idx(", "NV(nvnCommandBufferSetShaderScratchMemory)"]},
+  {between = ["/* Indexed draws use", "NV(nvnCommandBufferSetShaderScratchMemory)"]},
   {between = ["/* GPU-driven draws (NVN2)", "/* state the replay does without:"]},
   {between = ["/* ---- state objects: packed in place ---- */", "/* ---- submit ---- */"]},
 ]
+
+[[nvn_data_calls.mutant]]
+name = "charge a single buffer bind twice"
+replace = [["hos_nvn_bind_buffer(cmd_space(", "hos_nvn_bind_buffer(cmd_alloc("]]
+output = "recorded 32 bytes but charged 64"
+
+[[nvn_data_calls.mutant]]
+name = "read a bind array after charging the whole batch"
+replace = [["overlap ? &first : NULL", "NULL"]]
+output = "bind array did not see per-record command counters"
 
 [nvn_texture_calls]
 source = "host/nvn_native.c"
@@ -136,14 +150,19 @@ parts = [
   {block = "static nvn_queue *queue_object("},
   {between = ["/* State saved while submissions wait", "NV(nvnQueueFenceSync)"]},
   {between = ["typedef struct rec_node", "/* Copies whose control memory the game reused"]},
+  {between = ["#define COPY_MARK", "NV(nvnCommandBufferAddControlMemory) {"]},
+  {block = "static rec_node *recording_node("},
   {block = "static void put_hdr("},
   {block = "static void cmd_reserve_rec("},
+  {block = "static uint8_t *cmd_space_rec("},
+  {block = "static uint8_t *cmd_space("},
   {block = "static uint8_t *cmd_alloc("},
   {block = "static void hw_fix("},
   {block = "static uint8_t *flatten("},
   {block = "static void cmd_boundary("},
   {block = "NV(nvnCommandBufferBeginRecording) {"},
   {block = "static void inline_recording(nvn_cmd *o, uint64_t h) {"},
+  {between = ["static void inline_commands(", "/* records: payload after the header, zeroed */"]},
   {block = "static void *rec(nvn_cmd *o, uint32_t op, size_t payload) {"},
   {between = ["#define REC(o, OP, T)", "\n"]},
   {between = ["#define RECN(o, OP, T, ARR, N)", "\n"]},
@@ -158,11 +177,22 @@ parts = [
 ]
 replace = [
   ["    if (done < dead_first) return;", "    if (done < dead_first) return;\n    ++fx_retire_scans;"],
+  ["static void queue_recording_release(rec_node **link, uint64_t after) {", "static void queue_recording_release(rec_node **link, uint64_t after) {\n    ++fx_release_visits;"],
+  ["        rec_node *next = removed->next;", "        ++fx_release_visits;\n        rec_node *next = removed->next;"],
+  ["        const unsigned b = pages > REC_BUCKETS ?", "        ++fx_bucket_visits;\n        const unsigned b = pages > REC_BUCKETS ?"],
+  ["    if (hos_nvn_handles_remove(live_handles, live_cap, h))", "    ++fx_remove_calls;\n    if (hos_nvn_handles_remove(live_handles, live_cap, h))"],
+  ["        rec_node *removed = hos_nvn_release_range(", "        ++fx_remove_calls;\n        rec_node *removed = hos_nvn_release_range("],
+  ["        rec_node *removed = hos_nvn_sweep(", "        ++fx_remove_calls;\n        rec_node *removed = hos_nvn_sweep("],
   ["for (int j = 0; j < i; j++) first &=", "for (int j = 0; j < i; j++, ++fx_prior_checks) first &="],
   ["for (int i = 0; i < n; i++) any |= made[i] == 1;", "for (int i = 0; i < n; i++, ++fx_copy_checks) any |= made[i] == 1;"],
   ["for (int i = 0; i < n; i++)\n        if (made[i] == 1) dead_copy_add", "for (int i = 0; i < n; i++, ++fx_copy_checks)\n        if (made[i] == 1) dead_copy_add"],
   ["static void copies_after(const uint64_t *h, copy_set made, int n, uint64_t after) {", "static void copies_after(const uint64_t *h, copy_set made, int n, uint64_t after) {\n    ++fx_copy_callbacks;\n    if (hold_on() && (held_count() || !held_gen || held_flush_after[(held_gen - 1) % HELD_RING] != after)) die(\"copy retirement preceded flush publication\");"],
 ]
+
+[[nvn_own_host.mutant]]
+name = "revalidate the same command object for every handle"
+replace = [["if (!o) o = cmd_object(c);", "o = cmd_object(c);"]]
+output = "incorrect inline batch"
 
 [[nvn_own_host.mutant]]
 name = "breaks concurrent-same: reuse another submission's claim"
@@ -186,11 +216,13 @@ replace = [["    dead_first = first;\n#endif", "    dead_first = first;\n#endif\
 
 [[nvn_own_host.mutant]]
 name = "breaks twice: if (!first) continue;"
-replace = [["if (!first) continue;", "(void)first;"]]
+replace = [["if (!first) continue;", "(void)first;"],
+           ["case HOS_NVN_REPEATED: *made = -1; return h;", "case HOS_NVN_REPEATED: return h;"]]
 
 [[nvn_own_host.mutant]]
 name = "breaks unheld-twice: skip a claim after an in-place rewrite"
-replace = [["if (!first) continue;", "if (!first || (i && made[i-1] == 2 && own[i-1] == own[i])) continue;"]]
+replace = [["if (!first) continue;", "if (!first || (i && made[i-1] == 2 && own[i-1] == own[i])) continue;"],
+           ["    return n ? hos_nvn_publish_marks(", "    if (n == 2 && made[0] == 2 && own[0] == own[1]) n = 1;\n    return n ? hos_nvn_publish_marks("]]
 
 [[nvn_own_host.mutant]]
 name = "breaks unheld: *made = 2;"
@@ -203,16 +235,17 @@ replace = [["        *made = 2;", "        *made = 1;"]]
 [[nvn_own_host.mutant]]
 name = "breaks copied, unheld: mark every occurrence as a claim"
 replace = [["        if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */\n        if (made[i] == 2 && !(to & HELD_MARK)) continue;", ""],
-           ["hos_nvn_publish_mark(q, made[i] == 2 ? 0 : tok, to);", "hos_nvn_publish_mark(q, tok, to);"],
+           ["hos_nvn_publish_marks(own, made,", "hos_nvn_publish_marks(own, (int[64]){0},"],
            ["        if (made[i]) {", "        if (0) {"]]
 
 [[nvn_own_host.mutant]]
 name = "breaks held-inplace: skip the flush mark"
-replace = [["if (made[i] == 2 && !(to & HELD_MARK)) continue;", "if (made[i] == 2) continue;"]]
+replace = [["if (made[i] == 2 && !(to & HELD_MARK)) continue;", "if (made[i] == 2) continue;"],
+           ["    hos_nvn_hold(held,", "    for (int i = 0; i < n; ++i) if (made[i] == 2) made[i] = -1;\n    hos_nvn_hold(held,"]]
 
 [[nvn_own_host.mutant]]
 name = "breaks held-inplace-token: overwrite a pending submission"
-replace = [["        volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;", "        volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;\n        if (made[i] == 2) __atomic_store_n(q, to, __ATOMIC_RELEASE);"]]
+replace = [["    if (__atomic_load_n(&nheld, __ATOMIC_RELAXED) ==", "    for (int i = 0; i < n; ++i) if (made[i] == 2) __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, HELD_MARK | held_gen, __ATOMIC_RELEASE);\n    if (__atomic_load_n(&nheld, __ATOMIC_RELAXED) =="]]
 
 [[nvn_own_host.mutant]]
 name = "breaks concurrent: free_dead_copies(1);"
@@ -227,8 +260,8 @@ name = "breaks first: claim without resolving the first submission"
 replace = [["    *made = 0;", "    *made = 0;\n    if (!__atomic_load_n(&pre->queued, __ATOMIC_ACQUIRE)) { __atomic_store_n(&pre->queued, tok, __ATOMIC_RELEASE); return h; }"]]
 
 [[nvn_own_host.mutant]]
-name = "breaks settle: if (made[i] == 1) continue;   /* (a copy's: its recording is"
-replace = [["        if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */\n", "        __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);\n        continue;\n"]]
+name = "breaks settle: overwrite an original's mark when a copy is submitted"
+replace = [["static copy_set mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {", "static copy_set mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {\n    for (int i = 0; i < n; ++i) if (made[i] == 1) __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);"]]
 
 [[nvn_own_host.mutant]]
 name = "breaks held-settle: never settle a held submission"
@@ -244,8 +277,10 @@ replace = [["    nvn_cmd *o = cmd_object(c);\n    if (copy_on && c->x[1]) {", " 
 
 [nvn_own_replay_head]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{between = ["[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers"]},
+parts = [{block = "[[gnu::noinline, gnu::cold]] void payload_short("},
+         {block = "template <class T>\nT payload(const uint8_t* a, uint32_t bytes) {"},
          {between = ["/// (longshot) A released program", "/// The state ops"]}, {block = "void do_program_released(const nvn_prog* p) {"},
+         {block = "template <class State>\nstatic uint8_t* handle_slots("},
          {block = "template <class State>\nstatic bool apply_handles("},
          {block = "bool handles_unchanged("}]
 
@@ -267,7 +302,8 @@ replace = [["    for (const auto& kv : qstates)\n        if (names(kv.second)) r
 
 [nvn_own_replay_cases]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{block = "case NOP_BIND_PROGRAM: {"}, {block = "case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {"}]
+parts = [{block = "case NOP_BIND_PROGRAM: {"},
+         {block = "case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {\n        if (apply_handles("}]
 
 [[nvn_own_replay_cases.mutant]]
 name = "breaks program-released: note_rebound(at);"
@@ -307,6 +343,8 @@ parts = [
   {block = "static size_t sweep_overwritten_copies(void) {"},
   {block = "static void put_hdr("},
   {block = "static void cmd_reserve_rec("},
+  {block = "static uint8_t *cmd_space_rec("},
+  {block = "static uint8_t *cmd_space("},
   {block = "static uint8_t *cmd_alloc("},
   {block = "static void hw_fix("},
   {block = "static uint8_t *flatten("},
@@ -335,20 +373,25 @@ replace = [
 ]
 
 [[nvn_keep_host.mutant]]
-name = "rebound fails on its own code: if (r->nprogs) memset(r->progs - PSEEN, 0, PSEEN * sizeo"
-replace = [["    if (r->nprogs) memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: the next recording counts its own) */\n", ""]]
+name = "rebound and rebegun lose the same program when its filter survives the reset"
+output = "FAIL: own code"
+replace = [
+  ["    hos_nvn_prog_clear(r->progs - PSEEN, r->nprogs == 1 ? r->progs[0] : 0);", "    (void)0;"],
+  ["    memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);", "    (void)0;"],
+]
 
 [[nvn_keep_host.mutant]]
-name = "rebegun fails on its own code: memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);  "
-replace = [["    memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: begun again, its binds are listed anew) */\n", ""]]
+name = "an empty recording unnecessarily takes the program list lock"
+output = "program list: 0 serials, 1 writer locks at end"
+replace = [["    if (!r->nprogs) return;\n#if defined(A64_RUNTIME)", "    if (!r->nprogs) { AcquireSRWLockExclusive(&r->plock); ReleaseSRWLockExclusive(&r->plock); return; }\n#if defined(A64_RUNTIME)"]]
 
 [[nvn_keep_host.mutant]]
-name = "filter_off fails on its own memory: if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->"
-replace = [["if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);", "if (r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);"]]
+name = "filter_off fails on its own memory: ignore the program retention switch"
+replace = [["if (keep_on && r->prog.serial)", "if (r->prog.serial)"]]
 
 [[nvn_keep_host.mutant]]
 name = "filter fails on its own count: ignore the last serial listed in each slot"
-replace = [["const uint64_t *filter = r->progs ? r->progs - PSEEN : NULL;", "const uint64_t *filter = NULL;"]]
+replace = [["static void rec_prog(cmd_rec *r, uint64_t serial) {", "static void rec_prog(cmd_rec *r, uint64_t serial) {\n    if (r->progs) memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);"]]
 
 [[nvn_keep_host.mutant]]
 name = "rebound fails on its own code: progs_count(r->progs, r->nprogs, 1);   /* (before the li"
@@ -363,8 +406,8 @@ name = "moved fails on its own count: if (pre->nprogs) __atomic_fetch_add(&prog_
 replace = [["    if (pre->nprogs) __atomic_fetch_add(&prog_moved, 1, __ATOMIC_SEQ_CST);", "    (void)0;"]]
 
 [[nvn_keep_host.mutant]]
-name = "reuse fails on its own code: if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->"
-replace = [["if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);", "(void)keep_on;"]]
+name = "reuse fails on its own code: omit the recorded program"
+replace = [["if (keep_on && r->prog.serial)", "if (0 && keep_on && r->prog.serial)"]]
 
 [[nvn_keep_host.mutant]]
 name = "reuse fails on its own memory: flatten(r->seg, (size_t)(r->cur - r->seg), r->progs, r->"
@@ -375,8 +418,8 @@ name = "abandoned fails on its own memory: rec_progs_let_go(r);   /* (a recordin
 replace = [["    rec_progs_let_go(r);   /* (a recording begun again", "    (void)r;   /* (a recording begun again"]]
 
 [[nvn_keep_host.mutant]]
-name = "inline fails on its own code: for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, c"
-replace = [["for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);", "(void)0;"]]
+name = "inline fails on its own code: omit the called recording's program serials"
+replace = [["const uint32_t programs = pre->nprogs;", "const uint32_t programs = 0;"]]
 
 [[nvn_keep_host.mutant]]
 name = "reuse fails on its own memory: if (n) progs_count(s, n, -1);"
@@ -391,8 +434,8 @@ name = "own fails on its own count: copy_unlock_let_go();"
 replace = [["    copy_unlock_let_go();\n}\n/* The mark of each recording", "    ReleaseSRWLockExclusive(&copy_lock);\n}\n/* The mark of each recording"]]
 
 [[nvn_keep_host.mutant]]
-name = "deferred fails on its own count: ncopies--;"
-replace = [["            ncopies--;\n        }\n    }\n    copy_unlock_let_go();\n", "            ncopies--;\n        }\n    }\n    progs_count(let_go, nlet_go, -1), nlet_go = 0;\n    copy_unlock_let_go();\n"]]
+name = "deferred fails on its own count: unlink before unlocking"
+replace = [["            unlink_recording(pn, after);\n        }\n    }\n#endif\n    copy_unlock_let_go();\n", "            unlink_recording(pn, after);\n        }\n    }\n#endif\n    progs_count(let_go, nlet_go, -1), nlet_go = 0;\n    copy_unlock_let_go();\n"]]
 
 [[nvn_keep_host.mutant]]
 name = "deferred fails on its own count: ReleaseSRWLockExclusive(&copy_lock);"
@@ -400,7 +443,10 @@ replace = [["    ReleaseSRWLockExclusive(&copy_lock);\n    if (fx_settle) { void
 
 [[nvn_keep_host.mutant]]
 name = "deferred fails on its own count: retire serials under the copy lock"
-replace = [["        memcpy(let_go + nlet_go, copy_progs(p), k * sizeof *let_go);\n        nlet_go += k;\n", "        progs_count(copy_progs(p), k, -1);\n"]]
+replace = [
+  ["        memcpy(let_go + nlet_go, copy_progs(p), k * sizeof *let_go);\n        nlet_go += k;\n", "        progs_count(copy_progs(p), k, -1);\n"],
+  ["    nlet_go = retired.len;", "    nlet_go = retired.len;\n    progs_count(let_go, nlet_go, -1);"],
+]
 
 [[nvn_keep_host.mutant]]
 name = "copy fails on its own code: progs_count(copy_progs(pre), pre->nprogs, 1);"
@@ -587,7 +633,8 @@ between = ["struct CsLayout {", "/// (EvilOOT) where the bound compute program's
 [nvn_keep_payload]
 source = "gpu/vk/vk_replay.cpp"
 parts = [
-  {between = ["[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers"]},
+  {block = "[[gnu::noinline, gnu::cold]] void payload_short("},
+  {block = "template <class T>\nT payload(const uint8_t* a, uint32_t bytes) {"},
   {between = ["/// (longshot) A released program", "/// The state ops"]},
 ]
 
@@ -634,10 +681,12 @@ parts = [{between = ["#define OP_RESERVE", "\n"]}, {between = ["typedef struct {
 source = "host/nvn_native.c"
 parts = [{between = ["#define NV(name)", "\n"]}, {between = ["#define NVN_OBJ_MIN", "\n"]}, {block = "static void *gw(uint64_t a, uint64_t n) {"},
          {between = ["#define P(i) ", "#define BOOL(i)"]}, {block = "static nvn_cmd *cmd_object("}, {block = "static void put_hdr("},
-         {block = "static void cmd_reserve_rec("}, {block = "static uint8_t *cmd_alloc("}, {block = "static void hw_fix("},
+         {block = "static void cmd_reserve_rec("}, {block = "static uint8_t *cmd_space_rec("},
+         {block = "static uint8_t *cmd_space("},
+         {block = "static uint8_t *cmd_alloc("}, {block = "static void hw_fix("},
          {block = "static void *rec(nvn_cmd *o, uint32_t op, size_t payload) {"}, {between = ["#define REC(o, OP, T)", "\n"]},
          {between = ["#define RECN(", "\n"]}, {block = "static const void *bind_span("},
-         {between = ["NV(nvnCommandBufferBindVertexAttribState)", "static void bind_buf("]},
+         {between = ["NV(nvnCommandBufferBindVertexAttribState)", "/* Immediate buffer binds"]},
          {between = ["static void bind_handles(", "static void stencil("]}]
 
 [[bs_nvn.mutant]]
@@ -697,7 +746,24 @@ parts = [{block = "static nvn_tex_builder *tb_or_scratch(void *p, uint64_t lr)"}
 
 [nvn_texture_handle]
 source = "host/nvn_native.c"
-block = "NV(nvnDeviceGetTextureHandle)"
+parts = [
+  {between = ["NV(nvnDeviceRegisterFastClearColor)", "NV(nvnDeviceSetWindowOriginMode)"]},
+  {block = "NV(nvnTextureGetRawStorageClass) {"},
+  {block = "NV(nvnSamplerGetDebugID) {"},
+  {between = ["/* ---- the procs ---- */", "static const nvn_impl impls[]"]},
+]
+
+[nvn_register_entries]
+source = "host/nvn_native.c"
+parts = [
+  {between = ["    NVN_REGISTERS(nvnDeviceRegisterFastClearColor,", '    {"nvnDeviceSetWindowOriginMode",']},
+  {between = ["    NVN_REGISTERS(nvnTextureGetRawStorageClass,", '    {"nvnTextureViewSetDefaults",']},
+  {between = ["    NVN_REGISTERS(nvnSamplerGetDebugID,", '    {"nvnProgramInitialize",']},
+]
+
+[[nvn_register_entries.mutant]]
+name = "the sampler debug ID overwrites x0"
+replace = [["NVN_REGISTERS(nvnSamplerGetDebugID, preserve)", '{"nvnSamplerGetDebugID", n_nvnDeviceRegisterFastClearColor}']]
 
 # (batch 31-32: the NVN layer's host tables)
 [nvn_host_tables]
@@ -723,10 +789,22 @@ source = "host/hos_thread.c"
 parts = [{between = ["typedef struct HosFiber {", "static HosFiber *fiber_of_ft("]}, {block = "static HosFiber *fiber_of_ctx(Ctx *c) {"},
          {block = "void hos_ctx_stack(Ctx *c, uint64_t *addr, uint64_t *size) {"}]
 
+[nvn_watch_draw]
+source = "host/nvn_native.c"
+parts = [
+  {between = ["/* (HOS_NVN_WATCH_DRAW: watch_draw below)", "NV(nvnCommandBufferEndRecording)"]},
+  {between = ["/* HOS_NVN_WATCH_DRAW=", "/* Indexed draws use"]},
+]
+
+[[nvn_watch_draw.mutant]]
+name = "a finishing command claims another command's watch"
+replace = [["const int claimed = n < 16", "cmd = __atomic_load_n(&watch_draw_cmd, __ATOMIC_RELAXED);\n    const int claimed = n < 16"]]
+output = "draws == 1 && !recordings"
+
 # (batch 33-34: EndRecording's publication, its log line written with neither the copy lock nor a borrowed core held)
 [nvn_rec_publish]
 source = "host/nvn_native.c"
-between = ["    AcquireSRWLockExclusive(&copy_lock);\n    if (!rec_buckets) {", "    if (watch_draw_cmd && watch_draw_cmd == (void *)o"]
+between = ["    AcquireSRWLockExclusive(&copy_lock);\n    if (!rec_buckets) {", "    if (__atomic_load_n(&watch_draw_cmd,"]
 
 [[nvn_rec_publish.mutant]]
 name = "the log line is written with the core still held"

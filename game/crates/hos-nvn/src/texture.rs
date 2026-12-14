@@ -2,6 +2,7 @@
 //! distinct texture description, including the original pool pointer and offset.
 
 use crate::layout::{Desc, Layout};
+use crate::view::View;
 #[cfg(test)]
 use core::cell::Cell;
 use core::cell::RefCell;
@@ -386,6 +387,39 @@ unsafe impl Send for Key {}
 struct LiveTexture {
     key: MaybeUninit<Key>,
     serial: u64,
+}
+
+#[repr(C)]
+struct TextureSlot {
+    texture: LiveTexture,
+    view: MaybeUninit<View>,
+    has_view: u8,
+    ok: u8,
+    released: u8,
+}
+
+const _: () = {
+    assert!(size_of::<TextureSlot>() == 152 && offset_of!(TextureSlot, view) == 128);
+    assert!(offset_of!(TextureSlot, has_view) == 144);
+};
+
+// The renderer owns the slot and the serial index. Preserve the order in
+// which release visits aliases, even when the descriptor has changed size.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_texture_store(
+    slot: &mut TextureSlot,
+    src: &LiveTexture,
+    view: Option<&MaybeUninit<View>>,
+    at_tail: i32,
+) -> i32 {
+    let reindex = at_tail == 0 || slot.ok == 0 || slot.texture.serial != src.serial;
+    slot.texture = *src;
+    slot.view = view.copied().unwrap_or_else(MaybeUninit::zeroed);
+    slot.has_view = u8::from(view.is_some());
+    slot.ok = 1;
+    slot.released = 0;
+    i32::from(reindex)
 }
 
 const SLOTS: usize = 1 << 16;

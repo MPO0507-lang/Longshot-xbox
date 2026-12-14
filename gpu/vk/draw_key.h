@@ -22,10 +22,10 @@
 namespace mkwvk {
 
 // ---- NVN state to Vulkan ----
-inline VkCompareOp compare_op(uint32_t f) {
+constexpr VkCompareOp compare_op(uint32_t f) {
     return f >= 1 && f <= 8 ? (VkCompareOp)(f - 1) : VK_COMPARE_OP_ALWAYS;   // (NEVER = 1 .. ALWAYS = 8)
 }
-inline VkStencilOp stencil_op(uint32_t o) {
+constexpr VkStencilOp stencil_op(uint32_t o) {
     return o >= 1 && o <= 8 ? (VkStencilOp)(o - 1) : VK_STENCIL_OP_KEEP;   // (KEEP = 1 .. DECR_WRAP = 8)
 }
 inline int topology_class(VkPrimitiveTopology t) {
@@ -37,7 +37,7 @@ inline int topology_class(VkPrimitiveTopology t) {
     default: return 2;
     }
 }
-inline VkBlendFactor blend_factor(uint32_t f) {
+constexpr VkBlendFactor blend_factor(uint32_t f) {
     switch (f) {
     case NVN_BLEND_FUNC_ZERO: return VK_BLEND_FACTOR_ZERO;
     case NVN_BLEND_FUNC_ONE: return VK_BLEND_FACTOR_ONE;
@@ -61,7 +61,7 @@ inline VkBlendFactor blend_factor(uint32_t f) {
     default: return VK_BLEND_FACTOR_ONE;
     }
 }
-inline VkBlendOp blend_op(uint32_t e) {
+constexpr VkBlendOp blend_op(uint32_t e) {
     switch (e) {
     case NVN_BLEND_EQUATION_SUB: return VK_BLEND_OP_SUBTRACT;
     case NVN_BLEND_EQUATION_REVERSE_SUB: return VK_BLEND_OP_REVERSE_SUBTRACT;
@@ -70,7 +70,7 @@ inline VkBlendOp blend_op(uint32_t e) {
     default: return VK_BLEND_OP_ADD;
     }
 }
-/// Vulkan topology (false: one Vulkan has none of: quads, quad strips, polygons, line loops)
+/// Quads use generated triangle indices. Quad strips and line loops are unsupported.
 inline bool topology(int prim, VkPrimitiveTopology& t) {
     switch (prim) {
     case NVN_DRAW_PRIMITIVE_POINTS: t = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; return true;
@@ -88,6 +88,11 @@ inline bool topology(int prim, VkPrimitiveTopology& t) {
     case NVN_DRAW_PRIMITIVE_QUADS: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; return true;   // (indices made: draw())
     default: return false;
     }
+}
+inline bool draw_topology(int prim, int mapped, VkPrimitiveTopology& t) {
+    if (mapped < 0) return mapped == -2 && topology(prim, t);
+    t = (VkPrimitiveTopology)mapped;
+    return true;
 }
 /// NVN vertex attribute format -> Vulkan (gpu/render/rx_draw.cpp nvn_attribute's table)
 inline VkFormat vertex_format(int f) {

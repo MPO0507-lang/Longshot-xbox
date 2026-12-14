@@ -1,9 +1,12 @@
-//! Capture decisions for the threaded renderer, in submission order.
+//! Wait and capture decisions for replay and the threaded renderer.
 //! A signal closes every matching wait. Unmet waits delay presentation only
 //! after the CPU has signalled their address at least once.
 
-use super::{Event, REPORT_COUNTER};
-use crate::records::{END, Header, replay::read_padded};
+use super::{Event, REPORT_COUNTER, SAMPLES_PASSED};
+use crate::records::{
+    END, Header,
+    replay::{read_padded, read_payload},
+};
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use std::collections::HashMap;
@@ -11,12 +14,42 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 const WAIT_EVENT: u32 = 48;
-const SAMPLES_PASSED: u64 = 1;
 
 impl Event {
     fn met(self, have: u32) -> bool {
         if self.mode == 0 { have == self.value } else { have.wrapping_sub(self.value) as i32 >= 0 }
     }
+}
+
+#[repr(C)]
+struct WaitResult {
+    have: u32,
+    action: u32,
+}
+
+/// # Safety
+/// The payload has at least min(bytes, 16) readable bytes. The synchronous
+/// callbacks neither unwind nor retain the command. Read on every retry since
+/// guest memory can satisfy a wait without a counted signal.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_replay_wait(
+    payload: *const u8,
+    bytes: u32,
+    read: extern "C" fn(u64) -> u32,
+    recapture: Option<extern "C" fn(u64) -> i32>,
+) -> WaitResult {
+    // SAFETY: the command may be short or unaligned. All Event bits are valid.
+    let wait: Event = unsafe { read_payload(payload, bytes) };
+    let have = read(wait.gpu);
+    let action = if !wait.met(have) {
+        0 // NVN_WAIT_UNMET
+    } else if recapture.is_some_and(|check| check(wait.gpu) != 0) {
+        2 // NVN_WAIT_RECAPTURE
+    } else {
+        1 // NVN_WAIT_READY
+    };
+    WaitResult { have, action }
 }
 
 struct Waits {
@@ -197,6 +230,14 @@ extern "C" fn hos_nvn_capture_pending() -> i32 {
 }
 
 /// First report at or after the stopped command. Offsets can exceed 4 GiB.
+pub(super) fn first_report(reports: &[[u64; 3]], cb: u64, offset: u64) -> usize {
+    if cb == 0 && offset == 0 {
+        return 0;
+    }
+    reports.partition_point(|&[buffer, at, _]| (buffer, at) < (cb, offset))
+}
+
+/// Word offset for replay's comparison of the listed and walked reports.
 ///
 /// # Safety
 /// The caller lends count fully initialized triples ordered by buffer and offset.
@@ -208,7 +249,7 @@ unsafe extern "C" fn hos_nvn_report_first(words: *const u64, count: usize, cb: u
     }
     // SAFETY: arrays have the same alignment and stride as the three vector words.
     let reports = unsafe { core::slice::from_raw_parts(words.cast::<[u64; 3]>(), count) };
-    3 * reports.partition_point(|&[buffer, at, _]| (buffer, at) < (cb, offset))
+    3 * first_report(reports, cb, offset)
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Command recording and submission for the stream in gpu/render/rx_nvn.h.
 
 use core::ffi::c_void;
+use core::mem::MaybeUninit;
 
 mod counts;
 mod draw;
@@ -102,44 +103,73 @@ struct Buffer {
     range: Range,
 }
 
+#[repr(C)]
+struct VertexBuffer {
+    first: i32,
+    count: i32,
+    range: Range,
+}
+
+#[repr(C)]
+struct Handle {
+    bind: Bind,
+    value: u64,
+}
+
 const _: () = {
     assert!(size_of::<Header>() == 8);
     assert!(size_of::<Push>() == 8 && size_of::<Record<Push>>() == 16);
     assert!(size_of::<Update>() == 16 && size_of::<Record<Update>>() == 24);
-    assert!(size_of::<BindProgram>() == 16 && core::mem::offset_of!(BindProgram, stages) == 8);
+    assert!(size_of::<Record<BindProgram>>() == 24 && core::mem::offset_of!(BindProgram, stages) == 8);
     assert!(size_of::<Bind>() == 24 && core::mem::offset_of!(Bind, src) == 16);
     assert!(size_of::<ArrayHeader>() == 16 && size_of::<Record<Buffer>>() == 32);
+    assert!(size_of::<Record<VertexBuffer>>() == 32 && core::mem::offset_of!(VertexBuffer, range) == 8);
+    assert!(size_of::<Record<Handle>>() == 40 && core::mem::offset_of!(Handle, value) == 24);
     assert!(size_of::<Range>() == 16 && size_of::<Buffer>() == 24 && core::mem::offset_of!(Buffer, range) == 8);
 };
 
 /// # Safety
-/// The caller reserves an aligned short record. A snapshot additionally requires
-/// a readable program and space for its disjoint copy immediately after the prefix.
+/// The caller lends the command counters and an aligned, uncharged reservation.
+/// For snapshots the full guest program is readable and disjoint from the record.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_bind_program(dst: *mut u8, program: *const u8, stages: i32, snapshot: i32) {
+unsafe extern "C" fn hos_nvn_emit_program(
+    dst: *mut u8,
+    cmd: *mut recording::Command,
+    program: *const u8,
+    stages: i32,
+    snapshot: i32,
+) {
+    const PREFIX: usize = size_of::<Record<BindProgram>>();
+    let bytes = if snapshot != 0 { size_of::<program::Program>() } else { 0 };
     let mut record = Record::new(BIND_PROGRAM, BindProgram { program: program.cast(), stages, pad: 0 });
-    if snapshot != 0 {
-        record.header.size += size_of::<program::Program>() as u32;
-        // SAFETY: the caller checked the full source and destination. Guest alignment is immaterial.
-        unsafe {
-            dst.add(size_of::<Record<BindProgram>>()).copy_from_nonoverlapping(program, size_of::<program::Program>());
-        }
+    record.header.size += bytes as u32;
+    // SAFETY: the checked snapshot may overlap the command. Only the prefix
+    // counts against the game's command memory, even with a snapshot.
+    unsafe {
+        dst.cast::<Record<BindProgram>>().write(record);
+        recording::copy_array(cmd, PREFIX + bytes, PREFIX as u64, dst.add(PREFIX), program, bytes);
     }
-    // SAFETY: both record lengths have the same aligned prefix.
-    unsafe { dst.cast::<Record<BindProgram>>().write(record) };
 }
 
 /// # Safety
-/// The caller checks the vertex count (0..=16), source span and 8-aligned reservation.
-/// The source is disjoint and may be null only for zero elements.
+/// The caller checks the vertex count (0..=16), command and uncharged 8-aligned reservation.
+/// The source is disjoint from the destination and may be null only for zero elements.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_vertex(dst: *mut u8, src: *const u8, op: u32, first: i32, count: i32) {
-    let stride = match op {
-        BIND_VATTR => 4,
-        BIND_VSTREAM => 8,
-        _ => 16, // NOP_BIND_VBUF
+unsafe extern "C" fn hos_nvn_emit_vertices(
+    dst: *mut u8,
+    cmd: *mut recording::Command,
+    src: *const u8,
+    op: u32,
+    first: i32,
+    count: i32,
+) {
+    let n = count as u64;
+    let (stride, charge) = match op {
+        BIND_VATTR => (4, 68), // All 16 attribute formats plus the method word.
+        BIND_VSTREAM => (8, 4 * (16 + n)),
+        _ => (16, 24 * n), // NOP_BIND_VBUF
     };
     let bytes = count as usize * stride;
     let end = size_of::<ArrayHeader>() + bytes;
@@ -148,58 +178,96 @@ unsafe extern "C" fn hos_nvn_vertex(dst: *mut u8, src: *const u8, op: u32, first
     // SAFETY: write the checked record, including the zero word after an odd attribute count.
     unsafe {
         dst.cast::<ArrayHeader>().write_unaligned(prefix);
-        if bytes != 0 {
-            dst.add(size_of::<ArrayHeader>()).copy_from_nonoverlapping(src, bytes);
-        }
+        recording::copy_array(cmd, size as usize, charge, dst.add(size_of::<ArrayHeader>()), src, bytes);
         if end != size as usize {
             dst.add(end).cast::<u32>().write_unaligned(0);
         }
     }
 }
 
-/// Immediate bindings stay separate records even when one guest call supplies many ranges.
-///
 /// # Safety
-/// The guest or caller supplies count initialized ranges, disjoint from count reserved records.
+/// The host lends the checked command counters and one disjoint, uncharged buffer record.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_buffers(
-    dst: *mut Record<Buffer>,
-    src: *const Range,
+unsafe extern "C" fn hos_nvn_bind_buffer(
+    dst: &mut MaybeUninit<Record<Buffer>>,
+    cmd: *mut recording::Command,
+    x: &[u64; 5],
     op: u32,
-    stage: i32,
-    first: i32,
-    count: i32,
 ) {
-    for i in 0..count {
-        // SAFETY: both arrays have count elements. Guest range addresses need not be aligned.
-        unsafe {
-            let range = src.add(i as usize).read_unaligned();
-            let b = Buffer { stage, index: first.wrapping_add(i), range };
-            dst.add(i as usize).write_unaligned(Record::new(op, b));
-        }
-    }
+    let range = Range { address: x[3], size: x[4] };
+    let buffer = Buffer { stage: x[1] as i32, index: x[2] as i32, range };
+    // SAFETY: cmd_space reserved a single record. The driver uses 20 bytes for either binding.
+    unsafe { Record::new(op, buffer).emit(dst, cmd, 20) };
 }
 
 /// # Safety
-/// The caller reserves the entire record and validates a disjoint source of 0..=16 buffer
-/// ranges or 0..=32 handles. Only a deferred bind carries a guest address through submission.
+/// The caller checks the vertex slot and lends the counters and a disjoint, uncharged record.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn hos_nvn_bind_array(
+unsafe extern "C" fn hos_nvn_bind_vertex_buffer(
+    dst: &mut MaybeUninit<Record<VertexBuffer>>,
+    cmd: *mut recording::Command,
+    x: &[u64; 4],
+) {
+    let range = Range { address: x[2], size: x[3] };
+    let vertex = VertexBuffer { first: x[1] as i32, count: 1, range };
+    // SAFETY: cmd_space reserved one vertex buffer after the slot check.
+    unsafe { Record::new(BIND_VBUF, vertex).emit(dst, cmd, 24) };
+}
+
+fn handle_record(op: u32, x: &[u64; 4]) -> Record<Handle> {
+    let bind = Bind { fields: [x[1] as i32, x[2] as i32, 1, 0], src: 0 };
+    Record::new(op, Handle { bind, value: x[3] })
+}
+
+/// # Safety
+/// The caller lends the checked counters and one disjoint, uncharged handle record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_bind_combined(
+    dst: &mut MaybeUninit<Record<Handle>>,
+    cmd: *mut recording::Command,
+    x: &[u64; 4],
+) {
+    // SAFETY: cmd_space reserved the full 40 bytes. A combined texture costs 20 on the device.
+    unsafe { handle_record(BIND_TEX, x).emit(dst, cmd, 20) };
+}
+
+/// # Safety
+/// The caller lends the checked counters and one disjoint, uncharged handle record.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_bind_separate(
+    dst: &mut MaybeUninit<Record<Handle>>,
+    cmd: *mut recording::Command,
+    x: &[u64; 4],
+    op: u32,
+) {
+    // SAFETY: the same reservation costs 24 for a separate texture, image or sampler.
+    unsafe { handle_record(op, x).emit(dst, cmd, 24) };
+}
+
+/// # Safety
+/// The caller checks the command, reserves the entire uncharged record and validates
+/// a disjoint source of 0..=16 ranges or 0..=32 handles. Deferred binds keep the guest address.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_emit_array(
     dst: *mut u8,
+    cmd: *mut recording::Command,
     src: *const u8,
     op: u32,
     stage: i32,
     first: i32,
     count: i32,
     guest: u64,
-    ssbo: i32,
+    ssbo_or_separate: i32,
 ) {
-    let (fields, stride) = if op == BIND_BUFS {
-        ([ssbo, stage, first, count], size_of::<Range>())
+    let (fields, stride, guest_stride) = if op == BIND_BUFS {
+        ([ssbo_or_separate, stage, first, count], size_of::<Range>(), 16)
     } else {
-        ([stage, first, count, 0], size_of::<u64>())
+        ([stage, first, count, 0], size_of::<u64>(), if ssbo_or_separate != 0 { 8 } else { 4 })
     };
     let bind = Bind { fields, src: guest };
     let bytes = count as usize * stride;
@@ -209,9 +277,8 @@ unsafe extern "C" fn hos_nvn_bind_array(
     unsafe {
         dst.cast::<Header>().write_unaligned(header);
         dst.add(size_of::<Header>()).cast::<Bind>().write_unaligned(bind);
-        if bytes != 0 {
-            dst.add(len).copy_from_nonoverlapping(src, bytes);
-        }
+        let charge = 16 + guest_stride * count as u64;
+        recording::copy_array(cmd, len + bytes, charge, dst.add(len), src, bytes);
     }
 }
 
@@ -272,19 +339,47 @@ unsafe extern "C" fn hos_nvn_replay_update(payload: *const u8, bytes: u32) -> Up
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn hos_nvn_inline(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: the raw format has no minimum snapshot size. Inspect every header.
+    unsafe { copy_inline(dst, src, len, size_of::<Header>()) }
+}
+
+const PROGRAM_SNAPSHOT: usize = size_of::<Record<BindProgram>>() + size_of::<program::Program>();
+
+/// # Safety
+/// Same spans as hos_nvn_inline, from a live host recording. Its program
+/// records are either pointer binds or complete snapshots from hos_nvn_emit_program.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_inline_recording(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: the producer fixes the smallest expanded bind size.
+    unsafe { copy_inline(dst, src, len, PROGRAM_SNAPSHOT) }
+}
+
+/// # Safety
+/// Same copy contract as hos_nvn_inline. The size bound includes the header.
+#[allow(unsafe_code)]
+unsafe fn copy_inline(dst: *mut u8, src: *const u8, len: usize, snapshot_size: usize) -> usize {
     // SAFETY: the source and reservation are disjoint. The raw copy preserves any padding.
     unsafe { dst.copy_from_nonoverlapping(src, len) };
+    inline_charge(len, snapshot_size, |at| {
+        // SAFETY: inline_charge requests only complete headers in the copied span.
+        unsafe { dst.add(at).cast::<Header>().read_unaligned() }
+    })
+}
+
+// Pointer binds already have their guest size. Once no snapshot can fit,
+// the rest of the recording costs exactly its byte length.
+fn inline_charge(len: usize, snapshot_size: usize, mut header_at: impl FnMut(usize) -> Header) -> usize {
     let mut charged = len;
     let mut at = 0;
-    while len - at >= size_of::<Header>() {
-        // SAFETY: the loop bounds cover the header in the just-written destination.
-        let header = unsafe { dst.add(at).cast::<Header>().read_unaligned() };
+    while len - at >= snapshot_size.max(size_of::<Header>()) {
+        let header = header_at(at);
         let size = header.size as usize;
         if size < size_of::<Header>() || size > len - at {
             break;
         }
         if header.op == BIND_PROGRAM {
-            charged = charged.wrapping_sub(size).wrapping_add(size_of::<Header>() + size_of::<BindProgram>());
+            charged = charged.wrapping_sub(size).wrapping_add(size_of::<Record<BindProgram>>());
         }
         at += size;
     }
@@ -320,7 +415,6 @@ unsafe extern "C" fn hos_nvn_resolve_deferred(
 ) -> i32 {
     const DATA: usize = size_of::<Header>() + size_of::<Bind>();
     let mut changed = 0;
-    let mut snapshot = core::mem::MaybeUninit::<[u8; 256]>::uninit();
     while len >= size_of::<Header>() {
         // SAFETY: the length check covers this header. Unrelated records can contain
         // uninitialized tail padding, so never form a byte slice over the whole recording.
@@ -354,19 +448,34 @@ unsafe extern "C" fn hos_nvn_resolve_deferred(
                     return -1;
                 }
                 let dst = record.wrapping_add(DATA);
-                let now = snapshot.as_mut_ptr().cast::<u8>();
-                // SAFETY: n <= 256, the snapshot is disjoint and only its just-written prefix
-                // is read. The checked binding can have concurrent readers during comparison.
+                let apply = |now: &[u8]| {
+                    // SAFETY: the snapshot covers exactly the checked slots. A compare
+                    // can coexist with readers. Only the owner requests a write.
+                    let differs = unsafe { core::slice::from_raw_parts(dst, now.len()) != now };
+                    if differs && write != 0 {
+                        unsafe { dst.copy_from_nonoverlapping(now.as_ptr(), now.len()) };
+                    }
+                    differs
+                };
+                // SAFETY: the callback validated n initialized bytes. Byte arrays
+                // have alignment one. Volatile keeps the compiler from reloading
+                // guest bytes for writeback. It does not synchronize guest writes.
                 let differs = unsafe {
-                    src.cast::<u8>().copy_to_nonoverlapping(now, n);
-                    core::slice::from_raw_parts(dst, n) != core::slice::from_raw_parts(now, n)
+                    match n {
+                        8 => apply(&src.cast::<[u8; 8]>().read_volatile()),
+                        16 => apply(&src.cast::<[u8; 16]>().read_volatile()),
+                        _ => {
+                            let mut snapshot = core::mem::MaybeUninit::<[u8; 256]>::uninit();
+                            let now = snapshot.as_mut_ptr().cast::<u8>();
+                            src.cast::<u8>().copy_to_nonoverlapping(now, n);
+                            apply(core::slice::from_raw_parts(now, n))
+                        }
+                    }
                 };
                 if differs {
                     if write == 0 {
                         return 1;
                     }
-                    // SAFETY: only a submission that owns the recording can update these slots.
-                    unsafe { dst.copy_from_nonoverlapping(now, n) };
                     changed = 1;
                 }
             }
@@ -435,8 +544,45 @@ mod tests {
     }
 
     #[test]
+    fn inline_charge_stops_at_the_last_possible_snapshot() {
+        const POINTER: usize = size_of::<Record<BindProgram>>();
+        const SNAPSHOT: usize = PROGRAM_SNAPSHOT;
+        assert_eq!(SNAPSHOT, 136);
+        for leading in 0..=16 {
+            for trailing in 0..=16 {
+                let mut stream = [u64::from(BIND_PROGRAM) | (24 << 32), 0, 0].repeat(leading);
+                stream.push(u64::from(BIND_PROGRAM) | ((SNAPSHOT as u64) << 32));
+                stream.resize(stream.len() + SNAPSHOT / 8 - 1, 0);
+                stream.extend([u64::from(state::DEPTH_RANGE) | (16 << 32), 0].repeat(trailing));
+                let len = size_of_val(stream.as_slice());
+                let mut copy = vec![0u64; stream.len()];
+                let scan = |minimum| {
+                    let mut reads = 0;
+                    let charge = inline_charge(len, minimum, |at| {
+                        reads += 1;
+                        let word = stream[at / 8];
+                        Header { op: word as u32, size: (word >> 32) as u32 }
+                    });
+                    (charge, reads)
+                };
+                let charge = (leading + 1) * POINTER + trailing * 16;
+                assert_eq!(scan(8), (charge, leading + 1 + trailing));
+                assert_eq!(scan(SNAPSHOT), (charge, leading + 1 + trailing.saturating_sub(8)));
+                for inline in [hos_nvn_inline, hos_nvn_inline_recording] {
+                    copy.fill(0);
+                    // SAFETY: complete, disjoint records of the current producer's sizes.
+                    let got = unsafe { inline(copy.as_mut_ptr().cast(), stream.as_ptr().cast(), len) };
+                    assert_eq!(got, charge);
+                    assert_eq!(copy, stream);
+                }
+            }
+        }
+        assert_eq!(inline_charge(128, SNAPSHOT, |_| panic!("no snapshot fits")), 128);
+    }
+
+    #[test]
     fn compares_without_writing_then_snapshots_trimmed_binds() {
-        for (op, count, words) in [(21, 1, 1), (22, 32, 32), (35, 3, 3), (44, 16, 32)] {
+        for (op, count, words) in [(21, 1, 1), (22, 2, 2), (22, 32, 32), (35, 3, 3), (44, 1, 2), (44, 16, 32)] {
             let mut record = vec![0u64; 5 + words];
             record[0] = op | (((4 + words as u64) * 8) << 32);
             record[2] = if op == 44 { count << 32 } else { count };
@@ -448,6 +594,10 @@ mod tests {
             assert_eq!(resolve(&mut record, true), 1);
             assert_eq!(&record[4..4 + words], vec![0x7373737373737373; words]);
             assert_eq!(resolve(&mut record, true), 0);
+            record[3 + words] ^= 1 << 63;
+            assert_eq!(resolve(&mut record, false), 1);
+            assert_eq!(resolve(&mut record, true), 1);
+            assert_eq!(resolve(&mut record, false), 0);
         }
     }
 

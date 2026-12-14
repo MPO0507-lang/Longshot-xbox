@@ -10,7 +10,8 @@ parts = [
 [fx_e5_texture]
 source = "gpu/vk/vk_texture.cpp"
 parts = [
-  { block = "void sampled_swizzle(" },
+  { block = "nvn_swizzle sampled_swizzle_cpp(" },
+  { block = "nvn_swizzle sampled_swizzle(" },
   { block = "bool texture_sampled_moves_rgb(" },
 ]
 

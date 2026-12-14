@@ -4,10 +4,13 @@
 #include "self_run.h"
 #include "source_text.h"
 #include "std_all.h"
+#include "gpu/render/rx_nvn.h"
 #include <array>
+#include <span>
 namespace Shader { struct ProgramHeader { uint8_t raw[0x50]; }; }
 // (#2434: a fragment stage's words for the mods' CURVE hooks, gpu/vk/program_hooks.h: none needed here)
 namespace program_hooks { struct Words { static Words of(const uint8_t*, size_t) { return {}; } }; }
+static nvn_stage_info_fn* transfer_stage_info() { return nullptr; }
 #include "cut/shader_early_code.inc"
 ;
 #include "cut/shader_early_head.inc"

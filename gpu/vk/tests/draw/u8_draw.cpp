@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include "gpu/render/rx_nvn.h"
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 
@@ -19,7 +20,27 @@ enum VkPrimitiveTopology { VK_PRIMITIVE_TOPOLOGY_POINT_LIST = 0, VK_PRIMITIVE_TO
                            VK_PRIMITIVE_TOPOLOGY_LINE_STRIP = 2, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3,
                            VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP = 4, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN = 5,
                            VK_PRIMITIVE_TOPOLOGY_PATCH_LIST = 10 };
-enum { NVN_DRAW_PRIMITIVE_TRIANGLES = 4, NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP = 5, NVN_DRAW_PRIMITIVE_QUADS = 7 };
+static nvn_quad_indices_fn* transfer_quad_indices() { return nullptr; }
+#ifdef LS_NVN_PARITY
+extern "C" nvn_u8_extent_fn hos_nvn_replay_u8_extent;
+extern "C" nvn_u8_widen_fn hos_nvn_replay_u8_widen;
+static unsigned scans, widens;
+static nvn_u8_extent_fn* transfer_u8_extent() {
+    return [](const uint8_t* src, uint32_t records, uint32_t stride) {
+        ++scans;
+        return hos_nvn_replay_u8_extent(src, records, stride);
+    };
+}
+static nvn_u8_widen_fn* transfer_u8_widen() {
+    return [](uint16_t* out, const uint8_t* src, uint32_t count, uint32_t restart) {
+        ++widens;
+        hos_nvn_replay_u8_widen(out, src, count, restart);
+    };
+}
+#else
+static nvn_u8_extent_fn* transfer_u8_extent() { return nullptr; }
+static nvn_u8_widen_fn* transfer_u8_widen() { return nullptr; }
+#endif
 
 struct BufferRef {
     VkBuffer buffer = nullptr;
@@ -172,6 +193,7 @@ static bool memory_u8_available(uint64_t, uint64_t) { return available; }
 static bool memory_u8_read(uint64_t a, void* dst, uint64_t n) { return memory_read_as_submitted(a, dst, n); }
 #include "cut/u8_helpers.inc"
 static void draw_tail(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo) {
+    struct { struct { bool restart; } dyn; } cb{{restart_in_use(s.restart, topo)}};
     const Program p;
     const Targets at;
     struct { void* cmd = nullptr; } stats_query;
@@ -247,18 +269,41 @@ int main(int argc, char** argv) {
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false) && index_at(255) == 255);   // (restart off: vertex 255)
     d.prim = NVN_DRAW_PRIMITIVE_TRIANGLES;   // (a list restarts nothing: the dynamic state's restart is off for lists)
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true) && index_at(255) == 255 && index_at(7) == 7);
+#ifdef LS_NVN_PARITY
+    CHECK(scans == 0 && widens == 3);
+#endif
 
     // (a card with them: the game's buffer as 8-bit, nothing widened, as before)
     dev.index_uint8 = true;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true));
     CHECK(ib.buffer == kGame && ib.type == VK_INDEX_TYPE_UINT8_EXT && stream_allocs == 0);
+#ifdef LS_NVN_PARITY
+    CHECK(scans == 0 && widens == 3);
+#endif
     if (rebase) CHECK(ib.offset == 0 && dc.first == 0x100);
     else CHECK(ib.offset == 0x100 && dc.first == 0);
     for (uint32_t i = 0; i < 256; i++) CHECK(index_at(i) == i);
     dev.index_uint8 = false;
 
+    // Both sides of the old 2048-element staging boundary, with a final restart.
+    d.ibuf = 0x10000, d.prim = NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP;
+    for (int count : {1, 15, 16, 17, 2047, 2048, 2049, 4097}) {
+        d.count = count;
+        for (int i = 0; i < count; ++i) guest[d.ibuf + i] = (uint8_t)i;
+        guest[d.ibuf + count - 1] = 0xff;
+        for (bool restart : {false, true}) {
+            std::vector<uint16_t> expected(count);
+            widen_u8_cpp(reinterpret_cast<uint8_t*>(expected.data()), guest.data() + d.ibuf, count, restart);
+            const auto after = 0x1230 + 2 * count;
+            stream_bytes[0x122f] = 0x21, stream_bytes[after] = 0x43;
+            CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, restart));
+            CHECK(rec.used == (uint64_t)after && stream_bytes[0x122f] == 0x21 && stream_bytes[after] == 0x43);
+            CHECK(std::memcmp(stream_bytes.data() + 0x1230, expected.data(), count * 2) == 0);
+        }
+    }
+
     // (16M indices at most: the game's count once sized host vectors of up to 16 GB, as the quads' limit says)
-    d.ibuf = 0x10000, d.count = 1 << 24;
+    d.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, d.count = 1 << 24;
     guest[0x10000 + (1 << 24) - 1] = 0x7b;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.count == (1u << 24) && index_at((1 << 24) - 1) == 0x7b);
     d.count = (1 << 24) + 1;
@@ -277,8 +322,14 @@ int main(int argc, char** argv) {
     record(0x400, 6, 1, 10);
     record(0x414, 4, 0, 200);
     record(0x428, 8, 2, 30);
+#ifdef LS_NVN_PARITY
+    const unsigned before_indirect = widens;
+#endif
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, true));
     CHECK(dc.kind == kIndexedIndirect && !dc.counted && dc.max == 3 && dc.stride == 20);
+#ifdef LS_NVN_PARITY
+    CHECK(scans == 1 && widens == before_indirect + 1);
+#endif
     CHECK(ib.buffer == kStream && ib.type == VK_INDEX_TYPE_UINT16 && widened() == 38);
     for (uint32_t i = 0; i < 38; i++) CHECK(index_at(i) == i);
     // (the records the GPU runs are the ones the widening was sized from: copies in the stream, so records the game or the
@@ -303,6 +354,10 @@ int main(int argc, char** argv) {
     record(0x420, 3, 1, 50);
     d.max = 2;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 53 && dc.stride == 32 && args_reach() == 53);
+    record(0x420, 0x30, 1, 0xfffffff0u);   // a wrapped sum would appear to be just 32
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
+    record(0x420, 0x30, 0, 0xfffffff0u);   // no instances, no reach
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 7 && args_reach() == 7);
     d.max = 0;   // (a max of 0 runs one record, as the draw command is given)
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 7 && dc.max == 1);
     d.max = 1, d.stride = 20;

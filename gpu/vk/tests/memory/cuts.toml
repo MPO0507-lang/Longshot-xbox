@@ -336,6 +336,16 @@ block = "bool memory_table_flush()"
 source = "gpu/vk/vk_memory.cpp"
 block = "bool guest_span_covers("
 
+[guest_span_lookup]
+source = "gpu/vk/vk_memory.cpp"
+between = ["struct GuestSpan {", "/// (longshot) How much of [gpu, gpu + n)"]
+replace = [["bool guest_span_cached(uint64_t gpu, uint64_t* lo, uint64_t* hi) {",
+            "bool guest_span_cached(uint64_t gpu, uint64_t* lo, uint64_t* hi) { ++probes;"]]
+
+[bank_pointer_table]
+source = "gpu/vk/vk_bank.cpp"
+block = "const PointerEntry* pointer_table("
+
 # (radv_import_headroom: room in RADV's system heap before a large dma-buf import)
 [radv_import_headroom]
 source = "gpu/vk/vk_memory.cpp"
@@ -597,7 +607,7 @@ block = "struct UbUpdate {"
 
 [ds_ub_overlay]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{block = "bool ub_gap("}, {between = ["struct UbGapCache {", "bool ub_read("]}]
+parts = [{block = "bool ub_gap("}, {between = ["thread_local nvn_ub_gaps ub_gaps", "bool ub_read("]}]
 
 [ds_desc_writer]
 source = "gpu/vk/vk_draw.cpp"

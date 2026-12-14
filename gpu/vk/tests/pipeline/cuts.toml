@@ -23,6 +23,10 @@ source = "gpu/vk/vk_draw.cpp"
 parts = [{block = "const Shader::Info* vertex_info("},
          {block = "VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {"}]
 
+[[pstate_build.mutant]]
+name = "the first attribute beyond nvattr uses stale state"
+replace = [["if ((int)i < s.nvattr)", "if ((int)i <= s.nvattr)"]]
+
 # (what the command buffer has bound: CmdBound's parts, as they are there)
 [pstate_bound_parts]
 source = "gpu/vk/vk_draw.cpp"
@@ -33,6 +37,22 @@ parts = [{between = ["struct LastVb {", "int64_t st_desc_reused;"]}, {between = 
 [pstate_cmd_bound]
 source = "gpu/vk/vk_draw.cpp"
 block = "struct CmdBound {"
+
+[pstate_descriptors]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{block = "bool desc_slots_kept("}, {block = "void desc_record_build("}, {block = "bool desc_stages_match("}]
+
+[[pstate_descriptors.mutant]]
+name = "a rebuilt writer keeps the old resolved slots"
+replace = [[" && k.build_id == writer.build_id", ""]]
+
+[[pstate_descriptors.mutant]]
+name = "the previous program's active stages survive a program change"
+replace = [["ubo_only && k.prog == &p &&", "ubo_only &&"]]
+
+[[pstate_descriptors.mutant]]
+name = "a full rebind leaves old generation stamps"
+replace = [["ubo_only && k.prog == &p &&", "(void(ubo_only), k.prog == &p) &&"]]
 
 [pstate_kept_vertex]
 source = "gpu/vk/vk_draw.cpp"
@@ -330,14 +350,59 @@ block = "bool pcache_saved_now() {"
 source = "gpu/vk/vk_draw.cpp"
 block = "struct Targets {"
 
+[draw_maps]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{block = "constexpr bool restart_in_use("},
+         {block = "static const nvn_draw_maps& draw_maps() {"},
+         {block = "static VkColorBlendEquationEXT blend_equation("}]
+
+[key_raster]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{between = ["    d.cull = sw().no_cull", "    const bool depth = at.depth"]},
+         {between = ["    d.poly = (VkPolygonMode)", "    static const bool fp_lines"]},
+         {between = ["    if (fp && fp_lines)", "    d.clamp = s.depth_clamp"]}]
+
+[[key_raster.mutant]]
+name = "a widened line list restarts at vertex 255"
+replace = [["maps.restart[topo]", "true"]]
+
+[key_dynamic]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{between = ["\n    const uint64_t wm_sig = program_wm_sig(p);", "    // (longshot) the mods' pipeline hooks"]},
+         {between = ["    d.dop = (VkCompareOp)maps.compare", "    if (fp) d.dt"]},
+         {between = ["    d.sops[0][0] =", "    d.discard ="]},
+         {between = ["    d.n = dev.eds3_blend ?", "    if (dump_on()) {   // (RX_VK_DUMP: the state a program"]}]
+
+[[key_dynamic.mutant]]
+name = "back depth failure uses the front stencil operation"
+replace = [["maps.stencil[s.ds.zfail_b]", "maps.stencil[s.ds.zfail_f]"]]
+
+[key_depth_margin]
+source = "gpu/vk/vk_draw.cpp"
+between = ["        bool margin = eq_bias > 0", "        // (longshot) A see-through effect"]
+replace = [["target_write_mask(wm_sig, s, i)", "(++mask_reads, target_write_mask(wm_sig, s, i))"]]
+
+[[key_depth_margin.mutant]]
+name = "Intel EQUAL bias changes a blended draw on the last target"
+replace = [["i < at.n", "i + 1 < at.n"]]
+
+[key_attribute]
+source = "gpu/vk/vk_shader.cpp"
+parts = [{block = "Shader::AttributeType attribute_type_of(uint32_t vattr) {"},
+         {block = "Shader::AttributeType attribute_type_of(uint32_t vattr, const nvn_vertex_formats* table) {"}]
+
 [key_draw]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{block = "uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {"}, {block = "const Shader::Info* vertex_info(const Program& p) {"},
+parts = [{block = "static uint64_t compute_wm_sig("}, {block = "inline uint64_t program_wm_sig("},
+         {block = "inline uint32_t target_write_mask(uint64_t wm_sig,"},
+         {block = "uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {"}, {block = "const Shader::Info* vertex_info(const Program& p) {"},
          {block = "KeyInputs key_inputs("}, {block = "uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {"}]
+replace = [["const Stage* fs = nullptr;", "++fragment_scans; const Stage* fs = nullptr;"],
+           ["p.wm_sig.load(std::memory_order_relaxed)", "(++signature_reads, p.wm_sig.load(std::memory_order_relaxed))"]]
 
 [[key_draw.mutant]]
 name = "an output the fragment stage does not store keeps its channel mask"
-replace = [["if (!fs || i >= 8 || !fs->info.stores_frag_color[i]) return 0;", "if (!fs || i >= 8) return 0;"]]
+replace = [["slot == 1 ? 0xFu", "slot <= 1 ? 0xFu"]]
 
 # (pipeline_state_counts: the state list's records and reader)
 [state_targets_ok]
@@ -373,11 +438,12 @@ block = "namespace {\nconstexpr int kAstcBw"
 
 [portable_r5g5]
 source = "gpu/vk/vk_formats.cpp"
-block = "bool r5g5b5a1_sampled()"
+block = "int r5g5b5a1_sampled()"
 
 [portable_formats]
 source = "gpu/vk/vk_formats.cpp"
-parts = [{block = "VkFormatInfo vk_format(int nvn_format)"}, {block = "bool is_depth_format(VkFormat f)"}, {block = "bool has_stencil(VkFormat f)"}]
+parts = [{block = "static VkFormatInfo vk_format_cpp("}, {block = "VkFormatInfo vk_format(int nvn_format)"},
+         {block = "bool is_depth_format(VkFormat f)"}, {block = "bool has_stencil(VkFormat f)"}]
 
 [portable_scene_view]
 source = "gpu/vk/vk_texture.h"
@@ -387,7 +453,15 @@ block = "inline int scene_view_format("
 source = "gpu/vk/vk_texture.cpp"
 parts = [{block = "bool is_bc(VkFormat f)"}, {block = "bool is_astc(VkFormat f)"}, {block = "VkFormat linear_twin(VkFormat f)"},
          {block = "VkFormat widened(VkFormat f, int* from_bpb)"}, {block = "VkFormat storage_view_format(VkFormat f)"},
-         {block = "VkFormat image_format_of("}, {block = "VkFormat view_format_of("}, {block = "VkFormat attachment_format("}]
+         {block = "VkFormat image_format_of("}, {block = "static nvn_view_choice view_choice("},
+         {block = "VkFormat view_format_of("}, {block = "VkFormat attachment_format("}]
+
+[portable_texture_answers]
+source = "gpu/vk/vk_shader.cpp"
+parts = [{block = "Shader::TextureType texture_type(int target)"}, {block = "bool texture_integer("},
+         {block = "uint8_t read_texture_answer("},
+         {block = "Shader::TextureType handle_texture_type("}, {block = "bool handle_is_integer("},
+         {block = "uint8_t texture_answer(uint32_t handle)"}]
 
 [portable_answers]
 source = "gpu/vk/vk_shader.cpp"
@@ -593,7 +667,8 @@ between = ["/* state objects (the game copies them by value): packed in place */
 
 [pipe_fast_key]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{block = "uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {"},
+parts = [{block = "static uint64_t compute_wm_sig("}, {block = "inline uint64_t program_wm_sig("},
+         {block = "inline uint32_t target_write_mask(uint64_t wm_sig,"},
          {block = "const Shader::Info* vertex_info(const Program& p) {"},
          {block = "KeyInputs key_inputs(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {"},
          {block = "uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {"}]

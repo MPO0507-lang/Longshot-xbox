@@ -93,7 +93,7 @@ const _: () = {
     assert!(size_of::<SparseLayout>() == 32);
 };
 
-pub(crate) fn format(id: i32) -> Format {
+pub(crate) fn astc(id: i32) -> Option<Format> {
     const ASTC: [(u32, u32); 14] = [
         (4, 4),
         (5, 4),
@@ -110,11 +110,18 @@ pub(crate) fn format(id: i32) -> Format {
         (12, 10),
         (12, 12),
     ];
+    if !(0x79..=0x94).contains(&id) {
+        return None;
+    }
+    let (width, height) = ASTC[(id - 0x79) as usize % 14];
+    Some(Format { bytes: 16, width, height })
+}
+
+pub(crate) fn format(id: i32) -> Format {
+    if let Some(block) = astc(id) {
+        return block;
+    }
     let bytes = match id {
-        0x79..=0x94 => {
-            let (width, height) = ASTC[(id - 0x79) as usize % 14];
-            return Format { bytes: 16, width, height };
-        }
         0x41..=0x50 => {
             let small = matches!(id, 0x41 | 0x42 | 0x45 | 0x46 | 0x49 | 0x4a);
             return Format { bytes: if small { 8 } else { 16 }, width: 4, height: 4 };
@@ -177,7 +184,7 @@ impl Desc {
         (side != self.width).then_some(Self { width: side, height: side, ..*self })
     }
 
-    fn pitch(&self, f: Format) -> u32 {
+    pub(crate) fn pitch(&self, f: Format) -> u32 {
         if self.stride != 0 {
             return self.stride;
         }
@@ -188,6 +195,18 @@ impl Desc {
 
     fn tiled(&self) -> bool {
         self.target != 10 && self.flags & 0x50 == 0
+    }
+
+    // A CPU transfer needs both the mip offset and its tile shifts. Select
+    // MINIMAL_LAYOUT once, including when a packaged shape overrides it.
+    pub(crate) fn texel_level(&self, package: i32, level: u32, f: Format) -> (u64, u32, u32) {
+        if !self.tiled() {
+            return (0, 0, 0);
+        }
+        let mut tiled = Tiled::new(self, package, f);
+        tiled.select(self, package, false);
+        let tiles = tiled.level_tiles(level);
+        (tiled.offset(level), tiles.h, tiles.d)
     }
 
     fn shape(&self) -> (u32, u32, bool) {
@@ -469,6 +488,18 @@ mod tests {
             assert_eq!(view_offset(&d, 0, 3, layer, stored.as_ref()), expected);
             assert_eq!(MIP_CHAINS.get(), walks);
         }
+    }
+
+    #[test]
+    fn texel_access_selects_minimal_layout_once() {
+        let d = Desc { target: 4, format: 0x41, width: 131, height: 160, levels: 9, flags: 0x200, ..Desc::default() };
+        MIP_CHAINS.set(0);
+        let offset = ffi::hos_nvn_offset(&d, 0, 3);
+        let tiles = ffi::hos_nvn_tiles(&d, 0, 3);
+        assert_eq!(MIP_CHAINS.get(), 4);
+        MIP_CHAINS.set(0);
+        assert_eq!(d.texel_level(0, 3, format(d.format)), (offset, tiles.h, tiles.d));
+        assert_eq!(MIP_CHAINS.get(), 2);
     }
 
     #[test]

@@ -4,21 +4,92 @@
 use super::{ArrayHeader, Header, Record};
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-const CLEAR_COLOR: u32 = 9;
-const CLEAR_DS: u32 = 10;
+pub(super) const CLEAR_COLOR: u32 = 9;
+pub(super) const CLEAR_DS: u32 = 10;
 pub(super) const VIEWPORTS: u32 = 11;
 pub(super) const SCISSOR: u32 = 12;
 pub(super) const DEPTH_RANGE: u32 = 13;
 pub(super) const BIND_STATE: u32 = 15;
 pub(super) const STENCIL: u32 = 23;
 pub(super) const POLY_OFFSET: u32 = 24;
-const BARRIER: u32 = 28;
+pub(super) const BARRIER: u32 = 28;
 pub(super) const BLEND_COLOR: u32 = 33;
 pub(super) const DEPTH_CLAMP: u32 = 39;
 pub(super) const RENDER_ENABLE: u32 = 40;
 pub(super) const RASTER_DISCARD: u32 = 41;
 pub(super) const PRIMITIVE_RESTART: u32 = 43;
+
+// Recording threads share only the right to log. No guest state is published.
+fn first_warning(seen: &AtomicBool) -> bool {
+    !seen.load(Relaxed) && !seen.swap(true, Relaxed)
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn concurrent_recorders_warn_once_per_setting() {
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let values = [[0u8; 16], [0; 16], [1; 16]];
+                    start.wait();
+                    // SAFETY: all three scissors are initialized and local to this thread.
+                    let diff = unsafe { hos_nvn_scissor_warning(values.as_ptr(), 3) };
+                    [hos_nvn_line_warning(2.0), hos_nvn_bounds_warning(0.1, 1.0), hos_nvn_stride_warning(1), diff]
+                })
+            })
+            .collect();
+        let mut totals = [0; 4];
+        for worker in workers {
+            for (sum, n) in totals.iter_mut().zip(worker.join().unwrap()) {
+                *sum += n;
+            }
+        }
+        assert_eq!(totals, [1, 1, 1, 2]);
+    });
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_line_warning(width: f32) -> i32 {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    i32::from(width != 1.0 && first_warning(&SEEN))
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_bounds_warning(low: f32, high: f32) -> i32 {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    i32::from((low > 0.0 || high < 1.0) && first_warning(&SEEN))
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_stride_warning(stride: u64) -> i32 {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    i32::from(stride != 0 && first_warning(&SEEN))
+}
+
+/// # Safety
+/// The host checked the whole array of 16-byte scissors before any comparison.
+/// A zero result means no warning. Otherwise return the first differing offset.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hos_nvn_scissor_warning(src: *const [u8; 16], count: i32) -> i32 {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    if count < 2 || SEEN.load(Relaxed) {
+        return 0;
+    }
+    // SAFETY: count is positive and the elements require only byte alignment.
+    let values = unsafe { core::slice::from_raw_parts(src, count as usize) };
+    match values[1..].iter().position(|v| v != &values[0]) {
+        Some(i) if !SEEN.swap(true, Relaxed) => i as i32 + 1,
+        _ => 0,
+    }
+}
 
 #[repr(C)]
 struct ClearColor {

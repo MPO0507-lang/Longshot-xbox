@@ -132,7 +132,8 @@ replace = [["!p->failed", "true"]]
 
 [seed_cs_layout]
 source = "gpu/vk/vk_bank.cpp"
-parts = [{between = ["struct CsLayout {", "\nCsLayout cs_layout_of("]}, {block = "CsLayout cs_layout_of("}, {block = "bool seed_cs_buffer_word("}]
+parts = [{between = ["struct CsLayout {", "\nstd::mutex cs_mu;"]}, {block = "void set_seed_cs_control("},
+         {block = "bool has_seed_cs_control("}, {block = "bool seed_cs_buffer_word("}]
 
 [seed_types]
 source = "gpu/vk/vk_shader.h"

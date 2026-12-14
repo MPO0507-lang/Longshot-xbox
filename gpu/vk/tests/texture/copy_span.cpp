@@ -4,6 +4,13 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
+#include "gpu/render/rx_nvn.h"
+#ifdef LS_NVN_PARITY
+extern "C" nvn_copy_layout_fn hos_nvn_replay_copy_layout;
+static nvn_copy_layout_fn* transfer_layout() { return hos_nvn_replay_copy_layout; }
+#else
+static nvn_copy_layout_fn* transfer_layout() { return nullptr; }
+#endif
 struct Texture {};
 struct NvnState { int64_t copy_stride = 0; };
 struct BufferRef { VkBuffer buffer{}; uint64_t offset = 0, size = 0; explicit operator bool() const { return buffer != VK_NULL_HANDLE; } };
@@ -35,9 +42,12 @@ static void run(uint32_t w, uint32_t h, uint32_t d, uint32_t layers_n, int bw, i
         CAPTURE(h);
         CAPTURE(written);
         REQUIRE(buffer_side(state, s, 0x1000, size, copy, span, written) == valid);
-        if (!valid) continue;
+        if (!valid) {
+            CHECK(binds == (expected ? 1u : 0u));
+            continue;
+        }
         CHECK((binds == 1 && requested == expected && size == expected));
-        CHECK((copy.bufferOffset == 0 && copy.bufferRowLength == (stride ? stride / bpb * bw : ((w + bw - 1) / bw) * bw)));
+        CHECK((copy.bufferOffset == 0 && copy.bufferRowLength == (stride > 0 ? stride / bpb * bw : ((w + bw - 1) / bw) * bw)));
         CHECK(copy.bufferImageHeight == ((h + bh - 1) / bh) * bh);
         CHECK((copy.imageSubresource.mipLevel == 2 && copy.imageSubresource.baseArrayLayer == 3 && copy.imageSubresource.layerCount == layers_n));
         CHECK((copy.imageOffset.x == 4 && copy.imageOffset.y == 8));
@@ -54,4 +64,39 @@ TEST_CASE("copy layouts and their exact spans") {
     run(2, 2, 1, 1, 1, 1, 4, 0, 16, 16, true);
     run(2, 2, 1, 1, 1, 1, 4, 16, 23, 24, false);  // (a truncated pool)
     run(2, 2, 1, 1, 1, 1, 4, 7, 32, 0, false);    // (a row too short)
+    run(2, 2, 1, 1, 1, 1, 4, -1, 16, 16, true);
+    run(2, 2, 1, 1, 1, 1, 4, 9, 32, 0, false);
+    run(2, 2, 1, 1, 1, 1, 4, INT64_MAX - 3, 32, 0, false);
+    run(1, 2, UINT32_MAX, UINT32_MAX, 1, 1, 1, 0, UINT64_MAX, 0, false);
+    run(1, UINT32_MAX, 1, UINT32_MAX, 1, 1, 8, 0, UINT64_MAX, 0, false);
 }
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("Rust matches the C++ layout and rejection reason for odd edges, strides and overflow") {
+    for (const auto& block : {nvn_copy_dims{0, 0, 0, 1, 1, 1, 1, 4, 0},
+                              nvn_copy_dims{0, 0, 0, 2, 1, 4, 4, 8, 0},
+                              nvn_copy_dims{0, 0, 0, 1, 2, 4, 4, 16, 0},
+                              nvn_copy_dims{0, 0, 0, 1, 3, 5, 4, 16, 0},
+                              nvn_copy_dims{0, 0, 0, 1, UINT32_MAX, 12, 12, 16, 0}}) {
+        for (auto w : {1u, 4u, 13u, 1280u, 0x7fffffffu, UINT32_MAX - 3, UINT32_MAX}) {
+            for (auto h : {1u, 5u, 720u, 0x7fffffffu, UINT32_MAX - 3, UINT32_MAX}) {
+                auto dims = block;
+                dims.w = w;
+                dims.h = h;
+                const int64_t tight = int64_t((w + dims.bw - 1) / dims.bw) * dims.bpb;
+                for (int64_t stride : {int64_t(-1), int64_t(0), tight - 1, tight, tight + 1, tight + dims.bpb, INT64_MAX - 15}) {
+                    dims.stride = stride;
+                    nvn_copy_layout ref{}, got{};
+                    const int status = copy_layout_cpp(&dims, &ref);
+                    REQUIRE(transfer_layout()(&dims, &got) == status);
+                    if (status == NVN_COPY_OK) {
+                        CHECK(got.size == ref.size);
+                        CHECK(got.row_length == ref.row_length);
+                        CHECK(got.image_height == ref.image_height);
+                    }
+                }
+            }
+        }
+    }
+}
+#endif

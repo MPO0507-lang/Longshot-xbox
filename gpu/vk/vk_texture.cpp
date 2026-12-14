@@ -186,13 +186,18 @@ VkFormat image_format_of(VkFormat vf, bool astc_decoded) {
 /// (longshot) The format a view of an image takes for a use: the view's NVN format as this device has it (widened), the image's own
 /// for depth and for a format Vulkan lacks, decoded ASTC as RGBA8, ASTC kept as BC3 as BC3 (sampled only); UNDEFINED: no such view
 /// (a compressed format is no target). texture_view's choice, and the pipeline state list's: one rule for both
-VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn, ViewUse use, VkFormat force_format) {
+static nvn_view_choice view_choice(VkFormat image, bool astc_decoded, bool bc, int view_nvn, ViewUse use) {
+    if (const auto decode = transfer_view_format()) {
+        const nvn_view_source src{astc_native, r5g5b5a1_sampled, (uint32_t)image, 0, astc_decoded, bc,
+                                  use == ViewUse::Attachment, use == ViewUse::Storage, false};
+        return decode(&src, view_nvn, dev.maintenance5);
+    }
     int from = 0;
     VkFormat f = widened(vk_format(view_nvn).format, &from);
     if (is_depth_format(image) || f == VK_FORMAT_UNDEFINED) f = image;
     if (astc_decoded) f = (view_nvn >= 0x87 && view_nvn <= 0x94) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     if (bc) {
-        if (use != ViewUse::Sample) return VK_FORMAT_UNDEFINED;
+        if (use != ViewUse::Sample) return {};
         const bool srgb = f == VK_FORMAT_R8G8B8A8_SRGB;
         if (linear_twin(image) == VK_FORMAT_BC7_UNORM_BLOCK)
             f = srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
@@ -203,15 +208,23 @@ VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn
         else
             f = srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
     }
-    if (use == ViewUse::Storage) f = force_format != VK_FORMAT_UNDEFINED ? force_format : storage_view_format(f);
-    if (use == ViewUse::Attachment && (is_astc(f) || is_bc(f))) return VK_FORMAT_UNDEFINED;
-    return f;
+    if (use == ViewUse::Attachment && (is_astc(f) || is_bc(f))) return {};
+    return {(uint32_t)f, (uint32_t)from};
+}
+VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn, ViewUse use, VkFormat force_format) {
+    const auto f = (VkFormat)view_choice(image, astc_decoded, bc, view_nvn, use).vk;
+    if (use != ViewUse::Storage || bc) return f;
+    return force_format != VK_FORMAT_UNDEFINED ? force_format : storage_view_format(f);
 }
 /// (longshot) The format a draw renders in, on this device, into a texture of NVN format tex_nvn through a view of NVN format view_nvn
 /// (a depth target: its own). What texture_get and texture_view make of them, without the texture: the pipeline state list's
 /// targets are the game's NVN formats, and each GPU builds the pipelines its draws will ask for (vk_draw.cpp state_targets)
 VkFormat attachment_format(int tex_nvn, int view_nvn) {
     view_nvn = scene_view_format(tex_nvn, view_nvn);
+    if (const auto decode = transfer_view_format()) {
+        const nvn_view_source src{astc_native, r5g5b5a1_sampled, 0, tex_nvn, false, false, true, false, true};
+        return (VkFormat)decode(&src, view_nvn, dev.maintenance5).vk;
+    }
     const VkFormatInfo fi = vk_format(tex_nvn);
     if (fi.format == VK_FORMAT_UNDEFINED) return VK_FORMAT_UNDEFINED;
     int from = 0;
@@ -245,9 +258,7 @@ VkComponentSwizzle component(unsigned s) {
 }
 
 // ---- the cache ----
-struct Key {
-    uint64_t gpu;
-    uint32_t target, width, height, depth, levels, samples, layout, cls;
+struct Key : nvn_storage_key {
     bool operator==(const Key& o) const {
         return gpu == o.gpu && target == o.target && width == o.width && height == o.height && depth == o.depth &&
                levels == o.levels && samples == o.samples && layout == o.layout && cls == o.cls;
@@ -5176,11 +5187,17 @@ bool game_fragment_barrier(VkCommandBuffer cmd, int32_t bits) {
         const char* e = getenv("RX_VK_GAME_BARRIER_FRAG");
         return !e || atoi(e) != 0;
     }();
-    constexpr int32_t kFrag = 0x2 | 0x4, kAllowed = kFrag | 0x10 | 0x40 | 0x80;
-    if (!on || !(bits & kFrag) || (bits & ~kAllowed)) return false;
-    // (the pass-start barrier's rule, below: full after other work, on another command buffer, or with nothing since)
-    if (cmd != last_barrier_cmd || other_work_since_barrier || work_epoch == last_barrier_epoch) return false;
-    if (cmd == last_frag_cmd && work_epoch == last_frag_epoch) return true;   // (nothing recorded since the last one)
+    if (const auto decide = transfer_game_barrier()) {
+        const int action = decide(bits, on, cmd == last_barrier_cmd, other_work_since_barrier,
+                                  work_epoch == last_barrier_epoch, cmd == last_frag_cmd && work_epoch == last_frag_epoch);
+        if (action == NVN_BARRIER_REPEAT) return true;
+        if (action != NVN_BARRIER_FRAGMENTS) return false;
+    } else {
+        constexpr int32_t kFrag = 0x2 | 0x4, kAllowed = kFrag | 0x10 | 0x40 | 0x80;
+        if (!on || !(bits & kFrag) || (bits & ~kAllowed)) return false;
+        if (cmd != last_barrier_cmd || other_work_since_barrier || work_epoch == last_barrier_epoch) return false;
+        if (cmd == last_frag_cmd && work_epoch == last_frag_epoch) return true;
+    }
     GprofSpan gp(cmd, "barrier (the game's, fragments)");
     VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;   // (every earlier write, as the pass start's)
@@ -5361,6 +5378,37 @@ inline bool texture_touch_quick_inline(Texture* tex, bool for_sampling) {
 }
 }  // namespace
 
+static nvn_storage_format texture_key_cpp(const nvn_tex* t, Key& k) {
+    const VkFormatInfo fi = vk_format(t->d.format);
+    if (fi.format == VK_FORMAT_UNDEFINED) return {};
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
+    if (bpb <= 0) return {};
+    k.gpu = t->gpu;
+    k.target = (uint32_t)t->d.target;
+    // (a cube map and a 2D array of 6 layers over the same storage are one image; MS targets stay apart)
+    if (k.target == NVN_TEXTURE_TARGET_CUBEMAP) k.target = NVN_TEXTURE_TARGET_2D_ARRAY;
+    if (k.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY) k.target = NVN_TEXTURE_TARGET_2D_ARRAY;
+    if (k.target == NVN_TEXTURE_TARGET_RECTANGLE) k.target = NVN_TEXTURE_TARGET_2D;
+    k.width = t->d.width, k.height = t->d.height;
+    k.depth = t->d.target == NVN_TEXTURE_TARGET_CUBEMAP ? 6 : t->d.depth;
+    if (k.target == NVN_TEXTURE_TARGET_2D) k.depth = 1;
+    k.levels = std::max(1u, t->d.levels);
+    k.samples = std::max(1, t->d.samples);
+    k.layout = nvn_tex_is_linear(&t->d) ? 0x80000000u | (t->d.stride ? t->d.stride : host->tex_linear_stride(&t->d))
+                                        : t->L.tileH | t->L.tileD << 4;
+    k.cls = format_class(fi.format, t->d.format, bpb, fi.astc);
+    return {(uint32_t)fi.format, fi.astc, (uint8_t)bw, (uint8_t)bh, (uint8_t)bpb};
+}
+
+static nvn_storage_format texture_key(const nvn_tex* t, Key& k) {
+    if (const auto decode = transfer_texture_key()) {
+        const nvn_storage_input input{t->gpu, t->L.tileH, t->L.tileD, astc_native, r5g5b5a1_sampled};
+        return decode(&t->d, &input, dev.maintenance5, &k);
+    }
+    return texture_key_cpp(t, k);
+}
+
 Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     PROF_HOT(PROF_TEXGET);
     if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
@@ -5401,38 +5449,21 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
             }
         }
     }
-    const VkFormatInfo fi = vk_format(t->d.format);
-    if (fi.format == VK_FORMAT_UNDEFINED) {
+    Key k{};
+    const auto storage = texture_key(t, k);
+    if (storage.vk == VK_FORMAT_UNDEFINED) {
         static int seen[256];
         if (t->d.format >= 0 && t->d.format < 256 && seen[t->d.format]++ < 2)
             logf("vk: NVN format %#x has no Vulkan format: its textures are left out", t->d.format);
         return nullptr;
     }
-    int bw = 1, bh = 1;
-    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
-    if (bpb <= 0) return nullptr;
-    Key k{};
-    k.gpu = t->gpu;
-    k.target = (uint32_t)t->d.target;
-    // (a cube map and a 2D array of 6 layers over the same storage are one image; MS targets stay apart)
-    if (k.target == NVN_TEXTURE_TARGET_CUBEMAP) k.target = NVN_TEXTURE_TARGET_2D_ARRAY;
-    if (k.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY) k.target = NVN_TEXTURE_TARGET_2D_ARRAY;
-    if (k.target == NVN_TEXTURE_TARGET_RECTANGLE) k.target = NVN_TEXTURE_TARGET_2D;
-    k.width = t->d.width, k.height = t->d.height;
-    k.depth = t->d.target == NVN_TEXTURE_TARGET_CUBEMAP ? 6 : t->d.depth;
-    if (k.target == NVN_TEXTURE_TARGET_2D) k.depth = 1;
-    k.levels = std::max(1u, t->d.levels);
-    k.samples = std::max(1, t->d.samples);
-    k.layout = nvn_tex_is_linear(&t->d) ? 0x80000000u | (t->d.stride ? t->d.stride : host->tex_linear_stride(&t->d))
-                                        : t->L.tileH | t->L.tileD << 4;
-    k.cls = format_class(fi.format, t->d.format, bpb, fi.astc);
     Texture* tex;
     auto it = textures.find(k);
     if (it == textures.end()) {
         const bool collect = burst_minimum() > 0 && bursts_logged < 40 && burst_lines.size() < 160;
         const uint64_t pool_reused0 = st_pool_reused, pool_resized0 = st_pool_resized, pool_made0 = st_pool_made;
         const auto create_t0 = collect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        tex = create(k, t, fi.format, fi.astc, bw, bh, bpb, !for_sampling);
+        tex = create(k, t, (VkFormat)storage.vk, storage.decode != 0, storage.bw, storage.bh, storage.bpb, !for_sampling);
         if (!tex) return nullptr;
         if (burst_minimum() > 0 && st_pool_reused == pool_reused0) burst_count++;
         if (collect) {
@@ -6058,14 +6089,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
 #undef gpu_owned_since
 
 namespace {
-/// A sampled view's swizzle, NVN's components (texture_view's, and texture_sampled_moves_rgb's): the texture's or the view's
-/// own, alpha read as one for the X formats, then into pack_sw (a texture pack's plain RGBA image takes these), then the
-/// BC5 decode's, RGB5's and the RX_VK_9E5_SWAP diagnosis's changes into sw. nf: the view's NVN format
-void sampled_swizzle(const Texture& tex, int nf, const nvn_tex* t, const nvn_view* v, unsigned (&sw)[4], unsigned (&pack_sw)[4]) {
-    const nvn_texdesc& d = t->d;
-    sw[0] = d.swizzle_r, sw[1] = d.swizzle_g, sw[2] = d.swizzle_b, sw[3] = d.swizzle_a;
-    if (v && v->set_swizzle)
-        for (int i = 0; i < 4; i++) sw[i] = v->swz[i];
+nvn_swizzle sampled_swizzle_cpp(int nf, const nvn_view* v, nvn_swizzle_source src) {
+    nvn_swizzle out;
+    auto& sw = out.sample;
+    std::memcpy(sw, v && v->set_swizzle ? v->swz : src.channels, sizeof sw);
     // (X formats read alpha as one)
     switch (nf) {
     case NVN_FORMAT_RGBX8: case NVN_FORMAT_RGBX8SN: case NVN_FORMAT_RGBX8UI: case NVN_FORMAT_RGBX8I:
@@ -6073,31 +6100,109 @@ void sampled_swizzle(const Texture& tex, int nf, const nvn_tex* t, const nvn_vie
     case NVN_FORMAT_RGBX16I: case NVN_FORMAT_RGBX32F: case NVN_FORMAT_RGBX32UI: case NVN_FORMAT_RGBX32I:
     case NVN_FORMAT_RGBX8_SRGB: case NVN_FORMAT_BGRX8: case NVN_FORMAT_BGRX8_SRGB: case NVN_FORMAT_BGR5:
     case NVN_FORMAT_RGB5:
-        for (unsigned& s : sw)
+        for (auto& s : sw)
             if (s == NVN_TEXTURE_SWIZZLE_A) s = NVN_TEXTURE_SWIZZLE_ONE;
         break;
     default: break;
     }
-    std::memcpy(pack_sw, sw, sizeof pack_sw);
-    if (is_bc5(tex))   // (RX_VK_ASTC_BC5: the gray in red, the alpha in green)
-        for (unsigned& s : sw)
+    std::memcpy(out.pack, sw, sizeof sw);
+    if (src.bc5)   // (RX_VK_ASTC_BC5: the gray in red, the alpha in green)
+        for (auto& s : sw)
             s = s == NVN_TEXTURE_SWIZZLE_G || s == NVN_TEXTURE_SWIZZLE_B ? NVN_TEXTURE_SWIZZLE_R
               : s == NVN_TEXTURE_SWIZZLE_A                               ? NVN_TEXTURE_SWIZZLE_G
                                                                          : s;
     // (RGB5A1 and RGB5 have R in the low bits, their A1R5G5B5 image B; A1B5G5R5 with VK_KHR_maintenance5 needs no swap)
-    if ((nf == NVN_FORMAT_RGB5A1 || nf == NVN_FORMAT_RGB5) && !dev.maintenance5)
-        for (unsigned& s : sw)
+    if ((nf == NVN_FORMAT_RGB5A1 || nf == NVN_FORMAT_RGB5) && !src.maintenance5)
+        for (auto& s : sw)
             s = s == NVN_TEXTURE_SWIZZLE_R ? NVN_TEXTURE_SWIZZLE_B : s == NVN_TEXTURE_SWIZZLE_B ? NVN_TEXTURE_SWIZZLE_R : s;
+    if (src.swap_9e5 && nf == NVN_FORMAT_RGB9E5F) std::swap(sw[0], sw[2]);
+    return out;
+}
+
+/// Both the effect eligibility check and the image view use the same NVN channels.
+nvn_swizzle sampled_swizzle(const Texture& tex, int nf, const nvn_tex* t, const nvn_view* v) {
     static const bool swap_9e5 = env_on("RX_VK_9E5_SWAP");   // (longshot, diagnosis: R and B swapped)
-    if (swap_9e5 && nf == NVN_FORMAT_RGB9E5F) std::swap(sw[0], sw[2]);
+    const auto decode = transfer_swizzle();
+    const auto& d = t->d;
+    const nvn_swizzle_source src{{(uint8_t)d.swizzle_r, (uint8_t)d.swizzle_g, (uint8_t)d.swizzle_b, (uint8_t)d.swizzle_a},
+                                 is_bc5(tex), dev.maintenance5, swap_9e5, 0};
+    if (decode) return decode(nf, v, src);
+    return sampled_swizzle_cpp(nf, v, src);
 }
 }  // namespace
 
 bool texture_sampled_moves_rgb(const Texture* tex, const nvn_tex* t, const nvn_view* v) {
     if (!tex || !t) return false;
-    unsigned sw[4], pack_sw[4];
-    sampled_swizzle(*tex, view_nvn_format(t, v), t, v, sw, pack_sw);
+    const auto [sw, pack] = sampled_swizzle(*tex, view_nvn_format(t, v), t, v);
     return sw[0] != NVN_TEXTURE_SWIZZLE_R || sw[1] != NVN_TEXTURE_SWIZZLE_G || sw[2] != NVN_TEXTURE_SWIZZLE_B;
+}
+
+static int view_range_cpp(const Texture* tex, const nvn_view* v, VkImageViewType type, ViewUse use, nvn_view_range& out) {
+    if (!tex->levels || (!tex->layers && tex->type != VK_IMAGE_TYPE_3D)) return NVN_VIEW_INVALID;
+    const uint32_t vl = view_level(v);
+    uint32_t level0 = image_level(tex, vl);
+    uint32_t nlevels = v && v->set_levels && v->nlevels ? (vl + v->nlevels > tex->skip ? vl + v->nlevels - tex->skip - level0 : 1)
+                                                       : tex->levels - level0;
+    nlevels = std::clamp<uint32_t>(nlevels, 1, tex->levels - level0);
+    const uint32_t total_layers = tex->type == VK_IMAGE_TYPE_3D ? 1 : tex->layers;
+    const uint32_t first = view_layer(v);
+    uint32_t layer0 = std::min(first, total_layers - 1);
+    uint32_t nlayers = v && v->set_layers && v->nlayers ? v->nlayers : total_layers - layer0;
+    nlayers = std::clamp<uint32_t>(nlayers, 1, total_layers - layer0);
+    if (use == ViewUse::Attachment) {
+        nlevels = 1, nlayers = 1;
+        type = tex->type == VK_IMAGE_TYPE_1D ? VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
+        // (a slice of a 3D target: a 2D view of it, 2D_ARRAY_COMPATIBLE, the slice as its layer)
+        if (tex->type == VK_IMAGE_TYPE_3D) layer0 = std::min(first, std::max(1u, level0 < 32 ? tex->depth >> level0 : 0u) - 1);
+    } else if (use == ViewUse::Storage) {
+        nlevels = 1;
+        if (tex->type == VK_IMAGE_TYPE_3D) type = VK_IMAGE_VIEW_TYPE_3D, layer0 = 0, nlayers = 1;
+        else if (type == VK_IMAGE_VIEW_TYPE_2D && nlayers > 1) nlayers = 1;
+        else if (type == VK_IMAGE_VIEW_TYPE_1D && nlayers > 1) nlayers = 1;
+    }
+    // the shader's type over the image's: what Vulkan allows of them
+    switch (type) {
+    case VK_IMAGE_VIEW_TYPE_1D: case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
+        if (tex->type != VK_IMAGE_TYPE_1D) return NVN_VIEW_INVALID;
+        if (type == VK_IMAGE_VIEW_TYPE_1D) nlayers = 1;
+        break;
+    case VK_IMAGE_VIEW_TYPE_2D: case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
+        if (tex->type == VK_IMAGE_TYPE_1D) return NVN_VIEW_INVALID;
+        if (tex->type == VK_IMAGE_TYPE_3D) {
+            // (a 2D sample instruction over a 3D texture, as Eden's recompiler keeps the instruction's type: its first
+            // slice, one level (VK_EXT_image_2d_view_of_3d). MKW reads a 64 x 64 x 64 texture so, which was sampled
+            // as the dummy)
+            if (use == ViewUse::Sample && dev.view_2d_of_3d) {
+                type = VK_IMAGE_VIEW_TYPE_2D, nlevels = 1, layer0 = 0, nlayers = 1;
+                break;
+            }
+            if (use != ViewUse::Attachment) return NVN_VIEW_INVALID;
+        }
+        if (type == VK_IMAGE_VIEW_TYPE_2D) nlayers = 1;
+        break;
+    case VK_IMAGE_VIEW_TYPE_3D:
+        if (tex->type != VK_IMAGE_TYPE_3D) return NVN_VIEW_INVALID;
+        layer0 = 0, nlayers = 1;
+        break;
+    case VK_IMAGE_VIEW_TYPE_CUBE: case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
+        if (!tex->cube) return NVN_VIEW_NO_CUBE;
+        if (type == VK_IMAGE_VIEW_TYPE_CUBE) nlayers = 6;
+        else nlayers = std::max(6u, nlayers / 6 * 6);
+        if (nlayers > tex->layers - layer0) return NVN_VIEW_INVALID;
+        break;
+    default: break;
+    }
+    out = {(uint32_t)type, level0, nlevels, layer0, nlayers};
+    return NVN_VIEW_OK;
+}
+
+static int texture_view_range(const Texture* tex, const nvn_view* v, VkImageViewType type, ViewUse use, nvn_view_range& out) {
+    if (const auto decode = transfer_view_range()) {
+        const nvn_view_image image{(uint32_t)tex->type, (uint32_t)type, tex->levels, tex->skip, tex->layers, tex->depth,
+                                   use == ViewUse::Attachment, use == ViewUse::Storage, tex->cube, dev.view_2d_of_3d};
+        return decode(&image, v, &out);
+    }
+    return view_range_cpp(tex, v, type, use, out);
 }
 
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
@@ -6108,79 +6213,32 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     if (f == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
     const bool depth = is_depth_format(tex->format);
 
-    const uint32_t vl = view_level(v);
-    uint32_t level0 = image_level(tex, vl);
-    uint32_t nlevels = v && v->set_levels && v->nlevels ? (vl + v->nlevels > tex->skip ? vl + v->nlevels - tex->skip - level0 : 1)
-                                                       : tex->levels - level0;
-    nlevels = std::clamp<uint32_t>(nlevels, 1, tex->levels - level0);
-    const uint32_t total_layers = tex->type == VK_IMAGE_TYPE_3D ? 1 : tex->layers;
-    uint32_t layer0 = std::min(view_layer(v), total_layers - 1);
-    uint32_t nlayers = v && v->set_layers && v->nlayers ? v->nlayers : total_layers - layer0;
-    nlayers = std::clamp<uint32_t>(nlayers, 1, total_layers - layer0);
+    nvn_view_range range;
+    const int status = texture_view_range(tex, v, type, use, range);
+    if (status != NVN_VIEW_OK) {
+        if (status == NVN_VIEW_NO_CUBE && dev.policy.bc_array_no_cube && tex->layers >= 6) {
+            static std::atomic<unsigned> logged{0};
+            if (logged++ < 8)
+                logf("vk: cube view of texture %#llx (%u layers) refused: made without cube compatibility",
+                     (unsigned long long)tex->gpu, tex->layers);
+        }
+        return VK_NULL_HANDLE;
+    }
+    type = (VkImageViewType)range.type;
+    const uint32_t level0 = range.level, nlevels = range.levels, layer0 = range.layer, nlayers = range.layers;
     VkImageAspectFlags aspect = tex->aspect;
     if (use != ViewUse::Attachment && aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
         aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
-    if (use == ViewUse::Attachment) {
-        nlevels = 1, nlayers = 1;
-        type = tex->type == VK_IMAGE_TYPE_1D ? VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
-        // (a slice of a 3D target: a 2D view of it, 2D_ARRAY_COMPATIBLE, the slice as its layer)
-        if (tex->type == VK_IMAGE_TYPE_3D) layer0 = std::min(view_layer(v), std::max(1u, tex->depth >> level0) - 1);
-    } else if (use == ViewUse::Storage) {
-        nlevels = 1;
-        if (tex->type == VK_IMAGE_TYPE_3D) type = VK_IMAGE_VIEW_TYPE_3D, layer0 = 0, nlayers = 1;
-        else if (type == VK_IMAGE_VIEW_TYPE_2D && nlayers > 1) nlayers = 1;
-        else if (type == VK_IMAGE_VIEW_TYPE_1D && nlayers > 1) nlayers = 1;
-    }
-    // the shader's type over the image's: what Vulkan allows of them
-    switch (type) {
-    case VK_IMAGE_VIEW_TYPE_1D: case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
-        if (tex->type != VK_IMAGE_TYPE_1D) return VK_NULL_HANDLE;
-        if (type == VK_IMAGE_VIEW_TYPE_1D) nlayers = 1;
-        break;
-    case VK_IMAGE_VIEW_TYPE_2D: case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
-        if (tex->type == VK_IMAGE_TYPE_1D) return VK_NULL_HANDLE;
-        if (tex->type == VK_IMAGE_TYPE_3D) {
-            // (a 2D sample instruction over a 3D texture, as Eden's recompiler keeps the instruction's type: its first
-            // slice, one level (VK_EXT_image_2d_view_of_3d). MKW reads a 64 x 64 x 64 texture so, which was sampled
-            // as the dummy)
-            if (use == ViewUse::Sample && dev.view_2d_of_3d) {
-                type = VK_IMAGE_VIEW_TYPE_2D, nlevels = 1, layer0 = 0, nlayers = 1;
-                break;
-            }
-            if (use != ViewUse::Attachment) return VK_NULL_HANDLE;
-        }
-        if (type == VK_IMAGE_VIEW_TYPE_2D) nlayers = 1;
-        break;
-    case VK_IMAGE_VIEW_TYPE_3D:
-        if (tex->type != VK_IMAGE_TYPE_3D) return VK_NULL_HANDLE;
-        layer0 = 0, nlayers = 1;
-        break;
-    case VK_IMAGE_VIEW_TYPE_CUBE: case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
-        if (!tex->cube) {
-            if (dev.policy.bc_array_no_cube && tex->layers >= 6) {   // (a draw asking for a cube of an image made without the bit, as a BC array: no view)
-                static std::atomic<unsigned> logged{0};
-                if (logged++ < 8)
-                    logf("vk: cube view of texture %#llx (%u layers) refused: made without cube compatibility",
-                         (unsigned long long)tex->gpu, tex->layers);
-            }
-            return VK_NULL_HANDLE;
-        }
-        if (type == VK_IMAGE_VIEW_TYPE_CUBE) nlayers = 6;
-        else nlayers = std::max(6u, nlayers / 6 * 6);
-        if (layer0 + nlayers > tex->layers) return VK_NULL_HANDLE;
-        break;
-    default: break;
-    }
-    if (tex->type == VK_IMAGE_TYPE_3D && use == ViewUse::Attachment) type = VK_IMAGE_VIEW_TYPE_2D;
     VkComponentMapping cm{};
     if (use == ViewUse::Sample) {
         const nvn_texdesc& d = t->d;
-        unsigned sw[4], pack_sw[4];   // (pack_sw, longshot: a texture pack's image is plain RGBA, so its swizzle is this one: pack_view)
-        sampled_swizzle(*tex, nf, t, v, sw, pack_sw);
+        const auto [sw, pack] = sampled_swizzle(*tex, nf, t, v);
         cm = {component(sw[0]), component(sw[1]), component(sw[2]), component(sw[3])};
         // (longshot) a texture pack's override, for a sampled view of the whole texture (pack_view says when)
-        if (tex->pack)
+        if (tex->pack) {
+            const unsigned pack_sw[4]{pack[0], pack[1], pack[2], pack[3]};
             if (const VkImageView pv = pack_view(tex, type, f, pack_sw, level0, nlevels, layer0, nlayers, format_out)) return pv;
+        }
         static const bool log_swizzle = env_on("RX_VK_LOG_SWIZZLE");   // (longshot: RGB9E5 and R11G11B10 views)
         static int swizzle_logged;
         if (log_swizzle && nf == NVN_FORMAT_RGB9E5F && swizzle_logged++ < 12)
@@ -6221,11 +6279,11 @@ TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_v
     // NVIDIA's Pascal driver reports support for attaching a 2D raw view of a BC volume, then loses the device
     // even on a clear. Render the encoded blocks into an uncompressed mip and copy them to the sampled volume.
     const int nf = view_nvn_format(t, v);
-    const VkFormat format = view_format_of(tex->format, tex->astc, tex->bc, nf, ViewUse::Attachment, VK_FORMAT_UNDEFINED);
-    int bw, bh, widened_from;
+    const auto choice = view_choice(tex->format, tex->astc, tex->bc, nf, ViewUse::Attachment);
+    const auto format = (VkFormat)choice.vk;
+    int bw, bh;
     int bytes = nvn_block_size(nf, &bw, &bh);
-    widened(vk_format(nf).format, &widened_from);
-    if (widened_from) bytes = widened_from * 4 / 3;
+    if (choice.widened_from) bytes = (int)choice.widened_from * 4 / 3;
     if (format == VK_FORMAT_UNDEFINED || bw != 1 || bh != 1 || bytes != tex->bpb ||
         !(format_props(format).optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
         return out;
@@ -7364,7 +7422,11 @@ void release_texel_buffer_views(VkBuffer buffer) {
 VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage) {
     if (!t || !t->gpu) return VK_NULL_HANDLE;
     const int nf = view_nvn_format(t, v);
-    VkFormat f = vk_format(nf).format;
+    const uint32_t limit = dev.props.limits.maxTexelBufferElements;
+    const auto decode = transfer_buffer_view();
+    auto plan = decode ? decode(nf, t->d.width, limit, dev.maintenance5, astc_native, r5g5b5a1_sampled)
+                       : nvn_buffer_view{0, 0, (uint32_t)vk_format(nf).format};
+    const VkFormat f = (VkFormat)plan.vk;
     if (f == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
     {   // (a format the device has no texel buffers of, e.g. some 3-component ones: no view rather than an invalid one; a
         // dummy view where the device has no null descriptor)
@@ -7375,16 +7437,19 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
             return dev.null_descriptor ? VK_NULL_HANDLE : dummy_texel_view(f);
         }
     }
-    int bw = 1, bh = 1;
-    const int bpb = nvn_block_size(nf, &bw, &bh);
-    if (bpb <= 0) return VK_NULL_HANDLE;
-    const uint64_t size = (uint64_t)std::max(1u, t->d.width) * bpb;
+    if (!decode) {
+        int bw = 1, bh = 1;
+        const int bpb = nvn_block_size(nf, &bw, &bh);
+        if (bpb <= 0) return VK_NULL_HANDLE;
+        plan.size = (uint64_t)std::max(1u, t->d.width) * bpb;
+        plan.range = std::min(plan.size, (uint64_t)limit * bpb);
+    }
     // (a formatted store into it: textures over that memory are uploaded again once the GPU is done)
-    if (storage) texture_gpu_wrote(t->gpu, size);
+    if (storage) texture_gpu_wrote(t->gpu, plan.size);
     // Resolve and stamp even a cache hit: the address can be remapped, and cached-only bindings are not idle.
-    BufferRef b = gpu_buffer(t->gpu, size);
+    BufferRef b = gpu_buffer(t->gpu, plan.size);
     if (!b || b.offset % std::max<uint64_t>(dev.props.limits.minTexelBufferOffsetAlignment, 1)) return VK_NULL_HANDLE;
-    const uint64_t range = std::min<uint64_t>(size, (uint64_t)dev.props.limits.maxTexelBufferElements * bpb);
+    const uint64_t range = plan.range;
     if (!range) return VK_NULL_HANDLE;
     const TexelViewKey key{f, b.offset, range};
     std::lock_guard lk(texel_views_mu);
@@ -9154,58 +9219,36 @@ void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded)
     *uploads = st_uploads, *astc_gpu = st_astc, *bytes_uploaded = st_bytes;
 }
 
-bool texels_fit(const nvn_tex* t, const NVNcopyRegion* r, uint64_t row, uint64_t avail) {
-    if (!t || !r) return false;
+static int texels_cpp(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* data,
+                      uint64_t row, uint64_t img, bool write, uint64_t available) {
     int bw = 1, bh = 1;
     const int bpb = nvn_block_size(t->d.format, &bw, &bh);
-    if (bpb <= 0) return true;   // (texture_read_texels copies nothing)
-    const uint64_t w = (uint64_t)((std::max(0, r->width) + bw - 1) / bw), h = (uint64_t)((std::max(0, r->height) + bh - 1) / bh);
-    const uint64_t dd = (uint64_t)std::max(1, r->depth);
-    if (!w || !h) return true;
-    const uint64_t pitch = row ? row : w * bpb;
-    uint64_t image = 0, a = 0, b = 0, n = 0;
-    return !__builtin_mul_overflow(pitch, h, &image) && !__builtin_mul_overflow(dd - 1, image, &a) &&
-           !__builtin_mul_overflow(h - 1, pitch, &b) && !__builtin_add_overflow(a, b, &n) &&
-           !__builtin_add_overflow(n, w * bpb, &n) && n <= avail;
-}
-
-/// ReadTexels / WriteTexels: the CPU's copy of a region in guest memory (block linear, the Switch 2 GOB swizzle).
-/// A write also stamps the pages, so the image is uploaded again; a texture the GPU wrote is read from guest memory
-/// as it is (its newest texels are in the image: not yet read back).
-void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* data,
-                         uint64_t row, uint64_t img, bool write) {
-    if (!t || !t->gpu || !r) return;
-    {   // (RX_VK_WATCH_RANGE: ReadTexels / WriteTexels of textures overlapping it, 400 lines)
-        static const std::pair<uint64_t, uint64_t> range = [] {
-            unsigned long long a = 0, b = 0;
-            if (const char* e = getenv("RX_VK_WATCH_RANGE")) sscanf(e, "%llx:%llx", &a, &b);
-            return std::pair<uint64_t, uint64_t>{a, b};
-        }();
-        static int logged;
-        if (range.second && t->gpu < range.second && t->gpu + std::max<uint64_t>(t->L.size, 1) > range.first && logged++ < 400)
-            logf("vk: watch range %s %#llx %ux%u NVN %#x level %u layer %u region (%d,%d %dx%d) mapped %s", write ? "WriteTexels" : "ReadTexels",
-                 (unsigned long long)t->gpu, t->d.width, t->d.height, t->d.format, level, layer0, r->xoffset, r->yoffset,
-                 r->width, r->height, host->gpu_guest(t->gpu + host->tex_level_offset(&t->d, level)) ? "(level start yes)" : "(level start no)");
-    }
-    int bw = 1, bh = 1;
-    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
-    if (bpb <= 0) return;
+    if (bpb <= 0) return NVN_TEXELS_SKIP;
+    const uint32_t w = ((uint32_t)std::max(0, r->width) + bw - 1) / bw;
+    const uint32_t h = ((uint32_t)std::max(0, r->height) + bh - 1) / bh;
+    if (!w || !h) return NVN_TEXELS_DONE;
+    const uint32_t dd = (uint32_t)std::max(1, r->depth);
+    const uint64_t bytes = (uint64_t)w * bpb, pitch = row ? row : bytes;
+    uint64_t image = img, a, b, n;
+    // The byte cursor below must reach the end of the row without wrapping.
+    if (!data || bytes > UINT32_MAX || (!image && __builtin_mul_overflow(pitch, h, &image)) ||
+        __builtin_mul_overflow(dd - 1, image, &a) || __builtin_mul_overflow(h - 1, pitch, &b) ||
+        __builtin_add_overflow(a, b, &n) || __builtin_add_overflow(n, bytes, &n) || n > available)
+        return NVN_TEXELS_SHORT;
     const nvn_texdesc& d = t->d;
-    const uint32_t lw = (std::max(1u, d.width >> level) + bw - 1) / bw;
+    const uint32_t lw = ((uint64_t)std::max(1u, d.width >> level) + bw - 1) / bw;
     const uint32_t lh = d.target == NVN_TEXTURE_TARGET_1D || d.target == NVN_TEXTURE_TARGET_1D_ARRAY
-                            ? 1 : (std::max(1u, d.height >> level) + bh - 1) / bh;
+                            ? 1 : ((uint64_t)std::max(1u, d.height >> level) + bh - 1) / bh;
     const bool vol = d.target == NVN_TEXTURE_TARGET_3D;
     const uint64_t base = t->gpu + host->tex_level_offset(&d, level);
     unsigned th = 0, td = 0;
     host->tex_level_tiles(&d, level, &th, &td);
     const uint32_t x0 = (uint32_t)std::max(0, r->xoffset) / bw, y0 = (uint32_t)std::max(0, r->yoffset) / bh;
-    const uint32_t w = (uint32_t)(std::max(0, r->width) + bw - 1) / bw, h = (uint32_t)(std::max(0, r->height) + bh - 1) / bh;
-    const uint32_t z0 = (uint32_t)std::max(0, r->zoffset), dd = (uint32_t)std::max(1, r->depth);
-    const uint64_t pitch = row ? row : (uint64_t)w * bpb, image = img ? img : pitch * h;
+    const uint32_t z0 = (uint32_t)std::max(0, r->zoffset);
     const bool linear = nvn_tex_is_linear(&d);
     const uint32_t stride = linear ? (d.stride ? d.stride : host->tex_linear_stride(&d)) : 0;
     const uint64_t gobs_x = ((uint64_t)lw * bpb + 63) >> 6;
-    const uint64_t rows_y = (lh + (8u << th) - 1) >> (3 + th);
+    const uint64_t rows_y = ((uint64_t)lh + (8u << th) - 1) >> (3 + th);
     const uint64_t block = 512ull << (th + td);
     for (uint32_t k = 0; k < dd; k++) {
         const uint32_t z = vol ? z0 + k : 0;
@@ -9234,6 +9277,35 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
             }
         }
     }
+    return NVN_TEXELS_DONE;
+}
+
+/// ReadTexels / WriteTexels: the CPU's copy of a region in guest memory (block linear, the Switch 2 GOB swizzle).
+/// A write also stamps the pages, so the image is uploaded again; a texture the GPU wrote is read from guest memory
+/// as it is (its newest texels are in the image: not yet read back).
+bool texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* data,
+                         uint64_t row, uint64_t img, bool write, uint64_t available) {
+    if (!t || !t->gpu || !r || level >= 32) return true;
+    {   // (RX_VK_WATCH_RANGE: ReadTexels / WriteTexels of textures overlapping it, 400 lines)
+        static const std::pair<uint64_t, uint64_t> range = [] {
+            unsigned long long a = 0, b = 0;
+            if (const char* e = getenv("RX_VK_WATCH_RANGE")) sscanf(e, "%llx:%llx", &a, &b);
+            return std::pair<uint64_t, uint64_t>{a, b};
+        }();
+        static int logged;
+        if (range.second && t->gpu < range.second && t->gpu + std::max<uint64_t>(t->L.size, 1) > range.first && logged++ < 400)
+            logf("vk: watch range %s %#llx %ux%u NVN %#x level %u layer %u region (%d,%d %dx%d) mapped %s", write ? "WriteTexels" : "ReadTexels",
+                 (unsigned long long)t->gpu, t->d.width, t->d.height, t->d.format, level, layer0, r->xoffset, r->yoffset,
+                 r->width, r->height, host->gpu_guest(t->gpu + host->tex_level_offset(&t->d, level)) ? "(level start yes)" : "(level start no)");
+    }
+    int result;
+    if (const auto transfer = transfer_texels()) {
+        const nvn_texel_access access{t->gpu, t->L.layer_size, row, img, available, level, layer0, t->d.pkg_block_h, write};
+        result = transfer(&t->d, r, &access, data, host->gpu_read, host->gpu_write);
+    } else {
+        result = texels_cpp(t, level, layer0, r, data, row, img, write, available);
+    }
+    if (result != NVN_TEXELS_DONE) return result == NVN_TEXELS_SKIP;
     if (write) {
         guest_cpu_wrote(t->gpu, t->L.size);   // (the write-back diff's shadows: one report for the 16-byte runs above)
         const uint64_t guest = host->gpu_guest(t->gpu);
@@ -9241,6 +9313,7 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
         auto [a, b] = by_gpu.equal_range(t->gpu);
         for (auto it = a; it != b; ++it) it->second->gpu_written = false, it->second->checked_epoch = 0;
     }
+    return true;
 }
 
 void texture_btree_fast_close() {

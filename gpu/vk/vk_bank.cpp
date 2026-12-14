@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -21,24 +22,12 @@
 #endif
 
 namespace mkwvk {
-// (longshot) the seed's compute programs (vk_shader.cpp seed_program) have no bound program to read their layout from. Translated
-// with Maxwell's table instead, one kept the right key and the wrong storage buffers, and play would have used it as it was
-thread_local const uint8_t* seed_cs_control = nullptr;
 int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl);   // (vk_shader.cpp: a released program's kept control section)
 namespace {
 
-struct TexReg {
-    nvn_tex t{};
-    nvn_view v{};
-    bool has_view = false, ok = false, released = false;
-};
-struct SampReg {
-    nvn_samp_par p{};
-    bool ok = false;
-};
 std::mutex reg_mu;
-std::vector<TexReg> tex_regs;
-std::vector<SampReg> samp_regs;
+std::vector<nvn_texture_slot> tex_regs;
+std::vector<nvn_sampler_slot> samp_regs;
 std::unordered_map<uint64_t, std::vector<int>> regs_by_serial;
 std::atomic<uint64_t> reg_gen{1};   // (bumped by every texture registration: resolved handles go stale)
 std::atomic<uint64_t> samp_gen{1};  // (bumped when a sampler registration's contents change: sampler_for's cache, vk_draw.cpp)
@@ -70,16 +59,29 @@ struct CsLayout {
     uint32_t img_at() const { return tex_at() + 8 * tex; }
     uint32_t end() const { return img_at() + 8 * img; }
 };
-CsLayout cs_layout_of(const uint8_t* c) {   // (c: the control section from +0x58)
+CsLayout cs_layout_of(const uint8_t* c, nvn_cs_pointers* pointers = nullptr) {   // control from +0x58
+    if (const auto decode = transfer_control_layout()) {
+        const auto l = decode(c, pointers);
+        return {l.ubo, l.ssbo, l.tex, l.img, l.push};
+    }
     CsLayout l;
     l.ubo = c[0xb1 - 0x58], l.ssbo = c[0xb2 - 0x58], l.tex = c[0xb3 - 0x58], l.img = c[0xb6 - 0x58];
     l.push = ((uint32_t)c[0xa9 - 0x58] * 4 + 15) & ~15u;
+    if (pointers)
+        *pointers = {l.ubo_at(), l.ubo_at() + 16 * std::min(l.ubo, 16u),
+                     l.ssbo_at(), l.ssbo_at() + 16 * std::min(l.ssbo, 16u)};
     return l;
 }
+// A seed has no bound program. Keep the decoded layout for this translation only.
+struct SeedCsLayout {
+    CsLayout layout;
+    nvn_cs_pointers pointers;
+};
+thread_local std::optional<SeedCsLayout> seed_layout;
 std::mutex cs_mu;   // (cs_layout's layouts by program serial; a kept program's let go at the replay's turn for its release)
 std::unordered_map<uint64_t, CsLayout> cs_by_serial;
 CsLayout cs_layout(const NvnState& s) {
-    if (seed_cs_control) return cs_layout_of(seed_cs_control + 0x58);
+    if (seed_layout) return seed_layout->layout;
     std::lock_guard lk(cs_mu);
     if (auto it = cs_by_serial.find(s.prog.serial); it != cs_by_serial.end()) return it->second;
     CsLayout l;
@@ -132,16 +134,22 @@ uint32_t compute_ssbo_table(const NvnState& s, uint32_t* count, uint32_t* layout
     return l.ssbo_at();
 }
 
+void set_seed_cs_control(const uint8_t* control) {
+    if (!control) return seed_layout.reset();
+    auto& seed = seed_layout.emplace();
+    seed.layout = cs_layout_of(control + 0x58, &seed.pointers);
+}
+bool has_seed_cs_control() { return seed_layout.has_value(); }
+
 /// (longshot) For the seed's compute programs (vk_shader.cpp seed_compute), whether c0+offset holds a buffer's address in play:
 /// the address word of an entry of the uniform or storage buffer table its control section lays out. Nothing is bound before the
 /// game, so the storage buffer pass's port (EDEN_NX2_GM_LEGACY=0), which binds an access to a pointer only when that pointer is
 /// mapped (Env::IsCbufStorageBufferPointer), would find none and leave every access to the run-time search, under the key play then
 /// uses the program by. Answered from the layout, the prepared program comes out as play translates it
 bool seed_cs_buffer_word(uint32_t offset) {
-    if (!seed_cs_control || (offset & 15)) return false;
-    const CsLayout l = cs_layout_of(seed_cs_control + 0x58);
-    const auto in = [offset](uint32_t at, uint32_t n) { return offset >= at && offset < at + 16 * std::min(n, 16u); };
-    return in(l.ubo_at(), l.ubo) || in(l.ssbo_at(), l.ssbo);
+    if (!seed_layout || (offset & 15)) return false;
+    const auto& p = seed_layout->pointers;
+    return (offset >= p.ubo_begin && offset < p.ubo_end) || (offset >= p.ssbo_begin && offset < p.ssbo_end);
 }
 
 const void* descriptor_ok(const void* p, size_t n) {
@@ -172,7 +180,7 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
     const nvn_tex* t = &tex;
     std::lock_guard lk(reg_mu);
     if ((size_t)id >= tex_regs.size()) tex_regs.resize((size_t)id + 1024);
-    TexReg& r = tex_regs[id];
+    auto& r = tex_regs[id];
     {   // (slots registered again at another size: the dynamic resolution's steps, counted and logged now and then)
         static int64_t resized, all;
         all++;
@@ -186,19 +194,32 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
             }
         }
     }
-    if (r.ok) {
-        auto it = regs_by_serial.find(r.t.serial);
-        if (it != regs_by_serial.end()) {
-            std::erase(it->second, id);
-            if (it->second.empty()) regs_by_serial.erase(it);
+    auto it = r.ok ? regs_by_serial.find(r.t.serial) : regs_by_serial.end();
+    bool reindex = true;
+    const auto store = transfer_texture_store();
+    if (store) {
+        const bool at_tail = it != regs_by_serial.end() && !it->second.empty() && it->second.back() == id;
+        reindex = store(&r, t, v, at_tail);
+    } else {
+        r.t = *t;
+        r.has_view = v != nullptr;
+        r.v = v ? *v : nvn_view{};
+        r.ok = true;
+        r.released = false;
+    }
+    if (reindex && it != regs_by_serial.end()) {
+        std::erase(it->second, id);
+        if (store && it->first == t->serial) {
+            // Same serial, different tail. Reuse this list without a second lookup.
+            it->second.push_back(id);
+            reindex = false;
+        } else if (it->second.empty()) {
+            regs_by_serial.erase(it);
         }
     }
-    r.t = *t;
-    r.has_view = v != nullptr;
-    r.v = v ? *v : nvn_view{};
-    r.ok = true;
-    r.released = false;
-    regs_by_serial[t->serial].push_back(id);
+    if (reindex) {
+        regs_by_serial[t->serial].push_back(id);
+    }
     slot_versions[id].fetch_add(1, std::memory_order_acq_rel);
     reg_gen++;   // (after the slot's version: the note at reg_gen)
 }
@@ -216,15 +237,21 @@ void register_sampler(int id, const nvn_samp_par* p) {
 }
 void register_sampler_copy(int id, const nvn_samp_par& par) {
     if (id < 0 || id >= (1 << 12)) return;
-    const nvn_samp_par* p = &par;
     std::lock_guard lk(reg_mu);
     if ((size_t)id >= samp_regs.size()) samp_regs.resize((size_t)id + 256);
-    // (sampler_for's cache goes stale only when a registration's contents change, not at each rewrite of the same)
-    const bool same = samp_regs[id].ok && !std::memcmp(&samp_regs[id].p, p, sizeof *p);
-    samp_regs[id].p = *p;
-    samp_regs[id].ok = true;
-    if (!same) samp_gen.fetch_add(1, std::memory_order_acq_rel);
-    samp_versions[id].fetch_add(1, std::memory_order_acq_rel);   // (longshot: caches of what an id resolves to check this)
+    auto& slot = samp_regs[id];
+    bool changed;
+    if (const auto store = transfer_sampler_store()) {
+        changed = store(&slot, &par);
+    } else {
+        changed = !slot.ok || std::memcmp(&slot.p, &par, sizeof par);
+        slot.p = par;
+        slot.ok = 1;
+    }
+    // sampler_for reads the generation before sampler_make checks the slot.
+    // Publish the slot first so a new generation cannot cache old parameters.
+    samp_versions[id].fetch_add(1, std::memory_order_acq_rel);
+    if (changed) samp_gen.fetch_add(1, std::memory_order_acq_rel);
 }
 uint32_t sampler_slot_version(int id) {
     return id >= 0 && id < kSampVersions ? samp_versions[id].load(std::memory_order_acquire) : 0;
@@ -246,7 +273,7 @@ void texture_released(uint64_t serial) {
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
     std::lock_guard lk(reg_mu);
     if (id < 0 || (size_t)id >= tex_regs.size() || !tex_regs[id].ok) return false;
-    const TexReg& r = tex_regs[id];
+    const auto& r = tex_regs[id];
     *t = r.t, *v = r.v, *has_view = r.has_view;
     return true;
 }
@@ -258,27 +285,30 @@ bool sampler_of(int id, nvn_samp_par* p) {
 }
 
 void driver_bank(const NvnState& s, int bank, int stage, uint8_t d[0xA00]) {
-    std::memset(d, 0, 0xA00);
-    for (uint32_t off = 0; off < 0xA00; off += 4) {
-        const uint32_t w = driver_bank_word(s, bank, stage, off);
-        std::memcpy(d + off, &w, 4);
-    }
+    driver_bank_fill(s, bank, stage, d, 0xA00);
 }
 
 // (longshot) What task and mesh programs read through pointers: the words of their small storage buffers that are GPU addresses
 // outside every binding, gathered into up to three regions of one pool each. c0 from 0x880 (after the mesh table, which nothing else
 // uses) gives them to the programs as a table of storage buffers (translate_program.cpp AddGlobalTables). Without it those reads
 // gave 0: skinned and instanced models lost their bones and collapsed into spikes.
-struct PointerEntry { uint64_t addr, size; };
-constexpr uint32_t kPointerTable = 0x880, kPointerEntries = 3;
+constexpr uint32_t kPointerEntries = 3;
 const PointerEntry* pointer_table(const NvnState& s, int stage) {
-    thread_local PointerEntry e[kPointerEntries];
+    thread_local nvn_pointer_table cached{};
+    auto& e = cached.entries;
+    static_assert(sizeof e == kPointerEntries * sizeof(PointerEntry));
     thread_local uint64_t for_gen = ~0ull;
     thread_local const NvnState* for_state = nullptr;
     thread_local int for_stage = -1;
     if (for_gen == s.bind_gen && for_state == &s && for_stage == stage) return e;
     for_gen = s.bind_gen, for_state = &s, for_stage = stage;
     std::memset(e, 0, sizeof e);
+    if (const auto decode = transfer_pointer_table()) {
+        cached = decode(s.ssbo[stage], stage, dev.props.limits.maxStorageBufferRange,
+                        [](uint64_t a, void* dst, uint64_t n) -> int { return memory_read_as_submitted(a, dst, n); },
+                        host->gpu_guest, gpu_pool_bounds);
+        return e;
+    }
     uint64_t found[32];
     uint32_t n = 0;
     const auto bound = [&](uint64_t v) {
@@ -333,7 +363,55 @@ const PointerEntry* pointer_table(const NvnState& s, int stage) {
     return e;
 }
 
+static nvn_bank_source bank_source(const NvnState& s, int bank, int stage, bool touches_table) {
+    const CsLayout l = bank == 0 && stage == 5 ? cs_layout(s) : CsLayout{};
+    const bool table = touches_table && (stage == 6 || stage == 7 || (stage == 5 && l.end() <= kPointerTable));
+    return {s.ubo[stage], s.ssbo[stage], s.tex[stage], s.img[stage], s.grid, s.cs_push,
+            table ? pointer_table(s, stage) : nullptr, s.cs_push_n, {l.ubo, l.ssbo, l.tex, l.img, l.push}};
+}
+
+// Keep driver_bank_word independent for RX_VK_CHECK_BANKS and as the C++ fallback.
+uint32_t shader_bank_word(const NvnState& s, int bank, int stage, uint32_t offset) {
+    if (stage < 0 || stage >= kNvnStages || offset >= 0xA00 || (offset & 3)) return 0;
+    if (const auto decode = transfer_bank_word()) {
+        const bool table = bank == 0 && offset >= kPointerTable && offset < kPointerTable + 16 * kPointerEntries;
+        const auto src = bank_source(s, bank, stage, table);
+        return decode(bank, stage, offset, &src, s.samp[stage]);
+    }
+    return driver_bank_word(s, bank, stage, offset);
+}
+
+bool try_shader_bank_range(const NvnState& s, int stage, uint32_t offset, nvn_bank_range& result) {
+    // Only aligned slots stay in one table. Preserve individual word bounds for all other reads.
+    if (stage >= 0 && stage < kNvnStages && offset < 0xA00 && !(offset & 15)) {
+        if (const auto decode = transfer_bank_range()) {
+            const auto src = bank_source(s, 0, stage, offset >= kPointerTable && offset < kPointerTable + 16 * kPointerEntries);
+            result = decode(stage, offset, &src);
+            return true;
+        }
+    }
+    return false;
+}
+
+nvn_bank_range shader_bank_range(const NvnState& s, int stage, uint32_t offset) {
+    nvn_bank_range result;
+    if (try_shader_bank_range(s, stage, offset, result)) return result;
+    const uint64_t addr = shader_bank_word(s, 0, stage, offset) | uint64_t{shader_bank_word(s, 0, stage, offset + 4)} << 32;
+    return {addr, shader_bank_word(s, 0, stage, offset + 8)};
+}
+
 void driver_bank_fill(const NvnState& s, int bank, int stage, uint8_t* d, uint32_t n) {
+    if (stage >= 0 && stage < kNvnStages) {
+        if (bank == 2) {
+            if (const auto decode = transfer_handle_bank())
+                return decode(d, n, s.tex[stage], s.img[stage], s.samp[stage]);
+        } else if (bank == 0) {
+            if (const auto decode = transfer_constant_bank()) {
+                const auto src = bank_source(s, bank, stage, n > kPointerTable);
+                return decode(d, n, stage, &src);
+            }
+        }
+    }
     std::memset(d, 0, n);
     if (stage < 0 || stage >= kNvnStages) return;
     auto put = [&](uint32_t off, uint32_t v) {

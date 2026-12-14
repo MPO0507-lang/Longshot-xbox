@@ -7,6 +7,11 @@ ls_test(target_pool_take SOURCES target_pool_take.cpp CUTS target_image_need tar
         NEEDS vulkan_headers FLAGS -O1 -DVK_NO_PROTOTYPES)
 ls_test(target_image_reuse SOURCES target_image_reuse.cpp CUTS target_dead_struct target_destroy_later target_dead_loop
         FLAGS -O1 -Wno-unused-function -Wno-unused-variable -Wno-missing-field-initializers WARN)
-ls_test(depth_layouts SOURCES depth_layouts.cpp CUTS depth_create_init depth_transition depth_pending_struct depth_pass depth_xfer NEEDS vulkan_headers
+set(depth_case SOURCES depth_layouts.cpp CUTS depth_create_init depth_transition depth_pending_struct depth_pass depth_tiling depth_xfer NEEDS vulkan_headers
         FLAGS -O1 -Wno-missing-field-initializers -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable
         -Wno-unused-but-set-variable WARN)
+ls_test(depth_layouts ${depth_case})
+find_program(LS_CARGO cargo)
+if(LS_CARGO)
+  ls_test(depth_layouts_rust ${depth_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()

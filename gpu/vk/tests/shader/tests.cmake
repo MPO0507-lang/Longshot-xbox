@@ -1,6 +1,10 @@
 # The renderer's shader capture and profiles (vk_shader.cpp, vk_internal.h): ls_test(<name> SOURCES ...), one executable each.
 set(shader_inc "${REPO}/gpu/vk/eden" "${REPO}/gpu/vk/compat" "${REPO}/gpu/vk")
-ls_test(capture_past_end OPTIMIZE SOURCES capture_past_end.cpp CUTS shader_parse_code INCLUDES ${shader_inc} FLAGS -w TIMEOUT 300)
+set(capture_case OPTIMIZE SOURCES capture_past_end.cpp CUTS shader_parse_code INCLUDES ${shader_inc} FLAGS -w TIMEOUT 300)
+ls_test(capture_past_end ${capture_case})
+if(LS_CARGO)
+  ls_test(capture_past_end_rust ${capture_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
 ls_test(amd_subgroup_profiles SOURCES amd_subgroup_profiles.cpp CUTS subgroup_internal subgroup_profiles subgroup_warp subgroup_stamp
         INCLUDES "${REPO}/gpu/vk/eden" "${REPO}/gpu/vk/compat" NEEDS unix)
 ls_test(early_fragment_tests SOURCES early_fragment_tests.cpp NO_DOCTEST CUTS shader_early_code shader_early_head shader_early_choice WARN)

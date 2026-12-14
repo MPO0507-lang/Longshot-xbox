@@ -44,8 +44,9 @@ ls_test(keep_rendered SOURCES keep_rendered.cpp WARN)
 ls_test(guest_holes SOURCES guest_holes.cpp WARN)
 ls_test(upload_all_zero SOURCES upload_all_zero.cpp NO_DOCTEST CUTS upload_all_zero INCLUDES "${REPO}/gpu/vk" LIBS -rdynamic dl
         FLAGS "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-unused-parameter -Wno-unused-function NEEDS linux WARN)
-ls_test(image_view_retry SOURCES image_view_retry.cpp NO_DOCTEST CUTS view_retry_texture view_retry_unswizzle NEEDS vulkan_headers unix
+set(view_retry_case SOURCES image_view_retry.cpp NO_DOCTEST CUTS view_retry_texture view_retry_unswizzle NEEDS vulkan_headers
         FLAGS "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-missing-field-initializers WARN TIMEOUT 300)
+ls_test(image_view_retry ${view_retry_case})
 ls_test(astc_texture_count SOURCES astc_texture_count.cpp CUTS astc_count_units astc_count_estimate astc_count_create FLAGS -O0 -Wno-unused-parameter -Wno-unused-variable)
 ls_test(low_vram_texture_mips SOURCES low_vram_texture_mips.cpp NO_DOCTEST CUTS tex_mip_trim tex_mip_policy tex_mip_helpers
         tex_memory_tier NEEDS vulkan_headers FLAGS -O2 TIMEOUT 120)
@@ -69,13 +70,27 @@ ls_test(texture_pack SOURCES texture_pack.cpp FLAGS -O1 WARN)
 ls_test(texture_pack_lifetime SOURCES texture_pack_lifetime.cpp CUTS tp_lifetime tp_swap INCLUDES "${REPO}/gpu/vk" FLAGS -O1 -Wno-unused-function WARN)
 ls_test(texture_staging_publication SOURCES texture_staging_publication.cpp CUTS tsp_staging tsp_flush tsp_astc_gather tsp_cpu_slice
         NO_DOCTEST NEEDS vulkan_headers FLAGS -O1 -Wno-missing-field-initializers)
-ls_test(texel_buffer_ownership SOURCES texel_buffer_ownership.cpp CUTS tbo_dead_import tbo_state tbo_texture_fns tbo_memory_fns tbo_view tbo_reapers NO_DOCTEST
+set(texel_buffer_case SOURCES texel_buffer_ownership.cpp CUTS tbo_dead_import tbo_state tbo_texture_fns tbo_memory_fns tbo_view tbo_reapers NO_DOCTEST
         NEEDS vulkan_headers FLAGS -O1 "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-missing-field-initializers WARN)
+ls_test(texel_buffer_ownership ${texel_buffer_case})
 ls_test(texture_size_ok SOURCES texture_size_ok.cpp CUTS tex_size_ok WARN)
 # (batch 27-28)
 ls_test(vram_compact SOURCES vram_compact.cpp WARN)
-ls_test(clear_mip SOURCES clear_mip.cpp CUTS tex_view_levels tex_copy_block_attachment xfer_sub xfer_clear NEEDS vulkan_headers FLAGS -O1 -Wno-missing-field-initializers)
+set(clear_mip_case SOURCES clear_mip.cpp CUTS tex_view_levels tex_copy_block_attachment xfer_sub xfer_clear
+    NEEDS vulkan_headers FLAGS -O1 -Wno-missing-field-initializers)
+ls_test(clear_mip ${clear_mip_case})
 ls_test(copy_span SOURCES copy_span.cpp CUTS xfer_sub xfer_copy_layout NEEDS vulkan_headers FLAGS -O1 WARN)
+find_program(LS_CARGO cargo)
+if(LS_CARGO)
+  ls_test(image_view_retry_rust ${view_retry_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+  ls_test(texel_buffer_ownership_rust ${texel_buffer_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+  ls_test(texel_access SOURCES texel_access.cpp "${REPO}/host/nvn_layout.c" CUTS texel_access FLAGS -O1 LIBS ls_hos_nvn)
+  ls_test(texture_key SOURCES texture_key.cpp "${REPO}/host/nvn_layout.c" CUTS portable_astc portable_formats tex_storage
+          tex_storage_blocks tex_lookup NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" FLAGS -O1 LIBS ls_hos_nvn)
+  ls_test(clear_mip_rust ${clear_mip_case} LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+  ls_test(copy_span_rust SOURCES copy_span.cpp CUTS xfer_sub xfer_copy_layout NEEDS vulkan_headers FLAGS -O1 WARN
+          LIBS ls_hos_nvn DEFINES LS_NVN_PARITY)
+endif()
 ls_test(wrote_regions OPTIMIZE SOURCES wrote_regions.cpp NO_DOCTEST WARN)
 ls_test(widen_alpha SOURCES widen_alpha.cpp CUTS tex_widen NEEDS vulkan_headers FLAGS -O1 WARN)
 # (batch 35-36: the renderer's CPU texture decoder for the game side's upscale recipes)

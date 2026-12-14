@@ -17,7 +17,8 @@ typedef int SRWLOCK;
 typedef long LONG;
 typedef long long LONG64;
 #define SRWLOCK_INIT 0
-static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static unsigned exclusive_locks;
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; ++exclusive_locks; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static SRWLOCK copy_lock;
 static unsigned locked_lookups;
@@ -39,8 +40,19 @@ static int puts_count;
 static void pool_put(void *b, unsigned c) { (void)c; free(b); puts_count++; }
 /* (host/mkw_glue.c's: never NULL; host/tests/memory/alloc_wait.c checks their wait and notice) */
 static void *hos_xmalloc(size_t s, const char *what) { void *p = malloc(s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
-static void *hos_xcalloc(size_t n, size_t s, const char *what) { void *p = calloc(n, s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
-static void *hos_xrealloc(void *o, size_t s, const char *what) { void *p = realloc(o, s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
+static unsigned chunks, growths;
+static void *hos_xcalloc(size_t n, size_t s, const char *what) {
+    if (!strcmp(what, "native NVN: command buffer table")) ++chunks;
+    void *p = calloc(n, s);
+    if (!p) { fprintf(stderr, "%s\n", what); exit(3); }
+    return p;
+}
+static void *hos_xrealloc(void *o, size_t s, const char *what) {
+    if (!strcmp(what, "native NVN: command buffer table")) ++growths;
+    void *p = realloc(o, s);
+    if (!p) { fprintf(stderr, "%s\n", what); exit(3); }
+    return p;
+}
 #include "cut/bs_range.inc"
 static volatile LONG64 seg_bytes, seg_count;
 #include "cut/nvn_host_tables.inc"
@@ -96,6 +108,45 @@ static void check_live_textures(void) {
     live_del(&t);
     require(nvn_tex_live_at(t.gpu, &out) && out.serial == 4, "first-hole insertion changed");
 }
+static void check_command_slots(void) {
+    enum { count = 2051 };
+    nvn_cmd *cmd = GP(0x10000);
+    cmd_rec *records[count];
+    require(!cmd_slot(0) && !cmd_slot(CMD_CHUNKS << CMD_CHUNK_BITS), "slot bounds");
+    exclusive_locks = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        records[i] = cmd_host(&cmd[i]);
+        require(cmd[i].slot == i + 1 && records[i]->owner == h2g(&cmd[i]), "cold command slot");
+    }
+    require(chunks == 3 && exclusive_locks == count, "chunk growth");
+    for (unsigned i = 0; i < count; ++i)
+        require(cmd_host(&cmd[i]) == records[i], "unstable chunk");
+    require(exclusive_locks == count, "locked command lookup");
+    nvn_cmd *other = GP(0x6000);
+    other->slot = cmd[1023].slot;
+    cmd_release(other);
+    require(!other->slot && cmd_host(&cmd[1023]) == records[1023], "foreign release retired a live slot");
+    records[1023]->progs = calloc(PSEEN + 16, sizeof(uint64_t));
+    require(records[1023]->progs != NULL, "test program list");
+    records[1023]->progs += PSEEN;
+    records[1023]->cap_progs = 16;
+    for (unsigned i = 0; i < count; ++i) cmd_release(&cmd[i]);
+    require(exclusive_locks == 2 * count, "command retirement");
+    printf("command slots: %u chunks, %u free stack allocations, %u locks, %u lookups\n",
+           chunks, growths, exclusive_locks, count);
+#if defined(A64_RUNTIME) && !defined(LS_NVN_C)
+    require(!growths, "retired slots needed a separate free stack");
+#else
+    require(growths == 5, "unexpected free stack growth");
+#endif
+    for (unsigned i = 0; i < count; ++i) {
+        cmd_rec *r = cmd_host(&cmd[i]);
+        require(r == records[count - 1 - i] && r->owner == h2g(&cmd[i]), "slot reuse order");
+        require(!r->seg && !r->cur && !r->end && !r->progs && !r->nprogs && !r->cap_progs, "stale recording");
+    }
+    for (unsigned i = 0; i < count; ++i) cmd_release(&cmd[i]);
+    require(chunks == 3 && cmd_next == count + 1, "reused slots allocated new chunks");
+}
 static int rejected(uint64_t h) {
     dying = 1;
     if (setjmp(died)) { dying = 0; return 1; }
@@ -122,10 +173,13 @@ int main(void) {
     dying = 0;
 
     /* command buffers: a slot names its object */
+    check_command_slots();
     nvn_cmd *a = (nvn_cmd *)GP(0x4000), *b = (nvn_cmd *)GP(0x5000);
     cmd_rec *ra = cmd_adopt(a), *rb = cmd_adopt(b);
     require(ra != rb && a->slot && b->slot && a->slot != b->slot, "two command buffers share a slot");
     ra->seg = ra->cur = malloc(64), ra->end = ra->seg + 64;
+    seg_bytes = 64;
+    seg_count = 1;
     require(cmd_host(a) == ra, "a command buffer lost its own slot");
     const uint32_t a_slot = a->slot;
     b->slot = a_slot;   /* b's memory names a's slot */
@@ -139,8 +193,9 @@ int main(void) {
     puts_count = 0;
     cmd_release(a);
     require(puts_count == 1 && a->slot == 0 && ra->owner == 0, "Finalize did not give the slot and buffer back");
+    require(!seg_count && !seg_bytes, "Finalize left a segment in the recording counters");
     b->slot = a_slot;   /* a freed slot is no one's */
-    require(cmd_host(b) != NULL && cmd_host(b)->seg == NULL, "a freed slot's buffer was used");
+    require(cmd_host(b) == ra && !ra->seg && !ra->cur && !ra->end, "a freed slot's buffer was used");
 
     /* recording handles */
     require(rejected(0) && rejected(UINT64_MAX), "unknown handle dereferenced");

@@ -133,7 +133,8 @@ replace = [["gpu_wait_stats::fences(::vkx::vkWaitForFences, __VA_ARGS__)",
 # (test_occ_report_list: RX_VK_OCC_LIST, a stopped queue's samples-passed reports from a list made at the submit)
 [occ_payload]
 source = "gpu/vk/vk_replay.cpp"
-between = ["[[gnu::noinline, gnu::cold]] void payload_short(", "\nint64_t st_barriers,"]
+parts = [{block = "[[gnu::noinline, gnu::cold]] void payload_short("},
+         {block = "template <class T>\nT payload(const uint8_t* a, uint32_t bytes) {"}]
 
 [occ_event]
 source = "gpu/vk/vk_replay.cpp"
@@ -153,7 +154,7 @@ replace = [["return 3 * lo;", "return 3 * lo + 3;"]]
 
 [[occ_ahead.mutant]]
 name = "the listed slot read in 32 bits"
-replace = [["f(list[i + 2]);", "f((uint32_t)list[i + 2]);"]]
+replace = [["occ_slot_visible(list[i + 2]);", "occ_slot_visible((uint32_t)list[i + 2]);"]]
 
 [[occ_ahead.mutant]]
 name = "the command buffer and the offset in one word"
@@ -252,7 +253,15 @@ replace = [["return std::min(n, guest_pools[at].hi - guest);", "return n;"]]
 
 [wo_fill]
 source = "gpu/vk/vk_replay.cpp"
-block = "bool gpu_fill("
+parts = [{block = "[[gnu::noinline]] static void fill_buffer_cpu("}, {block = "bool gpu_fill("}]
+
+[wo_copy_cpu]
+source = "gpu/vk/vk_replay.cpp"
+block = "[[gnu::noinline]] static void copy_buffer_cpu("
+
+[wo_decode_clear]
+source = "gpu/vk/vk_replay.cpp"
+block = "static uint32_t decode_buffer_clear("
 
 [wo_clear]
 source = "gpu/vk/vk_replay.cpp"
@@ -278,29 +287,71 @@ between = ["constexpr uint64_t kOccRun = ", ";"]
 
 [part_occ_report]
 source = "gpu/vk/vk_replay.cpp"
-block = "struct OccReport {"
+between = ["using OccReport = ", ";"]
+
+[part_draw_args]
+source = "gpu/vk/vk_draw.h"
+block = "struct DrawArgs {"
+
+[part_dispatch]
+source = "gpu/vk/vk_replay.cpp"
+between = ["        case NOP_DISPATCH_INDIRECT:\n        case NOP_DISPATCH: {", "        default:   // (the state ops)"]
+
+[part_wait]
+source = "gpu/vk/vk_replay.cpp"
+block = "        case NOP_WAIT_EVENT: {"
 
 [part_payload]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{between = ["static std::atomic<const nvn_replay_ops*> replay_ops", "namespace mkwvk {\nextern std::recursive_mutex settings_mu;"]},
+         {block = "static uint8_t* input_slots("},
          {block = "static bool apply_inputs("},
+         {block = "static uint8_t* raster_slots("},
          {block = "static bool apply_raster("},
+         {block = "template <class State>\nstatic uint8_t* handle_slots("},
          {block = "template <class State>\nstatic bool apply_handles("},
+         {block = "static uint8_t* buffer_slots("},
+         {block = "template <class Gens>\nstatic bool apply_state_run("},
          {block = "template <class Gens>\nstatic bool apply_buffers("},
          {between = ["[[gnu::noinline, gnu::cold]] void payload_short(", "template <class T>\nT payload("]},
          {block = "template <class T>\nT payload(const uint8_t* a, uint32_t bytes) {"}, {block = "bool handles_unchanged(const uint64_t* have"},
          {block = "static nvn_p_update_ub decode_update("},
-         {block = "bool buf_unchanged(int32_t stage"}, {block = "void occ_counter_reset(NvnState& s, uint64_t value"}]
+         {block = "static void decode_draw(DrawArgs& da,"},
+         {block = "template <class Clear>\nstatic bool decode_clear("},
+         {block = "bool buf_unchanged(int32_t stage"}, {block = "static void* query_state(NvnState& s) {"},
+         {block = "void occ_counter_reset(NvnState& s, uint64_t value"}]
 replace = [["std::memcpy(v, a, bytes);", "++short_copies; std::memcpy(v, a, bytes);"]]
+
+[[part_payload.mutant]]
+name = "oversized primitive folds into triangles"
+replace = [["std::min((uint32_t)da.prim, 15u)", "((uint32_t)da.prim & 15u)"]]
+
+[[part_payload.mutant]]
+name = "buffer run swaps uniform and storage stamps"
+replace = [["s.ssbo_gen, ubo_gen(), p, limit", "ubo_gen(), s.ssbo_gen, p, limit"]]
+
+[[part_payload.mutant]]
+name = "array binds bypass grouped replay"
+replace = [["case NOP_BIND_BUFS: {", "case NOP_BIND_BUFS: if (h.op == NOP_BIND_BUFS) return false; {"]]
+
+[[part_payload.mutant]]
+name = "descriptor run mixes up texture and uniform stamps"
+replace = [["s.ssbo_gen, ubo_gen(), s.tex_gen, p, limit", "s.ssbo_gen, s.tex_gen, ubo_gen(), p, limit"]]
+
+[[part_payload.mutant]]
+name = "state run stops after one command"
+replace = [["decode->state_run(input_slots(s), raster_slots(s), p, limit)", "decode->state_run(input_slots(s), raster_slots(s), p, std::min(limit, size_t(h.size)))"]]
 
 [part_occ_struct]
 source = "gpu/vk/vk_replay.cpp"
-block = "struct OccRun {"
+between = ["using OccRun = ", ";"]
 
 [part_walk]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{between = ["std::unordered_map<uint64_t, uint32_t> ev_values;", "int64_t st_waits_met, st_waits_unmet;"]},
          {block = "bool event_wait_met(uint32_t have, uint32_t mode, uint32_t want) {"},
+         {between = ["using EvMap = ", "thread_local bool suspend_ok"]},
+         {block = "nvn_p_wait_event wait_at("}, {block = "bool wait_met_at("},
          {block = "const uint8_t* op_next(const uint8_t* p) {"}, {block = "inline bool occ_ahead_report("},
          {between = ["struct BhWait {", "bool bh_signal_meets("]},
          {block = "bool bh_signal_meets(uint64_t gpu, uint32_t value) {"}, {block = "bool bh_cpu_wait_open() {"},
@@ -311,6 +362,7 @@ parts = [{between = ["std::unordered_map<uint64_t, uint32_t> ev_values;", "int64
          {between = ["void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, const uint8_t* p, const uint8_t* end, bool fault) {", "struct {\n    int64_t walks"]},
          {between = ["struct {\n    int64_t walks", "\nstd::atomic<int64_t> st_early_splits"]}]
 replace = [["std::memcpy(s.cs_push + u.offset, src, u.size);", "push_bytes += u.size; std::memcpy(s.cs_push + u.offset, src, u.size);"],
+           ["auto it = ev.find(gpu);", "++event_lookups; auto it = ev.find(gpu);"],
            ["auto it = ev_values.find(e.gpu);", "++event_lookups; auto it = ev_values.find(e.gpu);"],
            ["for (BhWait& w : bh_waits) {", "for (BhWait& w : bh_waits) { ++signal_scans;"],
            ["for (const BhWait& w : bh_waits) {", "for (const BhWait& w : bh_waits) { ++present_scans;"],
@@ -321,6 +373,10 @@ replace = [["std::memcpy(s.cs_push + u.offset, src, u.size);", "push_bytes += u.
            ["u.stage = b.stage, u.index = index,", "++buffer_stores; u.stage = b.stage, u.index = index,"],
            ["            u = b;", "            ++buffer_stores; u = b;"],
            ["if (prog) s.prog = *prog;", "if (prog) { ++program_stores; s.prog = *prog; }"]]
+
+[[part_walk.mutant]]
+name = "handle run hides the skipped texture in fault mode"
+replace = [["if (!fault && apply_state_run(", "if (apply_state_run("]]
 
 [[part_walk.mutant]]
 name = "late"
@@ -380,7 +436,7 @@ replace = [["plan_real_cut(plan, i < tail ? plan.op : p);", "plan_real_cut(plan,
 
 [[part_walk.mutant]]
 name = "clear-mask-ignored"
-replace = [["(payload<nvn_p_clear_color>(a, avail).mask & 0xF)", "true"]]
+replace = [["decode_clear<nvn_p_clear_color>(a, avail)", "true"]]
 
 [[part_walk.mutant]]
 name = "draw-no-pass"
@@ -425,6 +481,10 @@ replace = [["prog && avail >= sizeof(nvn_p_bind_program_at)", "prog"]]
 [[part_walk.mutant]]
 name = "grid-compared"
 replace = [["    PLAN_FIELD(occ_overflow), PLAN_FIELD(occ_color),", "    PLAN_FIELD(occ_overflow), PLAN_FIELD(occ_color), PLAN_FIELD(grid),"]]
+
+[[part_walk.mutant]]
+name = "a sampler pool run skips the pending mesh flush"
+replace = [["if (deferred && !fallback_batch_goes_on(", "if (deferred && h.op != NOP_SET_SAMP_POOL && !fallback_batch_goes_on("]]
 
 # (batch 21-22) the same binding; split_part's uniform updates decision; Skip Upscaler Wait; the slow frames' log
 [same_bind]
@@ -473,12 +533,21 @@ name = "the first part's recording kept (emplace)"
 replace = [["else if (it->second < seq) it->second = seq;", ""]]
 
 # (test_vk_occlusion_queries: the ring without its switch, OccGuard, the mesh fallback's task batches; the switch alone)
+[occ_counter]
+source = "gpu/vk/vk_replay.cpp"
+block = "        case NOP_REPORT_COUNTER: {"
+
+[occ_reset_counter]
+source = "gpu/vk/vk_replay.cpp"
+block = "        case NOP_RESET_COUNTER: {"
+
 [occ_ring]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{between = ["constexpr uint64_t kOccPool", "bool occ_can_list() {"]},
          {between = ["void occ_reset(uint64_t first, uint64_t n) {", "/// The next recording slot, begun"]}]
 replace = [["tail = std::min(tail, o.first);", "++room_visits, tail = std::min(tail, o.first);"],
            ["tail = std::min(tail, f.first);", "++room_visits, tail = std::min(tail, f.first);"],
+           ["if (o.first != end) break;", "++span_visits; if (o.first != end) break;"],
            ["if (!got[2 * i + 1]) all = false;", "++sum_visits; if (!got[2 * i + 1]) all = false;"],
            ["got.assign(2 * (end - first), 0);", "scratch_zeros += 2 * (end - first); got.assign(2 * (end - first), 0);"]]
 

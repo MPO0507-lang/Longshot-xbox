@@ -14,6 +14,124 @@ const CLEAR_TEX: u32 = 38;
 
 type Texture = *const c_void;
 
+#[repr(u8)]
+enum BcAction {
+    Ordinary,
+    Encode,
+    Decompress,
+    Resized,
+    Skip,
+}
+
+#[repr(C)]
+struct BcPlan {
+    prepare_dst: u8,
+    prepare_src: u8,
+    action: BcAction,
+    pad: u8,
+}
+
+const _: () = assert!(size_of::<BcPlan>() == 4 && offset_of!(BcPlan, action) == 2);
+
+// BC1 blits directly into an uncompressed destination. BC5 must first
+// become a color image because a raw blit would expose its red/green channels.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_bc_copy(
+    src_bc: i32,
+    dst_bc: i32,
+    src_empty: i32,
+    src_bc5: i32,
+    resized: i32,
+    same_size: i32,
+) -> BcPlan {
+    let (src, dst) = (src_bc != 0, dst_bc != 0);
+    let action = match (src, dst, same_size != 0) {
+        (false, false, _) | (true, true, true) => BcAction::Ordinary,
+        (false, true, true) => BcAction::Encode,
+        (true, false, _) if resized != 0 => BcAction::Resized,
+        (true, false, _) => BcAction::Decompress,
+        (_, true, false) => BcAction::Skip,
+    };
+    BcPlan {
+        prepare_dst: u8::from(dst),
+        prepare_src: u8::from(src && (dst || src_empty != 0 || src_bc5 != 0)),
+        action,
+        pad: 0,
+    }
+}
+
+#[repr(C)]
+struct CopySide {
+    format: u32,
+    samples: u32,
+    bpb: u32,
+    bw: u32,
+    bh: u32,
+    down: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BlitCaps {
+    src: u8,
+    dst: u8,
+    linear: u8,
+    kind: u8,
+}
+
+const _: () = {
+    assert!(size_of::<CopySide>() == 24 && offset_of!(CopySide, down) == 20);
+    assert!(size_of::<BlitCaps>() == 4);
+};
+
+#[repr(i32)]
+enum CopyAction {
+    Skip,
+    Copy,
+    Resolve,
+    Nearest,
+    Linear,
+}
+
+/// Only blits need format capabilities. Reuse each answer within this
+/// command, leaving device selection and feature caching to the renderer.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+extern "C" fn hos_nvn_replay_copy_action(
+    src: &CopySide,
+    dst: &CopySide,
+    same_size: i32,
+    color: i32,
+    flags: u32,
+    features: extern "C" fn(u32) -> BlitCaps,
+) -> CopyAction {
+    if same_size != 0 {
+        if src.samples != 1 && dst.samples == 1 {
+            return CopyAction::Resolve;
+        }
+        if src.samples == dst.samples && (src.bpb, src.bw, src.bh) == (dst.bpb, dst.bw, dst.bh) {
+            return CopyAction::Copy;
+        }
+    }
+    let from = features(src.format);
+    if from.src == 0 {
+        return CopyAction::Skip;
+    }
+    let to = if src.format == dst.format { from } else { features(dst.format) };
+    if to.dst == 0
+        || from.kind != to.kind
+        || (color == 0 && src.format != dst.format)
+        || src.samples != 1
+        || dst.samples != 1
+    {
+        return CopyAction::Skip;
+    }
+    const LINEAR_FILTER: u32 = 1;
+    let linear = flags & LINEAR_FILTER != 0 || dst.down > src.down;
+    if linear && color != 0 && from.linear != 0 && from.kind == 0 { CopyAction::Linear } else { CopyAction::Nearest }
+}
+
 #[repr(C)]
 struct Attachment<'a> {
     texture: Texture,

@@ -21,6 +21,18 @@ source = "gpu/vk/vk_texture.cpp"
 between = ["std::mutex sparse_mu;", "} // namespace"]
 end_first = true
 
+[[sparse_tex_binds.mutant]]
+name = "a failed per-layer tail clears layer zero"
+replace = [["tex->tail_bound[layer] = 0;", "tex->tail_bound[0] = 0;"]]
+
+[[sparse_tex_binds.mutant]]
+name = "the retry loses the last aligned page of its tail"
+replace = [["(b.size + a - 1) / a * a", "b.size / a * a"]]
+
+[[sparse_tex_binds.mutant]]
+name = "a failed bind erases the previous completion value"
+replace = [["        sparse_unqueue(tex);", "        tex->sparse_tl = 0; sparse_unqueue(tex);"]]
+
 [sparse_blocks_pool]
 source = "gpu/vk/vk_vma.cpp"
 parts = [{block = "static int sparse_block_mb("}, {block = "static VmaPool sparse_blocks_pool("}, {block = "bool alloc_sparse_block("},

@@ -7,6 +7,7 @@ between = ["struct UbUpdate {", "};"]
 [ub_gap_fn]
 source = "gpu/vk/vk_replay.cpp"
 block = "bool ub_gap(std::deque<UbUpdate>::const_iterator first"
+replace = [["it->dst", "(++visits, it->dst)"]]
 
 [[ub_gap_fn.mutant]]
 name = "a gap's left edge is the first update's end, not the nearest"
@@ -14,7 +15,8 @@ replace = [["if (end <= addr && end > left) left = end;", "if (end <= addr && !l
 
 [ub_word_cache]
 source = "gpu/vk/vk_replay.cpp"
-parts = [{between = ["struct UbWord {", "// (a range an update does overlap:"]}, {block = "bool ub_read(uint64_t addr, void* dst, uint64_t n) {"}]
+parts = [{between = ["thread_local nvn_ub_gaps ub_gaps", "bool ub_read("]}, {block = "bool ub_read(uint64_t addr, void* dst, uint64_t n) {"}]
+replace = [["static const bool eight = env_on_or(\"RX_VK_UB_GAP8\", 1);", "const bool eight = env_on_or(\"RX_VK_UB_GAP8\", 1);"]]
 
 [[ub_word_cache.mutant]]
 name = "the old index: words 512 bytes apart share a slot"
@@ -22,7 +24,8 @@ replace = [["(word + (word >> 7) + (word >> 14)) & 127", "word & 127"]]
 
 [[ub_word_cache.mutant]]
 name = "a kept word ignores its page's stamp"
-replace = [["|| w.page != memory_page_stamp(addr)) return false;", ") return false;"]]
+replace = [["ub_word_probe(addr, lim, page, epoch)", "ub_word_probe(addr, lim, 0, epoch)"],
+           ["{addr, rec_value_now, page, v, 1}", "{addr, rec_value_now, 0, v, 1}"]]
 
 [ub_batch]
 source = "gpu/vk/vk_replay.cpp"
@@ -32,7 +35,7 @@ parts = [{block = "BufferRef gpu_piece_bind(uint64_t gpu, uint64_t& n) {"}, {blo
 
 [[ub_batch.mutant]]
 name = "no overlap rule"
-replace = [["    if (next != b.held.end() && next->first < at + k) return false;\n    if (next != b.held.begin() && std::prev(next)->second > at) return false;\n", ""]]
+replace = [["if (b.held.empty() && !b.regions.empty())", "if (false)"]]
 
 [[ub_batch.mutant]]
 name = "no buffers rule"

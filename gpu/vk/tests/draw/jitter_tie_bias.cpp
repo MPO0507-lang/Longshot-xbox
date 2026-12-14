@@ -7,17 +7,16 @@
 #include "gpu/vk/draw_key.h"
 #include "gpu/vk/compat/longshot_env.h"
 #include "gpu/vk/jitter_tie_bias.h"
-typedef struct MkwVkJitter { uint32_t width, height, phases; } MkwVkJitter;
+#include "gpu/vk/vk_state.h"
 namespace mkwvk {
+#ifdef LS_NVN_PARITY
+extern "C" const nvn_draw_maps hos_nvn_replay_draw_maps_v2;
+const nvn_draw_maps* transfer_draw_maps() { return &hos_nvn_replay_draw_maps_v2; }
+#else
+const nvn_draw_maps* transfer_draw_maps() { return nullptr; }
+#endif
+#include "cut/draw_maps.inc"
 struct Texture { uint32_t id = 7; };
-struct nvn_blend_st { uint8_t src_rgb, dst_rgb, eq_rgb, src_a, dst_a, eq_a; };
-struct NvnState {
-    struct { uint32_t dt, dw, df; } ds{};
-    struct { uint32_t offset_en; } poly{};
-    struct { uint32_t blend_en; } color{};
-    float poly_offset[3]{};
-    nvn_blend_st blend[8]{};
-};
 struct Targets {
     int n = 1;
     VkFormat color_format[8] = {VK_FORMAT_B10G11R11_UFLOAT_PACK32};
@@ -27,7 +26,8 @@ struct Targets {
 };
 struct Program { uint64_t key = 0x123; };
 uint32_t write_mask = 0xf;
-uint32_t target_write_mask(const Program&, const NvnState&, int) { return write_mask; }
+unsigned mask_reads;
+uint32_t target_write_mask(uint64_t signature, const NvnState&, int) { ++mask_reads; return (uint32_t)signature; }
 struct { bool no_depth = false; } switches;
 decltype(switches)& sw() { return switches; }
 bool depth_aspect(VkFormat) { return true; }
@@ -69,29 +69,40 @@ namespace fsr3_inputs { bool scene_depth_jittered(const Texture* d) { return d &
 #include "cut/tie_fns.inc"
 #endif
 #ifdef TIE_REPLAY
-struct DynState { float bias[3]; VkBool32 bias_en; int n; VkColorComponentFlags wm[8]; };
 #include "cut/tie_dyn_types.inc"
+#ifdef LS_NVN_PARITY
+extern "C" nvn_dynamic_fn hos_nvn_replay_dynamic;
+extern "C" nvn_raster_values_fn hos_nvn_replay_raster_values;
+nvn_dynamic_fn* transfer_dynamic() { return hos_nvn_replay_dynamic; }
+nvn_raster_values_fn* transfer_raster_values() { return hos_nvn_replay_raster_values; }
+#else
+nvn_dynamic_fn* transfer_dynamic() { return nullptr; }
+nvn_raster_values_fn* transfer_raster_values() { return nullptr; }
+#endif
+#include "cut/dyn_probe.inc"
 struct CmdBound { DynState dyn{}; bool dyn_valid = false; DynFast dyn_fast; } cb;
 struct { uint32_t wm_or = 0, wm_n = 0; } ps;
-bool dump_on() { return false; }
+bool dumping = false;
+bool dump_on() { return dumping; }
+unsigned rebuilt = 0;
 int bias_calls = 0;
 float bias_set[3] = {0, 0, 0};
 VkBool32 enable_set = 0;
 void vkCmdSetDepthBias(int, float c, float k, float sl) { bias_calls++, bias_set[0] = c, bias_set[1] = k, bias_set[2] = sl; }
 void vkCmdSetDepthBiasEnable(int, VkBool32 v) { enable_set = v; }
-void draw(const NvnState& s, const Targets& at) {   // (the same packed state each time)
+void draw(const NvnState& s, const Targets& at, const program_hooks::Table* hooks = nullptr) {
     const int cmd = 1;
     const Program p;
-    float df[kDynF] = {};
-    uint32_t du[kDynU] = {};
-    uint8_t db[160] = {};
-    const int nb = 16;
-    const program_hooks::Table* hooks = nullptr;
-    const bool pipeline_hooks = false;
-    const uint64_t hooks_gen = 0;
+    nvn_dynamic_key next;
+    uint8_t db[kDynBytes] = {};
+    const auto topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    const bool mesh = false;
+    const uint64_t wm_sig = write_mask;
+    const bool pipeline_hooks = hooks != nullptr;
+    const uint64_t hooks_gen = hooks ? hooks->generation : 0;
 #include "cut/tie_state_head.inc"
+    ++rebuilt;
     DynState d;
-    std::memset(&d, 0, sizeof d);
 #include "cut/tie_state_tail.inc"
 }
 #endif
@@ -102,8 +113,8 @@ static NvnState wall() {   // (alpha-blended, LESS_OR_EQUAL (NVN 4), depth test 
     NvnState s;
     s.ds.dt = 1, s.ds.dw = 0, s.ds.df = 4;
     s.color.blend_en = 1;
-    s.blend[0] = {NVN_BLEND_FUNC_SRC_ALPHA, NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE,
-                  NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD};
+    s.blend[0] = {0, NVN_BLEND_FUNC_SRC_ALPHA, NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, NVN_BLEND_FUNC_ONE,
+                  NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
     return s;
 }
 #define NEED(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -192,10 +203,89 @@ TEST_CASE("dynamic_state's bias over consecutive draws and frames, the switch on
     ScopedEnv off("RX_VK_JITTER_TIE_BIAS", "0");
     CHECK(run_self("off").status == 0);
 }
+TEST_CASE("a repeated draw rechecks the camera but retains the blend decision") {
+    cb = {};
+    switches.no_depth = false;
+    rebuilt = mask_reads = 0;
+    write_mask = 0xf;
+    engine = {1920, 1080, 8};
+    Targets at;
+    at.depth = &scene_depth;
+    auto s = wall();
+    frame(host(0, 3), host(1, 3));
+    for (int i = 0; i < 128; ++i) draw(s, at);
+    CHECK(biased());
+    CHECK(rebuilt == 1);
+    std::printf("128 equal draws: %u blend mask reads, DynFast %zu bytes\n", mask_reads, sizeof(DynFast));
+    CHECK(mask_reads == 1);
+
+    // Numeric equality accepts opposite signs of zero, but rebuilding when the
+    // scene changes must publish the actual floats supplied on that draw.
+    s.blend_color[0] = -0.f;
+    at.depth = &other_depth;
+    draw(s, at);
+    CHECK(!biased());
+    CHECK(std::signbit(cb.dyn.blend[0]));
+    at.depth = &scene_depth;
+    draw(s, at);
+    CHECK(biased());
+    switches.no_depth = true;
+    draw(s, at);
+    CHECK(!biased());
+    switches.no_depth = false;
+    draw(s, at);
+    CHECK(biased());
+    CHECK(mask_reads == 1);
+
+    // Each of these changes invalidates the stored NVN inputs.
+    write_mask = 0;
+    draw(s, at);
+    CHECK(!biased());
+    write_mask = 0xf;
+    draw(s, at);
+    CHECK(biased());
+    s.blend[0].dst_rgb = s.blend[0].dst_a = NVN_BLEND_FUNC_ZERO;
+    draw(s, at);
+    CHECK(!biased());
+    s.blend[0].eq_rgb = NVN_BLEND_EQUATION_MAX;
+    draw(s, at);
+    CHECK(biased());
+    at.color_format[0] = VK_FORMAT_UNDEFINED;
+    draw(s, at);
+    CHECK(!biased());
+    cb = {};
+}
+
+TEST_CASE("recording reset, capture and pipeline hooks force fresh dynamic state") {
+    cb = {};
+    rebuilt = 0;
+    Targets at;
+    auto s = wall();
+    program_hooks::Table hooks{};
+    hooks.generation = 1;
+    draw(s, at, &hooks);
+    draw(s, at, &hooks);
+    CHECK(rebuilt == 1);
+    ++hooks.generation;
+    draw(s, at, &hooks);
+    CHECK(rebuilt == 2);
+    hooks.pipelines_by_program = true;
+    draw(s, at, &hooks);
+    draw(s, at, &hooks);
+    CHECK(rebuilt == 4);
+    hooks.pipelines_by_program = false;
+    dumping = true;
+    draw(s, at, &hooks);
+    dumping = false;
+    CHECK(rebuilt == 5);
+    cb.dyn_valid = false;
+    draw(s, at, &hooks);
+    CHECK(rebuilt == 6);
+}
 #else
 static bool ask(const NvnState& s, Targets at = {}, const program_hooks::Table* hooks = nullptr) {
     if (!at.depth) at.depth = &scene_depth;
-    return tie_bias_wanted(s, at, Program{}, hooks, hooks != nullptr);
+    return tie_bias_wanted(tie_draw(s, at, write_mask, draw_maps()), at, Program{}, hooks, hooks != nullptr);
 }
 static int run_case(const char*) { return ask(wall()) ? 1 : 0; }   // (RX_VK_JITTER_TIE_BIAS=0: none)
 

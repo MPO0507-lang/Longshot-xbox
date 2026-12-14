@@ -49,6 +49,7 @@ struct Stage {
 /// recompiler) run over the stage's constant banks and storage buffers as the draw has them. element is the descriptor
 /// array element it computes, for a program that gives one handle per element of a table (Shader::HandleOp::Index)
 uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint32_t element = 0);
+uint32_t stage_c2_pair(const NvnState& s, const Stage& st, uint32_t first, uint32_t second, uint32_t left, uint32_t right);
 /// The handles of elements 0 .. count-1 of such a table (one shadow map per light, say), into out: stage_handle for each,
 /// with the constant words and storage buffer addresses the program reads read once
 /// (key: the program's, for the log line that names which programs a table's count cuts)
@@ -230,6 +231,7 @@ const Program* program_find_plain(uint64_t key);
 /// The NVN stages of the bound program, for logs (stage field of each control section)
 void log_program_stages(const NvnState& s, const char* why);
 Shader::AttributeType attribute_type_of(uint32_t vattr);
+Shader::AttributeType attribute_type_of(uint32_t vattr, const nvn_vertex_formats* table);
 Shader::TextureType handle_texture_type(uint32_t handle);
 void shader_stats(int64_t* translated, int64_t* failed);
 /// (longshot) After the preparation's "N failed": a line for each "not translated" line's programs, all of them (those lines stop at 30)

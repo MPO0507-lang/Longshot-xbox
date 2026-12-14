@@ -5,16 +5,18 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include "check.h"
-#include "gpu/render/nvn_api.h"
+#include "gpu/render/rx_nvn.h"
 #include "gpu/vk/draw_key.h"
 #include "std_all.h"
 #include <iterator>
 #include "gpu/vk/compat/longshot_env.h"
 #include "settings_stand_in.h"
 bool gpu_b = false;
+bool supports_555 = true;
 struct { void* physical = (void*)1; bool maintenance5 = false; } dev;
 static void vkGetPhysicalDeviceFormatProperties(void*, VkFormat f, VkFormatProperties* p) {
     *p = {};
+    if (f == VK_FORMAT_R5G5B5A1_UNORM_PACK16 && !supports_555) return;
     const bool astc = f >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && f <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
     if (astc) { if (!gpu_b) p->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT; return; }
     p->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
@@ -22,7 +24,8 @@ static void vkGetPhysicalDeviceFormatProperties(void*, VkFormat f, VkFormatPrope
 }
 static VkFormatProperties format_props(VkFormat f) { VkFormatProperties p; vkGetPhysicalDeviceFormatProperties(nullptr, f, &p); return p; }
 struct VkFormatInfo { VkFormat format; bool astc; int block_w, block_h; };
-namespace { bool astc_native() { VkFormatProperties p; vkGetPhysicalDeviceFormatProperties(nullptr, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &p);
+static unsigned astc_queries;
+namespace { int astc_native() { ++astc_queries; VkFormatProperties p; vkGetPhysicalDeviceFormatProperties(nullptr, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &p);
     return p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT; } }
 enum class ViewUse { Sample, Attachment, Storage };
 struct Texture { int nvn_format = 0; };
@@ -40,7 +43,103 @@ namespace Shader { enum class AttributeType : uint8_t { Float, SignedInt, Unsign
 namespace {
 #include "cut/portable_r5g5.inc"
 }
+#ifdef LS_NVN_PARITY
+extern "C" nvn_vk_format_fn hos_nvn_replay_format;
+extern "C" nvn_view_format_fn hos_nvn_replay_view_format;
+extern "C" nvn_texture_answer_fn hos_nvn_replay_texture_answer;
+static bool rust = true;
+static nvn_texture_answer_fn* transfer_texture_answer() { return rust ? hos_nvn_replay_texture_answer : nullptr; }
+static nvn_vk_format_fn* transfer_format() { return rust ? hos_nvn_replay_format : nullptr; }
+static nvn_view_format_fn* transfer_view_format() { return rust ? hos_nvn_replay_view_format : nullptr; }
+#else
+static nvn_vk_format_fn* transfer_format() { return nullptr; }
+static nvn_texture_answer_fn* transfer_texture_answer() { return nullptr; }
+static nvn_view_format_fn* transfer_view_format() { return nullptr; }
+#endif
 #include "cut/portable_formats.inc"
+namespace Shader {
+enum class TextureType { Color1D, ColorArray1D, Color2D, ColorArray2D, Color3D, ColorCube, ColorArrayCube, Buffer, Color2DRect };
+}
+namespace {
+uint32_t slot_version = 1, lookups;
+bool replace_after_read;
+nvn_tex current_texture{};
+nvn_view current_view{};
+uint32_t texture_slot_version(int) { return slot_version; }
+bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
+    ++lookups;
+    if (id != 65) return false;
+    *t = current_texture;
+    *v = current_view;
+    *has_view = true;
+    if (replace_after_read) {
+        replace_after_read = false;
+        current_view.set_format = current_view.set_target = 1;
+        current_view.format = NVN_FORMAT_R32UI;
+        current_view.target = NVN_TEXTURE_TARGET_BUFFER;
+        ++slot_version;
+    }
+    return true;
+}
+#include "cut/portable_texture_answers.inc"
+
+TEST_CASE("a shader answer tracks one slot across a re-registration") {
+    using T = Shader::TextureType;
+    constexpr uint32_t handle = 0x9a000041;
+    current_texture.d.target = NVN_TEXTURE_TARGET_3D;
+    current_texture.d.format = NVN_FORMAT_RGBA8;
+    current_view = {};
+    ++slot_version;
+    replace_after_read = true;
+    lookups = 0;
+    const auto first = texture_answer(handle);
+    CHECK(first == uint8_t(T::Color3D));
+    CHECK(lookups == 1);
+    CHECK(texture_answer(handle) == (uint8_t(T::Buffer) | 0x80));
+    CHECK(lookups == 2);
+    CHECK(texture_answer(65) == (uint8_t(T::Buffer) | 0x80));
+    CHECK(texture_answer(0) == 0xff);
+    CHECK(lookups == 2);
+    CHECK(texture_answer(11) == uint8_t(T::Color2D));
+    CHECK(!handle_is_integer(11));
+    CHECK(handle_texture_type(0) == T::Color2D);
+    astc_queries = 0;
+    current_view.format = 0x79;
+    CHECK(handle_texture_type(handle) == T::Buffer);
+    CHECK(astc_queries == 0);
+    CHECK(!handle_is_integer(handle));
+    CHECK(astc_queries == 1);
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("shader types and integer bits match the C++ rule including independent view overrides") {
+    for (int target = -1; target <= 11; ++target) {
+        for (int vk = 0; vk < 256; ++vk) {
+            const int expected = uint8_t(texture_type(target)) | (texture_integer(VkFormat(vk)) ? 0x80 : 0);
+            CHECK(hos_nvn_replay_texture_answer(target, vk) == expected);
+        }
+    }
+    for (unsigned flags = 0; flags < 8; ++flags) {
+        gpu_b = flags & 1;
+        current_texture.d.target = NVN_TEXTURE_TARGET_3D;
+        current_texture.d.format = NVN_FORMAT_RGBA8;
+        current_view.set_target = (flags >> 1) & 1;
+        current_view.set_format = (flags >> 2) & 1;
+        for (int id = 0; id < 256; ++id) {
+            current_view.target = id % 12;
+            current_view.format = id;
+            rust = false;
+            ++slot_version;
+            const auto cpp = texture_answer(65);
+            rust = true;
+            ++slot_version;
+            CHECK(texture_answer(65) == cpp);
+        }
+    }
+    gpu_b = false;
+}
+#endif
+} // namespace
 #include "cut/portable_scene_view.inc"
 #include "cut/portable_texture.inc"
 #include "cut/portable_answers.inc"
@@ -91,6 +190,86 @@ static StateRec2 record2(const Program& p) {
 static Program a, b;
 static StateRec2 ra;
 static StateRec v1, native;
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("NVN image formats match the renderer for all device choices") {
+    // Prime the real cached 555 query on the first device.
+    REQUIRE(vk_format(NVN_FORMAT_A1BGR5).format == VK_FORMAT_R5G5B5A1_UNORM_PACK16);
+    for (unsigned flags = 0; flags < 8; ++flags) {
+        gpu_b = flags & 1;
+        dev.maintenance5 = flags & 2;
+        supports_555 = flags & 4;
+        dev.physical = supports_555 ? (void*)1 : (void*)2;
+        for (int id = -1; id < 256; ++id) {
+            INFO("NVN format " << id << " device flags " << flags);
+            const auto cpp = vk_format_cpp(id), rust = vk_format(id);
+            CHECK(cpp.format == rust.format);
+            CHECK(cpp.astc == rust.astc);
+            CHECK(cpp.block_w == rust.block_w);
+            CHECK(cpp.block_h == rust.block_h);
+        }
+        CHECK((vk_format(NVN_FORMAT_A1BGR5).format != VK_FORMAT_UNDEFINED) == supports_555);
+    }
+    gpu_b = false;
+    dev.maintenance5 = false;
+}
+#endif
+
+TEST_CASE("pipeline attachment decisions on repeated ASTC formats") {
+    for (bool decoded : {false, true}) {
+        gpu_b = decoded;
+        astc_queries = 0;
+        for (int id = 0x79; id <= 0x94; ++id) {
+            const auto expected = !decoded ? VK_FORMAT_UNDEFINED :
+                id >= 0x87 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+            CHECK(attachment_format(id, id) == expected);
+        }
+        CHECK(astc_queries == (transfer_view_format() ? 28u : 56u));
+    }
+    gpu_b = false;
+}
+
+#ifdef LS_NVN_PARITY
+TEST_CASE("live views and prepared targets agree with the C++ format decisions") {
+    for (unsigned flags = 0; flags < 8; ++flags) {
+        gpu_b = flags & 1;
+        dev.maintenance5 = flags & 2;
+        supports_555 = flags & 4;
+        dev.physical = supports_555 ? (void*)1 : (void*)2;
+        for (int view = -1; view <= 0x9d; ++view) {
+            INFO("view " << view << " flags " << flags);
+            for (int tex = -1; tex <= 0x9d; ++tex) {
+                INFO("texture " << tex);
+                rust = false;
+                const auto ref = attachment_format(tex, view);
+                rust = true;
+                CHECK(attachment_format(tex, view) == ref);
+            }
+            for (auto image : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_D24_UNORM_S8_UINT,
+                               VK_FORMAT_BC1_RGBA_SRGB_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK,
+                               VK_FORMAT_BC5_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_ASTC_4x4_UNORM_BLOCK}) {
+                for (auto use : {ViewUse::Sample, ViewUse::Attachment, ViewUse::Storage}) {
+                    for (int kind = 0; kind < 4; ++kind) {
+                        INFO("image " << image << " use " << int(use) << " kind " << kind);
+                        const bool decoded = kind & 1, bc = kind & 2;
+                        const auto force = (view & 1) ? VK_FORMAT_R32_UINT : VK_FORMAT_UNDEFINED;
+                        rust = false;
+                        const auto ref = view_choice(image, decoded, bc, view, use);
+                        const auto format = view_format_of(image, decoded, bc, view, use, force);
+                        rust = true;
+                        const auto got = view_choice(image, decoded, bc, view, use);
+                        CHECK(got.vk == ref.vk);
+                        CHECK(got.widened_from == ref.widened_from);
+                        CHECK(view_format_of(image, decoded, bc, view, use, force) == format);
+                    }
+                }
+            }
+        }
+    }
+    gpu_b = false;
+    dev.maintenance5 = false;
+}
+#endif
 
 TEST_CASE("targets, mesh records and v1 records are the same on both GPUs") {
     for (int b = 0; b < 2; b++) {
