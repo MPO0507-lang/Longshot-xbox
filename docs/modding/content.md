@@ -56,8 +56,10 @@ file, and never again in that session:
 - It has **no game**: no frames, no events, no state. It imports only `longshot` (the version, `has()`, the errors),
   `longshot/log`, `longshot/content`, `longshot/settings` (its `get` only: the mod's own values, read only),
   `longshot/files` and the mod's own files, its JSON files too ([a mod's own files](data-files.md): a table of items
-  imported `with { type: "json" }`, or read at the call with `files.textSync`). The entry imports `longshot/content`
-  too, for [`read`](#reading-the-games-data), but declares nothing: a declaration there is `ContextError`.
+  imported `with { type: "json" }`, or read at the call with `files.textSync`). It can read the game's data at the call,
+  as the mods above it in the list left it ([ordered reads](#in-the-content-module-ordered-reads)). The entry imports
+  `longshot/content` too, for [`read`](#reading-the-games-data), but declares nothing: a declaration there is
+  `ContextError`.
 - What it declares is kept by the mod's files and the values of its settings marked `restart`: change one of those
   (in the Mods tab, the launcher, or the mod's own `settings.set`) and the content module runs again at the next start,
   with the new values. A setting without `restart` is read as it is at the start, and a later change of it is not seen
@@ -74,7 +76,9 @@ file, and never again in that session:
 
 What it declares is **data**: the same declarations make the same files on every PC. Longshot keeps them by the content
 of your script files (and by the path, size and time of writing of the mod's other files, the data it may read), so an
-unchanged mod runs no content script at the next start and makes nothing again. A change of
+unchanged mod runs no content script at the next start and makes nothing again. A module that read the game's data
+is kept by what it read too: it runs again when a file it read would read otherwise
+([kept with the plan](#in-the-content-module-ordered-reads)). A change of
 a script file runs the content module again: at the next start, or while the game runs for a folder mod
 ([hot reload](dev.md#files-content-and-patches)), its new files served from the next time the game reads them (a file it already holds is not read
 again: [files](dev.md#files-content-and-patches)). The log says what each mod's content came to, and
@@ -126,7 +130,8 @@ change is its parameters, its table rows and its model:
 
 - **`components`** (and `params`, the same with `Ref` always added): changes of its component files, [below](#components).
 - **`rows`**: changes of its rows in `ActorInfo` and `GameActorInfo` (and `PouchActorInfo`, for an item): paths in the
-  row and their values. Its rows are copies of the copied actor's, set where the row has the path, added where not.
+  row and their values. Its rows are copies of the copied actor's, set where the row has the path, added where not; a
+  relative value (`{ $mul: 2 }`, below) changes the copy's number.
 - **`model`**: a model of yours (below), in place of the copied one.
 - **`skin`**: images of yours in place of textures of the copied model, and **`animations`**: animation files of yours in
   its AnimationResources ([Assets](assets.md)).
@@ -227,7 +232,8 @@ actor({
   bytes with its folder and type) or not ASCII is passed over too. With none free the pack is refused
   (`pack.made_twice`), never merged. A path the file lacks but its parent file has is added to the copy.
 - **Relative values**: `{ $add: x }` or `{ $mul: x }` in place of a value changes the number the game's file has (an
-  integer stays one, rounded): your change follows the player's game and the other mods' changes of it.
+  integer stays one, rounded and clamped to its type's range; a float past its range is refused): your change follows
+  the player's game and the other mods' changes of it.
 - **`add`**: components it gets, at most 32: `{ ref, file }`, a component file the pack has
   (`Component/<Folder>/<Name>.<type>.bgyml`), or `{ ref, from }`, another actor's component of that reference, copied
   from that actor's pack with the files it needs.
@@ -650,7 +656,8 @@ numbered form always works, taken from the player's own game: read the text with
 words changed around its tags) to `text()`, and the same tags are written back.
 
 ```ts
-// (in an earlier session, from the entry: the text with its tags, kept in storage)
+// (from the entry: the text with its tags, from the player's own game. It is the game's text: it reaches the content
+// module through a setting marked restart, and stays on the player's PC: never in a file the mod ships or a commit)
 const line = await read.text("ActorMsg/Npc.msbt", "MyMod_Greeting", { tags: true });   // "Hi {tag:...}there"
 ```
 
@@ -688,8 +695,25 @@ it applies, conflicts and is logged exactly as the file would be. It needs the p
 change the game's data in checked ways"); a content module that only calls `patch` needs no `content.add`. A patch the file's rules refuse (no `target`, an op that is not one, two kinds
 of ops) is refused here with the same reason, and your mod's content is not added; an op that does not apply to the
 player's file (a key or path it lacks, a text with an unknown tag) is left out and named in the log, as the file's is.
-It returns nothing. Use it for patches made at the start, from your settings or from what an earlier session read
-(`read`, kept in `storage`); a patch that never changes is simpler as a file.
+It returns nothing.
+
+Its ops can say which rows, placements or rails they change and by how much, rather than list them: `where` in place
+of a key or hash, and `{ $add: n }` or `{ $mul: n }` as a `set`'s value ([deferred ops](files.md#deferred-ops-where-and-relative-values)).
+These are worked out at the start, on the player's file as the mods above yours in the list left it, so the patch
+follows the player's game and the other mods without reading their data first:
+
+```ts
+patch({ target: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs",
+        placements: [{ op: "set", where: { actor: "Obj_Pot*" }, path: "Translate/1", value: { $add: 60 } }] });
+```
+
+Use it for patches made at the start, from your settings marked `restart` or your mod's own files
+(a table imported as JSON); a patch that never changes is simpler as a file. What your entry read in an earlier session
+(`read`) reaches the content module only through a setting marked `restart` that the entry set, of scope `profile` or
+`global` (one of scope `save` reads its default there, as no save is loaded) and of a type that holds the value (a
+`text` setting holds up to the `maxLength` it declares: 256 bytes when it declares none, 4096 at most), as
+[`change`](#changing-the-games-placements) does ([settings in the content module](settings.md#in-the-content-module)):
+the content module cannot import `longshot/storage`, and reading data an earlier session stored is not in the API yet.
 
 ## Sounds: the game's music replaced
 
@@ -854,10 +878,11 @@ differently are a conflict.
 
 ## Reading the game's data
 
-From your entry (not the content module), `read` of `longshot/content` gives facts from the game's data as it is played:
-after every mod's changes, your own content included. It needs the permission **`content.read`** (low: "Can read the
-names and data of the game's actors and texts"). These are facts of play, values never bytes, so a mod may hold it with
-network permissions (a multiworld client naming items).
+From your entry, `read` of `longshot/content` gives facts from the game's data as it is played: after every mod's
+changes, your own content included. Your content module has forms of its own for three of them, read at the call from
+the game as the mods above yours left it ([ordered reads](#in-the-content-module-ordered-reads)). It needs the
+permission **`content.read`** (low: "Can read the names and data of the game's actors and texts"). These are facts of
+play, values never bytes, so a mod may hold it with network permissions (a multiworld client naming items).
 
 ```ts
 import { read } from "longshot/content";
@@ -868,6 +893,7 @@ const life = info && typeof info === "object" && "Life" in info ? info.Life : nu
 const name = await read.actorName("Enemy_Octorok");                     // "Octorok", in the game's language
 const mine = await read.actorName(":Rupee7");                           // your own item, by its id
 const place = await read.mapName("KokiriForest_Child");                 // the place's name the game shows, or null
+const arrows = await read.item("Item_Arrow_10");                        // { name, icon, alias, bundle }, or null
 const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", { language: "fr" });
 ```
 
@@ -884,30 +910,135 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   relative to the game's, `{ $mul: 2 }` in `components` is simpler: it is computed on the player's PC.
 - **`placements(map, { param, actor })`** (each with its `file`, which `change` names): the actors placed in one of the game's maps (`state().map`'s name:
   `KokiriForest_Child`, `InsideTheDekuTree`), from its `Banc/.../<map>_Dynamic` and `_Static` files as the layers serve
-  them: each `{ id, actor, layer, file, name?, position, params }`, `name` the placement's `Name` when it has one (a
-  Gossip Stone's message label), `id` the placement id that `items.checked` names a check by and
+  them: each `{ id, actor, layer, file, name?, position, rotation, scale, params }`, `name` the placement's `Name` when it has one (a
+  Gossip Stone's message label), `rotation` its turn in degrees about x, y and z, to 1e-4 (`[0, 0, 0]` when the file
+  has none or it is not three numbers), `scale` its size per axis (`[1, 1, 1]` likewise), `id` the placement id that `items.checked` names a check by and
   `rules.rewards` takes, `params` its placement's parameters (a chest's `Drop__DropActor`). `param` keeps the ones
   whose parameters have that key, `actor` those of that actor (`Obj_GossipStone_A_01`). `null` when there is no such
   map. This is how a randomizer or a tracker learns the
   game's checks from the player's own game at run time, with no table of ids in the mod. Each call reads the files
-  again: read a map once. A map's placements are at most 8 MiB as JSON: past it the read is `LimitError` (read fewer,
-  with `param` or `actor`), and a map file that cannot be read is `HostError`; either way none of that map is given. The
+  again: read a map once. The placements are handed over in parts as they are read; a placement over 256 KiB as JSON
+  is `LimitError`, and a map file that cannot be read is `HostError`; either way none of that map is given. The
   placements are made into values in your mod's heap (64 MB): a very large map that
   does not fit there is `LimitError` too, its values let go. A
   placement whose `Translate` is not three numbers, or whose id is 0, is left out.
 - **`actorName(actor, { language })`**: what the game calls an actor: its `_Name` label in `ActorMsg/PouchContent.msbt`,
   `ActorMsg/Enemy.msbt` or `ActorMsg/Npc.msbt`, or `null` (most objects have none).
+- **`item(actor, { language })`**: what the game shows of an item, from its pack: `{ name, icon, alias, bundle }`.
+  `alias` is the actor the pack's ActorParam names for its name (`ActorNameRef`, along its parents), when it names
+  another actor (a bundle of arrows is named as the arrow), else `null`; `name` its `_Name` label in
+  `ActorMsg/PouchContent.msbt` under that alias, else under its own name (`null` when neither has one); `icon` the actor
+  whose icon the game has (`UI/Tex/Icon/<icon>.bntx.zs`: its own, else its alias's), which `<Icon item={icon}>` shows,
+  or `null`; `bundle` the actors its PouchContent component says it gives with it (`BundleActor`), empty when none.
+  `null` when the game has no pack for that actor. Your own item by its id too (`:Rupee7`).
 - **`mapName(map, { language })`**: the name of the place a map is, as the game shows it to the player (`state().map`'s
   name: `KokiriForest_Child`). It is the label of the map's name in `LocationMsg/Location.msbt`, with `_MQ`, then
   `_Alternative`, then `_Child` or `_Adult` taken off its end. Failing that, it is the label of the `Banc/` folder the
   map's files are in, so a boss's room is named by the place it is in. `null` when neither has a label: show the map's
   own name then.
+- **`mapFrame(map)`**: what the game's own picture of a map on its map screen shows of the world, to draw points of
+  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom, drawn,
+  floors }`.
+  `picture` is the picture's name, which `<Image map={picture}>` shows ([pictures and icons](ui.md#pictures-and-icons));
+  `left` and `right` are the world's X at the picture's left and right edges, `top` and `bottom` its Z at its top and
+  bottom edges, in the units of the placements' positions. A point `[x, y, z]` is at `(x - left) / (right - left)`
+  across the picture and `(z - top) / (bottom - top)` down it, whichever way the picture lies. `location` is the place
+  as the map screen names it (`KokiriForest`). The child's map has the child's picture and the adult's the adult's; an
+  `_Alternative` map the place lists has the picture of the map it stands for. A dungeon's map is drawn floor by floor:
+  `floors` lists them top to bottom, each `{ name, back, main, y, places, rooms }` (`name` as the map screen shows it,
+  `3F`, `B1`; `back` the floor's ground and `main` its rooms over it, pictures `<Image map>` shows, `null` when the game
+  has none), and `picture` is the whole dungeon's (`null` when it has none), every picture over the same edges; an
+  area's `floors` is empty. Which floor a point is on, from the game's dungeon maps file: `places` are the ids of the
+  placements the map screen shows on that floor (its chests, its Gold Skulltulas, its doors), `rooms` the dungeon's
+  rooms on it (a placement's room is its `params.DefaultDungeonRoomIndex`; a room on several floors is on each), and
+  `y` the height the floor starts at, `null` (and no places or rooms) when the file says nothing of it. Some places lie
+  above the height of the floor over the one the map screen shows them on: by its `places` first. `drawn` is
+  the part of the picture the map is drawn on, its opaque pixels' box (a small area's map fills only its middle),
+  `{ left, top, right, bottom }` as fractions of the picture's width and height (all of it, 0 to 1, when its pixels
+  cannot be read): to scale that part up to a box. `null` when the map screen shows no picture of that map of its own.
+
+  ```tsx
+  const frame = await read.mapFrame("KokiriForest_Child");
+  const at = (p: [number, number, number]) =>
+    frame && [(p[0] - frame.left) / (frame.right - frame.left), (p[2] - frame.top) / (frame.bottom - frame.top)];
+  // <Image map={frame.picture} />, and each point at that fraction of its box (its box sized as the picture is)
+  ```
+- **`mapParam(page)`**: one page of the game's maps file (`Banc/BancBasedResource/MapParam`): what its map screen and
+  minimap show of an area or a dungeon, as the file has it after every mod's changes. A page is a map's name as
+  `state().map` gives it (`KokiriForest_Child`, `InsideTheDekuTree`).
+
+  The keys are the file's own, so a path you read is the path a [typed patch](#typed-patches) of the file changes:
+
+  | Read | What | The patch's `path` (its `target` is `file`) |
+  |---|---|---|
+  | `Facility[i]` | a place the map shows an icon of: `InstanceID`, `IconType`, `GameDataHashName`, `Trans`, `HeartPieceHash0`, `HeartPieceHash1` | `<page>/Facility/<i>`, `<page>/Facility/-` to add one |
+  | `CollectSign[i]`, `CollectSignAll[i]` | a Gold Skulltula: `InstanceID`, `Trans`, `OriginTrans`, `IsUseOriginTrans`, `IsInBox` | `<page>/CollectSign/<i>`, `<page>/CollectSignAll/<i>` |
+  | `CollectHeart[i]`, `CollectHeartAll[i]` | a Piece of Heart: `InstanceID`, `ActorHash`, `GameDataHashName`, `Trans`, `Type`, `IsInvisible` | `<page>/CollectHeart/<i>`, `<page>/CollectHeartAll/<i>` |
+  | `TBox[i]` | a chest: `InstanceID`, `Trans` | `<page>/TBox/<i>` |
+  | `Floor[f]` | a dungeon's floor, the lowest first: `TransY` (the height it starts at), its own `Facility`, `CollectSign`, `CollectHeart`, `TBox` | `<page>/Floor/<f>/TBox/-` |
+  | `Room[r]` | a dungeon's room `r` (a placement's `params.DefaultDungeonRoomIndex`): `Floor` (the floors it is on, `MinFloor` the first), `CenterTrans`, `ZoomScale`, `IsInvisibleMiniMap` | `<page>/Room/<r>/ZoomScale` |
+  | `MapMode`, `MinFloor`, `FloorNum`, `BossRoomId` | the page's own numbers | `<page>/MinFloor` |
+
+  `InstanceID` is the placement's id, 16 lower-case hex digits as [`placements`](#reading-the-games-data) gives it, and
+  so are the hashes; `Trans` is `[x, y, z]` in the placements' units (on a map picture as `mapFrame` says). A key the
+  page lacks is left out, so read a list as `page.TBox ?? []`; an item that is not an entry is `null`, so an index is
+  always the file's. Beside the file's keys: `page`; `file`, the maps file it was read from (a patch's `target`); a
+  floor's `name` as the map screen shows it (`B1`, `1F`); `menu` and `capture`, the map screen's place
+  (`{ location, picture }`) and the top-down capture its picture was made by (`{ x, z, height, dungeon }`: its middle
+  and how much of Z it shows, the files `mapFrame` reads); and `dungeon`, `{ param, name, field }`: the dungeon its map
+  belongs to, `name` the one whose `DungeonInfo.<name>` flags hold its map, compass and boss key (`flags.get(
+  "DungeonInfo.InsideTheDekuTree.IsGetCompass")`), `null` when it names none (an area's: `field` is true) or one
+  of another name: only the DungeonParam's own name (`param`) and that name without `_Child` or `_Adult` are tried, so
+  a mod's DungeonParam whose target is a dungeon of another name reads `null` too. Each is `null` when the game has
+  none, `menu` and `capture` each on its own (a place with no capture still has its `menu`). `null` when the file has
+  no such page; a page past 256 KiB as JSON, or one that takes more than 4 Mi steps to read (a byte of the file's
+  key table, an entry or an item looked at, a byte of a key compared: a mod's page whose lists point at one big entry
+  many times, or a file whose keys pass 4 MiB, for any page), is `LimitError`,
+  a file that cannot be read or is broken (a list, an entry or a key the page names outside the file, a key
+  without its end) `HostError`. Each call reads the file again (some 120 KiB, on Longshot's reader thread): read the
+  pages you need once and keep them.
+
+  ```ts
+  const deku = await read.mapParam("InsideTheDekuTree");
+  for (const [f, floor] of (deku?.Floor ?? []).entries())
+    for (const chest of floor?.TBox ?? []) log.info(`${floor?.name}: chest ${chest?.InstanceID} at ${chest?.Trans}`);
+  // a patch of it: target deku.file, path "InsideTheDekuTree/Floor/<f>/TBox/-" (or read.mapParamSync in the content module)
+  ```
+
+  A typed patch takes a 64-bit value (an `InstanceID`) as a JSON number, which a script holds exactly only up to 2^53;
+  a path to an entry the game already has needs no id.
 - **The language**: the game's own (the Insert menu's Game language) unless you give one: an archive's
   code (`USen`, `EUen`, `EUfr`, `USfr`, `JPja`...) or a language (`en`, `en-GB`, `fr`, `fr-CA`, `es-419`, `pt-BR`,
   `zh-Hans`...). One the game has no archive of is `ArgumentError`.
 - **Each answers with a Promise**, at a later frame. The first read of a table, or of a language's texts, in a session
   reads that file (some 2 MB) on a thread of Longshot's, never in your callback's time; it is then kept for the session,
   so later reads answer at the next frame. Ask in your start or in `update`, keep what you need.
+- **In a worker too** ([workers](workers.md)): a mod that builds its data from many reads (every map's placements, its
+  map pages) does it in a worker, which awaits the reads and posts the result to the mod.
+
+### A cache of what you read
+
+`read.version()` is a token of what `read` answers from: the game's build, the files the mods' layers serve (each
+enabled mod's files, its `romfs`, `romfslite` and asset patches, the content the mods made, and their order),
+Longshot's own version, and the game's language. It is 16 hex digits, made once a session (again after a dev mode's
+reload of the mods' files), and asking costs nothing. While it is the same, every read answers the same; a game update,
+another mod switched on or changed, or another language changes it. When it changes within a session (a dev mode's
+reload), what `read` kept is read again, so its answers follow the token. A mod that builds data from many reads keeps the
+data under it, and builds it again when the token changes:
+
+```ts
+import { read } from "longshot/content";
+import { global } from "longshot/storage";
+
+const version = read.version();
+const kept = global.get("checks") as { version: string; checks: Check[] } | null;
+const checks = kept?.version === version ? kept.checks : await buildChecks();   // many reads, or a worker's
+if (kept?.version !== version)
+  global.set("checks", { version, checks });
+```
+
+`global` keeps it with the mod across the player's saves ([storage](storage.md)); a cache of one save's data goes in
+`save` under the same token.
 
 In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
 "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US", components: { Enemy_Octorok: {
@@ -915,7 +1046,16 @@ LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Chil
 "Obj_TreasureBox", file: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs", params: { Drop__DropActor:
 "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's data (`maps`: the `Banc/` folder of a map
 `read.mapName` asks for, else its placements' folder; a text is written as `text()` takes one, its tags as
-`{tag:...}`). Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
+`{tag:...}`). `mapFrames: { Meadow_Child: { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100,
+top: -50, bottom: 50, floors: [] } }` is what `read.mapFrame` answers (a floor's `y`, `places` and `rooms` left out:
+`null`, none, none), and its `picture` (and its floors' `back` and `main`) one `<Image map>` shows (made up: one grey, 72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
+mapIcon>` shows (made up: one grey, 16 x 16). A picture or an icon not given fails, as one the game has not.
+`mapParams: { InsideTheDekuTree: { MinFloor: -1, Floor: [{ name: "B1", TransY: 0, TBox: [{ InstanceID:
+"00000000000000a1", Trans: [1, 2, 3] }] }] } }` is what `read.mapParam` answers for a page, as written,
+with `page` and `file` filled in as the game's and `menu`, `capture` and `dungeon` `null` unless given. `items: {
+Item_Arrow_10: { alias: "Item_Arrow", bundle: ["Item_Arrow"], icon: "Item_Arrow" } }` is what the packs say of the
+items `read.item` asks for (an actor not given has no pack: `null`), its `name` read from `texts` as the game reads
+it. Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
 over it by the game's own code, as its layers apply them: a `change()` to a placement whose `file` is the change's
 `file` and whose `id` is its placement; a new actor's `read.component` its copied actor's pack, changed, the packs made
 in the game's order. What the game refuses is refused here too: an op on a text, a fraction set into a whole number,
@@ -924,6 +1064,69 @@ own). The game's values have types JSON has not: a whole number is read as an in
 a 32-bit float, as the game reads a patch's value, so `$mul` clamps to an int's range. Not yet: new placements
 (`place`), a component added from a file of the pack (`add: [{ ref, file }]`: the test's packs have no such file, so
 such a pack is refused), a path through another file a component names, trees and models.
+
+### In the content module: ordered reads
+
+Your content module reads the game's data at the call with **`read.placementsSync(map, { param, actor })`**,
+**`read.rowSync(table, key)`** and **`read.mapParamSync(page)`**. They take the same arguments, give the same values
+and have the same limits as `placements`, `row` and `mapParam` (but `placementsSync` gives one answer: see below), and
+need `content.read` too. A change made from the
+player's own game, at the first start, with nothing kept from an earlier session:
+
+```ts
+// src/content.ts   permissions: content.read, content.add
+import { change, read } from "longshot/content";
+
+// every chest of the forest that gives bombs gives arrows instead
+for (const p of read.placementsSync("KokiriForest_Child", { param: "Drop__DropActor" }) ?? []) {
+  const params = p.params as Record<string, unknown>;
+  if (params.Drop__DropActor === "Item_Bomb") {
+    change({ file: p.file, placement: p.id, params: { Drop__DropActor: "Item_Arrow" } });
+  }
+}
+```
+
+- **What a read sees: the mods above yours.** The game's files with the changes of the mods above yours in the Mods
+  tab's list: their whole copies of a file (`romfs/`, `romfslite/`, and what their content modules made), their asset
+  patches and their typed patches (`patches/`, and those their content modules declared), applied as the game applies
+  them. Never your own changes, nor those of a mod below yours. So what you declare from a read never feeds back into
+  what you read, and a mod below yours still changes what you changed, by the [usual rule](files.md). To read another
+  mod's changes, put yours below it in the list. An emulator mod's `romfs_ext/` (IPS patches and stubs) is not in what
+  a read sees.
+- **Kept with the plan.** The files your module read are kept with its plan, each by what it was read from: the game
+  file's size, each copy's path, size and time of writing, each patch's text; a file looked for and not there by its
+  folder's listing. At the next start the plan is used, and your module not run, only while every one of them would
+  read the same, and while `content.read` is granted as it was (an optional one granted or taken back runs it again).
+  A mod above yours that changed a file you read, or put in a file you looked for, runs your module again; a change of
+  a file you did not read, or of a mod below yours, does not. A game update runs it again: the plan keeps the game's
+  build too. The log says which file:
+
+  ```text
+  mods: me/arrows: content: Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs, which its module read, reads otherwise now: its module runs again
+  ```
+
+  A module that reads more than 8192 files keeps no plan: it runs at every start, and counts as having read every
+  file (a hot reload or a switch above it treats it so).
+- **Hot reload.** A change in a folder mod's files while the game runs ([hot reload](dev.md#files-content-and-patches))
+  runs your module again when yours is below that mod and read a file the change touched. When that reload keeps any
+  file's old bytes until the next start (it needs a larger entry in the resource size table), nothing of that reload
+  is used, neither the files it changed nor what the content modules staged: yours keeps its declarations and outputs
+  from before, as every other module does, and reads what it read, and the Mods tab offers **Restart now**. Your module is staged again at the next reload, and its new content is used once
+  a reload keeps no file back. A mod above yours switched on or off while the game runs that changes a file you read
+  waits for the next start; your module is not run again for a switch.
+- **One answer.** `placementsSync` gives a map's placements as one value, at most 8 MiB as JSON together: past it the
+  read is `LimitError` (read fewer, with `param` or `actor`). Your entry's `placements` hands them over in parts as
+  they are read, with no such limit on the whole (your mod's heap still bounds it).
+- **The cost.** Only when your module runs: a table is read and decompressed once for the run (some 2 MB), other
+  files (a map's two, the maps file some 120 KiB) each time they are read, the last few kept, before the game starts,
+  and counted in your module's time (1 s of CPU). A start that keeps the plan reads no game file, only the sizes of the
+  files read, the listings of the folders looked through and the patch files of the mods above yours.
+- **Only these three.** Texts, actors' names, components, map names and map frames have no sync form yet: read them
+  from your entry.
+- In your entry the sync forms are `ContextError`: there `placements`, `row` and `mapParam` answer with a Promise,
+  with every mod's changes, your own too.
+
+In the fake game the sync forms answer from `game.contentData`, as the entry's reads do: it has no mods above yours.
 
 ## Conflicts
 

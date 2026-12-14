@@ -18,6 +18,7 @@ pub mod archive;
 pub mod args;
 pub mod bridge;
 mod cmd;
+pub mod compat;
 mod components;
 pub mod cx;
 mod declarations;
@@ -95,11 +96,19 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         extracted-assets/ (your game's files: never shipped)
     skeleton --model <ModelProjectName>.<FmdbName> [--out FILE.skeleton.gltf]
                                         a model's skeleton from your own game, to animate against (never ship it)
+    shapes --model <ModelProjectName>.<FmdbName>
+                                        a model's shapes and materials from your own game: the parts a mod can
+                                        hide (keep the list on this PC)
     sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
                                         a mod's own sites (sites.toml) found in another game build, --write
                                         adding each one's builds entry (IMAGE: what a lift made of it)
     data [--out FILE] [--json] [--lists a,b] [--language L]
                                         the game data reference, from your own game (never share it)
+    re index [--work DIR | --image DIR] the code index of your own game, on this PC (never share it)
+    re fn F | dis F | callers F [--depth N] | callees F [--depth N] | xrefs ADDR | strings TEXT [--regex]
+       | const VALUE | vtable ADDR | vslot F
+                                        reverse engineering over it, for an unsafe mod's hooks and calls
+                                        (mod re help: each one)
 
   The running game (its control bridge; --socket ADDR, default HOS_CONTROL, else mod run's own):
     where | doctor                      the builder's paths, the bridge, the running game; doctor: as checks
@@ -129,6 +138,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     order <id> --up|--down|--to N       a mod moved in the profile's load order (system mods stay first)
     enable <id> | disable <id>          a mod of the profile switched on or off (profile.json, in place)
     pin <id> <version> | unpin <id>     keep a mod at a version (updates leave it), or let it move again
+    beta <id> on|off                    get a mod's betas (installs and updates take the newest release that
+                                        loads here, beta or not), or only its stable releases (the default)
     install <id> [--version V] [--source URL] [--sha256 HASH] [--plan]
                                         with the dependencies it needs; --plan: only list what it would fetch
     update [id] [--refresh]             one mod, or every mod with an update
@@ -195,8 +206,10 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "shaders" => cmd::shaders::run(rest, cx, out),
         "anim" => cmd::anim::run(rest, cx, out),
         "skeleton" => cmd::skeleton::run(rest, cx, out),
+        "shapes" => cmd::shapes::run(rest, cx, out),
         "sites" => cmd::sites::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
+        "re" => cmd::re::run(rest, cx, out),
         "asset" => cmd::asset::run(rest, cx, out),
         "serve" => cmd::serve::run(rest, cx, out),
         "source" => cmd::source::run(rest, cx, out),
@@ -223,6 +236,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "order" => cmd::install::run(Op::Order, rest, cx, out),
         "disable" => cmd::install::run(Op::Disable, rest, cx, out),
         "unpin" => cmd::install::run(Op::Unpin, rest, cx, out),
+        "beta" => cmd::install::run(Op::Beta, rest, cx, out),
         "add" => cmd::install::run(Op::Add, rest, cx, out),
         "import" => cmd::install::run(Op::Import, rest, cx, out),
         "emulators" => {

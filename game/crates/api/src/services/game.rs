@@ -14,9 +14,9 @@ use std::rc::Rc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActorInfo, Age, EventId, FilterId, FlagChange, FlagsChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState,
-    MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState,
-    PositionOptions, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
+    ActorInfo, Age, EventId, FilterId, FlagChange, FlagsChange, GameApi, GameFlagKind, GameFlagsApi, GameMode,
+    GamePaused, GameState, MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat,
+    PlayerState, PositionOptions, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -133,6 +133,53 @@ fn with_field(filter: &Value, name: &str, v: Value) -> Value {
         }
         _ => Value::Record(vec![(name.to_owned(), v)]),
     }
+}
+
+/// A filter record with its field `name` set to `v`, added when it has none.
+fn with_field_added(filter: &Value, name: &str, v: Value) -> Value {
+    let mut out = with_field(filter, name, v.clone());
+    if let Value::Record(f) = &mut out
+        && !f.iter().any(|(k, _)| k == name)
+    {
+        f.push((name.to_owned(), v));
+    }
+    out
+}
+
+/// Longshot's flag list's names that `game.flags.get` reads (switches, counters, enums), sorted: made by the build
+/// from `game/modapi/flag-names.tsv`.
+static FLAG_LIST: &str = include_str!(concat!(env!("OUT_DIR"), "/flag_names.txt"));
+
+/// A prefix's bytes, at most (`FlagsFilter.prefix`).
+pub const FLAG_PREFIX: usize = 63;
+
+/// The names of Longshot's flag list beginning with `prefix` (`FlagsFilter.prefix`): 1 to [`FLAGS_LIST`] of them,
+/// else an ArgumentError saying why.
+fn prefixed_names(prefix: &str) -> ApiResult<Vec<&'static str>> {
+    if prefix.is_empty() || prefix.len() > FLAG_PREFIX {
+        return Err(ApiError::argument(format!(
+            "longshot/game flagsChanged.on(): a prefix is 1 to {FLAG_PREFIX} bytes (this one is {})",
+            prefix.len()
+        )));
+    }
+    // (sorted: the names beginning with it are together, from the first not before it)
+    let all: Vec<&'static str> = FLAG_LIST.lines().collect();
+    let from = all.partition_point(|n| *n < prefix);
+    let names: Vec<&'static str> = all[from..].iter().take_while(|n| n.starts_with(prefix)).copied().collect();
+    if names.is_empty() {
+        let shown: String = prefix.chars().take(40).collect();
+        return Err(ApiError::argument(format!(
+            "longshot/game flagsChanged.on(): no flag of Longshot's name list begins with {shown:?} (a name holding a \
+             number of the game's files, a chest's IsTreasureBoxOpen.<id>, is not in it: list those in `flags`)"
+        )));
+    }
+    if names.len() > FLAGS_LIST {
+        return Err(ApiError::argument(format!(
+            "longshot/game flagsChanged.on(): {} flags begin with {prefix:?}, {FLAGS_LIST} at most",
+            names.len()
+        )));
+    }
+    Ok(names)
 }
 
 /// The flags a watched event's filter names, by game name: `flagChanged`'s `flag`, or `flagsChanged`'s `flags` (a list
@@ -283,29 +330,50 @@ impl Services {
         filter: &Value,
         watched: &[(ModId, Option<Value>)],
     ) -> ApiResult<Option<Value>> {
-        let Some(given) = filter.field("flags") else { return Ok(None) };
-        let Value::List(given) = given else {
-            return Err(ApiError::argument("longshot/game flagsChanged.on(): its flags are a list of flags' names"));
+        let not_a_list = || ApiError::argument("longshot/game flagsChanged.on(): its flags are a list of flags' names");
+        let given: Vec<&str> = match filter.field("flags") {
+            None => Vec::new(),
+            Some(Value::List(l)) => l
+                .iter()
+                .map(|g| if let Value::String(g) = g { Ok(g.as_str()) } else { Err(not_a_list()) })
+                .collect::<ApiResult<_>>()?,
+            Some(_) => return Err(not_a_list()),
         };
-        if given.is_empty() || given.len() > FLAGS_LIST {
+        let prefixed = match filter.field("prefix") {
+            None => Vec::new(),
+            Some(Value::String(p)) => prefixed_names(p)?,
+            Some(_) => return Err(ApiError::argument("longshot/game flagsChanged.on(): its prefix is a string")),
+        };
+        if filter.field("flags").is_none() && filter.field("prefix").is_none() {
+            return Ok(None);
+        }
+        if given.len() + prefixed.len() > FLAGS_LIST || (filter.field("flags").is_some() && given.is_empty()) {
             return Err(ApiError::argument(format!(
-                "longshot/game flagsChanged.on(): a list names 1 to {FLAGS_LIST} flags (this one {})",
-                given.len()
+                "longshot/game flagsChanged.on(): a list names 1 to {FLAGS_LIST} flags, its prefix's with it (this \
+                 one {})",
+                given.len() + prefixed.len()
             )));
         }
-        let mut names: Vec<serde_json::Value> = Vec::with_capacity(given.len());
+        let mut names: Vec<serde_json::Value> = Vec::with_capacity(given.len() + prefixed.len());
         let mut seen = HashSet::new();
         let mut hashes = HashSet::new();
         for g in given {
-            let Value::String(g) = g else {
-                return Err(ApiError::argument(
-                    "longshot/game flagsChanged.on(): its flags are a list of flags' names",
-                ));
-            };
             let (name, h) = watched_name(id, g, "flagsChanged")?;
             if seen.insert(name.clone().into_owned()) {
                 hashes.insert(h);
                 names.push(serde_json::Value::String(name.into_owned()));
+            }
+        }
+        // (the name list's flags this game has: one it lacks is left out, not refused, as the list is another
+        // build's)
+        for n in prefixed {
+            let h = flag_hash(n);
+            if matches!(flag_value(h), Ok(None)) {
+                continue;
+            }
+            if seen.insert(n.to_owned()) {
+                hashes.insert(h);
+                names.push(serde_json::Value::String(n.to_owned()));
             }
         }
         let distinct = watched_hashes(self, watched);
@@ -321,7 +389,7 @@ impl Services {
             )));
         }
         let list = Json::tree(serde_json::Value::Array(names))?;
-        Ok(Some(with_field(filter, "flags", Value::Json(list))))
+        Ok(Some(with_field_added(filter, "flags", Value::Json(list))))
     }
 
     /// A map load's start or end, as the watch saw it: the event fired.
@@ -618,6 +686,31 @@ impl GameFlagsApi for Services {
         Ok(flag_name(cx.mod_id, name).is_some_and(|n| matches!(flag_value(flag_hash(&n)), Ok(Some(_)))))
     }
 
+    fn exists(&self, cx: &mut CallCx<'_>, name: &str) -> ApiResult<bool> {
+        Ok(self.kind(cx, name)?.is_some())
+    }
+
+    fn kind(&self, cx: &mut CallCx<'_>, name: &str) -> ApiResult<Option<GameFlagKind>> {
+        use game_core::flags::FlagKind as K;
+        let Some(name) = flag_name(cx.mod_id, name) else { return Ok(None) };
+        let hash = flag_hash(&name);
+        if let Some(mgr) = game_core::flags::GameData::current()
+            && let Some(k) = K::ALL.into_iter().find(|k| mgr.entry(*k, hash).is_some())
+        {
+            return Ok(Some(match k {
+                K::Bool => GameFlagKind::Boolean,
+                K::Int => GameFlagKind::Integer,
+                K::UInt => GameFlagKind::Natural,
+                K::Enum => GameFlagKind::Enumeration,
+                K::Float => GameFlagKind::FloatingPoint,
+                K::Text => GameFlagKind::Text,
+            }));
+        }
+        // (a BoolExp is the list's, never stored: known once the list is read)
+        let exp = matches!(super::flag_exps::table(), super::flag_exps::Lookup::Ready(t) if t.has_exp(hash));
+        Ok(exp.then_some(GameFlagKind::BoolExp))
+    }
+
     fn evaluate(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<Option<bool>> {
         use super::flag_exps::Lookup;
         let table = match super::flag_exps::table() {
@@ -695,7 +788,8 @@ impl GameFlagsApi for Services {
             Some(i) => p.cursors.remove(i).1,
             None => game_core::flags::Bool64Cursor::default(),
         };
-        let done = data.bool64(key, &mut cursor);
+        // (a chest by its own Bool, IsTreasureBoxOpen.<id>; another placement by its Bool64bitKey flag)
+        let done = data.placement(key, &mut cursor);
         if p.cursors.len() >= PLACEMENT_CURSORS {
             p.cursors.remove(0);
         }
@@ -729,7 +823,7 @@ impl GameFlagsApi for Services {
             keys.push(key);
         }
         let done = game_core::flags::GameData::current()
-            .and_then(|d| d.bool64_many(&keys))
+            .map(|d| d.placements(&keys))
             .unwrap_or_else(|| vec![None; keys.len()]);
         let values = done.into_iter().map(|d| d.map_or(serde_json::Value::Null, serde_json::Value::Bool)).collect();
         Json::tree(serde_json::Value::Array(values))
@@ -1026,5 +1120,117 @@ mod tests {
         let loaded = game_core::watch::MapEvent::Loaded { map: "Woods".into(), from };
         services.map_event(&main, &mut Deaf, loaded, 2);
         assert!(layers.opened(&content::layers::key("Tex/Kept_Across_Maps.bntx.zs")));
+    }
+
+    /// A prefix stands for the names of Longshot's list beginning with it, in order: one that begins none, an empty
+    /// one and one past 63 bytes are refused, saying why; a chest's names are not in the list.
+    #[test]
+    fn a_prefix_is_the_flag_lists_names_beginning_with_it() {
+        let names = super::prefixed_names("PlayerStatus.").expect("Link's flags");
+        assert!(!names.is_empty() && names.iter().all(|n| n.starts_with("PlayerStatus.")));
+        assert!(names.windows(2).all(|w| w[0] < w[1]), "sorted, each once");
+        assert!(names.contains(&"PlayerStatus.Life"));
+        for bad in ["", "IsTreasureBoxOpen.", "NoSuchFlagAnywhere.", &"x".repeat(64)] {
+            assert_eq!(super::prefixed_names(bad).unwrap_err().class, ErrorClass::Argument, "{bad:?}");
+        }
+    }
+
+    /// A fake game's flags: the Bool64bitKey entries (`list`: each id and its value; `None` the list absent) and the
+    /// chests' `IsTreasureBoxOpen.<id>` Bools (each chest's id and its value).
+    fn fake_flags(list: Option<&[(u64, u8)]>, chests: &[(u64, u8)]) {
+        use game_core::layout::flags as layout;
+        use game_core::locations::{Location, fake as places};
+        use host_sys::fake;
+        const HOLDER: u64 = 0x8000_0000;
+        const MGR: u64 = 0x8001_0000;
+        const ENTRIES: u64 = 0x8002_0000;
+        const BOOLS: u64 = 0x8003_0000;
+        const TABLE: u64 = 0x8004_0000;
+        fake::reset();
+        places::reset();
+        for at in [HOLDER, MGR, ENTRIES, BOOLS, TABLE] {
+            fake::map(at, 0x1000);
+        }
+        fake::write_u64(HOLDER, HOLDER + 0x100);
+        fake::write_u64(HOLDER + 0x100, MGR);
+        places::set(Location::flags_manager, HOLDER);
+        if let Some(list) = list {
+            for (i, &(id, v)) in (0u64..).zip(list) {
+                fake::write_u64(ENTRIES + i * layout::BOOL64_STRIDE, id);
+                fake::write(ENTRIES + i * layout::BOOL64_STRIDE + layout::BOOL64_VALUE, &[v]);
+            }
+            fake::write_u32(MGR + layout::BOOL64_AT, list.len() as u32);
+            fake::write_u64(MGR + layout::BOOL64_AT + 8, ENTRIES);
+        }
+        let c = layout::BOOL;
+        let hash = |id: u64| flag_hash(&format!("IsTreasureBoxOpen.{id}"));
+        fake::write_u32(MGR + c.at + 8, chests.len() as u32);
+        fake::write_u64(MGR + c.at + 16, BOOLS);
+        fake::write_u64(MGR + c.at + 24, TABLE);
+        fake::write_u32(MGR + c.at + 36, 64);
+        for (i, &(id, v)) in (0u32..).zip(chests) {
+            let mut s = hash(id) % 64;
+            while fake::read(TABLE + u64::from(s) * 8, 4) != [0; 4] {
+                s = (s + 1) % 64;
+            }
+            fake::write_u32(TABLE + u64::from(s) * 8, hash(id));
+            fake::write_u32(TABLE + u64::from(s) * 8 + 4, i);
+            fake::write(BOOLS + u64::from(i) * c.stride + c.value, &[v]);
+        }
+    }
+
+    /// `flags.placement` of each id, then `flags.placements` of them all.
+    fn placements_read(ids: &[u64]) -> (Vec<Option<bool>>, serde_json::Value) {
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let services = Services::for_tests(disk as std::sync::Arc<dyn crate::disk::Disk>);
+        let me = ModId::new("features/flags");
+        let mut host = Unasked;
+        let mut cx = CallCx::on_main(&main, &me, &mut host);
+        let one = ids
+            .iter()
+            .map(|id| GameFlagsApi::placement(&services, &mut cx, &format!("{id:016x}")).expect("an id"))
+            .collect();
+        let list = Json::tree(serde_json::Value::Array(
+            ids.iter().map(|id| serde_json::Value::String(format!("{id:016x}"))).collect(),
+        ))
+        .expect("a list");
+        let many = GameFlagsApi::placements(&services, &mut cx, &list).and_then(|j| j.to_value()).expect("read");
+        (one, many)
+    }
+
+    /// A game chest opened is a placement done: the game keeps it in the Bool `IsTreasureBoxOpen.<its id, in decimal>`,
+    /// and its Bool64bitKey entry stays 0. `flags.placement` and `flags.placements` read that Bool for it; a placement
+    /// with no such Bool (a heart) still reads its Bool64bitKey flag. The ids are made up.
+    #[test]
+    fn a_chest_opened_reads_as_its_placement_done() {
+        const CHEST: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const SHUT: u64 = 0xf7e6_d5c4_b3a2_9180;
+        const HEART: u64 = 0x2468_ace0_1357_9bdf;
+        fake_flags(Some(&[(CHEST, 0), (SHUT, 0), (HEART, 1)]), &[(CHEST, 1), (SHUT, 0)]);
+        let (one, many) = placements_read(&[CHEST, SHUT, HEART]);
+        assert_eq!(one, [Some(true), Some(false), Some(true)], "the opened chest done, the shut one not");
+        assert_eq!(many, serde_json::json!([true, false, true]), "in one pass, the same");
+    }
+
+    /// A chest's own Bool, when the game has it, is what says whether it is open: a Bool64bitKey entry set beside a
+    /// shut chest's Bool does not make it done. And `flags.placements` reads the chests' Bools when the Bool64bitKey
+    /// list is not there, as `flags.placement` does: the two answer the same. The ids are made up.
+    #[test]
+    fn a_chests_own_bool_answers_for_it_in_both_reads() {
+        const SHUT: u64 = 0xf7e6_d5c4_b3a2_9180;
+        const OPEN: u64 = 0x1357_9bdf_0246_8ace;
+        const HEART: u64 = 0x2468_ace0_1357_9bdf;
+        // (the shut chest's Bool64bitKey entry at 1, its Bool at 0)
+        fake_flags(Some(&[(SHUT, 1), (OPEN, 0), (HEART, 1)]), &[(SHUT, 0), (OPEN, 1)]);
+        let (one, many) = placements_read(&[SHUT, OPEN, HEART]);
+        assert_eq!(one, [Some(false), Some(true), Some(true)], "the shut chest by its Bool");
+        assert_eq!(many, serde_json::json!([false, true, true]), "in one pass, the same");
+
+        // (no Bool64bitKey list: the chests by their Bools still, the heart not known)
+        fake_flags(None, &[(SHUT, 0), (OPEN, 1)]);
+        let (one, many) = placements_read(&[SHUT, OPEN, HEART]);
+        assert_eq!(one, [Some(false), Some(true), None], "one by one");
+        assert_eq!(many, serde_json::json!([false, true, null]), "in one pass, the same");
     }
 }

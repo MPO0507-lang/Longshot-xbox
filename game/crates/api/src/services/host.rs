@@ -627,6 +627,14 @@ pub enum ReadJob {
         /// With its tags.
         tags: bool,
     },
+    /// What the game shows of an item ([`content::read::item`]'s shape): its name under its alias, its icon, its
+    /// alias and what it bundles, from its pack.
+    Item {
+        /// The name's language, as for a text.
+        language: Option<String>,
+        /// The item's actor.
+        actor: String,
+    },
     /// A map's place name.
     MapName {
         /// The language.
@@ -653,6 +661,16 @@ pub enum ReadJob {
         actor: Option<String>,
         /// Every one asked for or none ([`content::read::PlacementQuery::whole`]): the Progress catalogue's ranks.
         whole: bool,
+    },
+    /// What a map's picture on the map screen shows of the world ([`content::read::map_frame`]).
+    MapFrame {
+        /// The map.
+        map: String,
+    },
+    /// A page of the maps file ([`content::read::map_param`]).
+    MapParam {
+        /// The page (a map's name).
+        page: String,
     },
 }
 
@@ -686,6 +704,11 @@ pub trait ContentReader: Send + Sync {
     /// that language) or a `HostError` for a file that cannot be read.
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
 
+    /// The language a read with none reads in (the game's own): one of `content.read.version`'s parts.
+    fn language(&self) -> String {
+        host_sys::info::game_language()
+    }
+
     /// The read's answer sent in parts through `out`, for a job whose answer is an array it makes in parts (a map's
     /// placements): `Some(Ok(true))` sent (its last part, or stopped as `out` said), `Some(Ok(false))` nothing of that
     /// name (null), `Some(Err(..))` why it failed (the parts before it dropped); `None` when it reads that job whole
@@ -700,6 +723,23 @@ pub trait ContentReader: Send + Sync {
     }
 }
 
+/// What the content module's sync reads (`read.placementsSync`, `rowSync`, `mapParamSync`) read with, at the call:
+/// the loader's ordered view in the game (`crate::loader::view`, the game's files with the changes of the mods above
+/// the running one), a fake game's data in a mod's tests ([`ReaderStage`]). On the thread the stage runs on.
+pub trait StageReader {
+    /// The read's answer, as [`ContentReader::read`] gives it: the value's JSON text, `None` for null, or why not.
+    fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
+}
+
+/// A [`ContentReader`] as the content module's sync reads' reader: it answers them as it answers the entry's reads.
+pub struct ReaderStage(pub Arc<dyn ContentReader>);
+
+impl StageReader for ReaderStage {
+    fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)> {
+        self.0.read(job)
+    }
+}
+
 /// A mod's serial hook site reached on the game's main thread, told there and then (game/DESIGN.md, "Serial in-place
 /// listeners and engine rows"): `longshot-game` takes the main thread's token from `phase::in_place` and the runtime
 /// without waiting, and calls [`super::Services::visit_now`]. Called on the thread that reached the site, once the
@@ -711,13 +751,23 @@ pub trait InPlace: Send + Sync {
     fn visit(&self, row: usize, visit: &mut super::hooks::HookVisit) -> Option<game_sites::modsite::Answer>;
 }
 
-/// The game's own item icons, for `<Icon item>` (`images.rs`): an item's icon in the pause menu's textures, a mod's
-/// new item's too (the file the game is served), made RGBA8 by the renderer's decoder. Called on the images' thread;
-/// the pixels go to the renderer alone, never to a script.
+/// The game's own UI pictures (`images.rs`): for `<Icon item>` an item's icon in the pause menu's textures, a mod's
+/// new item's too, for `<Image map>` the map screen's picture of an area and for `<Icon mapIcon>` one of the map
+/// screen's icons; each from the files the game is served, made RGBA8 by the renderer's decoder. Called on the images'
+/// thread; the pixels go to the renderer alone, never to a script.
 pub trait ItemIcons: Send + Sync {
     /// The icon of the item `item` (an actor's name, checked by the caller): its width, height and RGBA8 pixels, or
     /// why there is none.
     fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String>;
+
+    /// The map picture `name` (an area's `UI/CustomTex/Map/Field/<name>.bntx.zs`, else a dungeon's
+    /// `UI/CustomTex/Map/Dungeon/<name>.bntx.zs`, the name checked by the caller): its width, height and RGBA8 pixels
+    /// as decoded, whatever their size (the caller halves a picture larger than an image may be), or why there is none.
+    fn map_picture(&self, name: &str) -> Result<(u32, u32, Vec<u8>), String>;
+
+    /// The map screen's icon `name` (a `MapIcon*` texture of the UI layouts' common textures, the name checked by the
+    /// caller): its width, height and RGBA8 pixels, or why there is none.
+    fn map_icon(&self, name: &str) -> Result<(u32, u32, Vec<u8>), String>;
 }
 
 /// What the renderer draws of what mods ask of it. A feature it does not draw is absent (`has()` false, its calls
@@ -736,6 +786,9 @@ pub struct Drawn {
     pub models: bool,
     /// The renderer applies the program hooks (`game_program_hooks`, `game_programs_seen`): `gfx.programs`.
     pub programs: bool,
+    /// A stand-in draws the map screens ([`Hosts::map`], the fake game's): `longshot/map` and `longshot/navi` are here
+    /// whatever map sites the build places. The game's own map is `game_core::map`'s to say (false here).
+    pub map: bool,
 }
 
 /// One cheat a folder brings, as the Mods tab lists it (the cheats system mod's list).
@@ -807,7 +860,7 @@ pub struct Hosts {
     pub in_place: Option<Arc<dyn InPlace>>,
     /// Where UI goes (none: no UI thread, `longshot/ui` not available).
     pub ui: Option<Arc<dyn super::ui::UiSink>>,
-    /// The game's item icons, for `<Icon item>`.
+    /// The game's item icons, map pictures and map icons, for `<Icon item>`, `<Image map>` and `<Icon mapIcon>`.
     pub icons: Option<Arc<dyn ItemIcons>>,
     /// What the renderer draws of the mods' asks (nothing: [`Drawn::default`]).
     pub drawn: Drawn,
@@ -818,6 +871,8 @@ pub struct Hosts {
     pub shaders: Option<Arc<dyn ShaderCompiler>>,
     /// The settings as this run started with them (none: the start's are taken to be today's).
     pub at_start: Option<Arc<dyn SettingsAtStart>>,
+    /// A stand-in for the game's map screens (`mod test`'s fake map; none: the game's own, `game_core::map`).
+    pub map: Option<Arc<dyn super::map::MapGame>>,
 }
 
 /// The game's settings as this run started with them, beside today's (`longshot-game`'s snapshots): what a setting

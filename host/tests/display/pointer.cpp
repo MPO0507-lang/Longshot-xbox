@@ -376,6 +376,16 @@ int main() {
     win::cursor_x=900;win::cursor_y=600;win::width=1720;win::pointer_update(win::hwnd,0,0);
     CHECK(win::hos_mouse_pointer(&out) && out.x==21 && out.y==32 && out.width==1280 && out.pressed==HOS_MOUSE_LEFT);
     CHECK(win::hos_mouse_pointer(&out) && out.x==900 && out.width==1720 && !out.pressed);
+    // The window moved or resized under a still cursor (fullscreen on or off) changes its place in the window, not `moves`.
+    win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out));
+    const uint32_t moves=out.moves;const int was_x=out.x;
+    win::origin_x=-50;win::origin_y=-30;win::width=1920;win::pointer_update(win::hwnd,0,0);
+    CHECK(win::hos_mouse_pointer(&out) && moves && out.x==was_x+50 && out.moves==moves);
+    win::width=640;win::pointer_update(win::hwnd,0,0);   // (no longer over the cursor: not active, its count still told)
+    CHECK(!win::hos_mouse_pointer(&out) && out.moves==moves);
+    win::width=1920;win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out) && out.moves==moves);
+    win::cursor_x+=1;win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out) && out.moves==moves+1);
+    win::cursor_x-=1;win::origin_x=win::origin_y=0;win::width=1720;win::pointer_update(win::hwnd,0,0);
     // The game thread consumes its own coherent latch, without a window query or stealing Insert input.
     win::menu_open=0;win::game_menu_open=1;win::width=1280;
     win::game_menu_press(MAKELPARAM(41,52),HOS_MOUSE_RIGHT);
@@ -536,6 +546,18 @@ int main() {
     win::button_event(win::hwnd,WM_RBUTTONUP,0,MAKELPARAM(40,50));
     CHECK(win::hos_mouse_pointer(&out) && out.released==HOS_MOUSE_RIGHT);
     pressed=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!pressed);
+    // An uncovered point still belongs to the native menu.
+    win::button_event(win::hwnd,WM_RBUTTONDOWN,0,MAKELPARAM(400,300));
+    win::button_event(win::hwnd,WM_RBUTTONUP,0,MAKELPARAM(400,300));
+    CHECK(win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel)==1 && pressed==HOS_MOUSE_RIGHT);
+    CHECK(!win::hos_mouse_pointer(&out) || (!out.pressed && !out.released));
+    CHECK(win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel)==1 && !pressed);
+    win::menu_open = 1;
+    win::button_event(win::hwnd,WM_RBUTTONDOWN,0,MAKELPARAM(40,50));
+    win::button_event(win::hwnd,WM_RBUTTONUP,0,MAKELPARAM(40,50));
+    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_RIGHT && out.released==HOS_MOUSE_RIGHT);
+    CHECK(!win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel) && !pressed);
+    win::menu_open = 0;
     win::wheel_event(win::hwnd,MAKEWPARAM(0,120));   // (at the cursor's point, over the window)
     CHECK(win::hos_mouse_pointer(&out) && out.wheel==1);
     wheel=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!wheel);

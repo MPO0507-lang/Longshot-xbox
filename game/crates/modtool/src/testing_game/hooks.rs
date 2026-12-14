@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use api::ModId;
 use api::services::Services;
+use game_core::menus::pause_pages::{self, testing as pause_menu};
 use game_sites::MainThread;
 use serde_json::{Value as J, json};
 
@@ -261,6 +262,13 @@ fn item_reason(name: &str) -> Option<game_core::items::Reason> {
         "museumReturn" => R::MuseumReturn,
         _ => return None,
     })
+}
+
+fn pause_tab(tab: pause_menu::Page) -> J {
+    match tab {
+        pause_menu::Page::Stock(name) => J::from(name),
+        pause_menu::Page::Mod { owner, id, label } => json!({ "owner": owner, "id": id, "label": label }),
+    }
 }
 
 /// One call of the fake game's.
@@ -813,6 +821,17 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             "items": game_core::items::watching(),
         })),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
+        // (the markers the game's own reader takes, before the world layer's count and distance; one refused: not there)
+        "markers" => {
+            let s = services.ok_or("markers: no game")?;
+            let map = s.game_state_now().map;
+            Ok(J::Array(
+                s.markers(map.as_deref())
+                    .into_iter()
+                    .map(|m| json!({ "x": m.at[0], "y": m.at[1], "z": m.at[2], "map": m.map, "label": m.label }))
+                    .collect(),
+            ))
+        }
         "actionPrompt" => Ok(game_core::action_prompt::shown()
             .map_or(J::Null, |(button, command)| json!({ "button": button, "command": command }))),
         // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
@@ -881,6 +900,66 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "menuPauseButtons" => Ok(J::from(game_core::pause_buttons::labels())),
+        "menuPausePages" => Ok(J::Array(pause_menu::pages().into_iter().map(pause_tab).collect())),
+        "menuActivePage" => Ok(pause_menu::active().map_or(J::Null, pause_tab)),
+        "menuOpenPause" | "menuSelectPage" => {
+            let (owner, id) = if let Some(stock) = a.as_str() {
+                (None, stock)
+            } else {
+                let owner = match a.get("owner") {
+                    Some(value) => str_of(value, "pause page owner")?,
+                    None => g.id.as_str(),
+                };
+                (Some(owner), str_of(&a["id"], "pause page id")?)
+            };
+            let open = op == "menuOpenPause";
+            pause_menu::select(open, owner, id)?;
+            if open {
+                g.world.set_game_paused(true);
+            }
+            Ok(J::Null)
+        }
+        "menuClosePause" => {
+            pause_menu::close();
+            g.world.set_game_paused(false);
+            Ok(J::Null)
+        }
+        "menuPauseFooter" => {
+            if pause_pages::active_page().is_none() {
+                return Ok(J::Array(Vec::new()));
+            }
+            let Some(page) = pause_pages::hosted_page() else { return Ok(J::Array(Vec::new())) };
+            Ok(J::Array(
+                page.footer
+                    .iter()
+                    .filter(|a| a.visible)
+                    .map(|action| {
+                        let button = action.button.map(|b| super::input::BUTTONS[usize::from(b)]);
+                        json!({ "label": action.label, "button": button, "enabled": action.enabled })
+                    })
+                    .collect(),
+            ))
+        }
+        "menuPressFooter" => {
+            let index =
+                a.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or("pressFooter expects a nonnegative index")?;
+            if let Some((visit, key)) = pause_menu::footer_target(index) {
+                g.ui.click_pause_footer(visit, key);
+            }
+            Ok(J::Null)
+        }
+        "menuPressFooterButton" => {
+            let button = match a.as_str() {
+                Some(key @ ("a" | "x" | "y" | "zl" | "zr")) => key,
+                _ => return Err("pressFooterButton expects a pause footer shortcut".into()),
+            };
+            if let Some(index) = super::input::BUTTONS.iter().position(|&b| b == button) {
+                pause_menu::press_footer_button(index);
+                // Resolve each read before another helper can change focus or the binding.
+                g.ui.tick(&game_ui::input::Input::default());
+            }
+            Ok(J::Null)
+        }
         "menuPreview" => super::menu::preview(a),
         "menuCaps" => super::menu::caps(a),
         "frameStats" => super::menu::stats(a),
@@ -1161,6 +1240,17 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.restart();
             Ok(J::Null)
         }
+        "mapOpen" => g.map.open(a),
+        "mapMinimap" => g.map.minimap(a),
+        "mapPage" => g.map.page(a),
+        "mapPlaces" => g.map.places(a),
+        "mapMarkers" => Ok(g.map.markers()),
+        "mapOverrides" => Ok(g.map.overrides()),
+        "mapCursor" => Ok(g.map.cursor_state()),
+        "mapMoveCursor" => g.map.move_cursor(a),
+        "mapChoose" => g.map.choose(),
+        "naviLines" => Ok(g.map.set_navi(a)),
+        "naviSaid" => Ok(g.map.said()),
         "gfxShapes" => Ok(services.map_or(J::Array(Vec::new()), |s| s.world_shapes_of(&ModId::new(g.id.as_str())))),
         "gfxItems" => Ok(g.drawn.items()),
         "gfxEffects" => {

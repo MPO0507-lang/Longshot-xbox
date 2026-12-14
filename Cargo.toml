@@ -18,6 +18,7 @@ members = [
     "builder/crates/cfg",
     "builder/crates/image",
     "builder/crates/sites",
+    "builder/crates/re-index",
     "builder/crates/edits",
     "builder/crates/mir",
     "builder/crates/sem",
@@ -111,6 +112,7 @@ cfg = { path = "builder/crates/cfg" }
 image = { path = "builder/crates/image" }
 site-table = { path = "game/crates/site-table" }
 sites = { path = "builder/crates/sites" }
+re-index = { path = "builder/crates/re-index" }
 edits = { path = "builder/crates/edits" }
 mir = { path = "builder/crates/mir" }
 sem = { path = "builder/crates/sem" }
@@ -322,6 +324,11 @@ opt-level = 3
 
 [profile.dev.package.ruzstd]
 opt-level = 3
+
+# (the repository's checks, tests/repo: they read and scan every source file of the tree, some of them once for each
+# planted case, through loops of their own (game_boundary's strip, the walks); a small crate, quick to build so)
+[profile.dev.package.repo-checks]
+opt-level = 2
 
 # (the mod tool's tests again: the TOML, font, text-shaping and layout crates its fake game reads mods and lays out
 # their UI with, the zip and CRC code a package is checked with, and the fake host. Optimised: modtool's tests 77 s ->
