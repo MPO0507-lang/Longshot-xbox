@@ -1874,7 +1874,7 @@ impl Content {
                 && active.max(drawn) > loaded
             {
                 let why = format!(
-                    "its row ends with CalcRadius {active}, DisplayRadius {drawn} and LoadRadius {loaded}: its files are                      read (LoadRadius) before it is active and drawn; give \"range\" all of active, drawn and loaded"
+                    "its row ends with CalcRadius {active}, DisplayRadius {drawn} and LoadRadius {loaded}: its files are read (LoadRadius) before it is active and drawn; give \"range\" all of active, drawn and loaded"
                 );
                 return Err(OutputError::Range { actor: e.name.clone(), why });
             }
