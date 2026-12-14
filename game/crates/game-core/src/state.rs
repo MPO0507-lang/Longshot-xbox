@@ -26,14 +26,14 @@ pub const IN_MAP_NS: i64 = 90_000_000_000;
 /// What the game is doing, as the host can tell it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Mode {
-    /// The title screen: no map, or Link never updated or not for [`IN_MAP_NS`].
+    /// The title screen: no map, or Link never updated or his last update expired outside the pause menu.
     #[default]
     Title,
     /// A map loads.
     Loading,
     /// Link plays.
     Play,
-    /// Link's update stopped, within [`IN_MAP_NS`], nothing loading or playing: inferred (the pause menu stops Link's
+    /// Link's update stopped, nothing loading or playing: inferred (the pause menu stops Link's
     /// update; any other stop of it reads paused too, and back at the title it reads paused until [`IN_MAP_NS`] has
     /// passed).
     Paused,
@@ -169,8 +169,8 @@ pub fn in_play(mgr: GameData) -> bool {
     )
 }
 
-/// The mode by the host's rules, in this order: the title (no map, Link never updated or not for [`IN_MAP_NS`]), a
-/// load, an event, play (Link updated within [`PLAYER_PRESENT_NS`]), a movie, else paused.
+/// Link stops updating in the pause menu. A held menu keeps the current map alive past [`IN_MAP_NS`]
+/// until play resumes or the title screen appears.
 fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool) -> Mode {
     match since_seen {
         Some(since) if has_map && since < IN_MAP_NS => {
@@ -185,6 +185,13 @@ fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, m
             } else {
                 Mode::Paused
             }
+        }
+        Some(_)
+            if has_map
+                && !crate::menus::title_up()
+                && crate::pause::types().is_some_and(|held| held & crate::pause::GAME_MENU != 0) =>
+        {
+            Mode::Paused
         }
         _ => Mode::Title,
     }
@@ -234,6 +241,42 @@ mod tests {
         assert_eq!(mode_of(true, Some(S), false, false, true), Mode::Movie, "not updated while a movie plays");
         assert_eq!(mode_of(true, Some(S), false, false, false), Mode::Paused);
         assert_eq!(mode_of(true, Some(PLAYER_PRESENT_NS - 1), false, false, false), Mode::Play);
+    }
+
+    #[test]
+    fn a_long_pause_keeps_the_playthrough_until_the_title_screen() {
+        use crate::pause::PauseType;
+
+        fake::reset();
+        locations::reset();
+        fake::set_now(200 * IN_MAP_NS);
+        const SLOT: u64 = 0x8000_0000;
+        const MGR: u64 = SLOT + 0x100;
+        const ENTRY: u64 = SLOT + 0x200;
+        fake::map(SLOT, 0x1000);
+        fake::write_u64(SLOT, MGR);
+        fake::write_u32(MGR, 1);
+        fake::write_u64(MGR + 8, ENTRY);
+        fake::write_u32(ENTRY + 0x1c, 1);
+        locations::set(Location::pause_manager, SLOT);
+        for (loc, addr) in [(Location::pause_request, 0x8100_0000), (Location::pause_release, 0x8100_0010)] {
+            fake::add_function(addr, |_| host_sys::call::CallResult::default());
+            locations::set(loc, addr);
+        }
+        let stale = || mode_of(true, Some(IN_MAP_NS + 1), false, false, false);
+        for kind in [PauseType::PreGame, PauseType::Game, PauseType::PostGame] {
+            fake::write_u32(ENTRY + 8, crate::flags::hash(kind.name().as_bytes()));
+            assert_eq!(crate::pause::types(), Some(kind.bit()));
+            assert_eq!(stale(), Mode::Paused, "{kind:?} must preserve the current slot");
+            assert_eq!(mode_of(false, Some(IN_MAP_NS), false, false, false), Mode::Title);
+            assert_eq!(mode_of(true, None, false, false, false), Mode::Title);
+        }
+        fake::write_u32(ENTRY + 0x1c, 0);
+        assert_eq!(mode_of(true, Some(0), false, false, false), Mode::Play);
+        assert_eq!(stale(), Mode::Title);
+        fake::write_u32(ENTRY + 0x1c, 1);
+        crate::menus::note_screen(crate::layout::menus::TITLE_SCREEN_VTABLE);
+        assert_eq!(stale(), Mode::Title);
     }
 
     #[test]

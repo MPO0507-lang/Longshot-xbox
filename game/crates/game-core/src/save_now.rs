@@ -16,6 +16,7 @@ pub use transaction::{Slots, StorageReceipt, Target, choosing, chosen, install, 
 use crate::call::{self, Caller};
 use crate::locations::Location;
 use crate::mem;
+#[cfg(test)]
 use crate::pause::PauseType;
 
 /// How long a save may take to be committed before it counts as not made.
@@ -29,8 +30,6 @@ pub const HOLD_NS: i64 = 2_000_000_000;
 const REASON: u64 = 0;
 /// The component of the holder the save manager is (`saves.managerOf`).
 const MANAGER: u64 = 12;
-/// The pause types the game's pause menu holds while it is up.
-const PAUSE_MENU: u32 = PauseType::PreGame.bit() | PauseType::Game.bit() | PauseType::PostGame.bit();
 
 /// The reason the menu gives when a save fails. Each value indexes [`WHYS`] in the published status.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -338,7 +337,7 @@ impl Game {
 
 /// Fall back to the pause screen's updates only when the pause manager is unavailable.
 fn pause_menu_up(types: Option<u32>, recent_menu: impl FnOnce() -> bool) -> bool {
-    types.map_or_else(recent_menu, |held| held & PAUSE_MENU != 0)
+    types.map_or_else(recent_menu, |held| held & crate::pause::GAME_MENU != 0)
 }
 
 /// The game asked to save: false when this build or this moment has no save manager.
