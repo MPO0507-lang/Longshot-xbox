@@ -34,7 +34,7 @@ static inline int hos_darwin_library_path(const char *name, char *out, size_t ca
     return 1;
 }
 
-/* The packaged drivers' loader manifests, beside the executable (nx2/darwin_package.py ICD_MANIFESTS writes them). With the
+/* The packaged drivers' loader manifests, beside the executable (the builder writes them when it packages the loader: build-compile icd_manifest). With the
    loader packaged, the one chosen is VK_DRIVER_FILES, so the loader never looks for a system driver. */
 #define HOS_DARWIN_VK_KOSMICKRISP_ICD "vulkan_kosmickrisp_icd.json"
 #define HOS_DARWIN_VK_MOLTENVK_ICD "vulkan_moltenvk_icd.json"

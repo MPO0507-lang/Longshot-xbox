@@ -132,9 +132,11 @@ lipo -create "$W/obj/arm64/libMoltenVK.dylib" "$W/obj/x86_64/libMoltenVK.dylib" 
 sha "$W/out/libMoltenVK.dylib"
 ```
 
-Then build LS with `LONGSHOT_MOLTENVK="$W/out/libMoltenVK.dylib"`. The package thins it to the target's slice
-(`nx2/darwin_package.py`) and writes its own ICD manifest; `longshot-macos.json` records the input's SHA-256
-(`input_sha256`). With Apple clang 21.0.0 (clang-2100.3.34.2) and the macOS 27.0 SDK of the Command Line Tools the
+Then build LS with `LONGSHOT_MOLTENVK="$W/out/libMoltenVK.dylib"`. The builder copies the dylib beside the game as
+it is (universal; it does not thin it). Without `LONGSHOT_VULKAN_LOADER` the game loads MoltenVK directly. With it,
+the builder also copies `libvulkan.1.dylib` and writes a manifest for each packaged driver (`vulkan_moltenvk_icd.json`,
+and `vulkan_kosmickrisp_icd.json` when `LONGSHOT_KOSMICKRISP` is set, arm64 only). The game points `VK_DRIVER_FILES` at
+the manifest it chooses (`RX_VK_DRIVER`), so the loader never needs a system driver. With Apple clang 21.0.0 (clang-2100.3.34.2) and the macOS 27.0 SDK of the Command Line Tools the
 universal file's SHA-256 is `b4a59f07e12a1f7e25963f27d6126fadf26b8e3f6ae57137eb005862307edb83` (arm64 slice
 `c170a745ca07e2893510735ae66a76b897b25103d4034c9d4c066613fc13e303`, x86_64 slice
 `96313ca84379517f494f76d280655d70db4911dc45f6edf90fdb54ae2668232e`); another compiler or SDK gives other bytes. The

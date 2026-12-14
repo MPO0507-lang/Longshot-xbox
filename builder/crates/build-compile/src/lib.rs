@@ -1268,6 +1268,21 @@ fn links(
                     beside(p, &l.out.join(name))?;
                 }
             }
+            // (under the loader, each packaged driver's manifest beside it, the one the game names in VK_DRIVER_FILES
+            // (host/posix/darwin_vulkan.c): the loader finds no system driver on a Mac without one. A driver not packaged
+            // this time loses the manifest an earlier build wrote)
+            let loader = s.vulkan_loader.as_ref().is_some_and(|p| p.is_file());
+            for (path, lib, json, portability) in [
+                (s.moltenvk.as_ref(), "libMoltenVK.dylib", "vulkan_moltenvk_icd.json", true),
+                (s.kosmickrisp.as_ref(), "libvulkan_kosmickrisp.dylib", "vulkan_kosmickrisp_icd.json", false),
+            ] {
+                let at = l.out.join(json);
+                if loader && path.is_some_and(|p| p.is_file()) {
+                    std::fs::write(&at, icd_manifest(lib, portability)).at(&at)?;
+                } else if at.exists() {
+                    std::fs::remove_file(&at).at(&at)?;
+                }
+            }
         } else {
             // (a shared FFmpeg's DLLs beside it; the static one needs none)
             if let Some(bin) = p.ffmpeg_windows.as_ref().map(|f| f.join("bin")).filter(|b| b.is_dir()) {
@@ -1293,6 +1308,15 @@ fn links(
         Err(f) => return Ok(Err(f)),
     };
     Ok(Ok(Linked { game, game_module, renderer: module }))
+}
+
+/// (macOS) A Vulkan loader's driver manifest for `lib` beside it (the loader reads a `./` path from the manifest's own
+/// folder); `portability`: a driver the loader lists only to an instance that asks for portability drivers (MoltenVK).
+fn icd_manifest(lib: &str, portability: bool) -> String {
+    format!(
+        "{{\n  \"file_format_version\": \"1.0.1\",\n  \"ICD\": {{\n    \"library_path\": \"./{lib}\",\n    \
+         \"api_version\": \"1.3.0\",\n    \"is_portability_driver\": {portability}\n  }}\n}}\n"
+    )
 }
 
 /// The file calls the confined game's file layer wraps (host/hos_file_linux.c), at the executable's link and the
