@@ -507,4 +507,9 @@ fn a_plan_is_whole_or_an_error_whenever_it_stops() {
         }
     }
     assert!(stopped > 0, "some points cancelled it");
+    // (and uncancelled, the whole plan: both rows)
+    let plan = w.install(6, 8, None, true, &[]).expect("a plan");
+    let ids: Vec<&str> = plan["mods"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["mooki/a", "mooki/b"], "{plan}");
+    assert!(plan.get("failed").is_none(), "{plan}");
 }
