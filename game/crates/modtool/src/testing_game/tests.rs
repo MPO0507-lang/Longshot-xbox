@@ -901,6 +901,216 @@ update.on(() => {
     assert_eq!(status_of(&r, "the mod's own flag by \":Seen\"").status, Status::Passed, "{r:#?}");
 }
 
+/// `player.set({ maxLife })`: Link's heart containers, whole hearts from 1 to 20. A `life` given with it is bounded by
+/// the new value, and a lower value takes his life down with it.
+#[test]
+fn a_mod_sets_link_s_heart_containers() {
+    let s = a_mod(
+        "heart-containers",
+        r#"import { flags, update } from "longshot/game";
+import player from "longshot/player";
+import actors from "longshot/actors";
+import log from "longshot/log";
+// (a test asks by flags: Test.Go counts the asks, Test.Max and Test.Life are what it asks for, 0 for left out)
+let done = 0;
+let octorok = null;
+actors.spawned.on((a) => { if (a.type === "Enemy_Octorok") octorok = a.actor; });
+update.on(() => {
+  const go = flags.get("Test.Go");
+  if (go === done) return;
+  done = go;
+  if (flags.get("Test.Kill")) {
+    // (Test.Kill: a life of 0, his defeat)
+    try { player.set({ life: 0 }); } catch (e) { log.info(`${e.name}: ${e.message}`); }
+    return;
+  }
+  const changes = {};
+  if (flags.get("Test.Max")) changes.maxLife = flags.get("Test.Max");
+  if (flags.get("Test.Life")) changes.life = flags.get("Test.Life");
+  // (Test.Hits: that many of the mod's actor writes queued first in the same update, hits on the Octorok)
+  for (let i = 0; i < flags.get("Test.Hits"); i++) octorok.damage(1, octorok);
+  try {
+    // (Test.Via: the hearts by their flag, which takes his life down with them as player.set does)
+    // (with Test.Life too: his life by its flag after, in the same frame, bounded by the hearts queued before it)
+    if (flags.get("Test.Via")) {
+      flags.set("PlayerStatus.MaxLife", changes.maxLife);
+      if (changes.life) flags.set("PlayerStatus.Life", changes.life);
+    } else player.set(changes);
+  } catch (e) { log.info(`${e.name}: ${e.message}`); }
+});"#,
+        r#"// (what a mod reads of his hearts and life in each update: the watcher beside it logs both, "seen <max> <life>")
+const watching = (game) => game.addMod("watch");
+const seenBy = (w) =>
+  w.logs.map((l) => l.text).filter((t) => t.startsWith("seen ")).map((t) => t.slice(5).split(" ").map(Number));
+const ask = (game, max, life = 0) =>
+  game.setFlag("Test.Max", max).setFlag("Test.Life", life).setFlag("Test.Go", game.flag("Test.Go") + 1);
+const start = (game, hearts) =>
+  game.enterMap("test-field").setPlayer({ life: hearts, maxLife: hearts }).setFlag("Test.Go", 0).setFlag("Test.Via", 0).setFlag("Test.Kill", 0)
+    .setFlag("Test.Hits", 0);
+export default {
+  "more hearts, filled in the same call: a mod never reads his life above them": async (game, assert) => {
+    const w = watching(game);
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 40, 40);
+    await game.frames(30);
+    const seen = seenBy(w);
+    assert.ok(seen.every(([max, life]) => life <= max), JSON.stringify(seen.slice(0, 5)));
+    assert.deepEqual(seen.at(-1), [40, 40]);
+  },
+  "one heart is the least": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 4, 4);
+    await game.frames(10);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [4, 4]);
+  },
+  "fewer hearts take his life down with them": async (game, assert) => {
+    start(game, 40);
+    await game.frames(1);
+    ask(game, 16);
+    await game.frames(30);
+    assert.equal(game.flag("PlayerStatus.MaxLife"), 16);
+    assert.equal(game.flag("PlayerStatus.Life"), 16);
+  },
+  "the hearts by their flag take his life down with them too": async (game, assert) => {
+    start(game, 40);
+    game.setFlag("Test.Via", 1);
+    await game.frames(1);
+    ask(game, 16);
+    await game.frames(30);
+    assert.equal(game.flag("PlayerStatus.MaxLife"), 16);
+    assert.equal(game.flag("PlayerStatus.Life"), 16);
+  },
+  "more hearts by their flag, then filled by the life's in the same frame": async (game, assert) => {
+    const w = watching(game);
+    start(game, 12);
+    game.setFlag("Test.Via", 1);
+    await game.frames(1);
+    ask(game, 80, 80);
+    await game.frames(2);
+    assert.deepEqual(seenBy(w).at(-1), [80, 80], "read by a mod the next frame: " + JSON.stringify(seenBy(w).slice(-2)));
+  },
+  "a life of 0 is his defeat, through his life component, and is not undone": async (game, assert) => {
+    start(game, 12);
+    game.setFlag("Test.Kill", 1);
+    await game.frames(1);
+    ask(game, 0);
+    await game.frames(10);
+    assert.deepEqual(game.logs, [], "nothing thrown");
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [12, 0]);
+    await game.turnOff();
+    await game.frames(4);
+    assert.equal(game.flag("PlayerStatus.Life"), 0, "a defeat stays");
+  },
+  "a life written alone is kept by the game's copy of his life component, and undone with the mod": async (game, assert) => {
+    start(game, 40);
+    await game.frames(1);
+    ask(game, 0, 8);
+    await game.frames(30);
+    // (the fake game copies his life component into the flag each frame, as the game does: a flag written alone would
+    //  be put back, so 8 held for 30 frames is the component's)
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 8]);
+    await game.turnOff();
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 40], "his life as it was");
+  },
+  "the mod off after it lowered the hearts: the hearts back first, his life never above them": async (game, assert) => {
+    const w = watching(game);
+    start(game, 40);
+    await game.frames(1);
+    ask(game, 16);
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [16, 16]);
+    await game.turnOff();
+    await game.frames(6);
+    const seen = seenBy(w);
+    assert.ok(seen.every(([max, life]) => life <= max), JSON.stringify(seen));
+    assert.deepEqual(seen.at(-1), [40, 40], "both as they were");
+  },
+  "the mod off after the game lowered the hearts it raised: his life put back no higher than them": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 40, 40);
+    await game.frames(4);
+    game.setPlayer({ maxLife: 8 });
+    await game.frames(1);
+    await game.turnOff();
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [8, 8],
+      "the game's hearts kept; his life back down to 12, held to them");
+  },
+  "the mod off after the game healed him above the hearts it gave back: his life down first, never above them": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    ask(game, 40);
+    await game.frames(4);
+    game.setPlayer({ life: 40 });
+    await game.frames(2);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 40], "healed by the game");
+    await game.turnOff();
+    const seen = [[game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]];
+    for (let i = 0; i < 6; i++) {
+      await game.frames(1);
+      seen.push([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")]);
+    }
+    assert.ok(seen.every(([max, life]) => life <= max), JSON.stringify(seen));
+    assert.deepEqual(seen.at(-1), [12, 12], "the hearts as they were, his life taken down to them");
+  },
+  "refused whole when his life cannot be queued, taken with room for it": async (game, assert) => {
+    // (fewer hearts bring his life down with them: the call needs 2 of the mod's 64 actor writes a frame)
+    start(game, 40);
+    game.setActor("o", { type: "Enemy_Octorok", life: 200, maxLife: 200 });
+    await game.frames(1);
+    game.setFlag("Test.Hits", 63);
+    ask(game, 16);
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [40, 40], "nothing written");
+    assert.deepEqual(game.writes.map((w) => [w.flag, w.result]), [["PlayerStatus.MaxLife", "WriteRefusedError"]]);
+    game.setFlag("Test.Hits", 62);
+    ask(game, 16);
+    await game.frames(4);
+    assert.deepEqual([game.flag("PlayerStatus.MaxLife"), game.flag("PlayerStatus.Life")], [16, 16], "taken with 62");
+  },
+  "refused, not clamped: part of a heart, below 1, too many, a life over the new hearts": async (game, assert) => {
+    start(game, 12);
+    await game.frames(1);
+    for (const [max, life] of [[14, 0], [-4, 0], [84, 0], [16, 20]]) {
+      ask(game, max, life);
+      await game.frames(2);
+    }
+    assert.equal(game.flag("PlayerStatus.MaxLife"), 12);
+    assert.equal(game.logs.length, 4, JSON.stringify(game.logs));
+    assert.match(game.logs[0].text, /ArgumentError.*whole number of hearts/);
+    assert.deepEqual(game.writes.map((w) => w.result), ["ArgumentError", "ArgumentError", "ArgumentError", "ArgumentError"]);
+  },
+};"#,
+    );
+    let manifest = MANIFEST
+        .replace(r#"["state.read","#, r#"["state.read", "state.write", "actors.read", "actors.write","#)
+        .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    // (the watcher: what a mod reads of his hearts and life in its update, each frame)
+    s.write(
+        "watch/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/watch", "name": "Watch", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read"] }"#,
+        ),
+    );
+    s.write(
+        "watch/src/main.js",
+        r#"import { flags, update } from "longshot/game";
+import log from "longshot/log";
+update.on(() => log.info(`seen ${flags.get("PlayerStatus.MaxLife")} ${flags.get("PlayerStatus.Life")}`));"#,
+    );
+    let r = run_dir(&s, None);
+    for t in r.tests.iter() {
+        assert_eq!(t.status, Status::Passed, "{r:#?}");
+    }
+    assert_eq!(r.tests.len(), 12, "{r:#?}");
+}
+
 /// A counter (an Int flag other than Link's life and magic) written with `flags.set` goes through the game's Int adder
 /// (#3766), so the fake game has one: each write is taken, and the test reads the value back, up, down and by a
 /// difference past the adder's 32 bits (given in parts, in order).
@@ -1570,6 +1780,92 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
     s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#)));
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
+}
+
+/// `game.ui.maps()` lists under each map root its own anchors only, a mod's two roots each with theirs; and no map is
+/// read while no root asks for it (the minimap up, no root for it: no view).
+#[test]
+fn each_map_root_lists_its_own_anchors() {
+    let s = a_mod(
+        "map-roots",
+        r#"import { Box, MapAnchor, Text, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const one = (x) => jsx(Box, { children: jsx(MapAnchor, { at: { page: "Field", xz: [x, 0] }, children: jsx(Text, { children: "a" }) }) });
+globalThis.a = mount(one(10), { surface: "map", map: "pause" });
+globalThis.b = mount(one(20), { surface: "map", map: "pause" });"#,
+        r#"export default {
+  "own anchors": async (game, assert) => {
+    game.map.minimap("Field");
+    await game.frames(2);
+    assert.equal(game.ui.maps().minimap, null, "the minimap up, no root for it: not read");
+    game.map.open("Field");
+    await game.frames(2);
+    const m = game.ui.maps();
+    assert.equal(m.roots.length, 2);
+    const xs = m.roots.map((r) => r.anchors.map((a) => Math.round(a.x)));
+    assert.deepEqual(xs.map((x) => x.length), [1, 1], `one each: ${JSON.stringify(m.roots)}`);
+    assert.deepEqual(xs.flat().sort(), [650, 660]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "own anchors").status, Status::Passed, "{r:#?}");
+}
+
+/// A map root (`surface: "map"`) mounts with `ui.hud`, its MapAnchors' props checked as they render, and shows on the
+/// fake game's pause map with its anchors on their spots; `game.ui.maps()` lists it, hidden while no map is up (its anchors placed once the fake game has a map up).
+#[test]
+fn a_map_root_mounts_and_is_listed_hidden_while_no_map_is_up() {
+    let s = a_mod(
+        "map-root",
+        r#"import { Box, MapAnchor, MapSide, Text, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const panel = jsx(Box, { children: [
+  jsx(MapAnchor, { at: { page: "Field", xz: [10, -4] }, floor: 1, children: jsx(Text, { children: "here" }) }, "a"),
+  jsx(MapAnchor, { marker: { layer: "notes", id: 3 }, offset: [0, -24], children: jsx(Text, { children: "note" }) }, "b"),
+  jsx(MapAnchor, { at: { pos: { x: 1, y: 2, z: 3 } }, children: jsx(Text, { children: "Link" }) }, "c"),
+  jsx(MapSide, { side: "left", children: jsx(Text, { children: "side" }) }, "d"),
+] });
+globalThis.handle = mount(panel, { surface: "map", map: "both" });"#,
+        r#"import { MapAnchor, Box, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+import { has } from "longshot";
+export default {
+  "the map root": async (game, assert) => {
+    await game.frames(2);
+    const m = game.ui.maps();
+    assert.equal(m.roots.length, 1, "one map root");
+    // (the fake game's map screens are down until a test puts one up)
+    if (!m.pause && !m.minimap) {
+      assert.equal(m.roots[0].on, null, "no map up: hidden");
+      assert.deepEqual(m.roots[0].anchors, [], "and nothing placed");
+    }
+    assert.equal(game.ui.findAll({ kind: "MapAnchor" }).length, 3, "its anchors in the tree");
+    assert.ok(has("ui.surface.map") && has("ui.surface.minimap"), "the fake game draws the map surfaces");
+    // (the pause map up on Field, 1 px a metre from (640, 360): the root on it, its two anchors with a spot placed (the
+    //  marker's layer is none of the mod's), the point of the world on the page pageAt gives)
+    game.map.places({ "*": { page: "Field" } });
+    game.map.open("Field");
+    await game.frames(2);
+    const up = game.ui.maps();
+    assert.ok(up.pause && !up.pause.round, "the pause map up");
+    assert.equal(up.roots[0].on, "pause");
+    const at = up.roots[0].anchors.map((a) => [Math.round(a.x), Math.round(a.y)]).sort();
+    assert.deepEqual(at, [[641, 363], [650, 356]], `each on its spot: ${JSON.stringify(up.roots[0].anchors)}`);
+    game.map.open(null);
+    await game.frames(2);
+    assert.equal(game.ui.maps().roots[0].on, null, "the map closed: hidden");
+    // (what an anchor refuses, as it renders)
+    assert.throws(() => MapAnchor({ at: { page: "Field", xz: [0, 0] }, marker: { layer: "a", id: "b" } }), /one of them/);
+    assert.throws(() => MapAnchor({ at: { xz: [0, 0] } }), /give its page/);
+    assert.throws(() => MapAnchor({ at: { page: "Field", xz: [0, 0] }, floor: 1.5 }), /whole number/);
+    assert.throws(() => mount(jsx(Box, {}), { surface: "hud", map: "pause" }), /surface "map"/);
+    assert.throws(() => mount(jsx(Box, {}), { surface: "map", map: "world" }), /"pause"/);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the map root").status, Status::Passed, "{r:#?}");
 }
 
 /// `game.ui.wheel` turns the mouse wheel as the renderer gives it to the UI: over a node it scrolls the Scroll under
@@ -3125,8 +3421,8 @@ export default {
     assert.equal(line("pots"), "a1 Obj_Pot Item_Two", "the actor filter reads the changed actor");
     assert.deepEqual(said("redLife"), { LifeParameters: { MaxLife: 12, Regen: 0, Kind: "strong" } },
       "a new actor's component: its copy's, changed");
-    assert.deepEqual(said("redInfo"), { __RowId: red, ActorName: red, Speed: 7, Weight: { $mul: 2 } },
-      "a new actor's row: its copy's, its ActorName its own, set (a relative value is put in a row as it is)");
+    assert.deepEqual(said("redInfo"), { __RowId: red, ActorName: red, Speed: 7, Weight: 6 },
+      "a new actor's row: its copy's, its ActorName its own, set (a relative value changes the copy's number)");
     assert.deepEqual(said("redGame"), { __RowId: red, Anims: [{ Frame: 1 }, { Frame: 3 }] }, "a path into the row");
     assert.deepEqual(said("keeseLife"), { LifeParameters: { MaxLife: 2 } }, "a changed game actor's component, $mul");
     assert.deepEqual(said("keeseInfo"), { __RowId: "Enemy_Keese", Speed: 5 }, "a changed game actor's row");
@@ -3197,6 +3493,63 @@ actor({ id: "Esc", from: "Enemy_Tilde", components: { Life: { "LifeParameters/A~
     );
     let r = run_dir(&s, None);
     let t = status_of(&r, "layered reads");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// The content module's sync reads (`read.rowSync`, `placementsSync`, `mapParamSync`) answer at the call from the
+/// test's `contentData`, as its entry's reads do, and the module declares from them; in the mod's own script they are
+/// a ContextError (docs/modding/content.md, "Reading the game's data").
+#[test]
+fn the_content_modules_sync_reads_answer_from_the_tests_data() {
+    let s = a_mod(
+        "content-sync",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+let n = 0;
+update.on(() => {
+  if (++n !== 1) return;
+  try { read.rowSync("ActorInfo", "Enemy_Octorok"); log.info("entry read"); } catch (e) { log.info(`entry ${e.name}`); }
+});"#,
+        r#"export default {
+  "sync reads": async (game, assert) => {
+    game.contentData({
+      tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", Speed: 4 }] },
+      placements: { Map_A: [
+        { id: "00000000000000a1", actor: "Obj_Chest", params: { Drop__DropActor: "Item_One" } },
+        { id: "00000000000000b1", actor: "Obj_Rock" },
+      ] },
+      mapParams: { Map_A: { TBox: [{ InstanceID: "00000000000000a1" }] } },
+    });
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.equal(game.content.error, null);
+    assert.equal(Object.keys(game.content.names).sort().join(","), "Drops1,NoRow,Page1,Speed4");
+    assert.ok(game.logs.some((l) => l.text === "entry ContextError"), JSON.stringify(game.logs.map((l) => l.text)));
+  },
+};"#,
+    );
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            &MANIFEST
+                .replace("\"ui.hud\"", "\"content.add\", \"content.read\"")
+                .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"),
+        ),
+    );
+    s.write(
+        "src/content.js",
+        r#"import { item, read } from "longshot/content";
+const row = read.rowSync("ActorInfo", "Enemy_Octorok");
+item({ id: `Speed${row.Speed}`, from: "Item_Test" });
+const drops = read.placementsSync("Map_A", { param: "Drop__DropActor" }) ?? [];
+item({ id: `Drops${drops.length}`, from: "Item_Test" });
+const page = read.mapParamSync("Map_A");
+item({ id: page === null ? "NoPage" : `Page${page.TBox.length}`, from: "Item_Test" });
+if (read.rowSync("ActorInfo", "Enemy_None") === null) item({ id: "NoRow", from: "Item_Test" });"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "sync reads");
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
@@ -4051,4 +4404,95 @@ export default {
     s.write("mod.toml", crate::testing::toml_of(&manifest));
     let r = run_dir(&s, None);
     assert_eq!(r.counts(), (10, 0, 0), "{r:#?}");
+}
+
+/// `content.read` in a mod's worker (docs/modding/workers.md): the worker reads under the grant its mod held as it
+/// started it, through the same reader as its mod, and each answer settles at the worker's next turn, within the
+/// fake game's frame (a one-frame assertion holds whatever the scheduling).
+#[test]
+fn a_worker_reads_the_game_s_data() {
+    let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "content.read"] }"#;
+    let s = Scratch::new("worker-reads");
+    s.write("mod.toml", crate::testing::toml_of(manifest));
+    s.write(
+        "src/main.js",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+import { start } from "longshot/worker";
+const w = start("src/w.js");
+w.message.on((m) => log.info(`got ${JSON.stringify(m)}`));
+w.error.on((e) => log.warn(`worker: ${e.message}`));
+let n = 0;
+update.on(() => { if (++n === 2) w.post({ mine: read.version() }); });"#,
+    );
+    s.write(
+        "src/w.js",
+        r#"import { read } from "longshot/content";
+import { parent } from "longshot/worker";
+parent.message.on(async ({ mine }) => {
+  const row = await read.row("ActorInfo", "Enemy_Octorok");
+  const name = await read.actorName("Enemy_Octorok");
+  const missing = await read.row("ActorInfo", "Enemy_None");
+  parent.post({ speed: row.Speed, name, missing, version: read.version() === mine });
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "the worker's reads come back": async (game, assert) => {
+    game.contentData({
+      tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", Speed: 3 }] },
+      texts: { USen: { "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } },
+      language: "en-US",
+    });
+    game.enterMap("test-field");
+    // (posted at the second frame; the worker's three reads, one after another, and its answer all in the third:
+    //  the frame waits for a worker's reads and the turns they give it)
+    await game.frames(2);
+    assert.deepEqual(game.logs.filter((l) => l.text.startsWith("got ")), []);
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("got ") || t.startsWith("worker: ")),
+      ['got {"speed":3,"name":"Octorok","missing":null,"version":true}']);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the worker's reads come back").status, Status::Passed, "{r:#?}");
+}
+
+/// A worker reads under its mod's grant: a mod without `content.read` has a worker that is refused, as it would be.
+#[test]
+fn a_worker_of_a_mod_without_content_read_is_refused() {
+    let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read"] }"#;
+    let s = Scratch::new("worker-no-read");
+    s.write("mod.toml", crate::testing::toml_of(manifest));
+    s.write(
+        "src/main.js",
+        r#"import log from "longshot/log";
+import { start } from "longshot/worker";
+const w = start("src/w.js");
+w.error.on((e) => log.warn(`worker: ${e.message}`));
+w.post({});"#,
+    );
+    s.write(
+        "src/w.js",
+        r#"import { read } from "longshot/content";
+import { parent } from "longshot/worker";
+parent.message.on(() => { read.version(); });"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "refused": async (game, assert) => {
+    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("worker: ")), 60);
+    const line = game.logs.find((l) => l.text.startsWith("worker: ")).text;
+    assert.ok(line.includes("PermissionError") && line.includes("content.read"), line);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "refused").status, Status::Passed, "{r:#?}");
 }

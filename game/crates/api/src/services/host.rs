@@ -627,6 +627,14 @@ pub enum ReadJob {
         /// With its tags.
         tags: bool,
     },
+    /// What the game shows of an item ([`content::read::item`]'s shape): its name under its alias, its icon, its
+    /// alias and what it bundles, from its pack.
+    Item {
+        /// The name's language, as for a text.
+        language: Option<String>,
+        /// The item's actor.
+        actor: String,
+    },
     /// A map's place name.
     MapName {
         /// The language.
@@ -696,6 +704,11 @@ pub trait ContentReader: Send + Sync {
     /// that language) or a `HostError` for a file that cannot be read.
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
 
+    /// The language a read with none reads in (the game's own): one of `content.read.version`'s parts.
+    fn language(&self) -> String {
+        host_sys::info::game_language()
+    }
+
     /// The read's answer sent in parts through `out`, for a job whose answer is an array it makes in parts (a map's
     /// placements): `Some(Ok(true))` sent (its last part, or stopped as `out` said), `Some(Ok(false))` nothing of that
     /// name (null), `Some(Err(..))` why it failed (the parts before it dropped); `None` when it reads that job whole
@@ -707,6 +720,23 @@ pub trait ContentReader: Send + Sync {
     ) -> Option<Result<bool, (crate::error::ErrorClass, String)>> {
         let _ = (job, out);
         None
+    }
+}
+
+/// What the content module's sync reads (`read.placementsSync`, `rowSync`, `mapParamSync`) read with, at the call:
+/// the loader's ordered view in the game (`crate::loader::view`, the game's files with the changes of the mods above
+/// the running one), a fake game's data in a mod's tests ([`ReaderStage`]). On the thread the stage runs on.
+pub trait StageReader {
+    /// The read's answer, as [`ContentReader::read`] gives it: the value's JSON text, `None` for null, or why not.
+    fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
+}
+
+/// A [`ContentReader`] as the content module's sync reads' reader: it answers them as it answers the entry's reads.
+pub struct ReaderStage(pub Arc<dyn ContentReader>);
+
+impl StageReader for ReaderStage {
+    fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)> {
+        self.0.read(job)
     }
 }
 
@@ -756,6 +786,9 @@ pub struct Drawn {
     pub models: bool,
     /// The renderer applies the program hooks (`game_program_hooks`, `game_programs_seen`): `gfx.programs`.
     pub programs: bool,
+    /// A stand-in draws the map screens ([`Hosts::map`], the fake game's): `longshot/map` and `longshot/navi` are here
+    /// whatever map sites the build places. The game's own map is `game_core::map`'s to say (false here).
+    pub map: bool,
 }
 
 /// One cheat a folder brings, as the Mods tab lists it (the cheats system mod's list).
@@ -838,6 +871,8 @@ pub struct Hosts {
     pub shaders: Option<Arc<dyn ShaderCompiler>>,
     /// The settings as this run started with them (none: the start's are taken to be today's).
     pub at_start: Option<Arc<dyn SettingsAtStart>>,
+    /// A stand-in for the game's map screens (`mod test`'s fake map; none: the game's own, `game_core::map`).
+    pub map: Option<Arc<dyn super::map::MapGame>>,
 }
 
 /// The game's settings as this run started with them, beside today's (`longshot-game`'s snapshots): what a setting
