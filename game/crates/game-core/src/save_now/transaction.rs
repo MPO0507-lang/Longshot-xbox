@@ -62,7 +62,7 @@ enum Stage {
     Ambiguous,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Watch {
     target: Target,
     paused: bool,
@@ -112,10 +112,12 @@ pub fn rejected() {
 pub fn chosen(target: Target) -> bool {
     let mut guard = watch();
     let Some(w) = guard.as_mut() else { return false };
-    if w.stage != Stage::Choosing || target != w.target {
+    if w.paused || w.stage != Stage::Choosing || target.master != w.target.master {
         w.stage = Stage::Ambiguous;
         return false;
     }
+    // Only the live request supplies the reuse window. A recent autosave can win over a free slot.
+    w.target = target;
     w.stage = Stage::Writer;
     true
 }
@@ -146,8 +148,6 @@ pub fn mapped(file: u32, master: bool) {
 pub(super) struct Ticket {
     before: SaveProgress,
     storage: StorageReceipt,
-    target: Target,
-    paused: bool,
     refreshing: bool,
 }
 
@@ -194,11 +194,11 @@ impl Ticket {
         };
         SUBMITTING.set(false);
         result?;
-        Ok(Self { before, storage, target, paused, refreshing: false })
+        Ok(Self { before, storage, refreshing: false })
     }
 
-    fn committed(&self, stage: Stage, p: SaveProgress, storage: StorageReceipt) -> Result<bool, Why> {
-        let slot = self.target.file as i32;
+    fn committed(&self, stage: Stage, target: Target, p: SaveProgress, storage: StorageReceipt) -> Result<bool, Why> {
+        let slot = target.file as i32;
         let next = self.before.begun.checked_add(1).ok_or(Why::Other)?;
         if stage == Stage::Rejected {
             return Err(Why::NoSlot);
@@ -243,16 +243,15 @@ impl Ticket {
         p: SaveProgress,
         storage: StorageReceipt,
     ) -> Result<bool, Why> {
-        let stage = watch().as_ref().map(|w| w.stage).ok_or(Why::Other)?;
-        if self.paused && crate::pause::types() != Some(crate::pause::PauseType::Game.bit()) {
+        let Watch { target, paused, stage } = (*watch()).ok_or(Why::Other)?;
+        if paused && crate::pause::types() != Some(crate::pause::PauseType::Game.bit()) {
             return Err(Why::Other);
         }
-        if !self.committed(stage, p, storage)? {
+        if !self.committed(stage, target, p, storage)? {
             return Ok(false);
         }
-        if self.paused
-            && !(SLOTS.get().ok_or(Why::Other)?.refresh)(caller, self.target, &mut self.refreshing)
-                .map_err(unavailable)?
+        if paused
+            && !(SLOTS.get().ok_or(Why::Other)?.refresh)(caller, target, &mut self.refreshing).map_err(unavailable)?
         {
             return Ok(false);
         }
@@ -274,13 +273,7 @@ mod tests {
     const TARGET: Target = Target { logical: 7, file: 15, master: true, record: 1 };
 
     fn ticket() -> Ticket {
-        Ticket {
-            before: SaveProgress::default(),
-            storage: StorageReceipt::default(),
-            target: TARGET,
-            paused: true,
-            refreshing: false,
-        }
+        Ticket { before: SaveProgress::default(), storage: StorageReceipt::default(), refreshing: false }
     }
 
     #[test]
@@ -292,6 +285,14 @@ mod tests {
             *watch() = Some(Watch { target: TARGET, paused, stage: Stage::Choosing });
             let bound = chosen(choice);
             let actual = watch().as_ref().unwrap().target;
+            if accepted {
+                let mut owner = watch().as_ref().copied().unwrap();
+                owner.mapped(14, true, false);
+                let p = SaveProgress { begun: 1, done: 1, begun_slot: 14, done_slot: 14, ..SaveProgress::default() };
+                let receipt = StorageReceipt { serial: 1, slot: 14, idle: true, ..StorageReceipt::default() };
+                assert_eq!(ticket().committed(owner.stage, owner.target, p, receipt), Ok(true));
+                assert_eq!(ticket().committed(owner.stage, TARGET, p, receipt), Err(Why::Other));
+            }
             let duplicate = chosen(TARGET);
             finish();
             assert_eq!(bound, accepted);
@@ -325,7 +326,7 @@ mod tests {
     fn a_commit_requires_the_expected_slot_and_completed_mod_writes() {
         let p = SaveProgress { begun: 1, done: 1, begun_slot: 15, done_slot: 15, ..SaveProgress::default() };
         let storage = StorageReceipt { serial: 1, slot: 15, idle: true, failures: 0, pending: false };
-        let verify = |p, storage| ticket().committed(Stage::Mapped, p, storage);
+        let verify = |p, storage| ticket().committed(Stage::Mapped, TARGET, p, storage);
         assert_eq!(verify(p, storage), Ok(true));
         assert_eq!(verify(p, StorageReceipt::default()), Ok(false));
         assert_eq!(verify(p, StorageReceipt { idle: false, ..storage }), Ok(false));
@@ -333,20 +334,20 @@ mod tests {
         assert_eq!(verify(p, StorageReceipt { slot: 14, ..storage }), Err(Why::Other));
         assert_eq!(verify(SaveProgress { done_slot: -1, ..p }, storage), Err(Why::Other));
         assert_eq!(verify(SaveProgress { begun: 2, done: 2, ..p }, storage), Err(Why::Other));
-        assert_eq!(ticket().committed(Stage::Choosing, p, storage), Err(Why::Other));
+        assert_eq!(ticket().committed(Stage::Choosing, TARGET, p, storage), Err(Why::Other));
     }
 
     #[test]
     fn only_a_matching_file_error_explains_a_failed_save() {
         let storage = StorageReceipt::default();
         let p = SaveProgress { open_failures: 1, open_failed_slot: 15, ..SaveProgress::default() };
-        assert_eq!(ticket().committed(Stage::Mapped, p, storage), Err(Why::OpenFailed));
+        assert_eq!(ticket().committed(Stage::Mapped, TARGET, p, storage), Err(Why::OpenFailed));
         assert_eq!(
-            ticket().committed(Stage::Mapped, SaveProgress { open_failed_slot: 12, ..p }, storage),
+            ticket().committed(Stage::Mapped, TARGET, SaveProgress { open_failed_slot: 12, ..p }, storage),
             Err(Why::Other)
         );
         let p = SaveProgress { commit_failures: 1, commit_failed_slot: 15, ..SaveProgress::default() };
-        assert_eq!(ticket().committed(Stage::Mapped, p, storage), Err(Why::CommitFailed));
-        assert_eq!(ticket().committed(Stage::Ambiguous, p, storage), Err(Why::Other));
+        assert_eq!(ticket().committed(Stage::Mapped, TARGET, p, storage), Err(Why::CommitFailed));
+        assert_eq!(ticket().committed(Stage::Ambiguous, TARGET, p, storage), Err(Why::Other));
     }
 }
