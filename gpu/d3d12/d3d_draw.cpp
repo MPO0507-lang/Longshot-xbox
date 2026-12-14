@@ -45,6 +45,7 @@
 #include <array>
 #include <immintrin.h>   // (_mm_sfence: page_view)
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstring>
 #include <deque>
@@ -55,6 +56,7 @@
 #include <unordered_set>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 namespace d3d {
@@ -3240,6 +3242,55 @@ struct Retired {
 };
 std::deque<Retired> retired;         // (replay_mu) the blobs' pipelines put out of use, oldest first
 
+/// The pipelines the GPU is done with, released on a thread of their own. Intel's driver may keep a Release for seconds:
+/// made at the present under replay_mu, they held the picture and the game for 1.4 to 76 s, 16 times in 20 minutes with a map
+/// load every 25 s or so (A750)
+struct PipesFreed {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<ID3D12PipelineState*> waiting;   // (mu) a reference each, oldest first
+    size_t left = 0;                            // (mu) waiting, and the one being released
+    bool started = false;                       // (mu)
+};
+PipesFreed& pipes_freed() {
+    static PipesFreed* f = new PipesFreed;   // (kept for the run: its thread outlives the statics)
+    return *f;
+}
+void pipes_freed_main() {
+    PipesFreed& f = pipes_freed();
+    std::unique_lock<std::mutex> lk(f.mu);
+    for (;;) {
+        f.cv.wait(lk, [&] { return !f.waiting.empty(); });
+        ID3D12PipelineState* pso = f.waiting.front();
+        f.waiting.pop_front();
+        lk.unlock();
+        const auto t0 = std::chrono::steady_clock::now();
+        pso->Release();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        static int told = 0;
+        if (ms >= 1000 && told++ < 8)
+            logf("d3d12: the driver took %lld ms to release a pipeline (on a thread of its own: nothing waits for it)", (long long)ms);
+        lk.lock();
+        f.left--;
+    }
+}
+/// pso's last reference handed to that thread
+void pipe_free(ID3D12PipelineState* pso) {
+    PipesFreed& f = pipes_freed();
+    {
+        std::lock_guard<std::mutex> g(f.mu);
+        f.waiting.push_back(pso), f.left++;
+        if (!f.started) f.started = true, std::thread(pipes_freed_main).detach();   // (Longshot ends in ExitProcess: nothing joins it)
+    }
+    f.cv.notify_one();
+}
+size_t pipes_freed_left() {
+    PipesFreed& f = pipes_freed();
+    std::lock_guard<std::mutex> g(f.mu);
+    return f.left;
+}
+// (the end of the pipelines' release)
+
 /// (graphics_pipeline's job) pe, made from the store's blob: made again from its shaders (d) on the idle lane, nothing
 /// waiting, then put in place at a present
 void remake_later(Pipe* pe, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, uint64_t pkey) {
@@ -4333,7 +4384,7 @@ uint64_t roots_hash() { return hash_of(root_hashes, 0x510e527fade682d1ull); }
 void pipes_remade(int64_t present) {
     const uint64_t done = dev.fence ? dev.fence->GetCompletedValue() : 0;
     while (!retired.empty() && retired.front().at <= done) {
-        retired.front().pso->Release();
+        pipe_free(retired.front().pso);
         retired.pop_front();
     }
     std::vector<Remade> made;
@@ -4430,7 +4481,7 @@ std::string pipelines_line() {
     char b[300];
     snprintf(b, sizeof b, "pipelines: %zu graphics, %zu compute held, %zu put out of use not let go yet, %zu made again waiting, "
              "%lld let go unused and %lld made again after in the run",
-             graphics, compute, retired.size(), waiting, (long long)pipes_let_go_n, (long long)pipes_back_n);
+             graphics, compute, retired.size() + pipes_freed_left(), waiting, (long long)pipes_let_go_n, (long long)pipes_back_n);
     return b;
 }
 

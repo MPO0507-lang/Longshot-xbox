@@ -98,6 +98,8 @@ GOLDEN = {
 HARNESS = r"""
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -109,6 +111,7 @@ HARNESS = r"""
 #include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -135,14 +138,14 @@ constexpr HRESULT kRefused = (HRESULT)0x887E0003u;   // (D3D12_ERROR_DRIVER_VERS
 constexpr HRESULT kNotMade = (HRESULT)0x80070057u;   // (E_INVALIDARG)
 
 struct ID3D12PipelineState {
-    static int live;
+    static std::atomic<int> live;
     unsigned Release() {
         live--;
         delete this;
         return 0;
     }
 };
-int ID3D12PipelineState::live = 0;
+std::atomic<int> ID3D12PipelineState::live{0};
 
 static int fails = 0;
 #define EXPECT(ok, ...)                                                                                                     \
@@ -861,6 +864,12 @@ static void test_make(Rng& rng) {
 
 // ---------------------------------------------------------------- the store's pipelines made again
 
+/// The pipelines alive, once the releases' thread has made those handed to it
+static int live_now() {
+    while (pipes_freed_left()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return ID3D12PipelineState::live;
+}
+
 static ID3D12PipelineState* new_pso() {
     ID3D12PipelineState::live++;
     return new ID3D12PipelineState;
@@ -882,7 +891,7 @@ static void test_remade(Rng& rng) {
     const PipeKey key = pipe_key(g->d);
     kept.clear(), added.clear(), asked.clear(), logged.clear();
     kept[{key.a, key.b}] = random_blob(rng, 700);   // (the store has its blob: a remake must not take it)
-    const int live0 = ID3D12PipelineState::live;
+    const int live0 = live_now();
     // three pipelines the store's blobs made; the second's job has not ended yet
     Pipe pipes[3];
     ID3D12PipelineState* blobs[3];
@@ -900,31 +909,31 @@ static void test_remade(Rng& rng) {
     EXPECT(fd.graphics == 3 && fd.from_blob == std::vector<bool>({false, false, false}) && asked.empty() && added.empty(),
            "each made again from its shaders alone: not the store's blob, nothing asked of the store or kept");
     EXPECT(remakes_timed == 3, "each remake timed as one (kWorkRemade)");
-    EXPECT(ID3D12PipelineState::live == live0 + 6, "the remakes held until put in place");
+    EXPECT(live_now() == live0 + 6, "the remakes held until put in place");
     dev.signaled = 12;   // (lists executed since, which drew with the blobs' pipelines)
     pipes_remade(2);
     EXPECT(pipes[0].pso.p && pipes[0].pso.p != blobs[0] && pipes[2].pso.p && pipes[2].pso.p != blobs[2],
            "made again: in place of the blob's at the present");
     EXPECT(pipes[1].pso.p == blobs[1], "made again before its first making's job ended: the blob's stays for now");
-    EXPECT(ID3D12PipelineState::live == live0 + 6, "the blobs' pipelines held while the GPU may draw with them");
+    EXPECT(live_now() == live0 + 6, "the blobs' pipelines held while the GPU may draw with them");
     EXPECT(!said("made again from their shaders and in place"), "not all in place: nothing said yet");
     fence.completed = 11;
     pipes_remade(3);
-    EXPECT(ID3D12PipelineState::live == live0 + 6, "held until the GPU passed the work executed before their present");
+    EXPECT(live_now() == live0 + 6, "held until the GPU passed the work executed before their present");
     pipes[1].job->done = true;
     dev.signaled = 14;
     pipes_remade(4);
     EXPECT(pipes[1].pso.p && pipes[1].pso.p != blobs[1], "once its job ended, the next present puts it in place");
-    EXPECT(ID3D12PipelineState::live == live0 + 6, "none let go before the GPU passed them");
+    EXPECT(live_now() == live0 + 6, "none let go before the GPU passed them");
     EXPECT(said("3 of its graphics pipelines made again from their shaders and in place, at present 4"),
            "all in place: said, at the present that put the last");
     fence.completed = 12;
     pipes_remade(5);
-    EXPECT(ID3D12PipelineState::live == live0 + 4, "the two put out of use at fence 12 let go once the GPU passed it");
+    EXPECT(live_now() == live0 + 4, "the two put out of use at fence 12 let go once the GPU passed it");
     fence.completed = 14;
     pipes_remade(6);
     pipes_remade(7);
-    EXPECT(ID3D12PipelineState::live == live0 + 3, "the last let go once the GPU passed it, once");
+    EXPECT(live_now() == live0 + 3, "the last let go once the GPU passed it, once");
     {   // a remake the device refuses: the blob's stays, nothing waits for it
         Pipe p;
         p.job = std::make_shared<Job>();
@@ -940,7 +949,7 @@ static void test_remade(Rng& rng) {
         fd.without = 0;
     }
     for (Pipe& p : pipes) p.pso.reset();
-    EXPECT(ID3D12PipelineState::live == live0, "every pipeline let go once");
+    EXPECT(live_now() == live0, "every pipeline let go once");
     dev.dev = nullptr;
     dev.fence = nullptr;
 }
@@ -1037,7 +1046,7 @@ def wiring(fails, bodies, draw, store, internal, present):
     if "remake_later" in block(draw, "std::unique_ptr<Pipe> compute_pipe_make(", DRAW):
         fails.append("compute_pipe_make's job makes the store's compute pipelines again: they run as fast from the blob")
     # (RX_D3D12_RECORDER's settle may come between: it opens no list)
-    if not re.search(r"= cmd_flush\(\);\n(?:\s*//[^\n]*\n|\s*rec::settle\(\);\n)*\s*pipes_remade\(number\);", present):
+    if not re.search(r"= cmd_flush\(\);\n(?:\s*//[^\n]*\n|\s*rec::settle\(\);\n|\s*parts\[3\] = work_clock\(\);\n)*\s*pipes_remade\(number\);", present):
         fails.append("d3d_present.cpp: pipes_remade is not called right after the present's cmd_flush (no list open): a list "
                      "still open could draw with a pipeline let go")
     # The root signatures in the stamp: each hashed as serialized, before it is made

@@ -21,6 +21,7 @@ pipes_let_go, pipelines_line, pipe_made, and the compute stages' lookup (compute
   - one let go and asked for again (graphics_pipeline's lookups, the memo's and the key's, and a compute stage's): its job
     queued again (a compute stage's ahead of the queue when the dispatch's is, and waited for as one it started), the same
     Pipe, with a new pso once that job ran, counted as made again; asked for again, nothing is queued;
+  - a present waits for no release: the driver may keep one for seconds, so a thread of its own makes them;
   - the video memory line counts only the pipelines with a pso, and those let go and made again;
   - RX_D3D12_PIPES_UNUSED=0: nothing is let go;
   - while VRAM is over 85% of its budget (vram_over, textures_frame's look), those unused in
@@ -57,11 +58,14 @@ HARNESS = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -70,10 +74,14 @@ typedef long HRESULT;
 #define SUCCEEDED(hr) ((HRESULT)(hr) >= 0)
 #define FAILED(hr) ((HRESULT)(hr) < 0)
 struct ID3D12RootSignature {};
+std::atomic<int> release_ms{0};
 struct ID3D12PipelineState {
     int made_from = 0;   // (the stand-in device's: which job made it)
     int released = 0;
-    void Release() { released++; }
+    void Release() {
+        if (release_ms) std::this_thread::sleep_for(std::chrono::milliseconds(release_ms));   // (a driver that keeps it)
+        released++;
+    }
 };
 struct D3D12_SHADER_BYTECODE {
     const void* pShaderBytecode;
@@ -321,7 +329,13 @@ int main(int argc, char** argv) {
     for (auto& p : psos) released += p.released;
     expect(released == 0, "not released before the fence passed the lists that may have drawn with them");
     fence.completed = 40;
+    release_ms = 300;   // (Intel's kept one for seconds: the present that lets them go waits for none)
+    const auto t0 = std::chrono::steady_clock::now();
     presents(7261, 7262);
+    expect(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(250), "a present waits for no release of the driver's");
+    expect(pipelines_line().find("4 put out of use not let go yet") != std::string::npos, "those being released are still counted");
+    while (pipes_freed_left()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    release_ms = 0;
     released = 0;
     int twice = 0;
     for (auto& p : psos) released += p.released, twice += p.released > 1;
