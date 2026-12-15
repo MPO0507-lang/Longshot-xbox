@@ -312,7 +312,10 @@ type XZ = readonly [number, number];
  *  to Zora's River, `side` the ways to the other places, `back` the exits that lead back to Kokiri Forest. `theater`
  *  is the Deku Theater, a grotto drawn as no place (no grotto is): `stage`, under the ground just west of its hole,
  *  where its lines are done (the leader of the Deku Scrubs) and Link stands on the map when there. `labels`: a name, where it is, its colour, the side of the place it sits on and
- *  its distance from it in pixels, and the place a `{place}` in the name is (its name in the game's language). */
+ *  its distance from it in pixels, and the place a `{place}` in the name is (its name in the game's language).
+ *  `locked`: the ways off the way through a save can't take without one of their items, by the place their label
+ *  names, hidden until it has one: Goron City's (its boulder: bombs or the hammer), Zora's River's (a dive: a scale
+ *  that dives deeper than the one Link starts with). */
 export const WOODS = {
   view: { left: -62, right: 84, top: -104, bottom: 80 },
   clearings: [[0, 0], [24, 0], [24, -24], [48, -26], [48, -48], [48, -72], [24, -72], [14, -47], [-34, -4], [44, 10],
@@ -326,11 +329,20 @@ export const WOODS = {
   theater: { stage: [-10, -54.5] as XZ, lines: ["minigame.lost_wood.forest_stage_skull_mask",
       "minigame.lost_wood.forest_stage_mask_of_truth"] },
   labels: [[24, -84, "{place}", "#7fe08a", "up", 14, "SacredForestMeadow"],
-    [24, -31, "{place}", "#f5b450", "left", 8, "GoronCity"], [69, -26, "{place} (dive)", "#6cbcf5", "right", 10, "ZoraRiver"],
-    [0, 7, "From {place}", "#ffffff", "down", 14, "KokiriForest"], [-34, -4, "Skull Kid", "#e8dfc8", "up", 14],
-    [44, 10, "Skull Kids (ocarina)", "#e8dfc8", "right", 36], [-40, 62, "Bridge (chest, Deku Scrub)", "#e8dfc8", "right", 14],
+    [24, -31, "{place}", "#f5b450", "left", 8, "GoronCity"], [69, -26, "{place}", "#6cbcf5", "right", 10, "ZoraRiver"],
+    [0, 7, "{place}", "#ffffff", "down", 14, "KokiriForest"], [-34, -4, "Skull Kid", "#e8dfc8", "up", 14],
+    [44, 10, "Skull Kids", "#e8dfc8", "right", 36], [-40, 62, "Bridge", "#e8dfc8", "right", 14],
   ] as [number, number, string, string, "up" | "down" | "left" | "right", number, string?][],
+  locked: {
+    GoronCity: ["IsGet.Item_BombBag_Small", "IsGet.Item_BombBag_Medium", "IsGet.Item_BombBag_Large", "IsGet.Item_Hammer"],
+    ZoraRiver: ["IsGet.Item_Scale_Silver", "IsGet.Item_Scale_Gold"],
+  } as Record<string, readonly string[]>,
 };
+
+/** The places WOODS.locked keeps hidden for a save, `has` telling whether it has an item (its IsGet flag set) */
+export function woodsHidden(has: (flag: string) => boolean): Set<string> {
+  return new Set(Object.entries(WOODS.locked).filter(([, items]) => !items.some(has)).map(([place]) => place));
+}
 
 /** The map's area key the Lost Woods' drawing is for */
 export const WOODS_AREA = "LostWood";

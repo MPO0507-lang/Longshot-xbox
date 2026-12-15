@@ -37,10 +37,8 @@
  "{n} feasible": "{n} possibili",
  "{n} done": "{n} fatti",
  "{n} total": "{n} in totale",
- "{place} (dive)": "{place} (tuffarsi)",
- "From {place}": "Da {place}",
  "Skull Kid": "Skull Kid",
- "Skull Kids (ocarina)": "Skull Kid (ocarina)",
- "Bridge (chest, Deku Scrub)": "Ponte (forziere, Deku)",
+ "Skull Kids": "Skull Kid",
+ "Bridge": "Ponte",
  "An exit that leads back to {place}": "Uscita che riporta a {place}"
 }

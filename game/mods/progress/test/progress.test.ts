@@ -10,7 +10,7 @@ import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
 import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, WINDOW_LEAST, areaMaps, areaOf, catalogueOf, cell, doorKey,
   bestMap, drawnWith, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints,
-  markLabel, marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, WOODS, woodsFit, zones }
+  markLabel, marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, WOODS, woodsFit, woodsHidden, zones }
   from "../src/view.ts";
 import type { Line, Show, State } from "../src/view.ts";
 import s_de from "../strings/de.json" with { type: "json" };
@@ -361,6 +361,14 @@ export default {
       for (const k of words)
         assert.ok(strings[k] && (!k.includes("{place}") || strings[k].includes("{place}")), `${lang}: "${k}"`);
     }
+    // (Goron City's way hidden until bombs or the hammer, Zora's River's until a scale that dives deeper)
+    const hidden = (items: string[]): string => [...woodsHidden((f) => items.includes(f))].sort().join(",");
+    assert.equal(hidden([]), "GoronCity,ZoraRiver", "nothing: both hidden");
+    assert.equal(hidden(["IsGet.Item_BombBag_Small"]), "ZoraRiver", "bombs: Goron City's shown");
+    assert.equal(hidden(["IsGet.Item_Hammer", "IsGet.Item_Scale_Silver"]), "", "the hammer and the silver scale: both shown");
+    assert.equal(hidden(["IsGet.Item_Scale_Gold"]), "GoronCity", "the golden scale: Zora's River's shown");
+    assert.ok(WOODS.labels.some((l) => l[6] === "GoronCity") && WOODS.labels.some((l) => l[6] === "ZoraRiver"),
+      "each hidden way has its label, hidden with it");
   },
 
   // (each point clamped into the box, then fanned round their middle: two of four fell back on one spot at the corner)

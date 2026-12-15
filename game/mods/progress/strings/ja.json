@@ -37,10 +37,8 @@
  "{n} feasible": "今取れる {n}",
  "{n} done": "済み {n}",
  "{n} total": "全 {n}",
- "{place} (dive)": "{place}（潜る）",
- "From {place}": "{place}から",
  "Skull Kid": "スタルキッド",
- "Skull Kids (ocarina)": "スタルキッド（オカリナ）",
- "Bridge (chest, Deku Scrub)": "橋（宝箱、デクナッツ）",
+ "Skull Kids": "スタルキッド",
+ "Bridge": "橋",
  "An exit that leads back to {place}": "{place}に戻る出口"
 }

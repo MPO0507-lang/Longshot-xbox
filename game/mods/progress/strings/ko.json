@@ -37,10 +37,8 @@
  "{n} feasible": "가능 {n}",
  "{n} done": "완료 {n}",
  "{n} total": "전체 {n}",
- "{place} (dive)": "{place} (잠수)",
- "From {place}": "{place}에서",
  "Skull Kid": "스탈키드",
- "Skull Kids (ocarina)": "스탈키드 (오카리나)",
- "Bridge (chest, Deku Scrub)": "다리 (보물상자, 데쿠)",
+ "Skull Kids": "스탈키드",
+ "Bridge": "다리",
  "An exit that leads back to {place}": "{place}(으)로 돌아가는 출구"
 }
