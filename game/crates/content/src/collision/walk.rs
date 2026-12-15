@@ -224,10 +224,10 @@ impl Ground {
                 {
                     todo.push_back((to, k));
                 }
-                for k in walk..top {
+                for (k, g) in floors.iter().enumerate().take(top).skip(walk) {
                     // (a ledge is climbed over its low face, not through a wall at the height he lands at)
                     work = work.saturating_add(cost);
-                    if !self.wall(cell, to, floors[k] + CHEST) && seen.insert((to, k)) {
+                    if !self.wall(cell, to, g + CHEST) && seen.insert((to, k)) {
                         todo.push_back((to, k));
                     }
                 }

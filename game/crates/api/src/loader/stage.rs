@@ -686,7 +686,7 @@ impl Loader {
         rom: &dyn Rom,
         decoder: Option<&dyn AudioDecode>,
         c: &Content,
-        id: &str,
+        id: &ModId,
     ) -> Result<(), String> {
         let disk = self.cfg.disk.as_ref();
         let read =
