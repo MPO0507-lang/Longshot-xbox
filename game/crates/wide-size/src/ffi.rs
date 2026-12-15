@@ -83,6 +83,7 @@ pub unsafe extern "C" fn hos_wide_max_parse(text: *const c_char) -> f64 {
 
 /// [`crate::shown`]: the picture an output of `ow` x `oh` shows, worked out without the start's, for a screen of
 /// `sw` x `sh` (0 x 0: not known) and the Aspect ratio (`ultrawide`: the monitor's shape), to `*w` x `*h`.
+/// `headset`: the VR Headset row as the run started (not 0: on), which lets the picture be narrower than 5:4.
 /// `max_switch_px`: `HOS_WIDE_MAX_PX`'s value as the host read it (`hos_wide_max_env`, 0 when not set).
 ///
 /// # Safety
@@ -93,6 +94,7 @@ pub unsafe extern "C" fn hos_wide_shown(
     ow: c_uint,
     oh: c_uint,
     ultrawide: c_int,
+    headset: c_int,
     sw: c_int,
     sh: c_int,
     max_switch_px: f64,
@@ -101,8 +103,14 @@ pub unsafe extern "C" fn hos_wide_shown(
 ) {
     let side = |v: c_int| u32::try_from(v).unwrap_or(0);
     let max = crate::max_of(max_switch_px);
-    let size =
-        crate::shown((ow, oh), ultrawide != 0, (side(sw), side(sh)), max.unwrap_or(crate::WIDE_MAX_PX), max.is_some());
+    let size = crate::shown(
+        (ow, oh),
+        ultrawide != 0,
+        (side(sw), side(sh)),
+        max.unwrap_or(crate::WIDE_MAX_PX),
+        max.is_some(),
+        headset != 0,
+    );
     // SAFETY: the caller's contract.
     unsafe { put(size, w, h) };
 }

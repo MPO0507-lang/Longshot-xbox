@@ -52,11 +52,13 @@ impl Picture {
     /// own size when the game accepts it (7680 x 2160: `wide_size::wide_picture`) unless `max_set`, an explicit
     /// `HOS_WIDE_MAX_PX`. A screen narrower than 16:9 too, 16:10 to 5:4: the picture keeps the game's height and is
     /// narrower (taller at the smallest outputs, 640 wide at least: 640 x 512 from 640 x 360 at 5:4), the cameras take its ratio, and the HUD fills its width instead of a middle 16:9 wider than the
-    /// screen. The sizes are `wide_size`'s, exact: the menu's Output resolution says the same.
+    /// screen. For a `headset` (the VR Headset row, as the run started) the picture may be narrower than 5:4, down to
+    /// 3:4, square or taller too: an eye's shape (`wide_size::Ratio::clamp_for`). The sizes are `wide_size`'s, exact:
+    /// the menu's Output resolution says the same.
     #[must_use]
     #[allow(clippy::cast_possible_truncation, reason = "a picture's ratio and shares for the cameras: floats")]
-    pub fn for_screen(want: Ratio, output: (u32, u32), max_px: u64, max_set: bool) -> Option<Picture> {
-        let (ow, oh) = wide_size::picture(want, output, max_px, max_set)?;
+    pub fn for_screen(want: Ratio, output: (u32, u32), max_px: u64, max_set: bool, headset: bool) -> Option<Picture> {
+        let (ow, oh) = wide_size::picture(want, output, max_px, max_set, headset)?;
         let scene = wide_size::scene((ow, oh));
         let shape = f64::from(ow) / f64::from(oh);
         let squeeze = (SIXTEEN_NINE / shape).min(1.0) as f32;
@@ -211,13 +213,13 @@ mod tests {
 
     #[test]
     fn a_16_9_screen_has_the_games_picture() {
-        assert_eq!(Picture::for_screen(Ratio::GAME, (2560, 1440), WIDE_MAX_PX, false), None);
-        assert_eq!(Picture::for_screen(Ratio::NONE, (2560, 1440), WIDE_MAX_PX, false), None, "no screen known");
+        assert_eq!(Picture::for_screen(Ratio::GAME, (2560, 1440), WIDE_MAX_PX, false, false), None);
+        assert_eq!(Picture::for_screen(Ratio::NONE, (2560, 1440), WIDE_MAX_PX, false, false), None, "no screen known");
     }
 
     #[test]
     fn an_ultrawide_screen_keeps_the_height() {
-        let p = Picture::for_screen(Ratio::new(21, 9), (2560, 1440), WIDE_MAX_PX, false).unwrap();
+        let p = Picture::for_screen(Ratio::new(21, 9), (2560, 1440), WIDE_MAX_PX, false, false).unwrap();
         assert_eq!(p.out, (3360, 1440));
         assert_eq!(p.scene, (2520, 1080));
         assert!((p.ratio - 3360.0 / 1440.0).abs() < 1e-6);
@@ -231,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_narrower_screen_uses_the_whole_width() {
-        let p = Picture::for_screen(Ratio::new(4, 3), (2560, 1440), WIDE_MAX_PX, false).unwrap();
+        let p = Picture::for_screen(Ratio::new(4, 3), (2560, 1440), WIDE_MAX_PX, false, false).unwrap();
         assert_eq!(p.out, (1920, 1440));
         assert_eq!(p.scene, (1440, 1080));
         assert_eq!((p.squeeze, p.margin), (1.0, 0.0));
@@ -239,7 +241,7 @@ mod tests {
 
     #[test]
     fn an_output_of_its_own_shape_asks_for_it() {
-        let p = Picture::for_screen(Ratio::GAME, (2560, 1600), WIDE_MAX_PX, false).unwrap();
+        let p = Picture::for_screen(Ratio::GAME, (2560, 1600), WIDE_MAX_PX, false, false).unwrap();
         assert_eq!(p.out, (2560, 1600), "16:10 at the output's height");
         assert_eq!(p.scene, (1920, 1200));
     }
@@ -293,7 +295,7 @@ mod tests {
             ("5.333333", 2160, "7680x1440 5760x1080 5.3333 0.3333 0.3333"),
         ];
         for (want, height, expect) in cases {
-            let got = shape(Picture::for_screen(text(want), (height * 16 / 9, height), WIDE_MAX_PX, false));
+            let got = shape(Picture::for_screen(text(want), (height * 16 / 9, height), WIDE_MAX_PX, false, false));
             assert_eq!(got, expect, "ratio {want} at {height}");
         }
         // (an output of a 48:9 shape of its own: a surround, whatever the screen says)
@@ -304,7 +306,7 @@ mod tests {
             (7680, 2160, "7680x2160 5760x1620 3.5556 0.5000 0.2500"),
         ];
         for (width, height, expect) in surrounds {
-            let got = shape(Picture::for_screen(text("1.7778"), (width, height), WIDE_MAX_PX, false));
+            let got = shape(Picture::for_screen(text("1.7778"), (width, height), WIDE_MAX_PX, false, false));
             assert_eq!(got, expect, "explicit surround {width}x{height}");
         }
         // (HOS_WIDE_MAX_PX at 3840 x 2160's pixels, the cap before: 21:9 at the 4K output below native, and 48:9 at
@@ -317,7 +319,7 @@ mod tests {
             ("1.7778", (7680, 1440), "6528x1224 4896x918 5.3333 0.3333 0.3333"),
         ];
         for (want, output, expect) in capped {
-            let got = shape(Picture::for_screen(text(want), output, old_cap, true));
+            let got = shape(Picture::for_screen(text(want), output, old_cap, true, false));
             assert_eq!(got, expect, "HOS_WIDE_MAX_PX=8294400, ratio {want} at {output:?}");
         }
     }
@@ -334,7 +336,7 @@ mod tests {
             // (a 1.1 screen: 5:4 for a screen, its own shape for a headset)
             ("1.1", "1800x1440 1352x1080 1.2500 1.0000 0.0000", "1584x1440 1192x1080 1.1000 1.0000 0.0000"),
         ] {
-            let at = |headset| shape(Picture::for_screen(screen(want), (2560, 1440), WIDE_MAX_PX, false, headset));
+            let at = |headset| shape(Picture::for_screen(text(want), (2560, 1440), WIDE_MAX_PX, false, headset));
             assert_eq!(at(false), flat, "a screen of {want}");
             assert_eq!(at(true), headset, "a headset of {want}");
         }
@@ -343,8 +345,8 @@ mod tests {
             for height in [1080, 1440, 2160] {
                 let output = (height * 16 / 9, height);
                 assert_eq!(
-                    Picture::for_screen(screen(want), output, WIDE_MAX_PX, false, true),
-                    Picture::for_screen(screen(want), output, WIDE_MAX_PX, false, false),
+                    Picture::for_screen(text(want), output, WIDE_MAX_PX, false, true),
+                    Picture::for_screen(text(want), output, WIDE_MAX_PX, false, false),
                     "ratio {want} at {height}"
                 );
             }

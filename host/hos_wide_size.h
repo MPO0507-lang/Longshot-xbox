@@ -39,12 +39,28 @@ double hos_wide_max_parse(const char *text);
 
 /* The picture an output of ow x oh shows, worked out without the start's (hos_wide_out): its own shape when it has one
    (more than 1 % off 16:9), else the screen's (sw x sh, 0 x 0 not known) where the Aspect ratio follows it
-   (ultrawide), widened or narrowed when that is more than 1 % off 16:9 and wider than tall; otherwise the output
-   itself. At most HOS_WIDE_MAX_PX's pixels (max_switch_px, hos_wide_max_env's: 0 when not set) or 5120 x 2160's with the
+   (ultrawide), widened or narrowed when that is more than 1 % off 16:9 and wider than tall (for a headset, the VR
+   Headset row as the run started, of any shape: an eye's, down to 3:4); otherwise the output itself. At most HOS_WIDE_MAX_PX's pixels (max_switch_px, hos_wide_max_env's: 0 when not set) or 5120 x 2160's with the
    shape kept; an output already of that shape that the game accepts keeps its own pixels (7680 x 2160) unless
    HOS_WIDE_MAX_PX is set. */
-void hos_wide_shown(unsigned ow, unsigned oh, int ultrawide, int sw, int sh, double max_switch_px, unsigned *w,
-                    unsigned *h);
+void hos_wide_shown(unsigned ow, unsigned oh, int ultrawide, int headset, int sw, int sh, double max_switch_px,
+                    unsigned *w, unsigned *h);
+
+/* Whether the renderer is told the picture host/hos_main.c made (hos_wide_out, w x h; 0 x 0 none) rather than one worked out
+   here from the Output resolution and the screen (hos_wide_shown): where an output is chosen, the picture made is that
+   output's; a headset's picture (the VR Headset row as the run started) takes the eye's shape, which the screen here is
+   not, whatever the Output resolution. */
+static inline int hos_wide_reported(int chosen, int headset, unsigned w, unsigned h) {
+    return w && h && (chosen || headset);
+}
+
+/* Whether a shape w x h (a screen's, HOS_ASPECT's) is one only a headset's picture takes: the VR Headset row on as the run
+   started (headset) and narrower than 5:4, an eye's (square or taller too). Only there does the game's own size, none chosen,
+   take the screen's shape (hos_main.c); a screen's, and a headset's on a wider monitor, keeps the game's 16:9 (the Insert
+   menu's Output::eye, api services/output.rs). */
+static inline int hos_wide_eye(int headset, unsigned w, unsigned h) {
+    return headset && w && h && (uint64_t)w * 4 < (uint64_t)h * 5;
+}
 
 #ifdef __cplusplus
 }

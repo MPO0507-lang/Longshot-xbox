@@ -40,7 +40,7 @@ fn every_screens_picture() {
         ("3440:1440", 1080, "2584x1080 1936x810"),
     ];
     for (want, height, expect) in cases {
-        let got = shape(picture(ratio(want), (height * 16 / 9, height), WIDE_MAX_PX, false));
+        let got = shape(picture(ratio(want), (height * 16 / 9, height), WIDE_MAX_PX, false, false));
         assert_eq!(got, expect, "shape {want} at {height}");
     }
     // (an output of a 48:9 shape of its own: a surround, whatever the screen says; #2637: an output already
@@ -50,7 +50,7 @@ fn every_screens_picture() {
         ((7680, 1440), "7680x1440 5760x1080"),
         ((7680, 2160), "7680x2160 5760x1620"),
     ] {
-        assert_eq!(shape(picture(ratio("1.7778"), out, WIDE_MAX_PX, false)), expect, "explicit {out:?}");
+        assert_eq!(shape(picture(ratio("1.7778"), out, WIDE_MAX_PX, false, false)), expect, "explicit {out:?}");
     }
     // (HOS_WIDE_MAX_PX at 3840 x 2160's pixels, the cap before: 21:9 at the 4K output below native, and 48:9 at 1440
     // at its aligned 6528 x 1224)
@@ -61,7 +61,11 @@ fn every_screens_picture() {
         ("5.3333", (2560, 1440), "6528x1224 4896x918"),
         ("1.7778", (7680, 1440), "6528x1224 4896x918"),
     ] {
-        assert_eq!(shape(picture(ratio(want), out, old, true)), expect, "HOS_WIDE_MAX_PX=8294400, {want} at {out:?}");
+        assert_eq!(
+            shape(picture(ratio(want), out, old, true, false)),
+            expect,
+            "HOS_WIDE_MAX_PX=8294400, {want} at {out:?}"
+        );
     }
 }
 
@@ -72,9 +76,9 @@ fn a_tie_rounds_up_exactly() {
     let monitor = Ratio::of((3440, 1440));
     assert_eq!((monitor.num(), monitor.den()), (43, 18), "in lowest terms");
     assert_eq!(width(1080, monitor), 2584);
-    assert_eq!(picture(monitor, (1920, 1080), WIDE_MAX_PX, false), Some((2584, 1080)));
-    assert_eq!(shown((1920, 1080), true, (3440, 1440), WIDE_MAX_PX, false), (2584, 1080));
-    assert_eq!(shown((1920, 1080), false, (3440, 1440), WIDE_MAX_PX, false), (1920, 1080), "the game's 16:9");
+    assert_eq!(picture(monitor, (1920, 1080), WIDE_MAX_PX, false, false), Some((2584, 1080)));
+    assert_eq!(shown((1920, 1080), true, (3440, 1440), WIDE_MAX_PX, false, false), (2584, 1080));
+    assert_eq!(shown((1920, 1080), false, (3440, 1440), WIDE_MAX_PX, false, false), (1920, 1080), "the game's 16:9");
     // (every height and every listed monitor: the width is the exact one, h x w / h' to the nearest 8, half up)
     for screen in [(3440, 1440), (2560, 1080), (3840, 1600), (5120, 1440), (1920, 1200), (1280, 1024), (2256, 1504)] {
         for h in (360..=2160).step_by(8) {
@@ -181,7 +185,7 @@ fn every_16x9_size_has_a_picture_the_game_draws() {
         }
         for (n, d) in shapes {
             for budget in budgets {
-                let p = picture(Ratio::new(n, d), out, max_pixels(budget), budget.is_some()).expect("a picture");
+                let p = picture(Ratio::new(n, d), out, max_pixels(budget), budget.is_some(), false).expect("a picture");
                 assert!(output_size_valid(p), "{out:?} at {n}:{d} under {budget:?}: {p:?}");
             }
         }
@@ -194,7 +198,7 @@ fn sizes_past_any_screens_do_not_overflow() {
     let odd = Ratio::new(u32::MAX, u32::MAX - 1);
     assert_eq!(width(u32::MAX, odd), !7);
     assert!(odd.near((u32::MAX, u32::MAX), 2));
-    let p = shown((u32::MAX, 8), true, (u32::MAX, 1), u64::from(u32::MAX), true);
+    let p = shown((u32::MAX, 8), true, (u32::MAX, 1), u64::from(u32::MAX), true, false);
     assert!(u64::from(p.0) * u64::from(p.1) <= u64::from(u32::MAX), "{p:?}");
     assert_eq!(scene((u32::MAX, u32::MAX)), (3_221_225_472, 3_221_225_471));
 }
@@ -210,11 +214,11 @@ fn the_c_side_is_the_crates() {
     unsafe { hos_output_default(1280, 800, &raw mut w, &raw mut h) };
     assert_eq!((w, h), (1280, 800));
     // SAFETY: test: locals.
-    unsafe { hos_wide_shown(1920, 1080, 1, 3440, 1440, 0.0, &raw mut w, &raw mut h) };
+    unsafe { hos_wide_shown(1920, 1080, 1, 0, 3440, 1440, 0.0, &raw mut w, &raw mut h) };
     assert_eq!((w, h), (2584, 1080));
     // SAFETY: test: locals.
-    unsafe { hos_wide_shown(3840, 2160, 1, 5120, 1440, 8_294_400.0, &raw mut w, &raw mut h) };
-    assert_eq!((w, h), shown((3840, 2160), true, (5120, 1440), 8_294_400, true));
+    unsafe { hos_wide_shown(3840, 2160, 1, 0, 5120, 1440, 8_294_400.0, &raw mut w, &raw mut h) };
+    assert_eq!((w, h), shown((3840, 2160), true, (5120, 1440), 8_294_400, true, false));
     let (mut n, mut d) = (9u32, 9u32);
     // SAFETY: test: a C string and locals.
     assert_eq!(unsafe { hos_wide_ratio_parse(c"21:9".as_ptr(), &raw mut n, &raw mut d) }, 1);
@@ -222,4 +226,45 @@ fn the_c_side_is_the_crates() {
     // SAFETY: test: null text, locals.
     assert_eq!(unsafe { hos_wide_ratio_parse(core::ptr::null(), &raw mut n, &raw mut d) }, 0);
     assert_eq!((n, d), (0, 0));
+}
+
+/// Only a headset's picture is narrower than 5:4 (the VR Headset row on as the run starts: an eye's shape, down to
+/// 3:4); every shape from 5:4 up is the same either way. A 2560x1440 output with the Aspect ratio at the screen's
+/// shape, as main's `host/tests/output/resolution.cpp` had it for the C before the picture moved here.
+#[test]
+fn only_a_headsets_picture_is_narrower_than_5_4() {
+    let cases = [
+        ((1296, 1440), false, (2560, 1440)),
+        ((1296, 1440), true, (1296, 1440)),
+        ((1440, 1440), false, (2560, 1440)),
+        ((1440, 1440), true, (1440, 1440)),
+        ((720, 1440), true, (1080, 1440)),
+        ((1584, 1440), false, (1800, 1440)),
+        ((1584, 1440), true, (1584, 1440)),
+        ((1920, 1440), false, (1920, 1440)),
+        ((1920, 1440), true, (1920, 1440)),
+        ((3440, 1440), false, (3440, 1440)),
+        ((3440, 1440), true, (3440, 1440)),
+    ];
+    for (screen, headset, want) in cases {
+        assert_eq!(
+            shown((2560, 1440), true, screen, WIDE_MAX_PX, false, headset),
+            want,
+            "{screen:?} headset {headset}"
+        );
+    }
+    assert_eq!(Ratio::new(9, 10).clamp_for(true), Ratio::new(9, 10));
+    assert_eq!(Ratio::new(1, 2).clamp_for(true), Ratio::HEADSET_NARROWEST);
+    assert_eq!(Ratio::new(1, 2).clamp(), Ratio::NARROWEST);
+    assert!(Ratio::new(9, 10).shaped_for(true) && !Ratio::new(9, 10).shaped());
+    assert!(!Ratio::NONE.shaped_for(true), "no shape known");
+    for r in
+        [Ratio::NARROWEST, Ratio::new(4, 3), Ratio::new(8, 5), Ratio::new(21, 9), Ratio::SURROUND, Ratio::new(6, 1)]
+    {
+        assert_eq!(r.clamp_for(true), r.clamp(), "{r:?}");
+        assert_eq!(r.shaped_for(true), r.shaped(), "{r:?}");
+    }
+    // (an eye's 0.9 is 1296x1440 at the 1440 output, as the start makes it: within 3:4 to 48:9, whole 8s)
+    assert_eq!(picture(Ratio::new(9, 10), (2560, 1440), WIDE_MAX_PX, false, true), Some((1296, 1440)));
+    assert_eq!(picture(Ratio::new(9, 10), (2560, 1440), WIDE_MAX_PX, false, false), None, "a screen: the game's own");
 }

@@ -1030,6 +1030,54 @@ mod tests {
     use host_sys::fake;
 
     #[test]
+    fn the_hud_reaches_its_areas_edges_and_no_further() {
+        // (where the HUD's sides and its top and bottom land on the picture, -1 to 1 its edges: the canvas's edge moved
+        // by ex and ey, through the projection's scales qx and qy)
+        let edges = |s: UiShape| {
+            let (qx, qy) = (if s.qx > 0.0 { s.qx } else { 1.0 }, if s.qy > 0.0 { s.qy } else { 1.0 });
+            (
+                (layout::CANVAS_HALF + s.ex) / layout::CANVAS_HALF * qx,
+                (layout::CANVAS_HALF_Y + s.ey) / layout::CANVAS_HALF_Y * qy,
+            )
+        };
+        let close = |(x, y): (f32, f32), (wx, wy): (f32, f32), what: &str| {
+            assert!((x - wx).abs() < 1e-5 && (y - wy).abs() < 1e-5, "{what}: {x} x {y}, not {wx} x {wy}");
+        };
+        // (an eye's picture, 0.9: the HUD reaches its edges, where the lenses blur; in an area of 60% x 50% it stops
+        // at the area's, at the same size: the projection, the menus and the fade are the picture's)
+        let eye = UiShape::of(0.9, true, HUD_MAX, HUD_FULL, false);
+        close(edges(eye), (1.0, 1.0), "the whole picture");
+        let area = eye.in_area(0.6, 0.5, NO_REACH);
+        close(edges(area), (0.6, 0.5), "the area");
+        assert_eq!(
+            (area.qx, area.qy, area.fit, area.fill_x, area.fill_y),
+            (eye.qx, eye.qy, eye.fit, eye.fill_x, eye.fill_y)
+        );
+        // (a 16:9 picture, as a TV's safe area: the corners moved in, the projection the game's)
+        let tv = UiShape::of(GAME, true, HUD_MAX, HUD_FULL, false).in_area(0.9, 0.9, NO_REACH);
+        assert_eq!((tv.qx, tv.qy), (0.0, 0.0));
+        close(edges(tv), (0.9, 0.9), "16:9");
+        // (32:9: the HUD reaches 12:5's edges only; an area wider than that changes nothing, a narrower one stops it)
+        let surround = UiShape::of(32.0 / 9.0, true, HUD_MAX, HUD_FULL, false);
+        let reach = HUD_MAX / (32.0 / 9.0);
+        close(edges(surround), (reach, 1.0), "32:9");
+        assert_eq!(surround.in_area(0.8, 1.0, NO_REACH), surround);
+        close(edges(surround.in_area(0.5, 1.0, NO_REACH)), (0.5, 1.0), "32:9 in half its width");
+        // (the whole picture changes nothing)
+        let s = UiShape::of(21.0 / 9.0, true, HUD_MAX, HUD_FULL, true);
+        assert_eq!(s.in_area(1.0, 1.0, NO_REACH), s);
+        // (an area smaller than a pane: held to what holds it, the pane between an edge and the opposite one. The
+        // minimap reaches 720 units in from the canvas's bottom and right: at 16:9 a 20% area is as wide, 384 units
+        // each way, and a third as tall; at most the picture)
+        let game = UiShape::of(GAME, true, HUD_MAX, HUD_FULL, false);
+        let held = game.in_area(0.2, 0.2, [720.0, 720.0]);
+        close(edges(held), (0.2, 360.0 / layout::CANVAS_HALF_Y), "16:9 held by the minimap");
+        assert_eq!(game.area_edges(0.2, 0.2, [720.0, 720.0]), (384.0, 360.0));
+        assert_eq!(game.in_area(0.5, 0.5, [720.0, 720.0]), game.in_area(0.5, 0.5, NO_REACH), "a half holds it");
+        assert_eq!(game.area_edges(0.2, 0.2, [5000.0, 5000.0]), (layout::CANVAS_HALF, layout::CANVAS_HALF_Y));
+    }
+
+    #[test]
     fn an_old_16_9_on_a_narrow_screen_takes_its_shape() {
         assert!(aspect_on(None, 0, 1920, 1080));
         assert!(aspect_on(Some(0), 5, 1280, 800), "16:10 from before version 6");

@@ -738,3 +738,53 @@ fn a_16_9_size_with_the_monitors_shape_draws_the_widened_picture() {
         assert_eq!(Output::new(start, screens()).widened_picture((1920, 1080)), None, "{why}");
     }
 }
+
+/// A size offered and its picture.
+type Listed = ((u16, u16), (u16, u16));
+
+/// Each size offered and its picture, Custom left out.
+fn pictures(o: &Output) -> Vec<Listed> {
+    let mut c = LsCapabilities::default();
+    o.capabilities(&mut c);
+    c.sizes().iter().filter(|z| z.custom == 0).map(|z| ((z.w, z.h), (z.picture_w, z.picture_h))).collect()
+}
+
+#[test]
+fn a_headsets_pictures_take_an_eyes_shape_and_its_sizes_stay() {
+    // (a 0.9 display, Monitor's shape: with the VR Headset row on, 2560 x 1440 makes the 1296 x 1440 picture the run
+    // makes; a screen's stays 2560 x 1440, none narrower than 5:4. The sizes offered are the same)
+    let list = |headset: bool| {
+        let start = Start { headset, ultrawide: true, size: (2560, 1440), ..Start::default() };
+        pictures(&Output::new(
+            start,
+            Screens { modes: Vec::new(), window: Some((1296, 1440)), main: Some((1296, 1440)) },
+        ))
+    };
+    let (eye, screen) = (list(true), list(false));
+    let sizes = |l: &[Listed]| l.iter().map(|z| z.0).collect::<Vec<_>>();
+    assert_eq!(sizes(&eye), sizes(&screen));
+    let at = |l: &[Listed]| l.iter().find(|z| z.0 == (2560, 1440)).map(|z| z.1);
+    assert_eq!(at(&eye), Some((1296, 1440)));
+    assert_eq!(at(&screen), Some((2560, 1440)));
+}
+
+/// The closed row's picture for a headset is the one the start makes (host/hos_main.c): the eye's shape at the size's
+/// height, the game's own 2048x1152 from 2560x1440 (the host's output size then); a headset monitor between 1:1 and
+/// 5:4 its own shape, where a screen's is 5:4.
+#[test]
+fn a_headsets_closed_row_is_the_picture_the_start_makes() {
+    let at = |screen: Size, headset: bool| {
+        let start = Start { headset, ultrawide: true, size: (2560, 1440), ..Start::default() };
+        Output::new(start, Screens { modes: Vec::new(), window: Some(screen), main: Some(screen) })
+    };
+    let eye = at((1296, 1440), true);
+    assert_eq!(eye.widened_picture((1920, 1080)), Some((976, 1080)));
+    assert_eq!(eye.widened_picture(GAME), Some((1296, 1440)), "the game's own, as the start makes it");
+    assert_eq!(at((1296, 1440), false).widened_picture((1920, 1080)), None, "a screen: the game's 16:9");
+    assert_eq!(at((1584, 1440), true).widened_picture((2560, 1440)), Some((1584, 1440)), "1.1: its own");
+    assert_eq!(at((1584, 1440), false).widened_picture((2560, 1440)), Some((1800, 1440)), "1.1: 5:4 for a screen");
+    assert_eq!(at((3440, 1440), true).widened_picture((1920, 1080)), Some((2584, 1080)), "21:9: as for a screen");
+    // (the monitor's shape picked: a 1.1 eye keeps the 16:9 size, which draws it; a screen's 1.1 moves it to 5:4)
+    assert_eq!(at((1584, 1440), true).aspect_output((2560, 1440), 1), None);
+    assert_eq!(at((1584, 1440), false).aspect_output((2560, 1440), 1), Some((1800, 1440)));
+}

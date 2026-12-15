@@ -921,13 +921,17 @@ static int game_main(int argc, char **argv) {
            wider or narrower camera was only squeezed into. The Output resolution's other sizes draw the monitor's shape
            for real: api services/output.rs) */
         int hos_output_chosen(void);
-        if (!hos_output_chosen() && want_h > 0) {
+        /* (a headset's picture at an eye's shape, narrower than 5:4, takes it at the game's own size too: hos_wide_eye,
+           rx_backend.c hos_wide_reported) */
+        const int headset = HOS_SETTING_START(headset, 0) != 0;
+        if (!hos_output_chosen() && !hos_wide_eye(headset, want_w, want_h) && want_h > 0) {
             hos_log("boot: widescreen: the game's own size keeps its 16:9 (the %s's %.4f is for a chosen size)",
                     e ? "HOS_ASPECT" : "Aspect ratio", (double)want_w / (double)want_h);
             want_w = want_h = 0;
         }
         GameWidePicture picture;
-        if (game_wide_picture(want_w, want_h, hos_output_size(0), hos_output_size(1), &picture)) {
+        /* (a headset's picture, the VR Headset row as the run started, may be narrower than 5:4: an eye's shape) */
+        if (game_wide_picture(want_w, want_h, hos_output_size(0), hos_output_size(1), headset, &picture)) {
             hos_wide_out = (uint64_t)picture.out_h << 32 | picture.out_w;
             hos_wide_scene = (uint64_t)picture.scene_h << 32 | picture.scene_w;
             hos_wide_ratio = picture.ratio;

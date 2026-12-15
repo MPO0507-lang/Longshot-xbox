@@ -43,8 +43,11 @@ impl Ratio {
     pub const GAME: Ratio = Ratio { num: 16, den: 9 };
     /// 48:9 (16:3), the widest the picture takes: a triple-screen surround.
     pub const SURROUND: Ratio = Ratio { num: 16, den: 3 };
-    /// 5:4, the narrowest the picture takes.
+    /// 5:4, the narrowest the picture takes for a screen.
     pub const NARROWEST: Ratio = Ratio { num: 5, den: 4 };
+    /// 3:4, the narrowest the picture takes for a headset (the VR Headset row on as the run starts): an eye is about
+    /// square, most a little taller than wide, which no screen's picture is; 3:4 leaves room below the narrowest eyes.
+    pub const HEADSET_NARROWEST: Ratio = Ratio { num: 3, den: 4 };
 
     /// `num` over `den` in lowest terms; [`Ratio::NONE`] when either is 0.
     #[must_use]
@@ -105,24 +108,39 @@ impl Ratio {
         self.is_known() && self.cmp_frac(1584, 900) == Ordering::Less
     }
 
-    /// A shape the picture takes: more than 1 % off 16:9, and wider than tall (a portrait screen keeps the game's
-    /// 16:9).
+    /// A shape the picture takes for a screen: more than 1 % off 16:9, and wider than tall (a portrait screen keeps
+    /// the game's 16:9).
     #[must_use]
     pub fn shaped(self) -> bool {
-        self.wider_than_game() || (self.num > self.den && self.narrower_than_game())
+        self.shaped_for(false)
     }
 
-    /// The shape as the picture takes it: 5:4 to 48:9 (within a ten-thousandth under 48:9 counts as 48:9, the rounded
-    /// value commonly used for `HOS_ASPECT`).
+    /// A shape the picture takes: [`Ratio::shaped`]'s, and for a `headset` any shape more than 1 % narrower than 16:9,
+    /// square or taller too (an eye's).
+    #[must_use]
+    pub fn shaped_for(self, headset: bool) -> bool {
+        self.wider_than_game() || ((headset || self.num > self.den) && self.narrower_than_game())
+    }
+
+    /// The shape as the picture takes it for a screen: 5:4 to 48:9 (within a ten-thousandth under 48:9 counts as 48:9,
+    /// the rounded value commonly used for `HOS_ASPECT`).
     #[must_use]
     pub fn clamp(self) -> Ratio {
+        self.clamp_for(false)
+    }
+
+    /// The shape as the picture takes it: [`Ratio::clamp`]'s, from 3:4 ([`Ratio::HEADSET_NARROWEST`]) for a `headset`
+    /// (the C's `hos_wide_clamp(want, headset)` before it moved here).
+    #[must_use]
+    pub fn clamp_for(self, headset: bool) -> Ratio {
+        let narrowest = if headset { Ratio::HEADSET_NARROWEST } else { Ratio::NARROWEST };
         if !self.is_known() {
             Ratio::NONE
         } else if self.cmp_frac(479_991, 90_000) != Ordering::Less {
             // (num/den >= 48/9 - 0.0001 = 479991/90000)
             Ratio::SURROUND
-        } else if self.cmp_frac(5, 4) == Ordering::Less {
-            Ratio::NARROWEST
+        } else if self.cmp_frac(u64::from(narrowest.num), u64::from(narrowest.den)) == Ordering::Less {
+            narrowest
         } else {
             self
         }
@@ -325,8 +343,8 @@ pub fn width(h: u32, r: Ratio) -> u32 {
     eights(u64::from(h) * u64::from(r.num), u64::from(r.den), true)
 }
 
-/// The picture for an output height at shape `r` (5:4 to 48:9: [`Ratio::clamp`]'s), at most `max_px` pixels with the
-/// shape kept: `(width, height)`, each side a whole multiple of 8 (at 48:9 the height of 24, which keeps both). A
+/// The picture for an output height at shape `r` (5:4 to 48:9: [`Ratio::clamp`]'s; from 3:4 for a headset,
+/// [`Ratio::clamp_for`]'s), at most `max_px` pixels with the shape kept: `(width, height)`, each side a whole multiple of 8 (at 48:9 the height of 24, which keeps both). A
 /// narrower shape whose width at that height is under [`LEAST_W`] is that width, taller (640 x 360 at 5:4: 640 x 512,
 /// not 448 x 360, which the game does not draw).
 #[must_use]
@@ -335,11 +353,11 @@ pub fn wide_size(out_h: u32, r: Ratio, max_px: u64) -> Size {
         return (0, out_h);
     }
     let (n, d) = (u64::from(r.num), u64::from(r.den));
-    let w = within_shapes(width(out_h, r), out_h);
+    let w = within_shapes(width(out_h, r), out_h, r);
     if out_h != 0 && w < LEAST_W {
         // (the least height, a multiple of 8, whose width at that shape is LEAST_W or more: h >= LEAST_W x den / num)
         let h = u32::try_from((u64::from(LEAST_W) * d).div_ceil(8 * n) * 8).unwrap_or(out_h);
-        return (within_shapes(width(h, r), h), h);
+        return (within_shapes(width(h, r), h, r), h);
     }
     if u64::from(w) * u64::from(out_h) <= max_px {
         return (w, out_h);
@@ -349,7 +367,7 @@ pub fn wide_size(out_h: u32, r: Ratio, max_px: u64) -> Size {
     let step = if r == Ratio::SURROUND { 24 } else { 8 };
     let mut h = (max_px * d / n).isqrt() / step * step;
     loop {
-        let w = within_shapes(eights(h * n, d, false), u32::try_from(h).unwrap_or(0));
+        let w = within_shapes(eights(h * n, d, false), u32::try_from(h).unwrap_or(0), r);
         if u64::from(w) * h <= max_px || h <= step {
             return (w, u32::try_from(h).unwrap_or(0));
         }
@@ -357,12 +375,14 @@ pub fn wide_size(out_h: u32, r: Ratio, max_px: u64) -> Size {
     }
 }
 
-/// A picture's width `w` at height `h` kept within the shapes the game draws, 5:4 to 48:9 ([`output_size_valid`]),
-/// each bound a whole multiple of 8: rounding to 8 at a bound's shape went past it (5:4 at 1800 high, 2250, is 2248,
-/// narrower than 5:4; 48:9 at 1000 high, 5333, is 5336).
-fn within_shapes(w: u32, h: u32) -> u32 {
+/// A picture's width `w` at height `h` kept within the shapes the game draws, 5:4 to 48:9 ([`output_size_valid`]; a
+/// headset's shape `r` narrower than 5:4 from 3:4), each bound a whole multiple of 8: rounding to 8 at a bound's shape
+/// went past it (5:4 at 1800 high, 2250, is 2248, narrower than 5:4; 48:9 at 1000 high, 5333, is 5336).
+fn within_shapes(w: u32, h: u32, r: Ratio) -> u32 {
     let h = u64::from(h);
-    let least = u32::try_from((h * 5).div_ceil(4 * 8) * 8).unwrap_or(!7);
+    let lo = if r.cmp_frac(5, 4) == Ordering::Less { Ratio::HEADSET_NARROWEST } else { Ratio::NARROWEST };
+    let (ln, ld) = (u64::from(lo.num), u64::from(lo.den));
+    let least = u32::try_from((h * ln).div_ceil(ld * 8) * 8).unwrap_or(!7);
     let most = u32::try_from(h * 48 / (9 * 8) * 8).unwrap_or(!7);
     w.clamp(least.min(most), most)
 }
@@ -384,11 +404,13 @@ pub fn wide_picture(out: Size, r: Ratio, max_px: u64, max_set: bool) -> Size {
 
 /// The picture for a screen of shape `want` ([`Ratio::NONE`]: none known) at the Output resolution `output`, at most
 /// `max_px` pixels: `None` for 16:9 (within 1 %, or a portrait screen), the game's own picture. An output of a shape
-/// of its own (21:9, 16:10, 4:3, a 32:9 surround) asks for that shape, over `want`.
+/// of its own (21:9, 16:10, 4:3, a 32:9 surround) asks for that shape, over `want`. `headset`: the VR Headset row on
+/// as the run starts, which lets the picture be narrower than 5:4, down to 3:4, square or taller too (an eye's shape:
+/// [`Ratio::shaped_for`], [`Ratio::clamp_for`]); every shape from 5:4 up is the same either way.
 #[must_use]
-pub fn picture(want: Ratio, output: Size, max_px: u64, max_set: bool) -> Option<Size> {
+pub fn picture(want: Ratio, output: Size, max_px: u64, max_set: bool, headset: bool) -> Option<Size> {
     let want = if own_shape(output) { Ratio::of(output) } else { want };
-    want.shaped().then(|| wide_picture(output, want.clamp(), max_px, max_set))
+    want.shaped_for(headset).then(|| wide_picture(output, want.clamp_for(headset), max_px, max_set))
 }
 
 /// The scene the game's upscaler takes in for a picture of `out`: 3/4 of it, as shipped (1920 x 1080 of 2560 x 1440),
@@ -400,9 +422,9 @@ pub fn scene(out: Size) -> Size {
 
 /// The picture an output of `out` shows, worked out without the start's ([`picture`]): its own shape when it has one,
 /// else the screen's (`screen`, 0 x 0 not known) where the Aspect ratio follows it (`ultrawide`); otherwise the output
-/// itself.
+/// itself. `headset`: [`picture`]'s.
 #[must_use]
-pub fn shown(out: Size, ultrawide: bool, screen: Size, max_px: u64, max_set: bool) -> Size {
+pub fn shown(out: Size, ultrawide: bool, screen: Size, max_px: u64, max_set: bool, headset: bool) -> Size {
     let want = if ultrawide { Ratio::of(screen) } else { Ratio::NONE };
-    picture(want, out, max_px, max_set).unwrap_or(out)
+    picture(want, out, max_px, max_set, headset).unwrap_or(out)
 }

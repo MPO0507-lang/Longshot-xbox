@@ -15,7 +15,8 @@ It owns no state and has no dependencies.
 ## Main parts
 
 - `src/lib.rs`: `Ratio` (lowest terms; `shaped`, the picture takes it: more than 1 % off 16:9 and wider than tall;
-  `clamp`, 5:4 to 48:9; `near`, within a share; `parse`, `HOS_ASPECT`'s `21:9`, `3440/1440` or `2.3889`), `width` (a
+  `clamp`, 5:4 to 48:9; `shaped_for` and `clamp_for`, the same for a headset, the VR Headset row on as the run starts,
+  narrower too, to 3:4, square or taller: an eye's shape; `near`, within a share; `parse`, `HOS_ASPECT`'s `21:9`, `3440/1440` or `2.3889`), `width` (a
   height's width at a shape), `wide_size` (at most a pixel budget, the shape kept: an integer square root, 24 rows a
   step at 48:9; 640 wide at least, taller where narrower; the width kept within 5:4 to 48:9 when rounded to 8), `wide_picture` (an output already of the shape keeps its own pixels past the budget: 7680 x 2160),
   `picture` (a screen's and an output's shape to the picture, or `None` for the game's 16:9), `scene`, `shown`, the

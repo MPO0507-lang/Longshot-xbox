@@ -161,7 +161,7 @@ TEST_CASE("the picture's size from C: the crate's exports") {
     };
     for (const auto& c : cases) {
         unsigned w = 1, h = 1;
-        hos_wide_shown(c.ow, c.oh, c.ultrawide, c.sw, c.sh, c.max, &w, &h);
+        hos_wide_shown(c.ow, c.oh, c.ultrawide, 0, c.sw, c.sh, c.max, &w, &h);
         CAPTURE(c.ow);
         CAPTURE(c.oh);
         CAPTURE(c.sw);
@@ -187,6 +187,42 @@ TEST_CASE("the picture's size from C: the crate's exports") {
     CHECK(hos_wide_max_parse("0x800000") == 0.0);
     CHECK(hos_wide_max_parse("1e99") == 7680.0 * 2160.0);
     CHECK(hos_wide_max_parse(nullptr) == 0.0);
+}
+
+TEST_CASE("only a headset's picture is narrower than 5:4 (hos_wide_shown: game/crates/wide-size's picture with headset)") {
+    // (a 2560x1440 output, the Aspect ratio at the screen's shape: an eye's 0.9 and a square screen are the game's 16:9 for a
+    // screen and their own shape for a headset, at the output's height; 0.5 is kept at 3:4; a 1.1 screen is 5:4 for a screen,
+    // its own for a headset; 4:3 and 21:9 the same for both)
+    const struct { int sw, sh, headset; unsigned w, h; } cases[] = {
+        {1296, 1440, 0, 2560, 1440}, {1296, 1440, 1, 1296, 1440}, {1440, 1440, 0, 2560, 1440}, {1440, 1440, 1, 1440, 1440},
+        {720, 1440, 1, 1080, 1440},  {1584, 1440, 0, 1800, 1440}, {1584, 1440, 1, 1584, 1440}, {1920, 1440, 0, 1920, 1440},
+        {1920, 1440, 1, 1920, 1440}, {3440, 1440, 0, 3440, 1440}, {3440, 1440, 1, 3440, 1440}};
+    for (const auto& c : cases) {
+        unsigned w = 1, h = 1;
+        hos_wide_shown(2560, 1440, 1, c.headset, c.sw, c.sh, 0.0, &w, &h);   /* (0: HOS_WIDE_MAX_PX not set) */
+        CAPTURE(c.sw);
+        CAPTURE(c.headset);
+        CHECK(w == c.w);
+        CHECK(h == c.h);
+    }
+}
+
+TEST_CASE("the renderer is told the picture made where an output is chosen, and for a headset with the game's own") {
+    // (hos_wide_reported: none made, the game's own output for a screen: worked out from the screen; an output chosen, or a
+    // headset's 1296x1440 eye with the game's own output on a 16:9 monitor: the picture made, not 2048x1152)
+    CHECK(!hos_wide_reported(0, 0, 1296, 1440));
+    CHECK(hos_wide_reported(1, 0, 3440, 1440));
+    CHECK(hos_wide_reported(0, 1, 1296, 1440));
+    CHECK(hos_wide_reported(1, 1, 1296, 1440));
+    CHECK(!hos_wide_reported(1, 1, 0, 0));
+    CHECK(!hos_wide_reported(0, 1, 0, 0));
+    // (hos_wide_eye: only a headset's shape narrower than 5:4 takes the game's own size; 21:9 and 5:4 keep its 16:9)
+    CHECK(hos_wide_eye(1, 1296, 1440));
+    CHECK(hos_wide_eye(1, 1584, 1440));
+    CHECK(!hos_wide_eye(1, 1800, 1440));
+    CHECK(!hos_wide_eye(1, 3440, 1440));
+    CHECK(!hos_wide_eye(0, 1296, 1440));
+    CHECK(!hos_wide_eye(1, 0, 0));
 }
 
 LS_SELF_MAIN(run_case)
