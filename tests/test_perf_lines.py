@@ -126,7 +126,10 @@ def check_source():
     before(rec, "gpu_time_collect(r);", "perf_part_begin(r.slot, r.cmd);", "begin_recording: the slot's last part read first")
     before(rec, "gpu_time_begin(r);", "perf_part_begin(r.slot, r.cmd);", "begin_recording")
     sub = function(replay, "void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at = 0) {")
-    before(sub, "perf_part_submit(r.slot);", "std::lock_guard lk(dev.present_mu);", "submit_recording")
+    before(sub, "perf_part_held(r.slot);", "pend.cbs.push_back(cb[i]);", "submit_recording: a held recording's submit is its batch's")
+    before(sub, "perf_part_submit(r.slot);", "submit_or_retry(si, r.fence);", "submit_recording: stamped at the queue call")
+    if "perf_batch_sent();" not in function(replay, "void queue_flush_locked() {"):
+        raise SystemExit("queue_flush_locked: the batch's submit is not stamped on its recordings")
     if "perf_present_called();" not in function(replay, "void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {"):
         raise SystemExit("present: the game's present call is not noted")
     dp = function(replay, "void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {")

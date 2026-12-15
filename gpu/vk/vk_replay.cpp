@@ -745,6 +745,7 @@ void queue_flush_locked() {   // (dev.present_mu held)
     VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
     if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
     const VkResult res = submit_or_retry(si, VK_NULL_HANDLE);
+    perf_batch_sent();   // (PerfInstr T1: the held recordings' submit, now)
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: batched submit %llu failed (%d)", (unsigned long long)batch_next, (int)res);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
@@ -1551,9 +1552,9 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         if (seq && batch_on()) map_recording();
         return post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun});
     }
-    perf_part_submit(r.slot);   // (PerfInstr T1: the part's submit on the CPU's clock)
     std::lock_guard lk(dev.present_mu);   // (one queue: submits and presents take turns)
     if (batch_on()) {
+        perf_part_held(r.slot);   // (PerfInstr T1: its submit is the batch's, queue_flush_locked)
         // (NVIDIA Reflex: the batch is tagged with the game frame its first command buffer belongs to, read here. A batch that
         // spans two game frames counts as the first's; one begun before the frame's sleep returned (reflex_frame() 0) goes
         // untagged. Batching is on by default only with RADV, so on NVIDIA this matters only with batch_submits=On)
@@ -1572,6 +1573,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         return;
     }
     PROF(PROF_QSUBMIT);
+    perf_part_submit(r.slot);   // (PerfInstr T1: the part's submit on the CPU's clock, at the queue call)
     si.pNext = reflex_submit_id(nullptr);   // (NVIDIA Reflex: the frame being made)
     VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
     if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
@@ -1593,7 +1595,6 @@ void part_submit(const PartSubmit& s) {
     if (s.upload_begun && vkEndCommandBuffer(r.upload) == VK_ERROR_DEVICE_LOST) device_lost();
     if (vkEndCommandBuffer(r.cmd) == VK_ERROR_DEVICE_LOST) device_lost();
     if (gtl_on()) gtl_submit_ns[r.slot] = gtl_now();   // (RX_VK_GPU_TIMELINE: the submit's own time, here, not the part's end)
-    perf_part_submit(r.slot);   // (PerfInstr T1: the part's submit on the CPU's clock)
     VkSemaphoreSubmitInfo signals[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
     uint32_t nsig = 0;
     if (s.signal_value) {
@@ -1616,6 +1617,7 @@ void part_submit(const PartSubmit& s) {
     {
         std::lock_guard lk(dev.present_mu);   // (one queue: submits and presents take turns)
         if (batch_on()) {   // (as submit_recording holds one; it was put where the waiters find it before it was handed over)
+            perf_part_held(r.slot);   // (PerfInstr T1: its submit is the batch's, queue_flush_locked)
             if (pend.cbs.empty()) batch_next++, pend_since = std::chrono::steady_clock::now(), pend.reflex = s.reflex;
             for (uint32_t i = 0; i < n; i++) pend.cbs.push_back(cb[i]);
             pend_held.store(true, std::memory_order_release);
@@ -1629,6 +1631,7 @@ void part_submit(const PartSubmit& s) {
             // (a wait that gave up on the parts before this one was held: its flush may have found nothing, and it waits for this)
             if (!pend.cbs.empty() && rec::take_flush_owed()) flush_reason = FR_WAIT, queue_flush_locked();
         } else {   // (not PROF_QSUBMIT: the replay's phases are the render thread's time, and this is the recorder's)
+            perf_part_submit(r.slot);   // (PerfInstr T1: the part's submit on the CPU's clock, at the queue call)
             si.pNext = reflex_submit_id(nullptr, s.reflex);   // (NVIDIA Reflex: the frame it was recorded in)
             VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
             if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;

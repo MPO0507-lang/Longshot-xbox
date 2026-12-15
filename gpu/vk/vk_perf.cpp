@@ -316,6 +316,21 @@ void perf_part_submit(int slot) {
     if (tl && !bench_running) tl->part_submit(slot, host_now());
 }
 
+namespace {
+uint64_t held_slots = 0;   // (slots whose recordings are in the held batch: dev.present_mu)
+static_assert(kSlots <= 64, "held_slots is a 64-bit mask");
+} // namespace
+void perf_part_held(int slot) {
+    if (tl && !bench_running && slot >= 0 && slot < kSlots) held_slots |= 1ull << slot;
+}
+void perf_batch_sent() {
+    if (!held_slots) return;
+    const int64_t now = host_now();
+    for (int i = 0; i < kSlots; i++)
+        if (held_slots >> i & 1) tl->part_submit(i, now);
+    held_slots = 0;
+}
+
 void perf_part_done(int slot, uint64_t b, uint64_t e) {
     if (!tl || slot < 0 || slot >= kSlots) return;
     std::pair<int, double> spans[kQ / 2];

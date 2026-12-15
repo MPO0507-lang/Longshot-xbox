@@ -24,7 +24,9 @@ bool perf_wants_sleep_timing();
 
 // ---- T1's hooks (vk_replay.cpp) ----
 void perf_part_begin(int slot, VkCommandBuffer cmd);   // (begin_recording, after its timestamp)
-void perf_part_submit(int slot);                       // (submit_recording, at the submit)
+void perf_part_submit(int slot);                       // (submit_recording, part_submit: at the queue's submit call)
+void perf_part_held(int slot);                         // (a recording held in the batch, dev.present_mu held: its submit is the batch's)
+void perf_batch_sent();                                // (queue_flush_locked: the held batch submitted, dev.present_mu held)
 void perf_part_done(int slot, uint64_t b, uint64_t e); // (gpu_time_collect: its two timestamps, 0 0 when not read)
 int64_t perf_present_called();                         // (present(): the game's present call on the CPU clock, carried with its job; 0 off)
 void perf_frame_end(int64_t game_barriers, int64_t present_host);   // (do_present, at presents++: the game's barriers so far, its present's call)
