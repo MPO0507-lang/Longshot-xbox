@@ -252,6 +252,28 @@ mod tests {
         assert_eq!(j["reads"], json!([]));
     }
 
+    /// A launcher shows a slider's or a number's value as the game's row does: the value kept times its `displayScale`,
+    /// so it needs the scale beside `min`, `max` and `step` (which stay unscaled), and `null` when there is none.
+    #[test]
+    fn a_number_gives_its_display_scale() {
+        let m = parse(
+            br#"{"id": "me/a", "name": "A", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+                "settings": [{"id": "rate", "type": "slider", "label": "Rate", "min": 5, "max": 40, "default": 10,
+                              "unit": "x", "displayScale": 0.1},
+                             {"id": "count", "type": "number", "label": "Count", "default": 2, "displayScale": 10},
+                             {"id": "plain", "type": "slider", "label": "Plain", "min": 0, "max": 9, "default": 3}]}"#,
+            Reader::Player,
+        )
+        .unwrap();
+        let j = to_json(&m);
+        let s = &j["settings"];
+        assert_eq!(s[0]["displayScale"].as_f64(), Some(0.1));
+        assert_eq!((s[0]["min"].as_f64(), s[0]["max"].as_f64()), (Some(5.0), Some(40.0)));
+        assert_eq!(s[1]["displayScale"].as_f64(), Some(10.0));
+        assert_eq!(s[2]["displayScale"], J::Null);
+        assert!(s[2].as_object().unwrap().contains_key("displayScale"));
+    }
+
     #[test]
     fn the_settings_it_reads_are_listed() {
         let m = parse(
