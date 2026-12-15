@@ -538,10 +538,12 @@ pub(crate) fn conflicts_up_to(uses: &[PatchUse<'_>], max: u64) -> Vec<Conflict> 
                         continue;
                     }
                     let path = if oa.parts.len() <= ob.parts.len() { &oa.path } else { &ob.path };
-                    if out.iter().any(|c| c.loser == i && c.winner == j && &c.path == path) {
+                    // (two groups of one hash: the file keeps the first added and refuses the later, so the later loses)
+                    let (loser, winner) = if oa.group && ob.group { (j, i) } else { (i, j) };
+                    if out.iter().any(|c| c.loser == loser && c.winner == winner && &c.path == path) {
                         continue;
                     }
-                    out.push(Conflict { path: path.clone(), loser: i, winner: j });
+                    out.push(Conflict { path: path.clone(), loser, winner });
                 }
             }
         }

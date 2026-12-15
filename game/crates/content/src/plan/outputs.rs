@@ -2005,6 +2005,16 @@ mod tests {
             let e = c.declare("place", def.as_bytes()).unwrap_err();
             assert!(e.to_string().contains(why), "{more}: {e}");
         }
+        // (logic is for the static layer: a dynamic placement with dynamic parts, otherwise valid, is refused)
+        let dynamic = |id: &str, more: &str| {
+            format!(
+                r#"{{"id": "{id}", "map": "M", "age": "both", "layer": "dynamic", "actor": "Obj_A", "position": [0, 0, 0]{more}}}"#
+            )
+        };
+        let part = c.declare("place", dynamic("PartD", "").as_bytes()).unwrap();
+        let logic = format!(r#", "logic": {{"module": "DoorSet_de9c", "as": "D", "parts": {{"L": "{part}"}}}}"#);
+        let e = c.declare("place", dynamic("LogicD", &logic).as_bytes()).unwrap_err();
+        assert!(e.to_string().contains("goes with \"layer\": \"static\""), "{e}");
         let other = format!(
             r#"{{"id": "Y", "map": "M", "age": "child", "layer": "static", "actor": "Obj_A", "position": [0, 0, 0], "links": ["{a}"]}}"#
         );

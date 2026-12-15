@@ -726,12 +726,15 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
 /// (a placement's hash) written as `"0x"` text and made a uint64; the group's other keys (`Logic`, an `InstanceName`) and
 /// a reference's (`Id`, `Path`) as given.
 fn add_group(root: &mut Dict, op: &PatchOp) -> Result<(), Why> {
-    if root.get("AiGroups").is_none() {
-        root.insert("AiGroups", Node::Array(Vec::new()));
-    }
-    let groups = root.get_mut("AiGroups").and_then(Node::as_array_mut).ok_or("the file's AiGroups is not an array")?;
-    if groups.iter().any(|g| place_hash(g) == Some(op.hash)) {
-        return Err("the file has an AI group of that hash already");
+    // (the group is made and checked whole before the file is touched: a refused one leaves no empty AiGroups behind)
+    match root.get("AiGroups") {
+        None => {}
+        Some(Node::Array(groups)) => {
+            if groups.iter().any(|g| place_hash(g) == Some(op.hash)) {
+                return Err("the file has an AI group of that hash already");
+            }
+        }
+        Some(_) => return Err("the file's AiGroups is not an array"),
     }
     let mut g = convert(op.raw.as_ref().ok_or(WRONG)?, kind::DICT)?;
     let d = g.as_dict_mut().ok_or(WRONG)?;
@@ -745,7 +748,10 @@ fn add_group(root: &mut Dict, op: &PatchOp) -> Result<(), Why> {
         }
     }
     d.set("Hash", Node::UInt64(op.hash));
-    groups.push(g);
+    if root.get("AiGroups").is_none() {
+        root.insert("AiGroups", Node::Array(Vec::new()));
+    }
+    root.get_mut("AiGroups").and_then(Node::as_array_mut).ok_or("the file's AiGroups is not an array")?.push(g);
     Ok(())
 }
 
@@ -1575,6 +1581,25 @@ mod tests {
         assert_eq!(refs[0].get("Reference"), Some(&Node::UInt64(0x2)));
         assert_eq!(refs[1].get("Reference"), Some(&Node::UInt64(0xfedc_ba98_7654_3210)));
         assert_eq!(refs[1].get("Path"), Some(&Node::string("Door_1")));
+    }
+
+    #[test]
+    fn a_group_refused_leaves_no_ai_groups_behind() {
+        let mut d = doc(dict(vec![("Actors", Node::Array(Vec::new()))]));
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "placements": [
+              {"op": "add", "hash": "0xa2", "group": true, "value": {"References": [{"Id": "X", "Reference": 5}]}}]}"#,
+        );
+        assert_eq!(a.applied, 0);
+        assert!(d.root.unwrap().get("AiGroups").is_none(), "a map with none keeps none");
+    }
+
+    #[test]
+    fn a_group_add_takes_no_type() {
+        let op = r#"{"op": "add", "hash": "0xa2", "group": true, "type": "uint64", "value": {"References": []}}"#;
+        let e = Patch::parse(format!(r#"{{"target": "m", "placements": [{op}]}}"#).as_bytes()).unwrap_err();
+        assert!(e.to_string().contains("only a set op has a type"), "{e}");
     }
 
     fn flag_list() -> Document {
