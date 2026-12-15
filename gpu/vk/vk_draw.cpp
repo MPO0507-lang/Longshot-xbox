@@ -18117,14 +18117,15 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         {
             const ComputeTurn turn(ci);   // (as cached_compute: as many of the driver's compiles at once as the memory holds)
             IntelDriverGate gate;   // (inside the turn, as cached_compute)
-            const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
-            const VkResult r = !turn.ok() ? VK_ERROR_UNKNOWN
-                               : caches && compiles_watched() ? create_watched(guarded_compute_held, &ci, &pl)
-                               : caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);
-            if (r == VK_SUCCESS && pl) {
-                vkDestroyPipeline(dev.device, pl, nullptr);
-                built = true;
-                pcache_built_since_save++;
+            if (turn.ok()) {
+                const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
+                const VkResult r = caches && compiles_watched() ? create_watched(guarded_compute_held, &ci, &pl)
+                                   : caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);
+                if (r == VK_SUCCESS && pl) {
+                    vkDestroyPipeline(dev.device, pl, nullptr);
+                    built = true;
+                    pcache_built_since_save++;
+                }
             }
         }
         desc_template_destroy(p);
