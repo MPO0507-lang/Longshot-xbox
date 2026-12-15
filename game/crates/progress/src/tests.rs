@@ -809,6 +809,21 @@ fn each_step_of_biggorons_sword_waits_for_the_one_before_and_says_so() {
             );
         }
     }
+    // (the quest ends at the sword: it waits for the receipt as the last step does, not only for an adult)
+    let (_, quest) = c.line("quest.kakariko_village.from_a_pocket_egg_comes").unwrap();
+    let with = |more: &[(u32, u32)]| Save::read(&save(&[&rest[..], more].concat(), &[], &[])).unwrap();
+    assert!(!quest.feasible(&with(&[(got("Item_PocketCucco"), 1)])), "the quest: with the Pocket Cucco");
+    assert!(quest.feasible(&with(&[(got("Item_ClaimCheck"), 1)])), "the quest: with the receipt");
+    for lang in ["en", "fr"] {
+        let receipt = text(lang, "trade.death_mountain_trail.trade_11_of_12_biggoron_receipt").unwrap().to_lowercase();
+        let needs = text(lang, "quest.kakariko_village.from_a_pocket_egg_comes.needs").unwrap().to_lowercase();
+        assert!(needs.contains(&receipt), "{lang}: the quest names {receipt}");
+        // (the Cucco Lady trades Cojiro only once Talon is awake: the game checks it on her side, so the step that
+        // says to wake him is Cojiro's, not the Pocket Cucco's, which hatches by itself)
+        let detail = |id: &str| text(lang, &format!("trade.kakariko_village.{id}.detail")).unwrap();
+        assert!(detail("trade_3_of_12_cojiro").contains("Talon"), "{lang}: Cojiro says to wake Talon");
+        assert!(!detail("trade_2_of_12_pocket_cucco").contains("Talon"), "{lang}: the Pocket Cucco hatches by itself");
+    }
 }
 
 #[test]
