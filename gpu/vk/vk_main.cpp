@@ -2810,6 +2810,7 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
         return nullptr;
     }
 #if defined(__APPLE__)
+    host->metal_cache_check();   // (RX_VK_METAL_CACHE_DIR, asked at the host's start: Metal has fixed its folder by now; did it take ours?)
     logf("vk: the renderer's threads start with %zu MiB of stack (thread_stack.h; a macOS thread's own is 512 KiB)",
          thread_stack::kBytes >> 20);
 #endif
