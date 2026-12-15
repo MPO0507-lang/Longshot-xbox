@@ -26,7 +26,8 @@ enum : uint32_t {
     OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33, OpConstant = 43, OpConstantComposite = 44, OpFunction = 54,
     OpFunctionEnd = 56, OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65, OpDecorate = 71,
     OpMemberDecorate = 72, OpCompositeExtract = 81, OpLabel = 248, OpReturn = 253, OpAtomicStore = 228, OpAtomicIAdd = 234,
-    OpGroupNonUniformBroadcast = 337, OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295, OpName = 5,
+    OpGroupNonUniformElect = 333, OpGroupNonUniformBroadcast = 337, OpGroupNonUniformBroadcastFirst = 338,
+    OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295, OpName = 5, OpLogicalAnd = 167, OpSelect = 169,
 };
 constexpr uint32_t kShader = 1, kMeshShadingEXT = 5283, kBallot = 64, kTaskEXT = 5364, kMeshEXT = 5365, kLocalSize = 17,
                    kOutputVertices = 26, kOutputPrimitivesEXT = 5270, kOutputTrianglesEXT = 5298, kBuiltIn = 11,
@@ -250,7 +251,22 @@ void made_modules(const char* dir) {
     // (the header's three words, the map's, the one corner component and the one triangle the module stores)
     check(count_of(mesh_out, OpAtomicStore) == 6, "every write into the arena is an atomic store (6 here)");
     check(count_of(mesh_out, OpAtomicIAdd) == 1, "one atomic takes the slot");
-    check(count_of(mesh_out, OpGroupNonUniformBroadcast) == 1, "one broadcast hands the slot on");
+    check(count_of(mesh_out, OpGroupNonUniformBroadcast) == 0, "no broadcast by a lane's number");
+    check(count_of(mesh_out, OpGroupNonUniformBroadcastFirst) == 1, "one broadcast hands the slot on");
+    check(count_of(mesh_out, OpGroupNonUniformElect) == 1, "one lane is elected");
+    {   // (BeanBot F15: the lane that adds 1 is the lane the broadcast reads: elect -> and -> select -> the atomic's
+        // increment -> its result -> broadcast-first)
+        uint32_t elected = 0, take = 0, inc = 0, old = 0, slot = 0;
+        for (const auto& [c, words] : instructions(mesh_out)) {
+            if (c == OpGroupNonUniformElect) elected = words[2];
+            if (c == OpLogicalAnd && elected && (words[3] == elected || words[4] == elected)) take = words[2];
+            if (c == OpSelect && take && words[3] == take && constant_of(mesh_out, words[4]) == 1u && constant_of(mesh_out, words[5]) == 0u)
+                inc = words[2];
+            if (c == OpAtomicIAdd && inc && words[6] == inc) old = words[2];
+            if (c == OpGroupNonUniformBroadcastFirst && old && words[4] == old) slot = words[2];
+        }
+        check(elected && take && inc && old && slot, "the elected lane adds 1, and the broadcast reads that lane's result");
+    }
     size_t ballots = 0;
     for (const auto& [c, words] : instructions(mesh_out)) ballots += c == OpCapability && words[1] == kBallot;
     check(ballots == 1, "the broadcast's capability is added");

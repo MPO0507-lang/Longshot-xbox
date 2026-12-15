@@ -195,7 +195,8 @@ TEST_CASE("the review's corrections in the chain and the draw recording (BeanBot
     }
     // (F4) the mesh patch is given the lanes a subgroup is known to hold: 32 where the stage is pinned, a fixed size, else 0
     const std::string lanes = src_block(draw, "static uint32_t mesh_capture_lanes() {");
-    CHECK(src_has(lanes, "if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT) || !(dev.subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT)) return 0;"));
+    CHECK(src_has(lanes, "constexpr VkSubgroupFeatureFlags kNeeds = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT;"));
+    CHECK(src_has(lanes, "if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT) || (dev.subgroup_ops & kNeeds) != kNeeds) return 0;"));
     CHECK(src_has(read_repo_file("gpu/vk/vk_main.cpp"), "dev.subgroup_ops = sg.supportedOperations;"));
     CHECK(src_has(lanes, "if (pins_32(VK_SHADER_STAGE_MESH_BIT_EXT)) return 32;"));
     CHECK(src_has(draw, "mesh_capture_spirv::patch_mesh(code, patched, &no, mesh_capture_lanes())"));

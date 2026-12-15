@@ -13,8 +13,9 @@
 //
 // The task module: before OpEmitMeshTasksEXT its workgroup's number goes into payload word kTaskWord (the game's payload
 // is 800 words and its last words are not used: dlss_meshcap.h).
-// The mesh module, after its one OpSetMeshOutputsEXT: lane 0 takes a slot from the run's counter (one atomic; the other
-// lanes add 0 and read lane 0's by a subgroup broadcast, so no branch is added), and every lane writes the slot's
+// The mesh module, after its one OpSetMeshOutputsEXT: the subgroup's elected lane takes a slot from the run's counter
+// (one atomic; the other lanes add 0 and read the elected lane's by OpGroupNonUniformBroadcastFirst, so no branch is
+// added; the workgroup is one subgroup), and every lane writes the slot's
 // header (the key, the vertex and primitive counts), every Position store again into the slot's corners, and (run A)
 // every triangle's indices packed in a word. A workgroup with no slot (no vertices, a task past the table, the arena
 // full) writes into the arena's trash words instead. Run B also writes key -> slot + 1 into the map, which the upscale
@@ -41,7 +42,8 @@ constexpr uint32_t kArena = 0, kC4 = 1, kC5 = 2, kParams = 3;   // (its bindings
 constexpr uint32_t kTaskWord = 799;   // (the payload word the task's number goes in)
 constexpr uint32_t kMeshPerTask = 32; // (the mesh workgroups a task launches at most: the game's EmitMeshTasks min(n, 32))
 constexpr uint32_t kSlotHead = 4, kCorners = 96;   // (a slot: its header, then 96 corners of 4 words; run A then 96 words of indices)
-constexpr uint32_t kVersion = 2;   // (2: the arena's writes are atomic stores; a workgroup must fit one subgroup)
+constexpr uint32_t kVersion = 3;   // (2: the arena's writes are atomic stores; a workgroup must fit one subgroup. 3: the
+                                     // slot is taken by the elected lane and broadcast from it)
 
 namespace detail {
 enum : uint32_t {
@@ -50,7 +52,7 @@ enum : uint32_t {
     OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72,
     OpCompositeExtract = 81, OpBitcast = 124, OpIAdd = 128, OpIMul = 132, OpLogicalAnd = 167, OpSelect = 169, OpIEqual = 170,
     OpINotEqual = 171, OpULessThan = 176, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpAtomicIAdd = 234,
-    OpGroupNonUniformBroadcast = 337, OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295,
+    OpGroupNonUniformElect = 333, OpGroupNonUniformBroadcastFirst = 338, OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295,
     OpFunctionEnd = 56, OpFunctionCall = 57, OpInBoundsAccessChain = 66, OpPtrAccessChain = 67, OpImageWrite = 99,
     OpConvertUToPtr = 120, OpCopyMemory = 63, OpAtomicStore = 228, OpAtomicExchange = 229, OpAtomicCompareExchange = 230,
     OpAtomicCompareExchangeWeak = 231, OpAtomicIIncrement = 232, OpAtomicIDecrement = 233, OpAtomicISub = 235,
@@ -334,8 +336,8 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
     if (!s.max_vertices || s.max_vertices > kCorners || !s.max_primitives || s.max_primitives > kCorners)
         return reason = "its outputs are more than a slot holds", false;
     if (s.version < kVersion13) return reason = "SPIR-V before 1.3: no subgroup operations", false;
-    if (!s.position || !s.indices || !s.workgroup_id || !s.local_id || !s.payload || !s.payload_u32 || !s.f32 || !s.boolean)
-        return reason = "no Position, triangle indices, ids, payload, float or bool", false;
+    if (!s.position || !s.indices || !s.workgroup_id || !s.payload || !s.payload_u32 || !s.f32 || !s.boolean)
+        return reason = "no Position, triangle indices, workgroup id, payload, float or bool", false;
     std::unordered_set<uint32_t> c4, c5;
     for (const auto& [id, name] : s.names) {
         if (name == "c4") c4.insert(id);
@@ -401,7 +403,7 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
         const uint32_t count = in[at] >> 16, code = in[at] & 0xffff;
         if (at == s.first_function) out.insert(out.end(), types.begin(), types.end());
         if (at == s.entry_at) {   // (SPIR-V 1.4 on: every global the entry point uses is in its interface)
-            entry_with(in, at, s, {arena, params}, {s.workgroup_id, s.local_id, s.payload}, out);
+            entry_with(in, at, s, {arena, params}, {s.workgroup_id, s.payload}, out);
         } else if (code == OpDecorate && count == 4 && (c4.count(in[at + 1]) || c5.count(in[at + 1])) &&
                    (in[at + 2] == kDescriptorSet || in[at + 2] == kBinding)) {
             // (c4 and c5 read from our copies: set kSet, bindings kC4 and kC5)
@@ -420,13 +422,10 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
                 o.op(OpLoad, {s.u32, prm[i] = s.bound++, p});
             }
             enum { kRun, kMaxSlots, kMaxTasks, kSlotsAt, kSlotWords, kCounter, kMapWrite, kMapAt, kTrash };
-            const uint32_t lv = s.bound++, lid = s.bound++, wv = s.bound++, wg = s.bound++, tp = s.bound++, task = s.bound++,
-                           tk = s.bound++, key = s.bound++, ok_task = s.bound++, has = s.bound++, wanted = s.bound++,
-                           lane0 = s.bound++, take = s.bound++, inc = s.bound++, cp = s.bound++, old = s.bound++,
-                           slot = s.bound++, ok_slot = s.bound++, ok = s.bound++, sw = s.bound++, start = s.bound++,
-                           base = s.bound++;
-            o.op(OpLoad, {s.u32x3, lv, s.local_id});
-            o.op(OpCompositeExtract, {s.u32, lid, lv, 0});
+            const uint32_t wv = s.bound++, wg = s.bound++, tp = s.bound++, task = s.bound++, tk = s.bound++, key = s.bound++,
+                           ok_task = s.bound++, has = s.bound++, wanted = s.bound++, elected = s.bound++, take = s.bound++,
+                           inc = s.bound++, cp = s.bound++, old = s.bound++, slot = s.bound++, ok_slot = s.bound++,
+                           ok = s.bound++, sw = s.bound++, start = s.bound++, base = s.bound++;
             o.op(OpLoad, {s.u32x3, wv, s.workgroup_id});
             o.op(OpCompositeExtract, {s.u32, wg, wv, 0});
             o.op(OpAccessChain, {s.payload_u32, tp, s.payload, cword});
@@ -436,12 +435,17 @@ inline bool patch_mesh(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
             o.op(OpULessThan, {s.boolean, ok_task, task, prm[kMaxTasks]});
             o.op(OpINotEqual, {s.boolean, has, vertices, c0});
             o.op(OpLogicalAnd, {s.boolean, wanted, ok_task, has});
-            o.op(OpIEqual, {s.boolean, lane0, lid, c0});
-            o.op(OpLogicalAnd, {s.boolean, take, lane0, wanted});
+            // (one lane takes the slot, and the same lane's result goes to the others: OpGroupNonUniformElect is true in
+            // the subgroup's lowest active lane, and OpGroupNonUniformBroadcastFirst reads that same lane. All the
+            // workgroup's lanes are active here (straight code after OpSetMeshOutputsEXT), and the workgroup is one
+            // subgroup (subgroup_lanes): one lane a workgroup. A lane picked by LocalInvocationId need not be the lane a
+            // broadcast by subgroup id reads (BeanBot F15 on #4044))
+            o.op(OpGroupNonUniformElect, {s.boolean, elected, csub});
+            o.op(OpLogicalAnd, {s.boolean, take, elected, wanted});
             o.op(OpSelect, {s.u32, inc, take, c1, c0});
             o.op(OpAccessChain, {sb_u32, cp, arena, c0, prm[kCounter]});
             o.op(OpAtomicIAdd, {s.u32, old, cp, cdevice, c0, inc});
-            o.op(OpGroupNonUniformBroadcast, {s.u32, slot, csub, old, c0});
+            o.op(OpGroupNonUniformBroadcastFirst, {s.u32, slot, csub, old});
             o.op(OpULessThan, {s.boolean, ok_slot, slot, prm[kMaxSlots]});
             o.op(OpLogicalAnd, {s.boolean, ok, wanted, ok_slot});
             o.op(OpIMul, {s.u32, sw, slot, prm[kSlotWords]});

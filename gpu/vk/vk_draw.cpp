@@ -12446,10 +12446,11 @@ static void turf_motion_note(const dlss_turf::Known& known, const Program& p, co
 /// (longshot, #1449) The lanes a subgroup of a native mesh stage is known to hold, for the mesh capture's patch (its
 /// workgroup's slot goes from lane 0 to the others by a subgroup broadcast: mesh_capture_spirv::patch_mesh refuses a
 /// workgroup larger than this). 32 where build_graphics pins the stage to 32 (pin_subgroup), the device's size where it
-/// has one fixed size, else 0: no capture. None without subgroup operations in mesh stages, or without the ballot class
-/// (OpGroupNonUniformBroadcast is one of it)
+/// has one fixed size, else 0: no capture. None without subgroup operations in mesh stages, or without the basic and the
+/// ballot classes (OpGroupNonUniformElect is basic, OpGroupNonUniformBroadcastFirst ballot)
 static uint32_t mesh_capture_lanes() {
-    if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT) || !(dev.subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT)) return 0;
+    constexpr VkSubgroupFeatureFlags kNeeds = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT;
+    if (!(dev.subgroup_stages & VK_SHADER_STAGE_MESH_BIT_EXT) || (dev.subgroup_ops & kNeeds) != kNeeds) return 0;
     if (pins_32(VK_SHADER_STAGE_MESH_BIT_EXT)) return 32;
     const bool fixed = dev.subgroup_min ? dev.subgroup_min == dev.subgroup_max : dev.subgroup_size == dev.subgroup_max;
     return fixed ? dev.subgroup_size : 0;
