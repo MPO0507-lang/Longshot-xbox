@@ -19,6 +19,8 @@ pub const OPENING: [&str; 2] = ["Opening_Introduction", "Opening_LoadingKokiriFo
 /// A mod's adventure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Adventure {
+    /// Its id, as declared (what is kept with a save to say it has begun).
+    pub id: String,
     /// The entrance a new game begins at, by its id (`":Gate"`).
     pub start: String,
     /// The game's opening is skipped.
@@ -50,6 +52,13 @@ pub(super) fn adventure_ok(c: &Content, d: &Json) -> R<String> {
     let start = str_field(d, "start").unwrap_or_default();
     if !c.decls.iter().any(|e| e.kind == Kind::Entrance && e.name == start) {
         bail!("an adventure's \"start\" is where a new game begins: entrance()'s result");
+    }
+    // (a new game is the child's: an entrance with no child's map is one it can never start at)
+    if c.decls.iter().any(|e| e.kind == Kind::Entrance && e.name == start && str_field(&e.json, "age") == Some("adult"))
+    {
+        bail!(
+            "an adventure's \"start\" is where a new game begins, as the child: an entrance of age \"adult\" has no place for him"
+        );
     }
     if d.get("opening").is_some() && !matches!(str_field(d, "opening"), Some("skip" | "play")) {
         bail!("an adventure's \"opening\" is \"skip\" (the game's opening is not played, when left out) or \"play\"");
@@ -84,6 +93,7 @@ impl Content {
         maps.sort();
         maps.dedup();
         Some(Adventure {
+            id: str_field(d, "id").unwrap_or_default().to_owned(),
             start: format!(":{}", gate.id),
             skip_opening: str_field(d, "opening") != Some("play"),
             stays: d.get("stays").and_then(Json::as_bool) != Some(false),
@@ -105,6 +115,10 @@ mod tests {
         let shore = c.declare("entrance", def.as_bytes()).unwrap();
         c.declare("entrance", br#"{"id": "Back", "map": "SomeVillage", "age": "child", "position": [0, 0, 0]}"#)
             .unwrap();
+        let old =
+            c.declare("entrance", br#"{"id": "Old", "map": "SomeVillage", "age": "adult", "position": [0, 0, 0]}"#);
+        let said = c.declare("adventure", format!(r#"{{"id": "A", "start": "{}"}}"#, old.unwrap()).as_bytes());
+        assert!(said.unwrap_err().to_string().contains("as the child"), "a start with no child's place");
         for (def, why) in [
             (r#"{"id": "A"}"#, "\"start\" is where"),
             (r#"{"id": "A", "start": "S", "opening": "no"}"#, "\"opening\" is"),
@@ -121,6 +135,7 @@ mod tests {
         assert!(c.declare("adventure", def.replace("\"A\"", "\"B\"").as_bytes()).is_err(), "one a mod");
         let a = c.adventure().unwrap();
         assert_eq!((a.start.as_str(), a.skip_opening, a.stays), (":Shore", true, true));
+        assert_eq!(a.id, "A");
         let mut maps = vec![map, "SomeVillage_Child".to_owned(), "LakeHylia_Child".to_owned()];
         maps.sort();
         assert_eq!(a.maps, maps);

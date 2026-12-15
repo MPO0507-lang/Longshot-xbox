@@ -95,9 +95,9 @@ fn adventure_does(begun: bool, at_start: bool, stays: bool, in_its_maps: bool) -
 
 /// Where an adventure takes Link: back to where he last came by when that is the adventure's own and it has begun, else to
 /// its start (`start` and `last` as `"owner/name:Id"`).
-fn adventure_to(id: &ModId, start: String, last: Option<String>, begun: bool) -> String {
+fn adventure_to(id: &ModId, start: String, last: Option<String>, begun: bool, usable: impl Fn(&str) -> bool) -> String {
     let own = format!("{id}:");
-    last.filter(|l| begun && l.starts_with(&own)).unwrap_or(start)
+    last.filter(|l| begun && l.starts_with(&own) && usable(l)).unwrap_or(start)
 }
 
 /// A frame of a kept arrival's restore: the entrance whose flag is set now, if any. It holds while the save loads (out
@@ -121,7 +121,13 @@ impl Services {
 
     /// A travel to an entrance was taken (accepted by the game): kept with the save once Link is there. `here`: the map
     /// is the one he is in, where no load may come between, so there is none to wait for.
-    pub(crate) fn arrival_asked(&self, to: String, map: &str, here: bool) {
+    pub(crate) fn arrival_asked(&self, main: &MainThread, to: String, map: &str, here: bool) {
+        // (kept at once: a save the game makes as the map changes (its autosave) is made before Link has loaded it, and
+        // names the entrance he is going to)
+        let kept = self.storage.borrow_mut().set(main, STORE, Scope::Save, ARRIVAL, &quoted(&to));
+        if let Err(e) = kept {
+            host_sys::log::warn(&format!("travel: the arrival at {to} is not kept with the save: {e}"));
+        }
         self.adventure.borrow_mut().asked = Some(Asked { to, map: map.to_owned(), loading: here });
     }
 
@@ -147,12 +153,24 @@ impl Services {
             }
         }
         let serial = storage.save_serial();
+        let mut loaded = None;
         if std::mem::replace(&mut a.serial, serial) != serial {
             a.restore = kept(storage, main, ARRIVAL);
             a.restoring = false;
             a.asked = None;
+            loaded = Some(a.restore.clone());
         }
-        let Some(to) = restore_frame(&mut a.restore, &mut a.restoring, mode == GameMode::Play) else { return };
+        let restored = restore_frame(&mut a.restore, &mut a.restoring, mode == GameMode::Play);
+        if let Some(name) = loaded {
+            // (a save loaded: the entrance Link was last taken to is the save's, or none: the next travel in this map keeps
+            // that one's flag and clears the rest)
+            let child = game_core::travel::situation().is_none_or(|s| s.child);
+            let arrived = name
+                .and_then(|n| self.content_arrival(&ModId::new(""), &n))
+                .and_then(|x| Some(super::world::Arrived { map: x.maps[usize::from(!child)].clone()?, flag: x.flag }));
+            self.world.borrow_mut().arrived = arrived;
+        }
+        let Some(to) = restored else { return };
         // (each frame of the load: the flags the save brings are put over the session's)
         let flag = self.content_arrival(&ModId::new(""), &to).and_then(|x| x.flag);
         if let (Some(flag), Some(mgr)) = (flag, game_core::flags::GameData::current()) {
@@ -164,15 +182,19 @@ impl Services {
     }
 
     /// The adventure that is played: the first running mod's that has one and plays in saves of its own.
-    fn adventure_now(&self) -> Option<(ModId, content::plan::Adventure)> {
+    fn adventure_now(&self) -> Option<(ModId, std::rc::Rc<content::plan::Adventure>)> {
         for (id, a) in self.content_adventures() {
-            if self.manifest(id.as_str()).is_some_and(|m| m.saves == Saves::Separate) {
+            // (its own save folder: the manifest says so, and the run plays in the folder the mod is an owner of, which a
+            // system mod, left out of the choice of a folder, is not)
+            if self.manifest(id.as_str()).is_some_and(|m| m.saves == Saves::Separate)
+                && self.plays_in_own_profile(id.as_str())
+            {
                 return Some((id, a));
             }
             let mut s = self.adventure.borrow_mut();
             if !s.warned.contains(&id) {
                 host_sys::log::warn(&format!(
-                    "mods: {id}: its adventure is not played: a mod with one has saves = \"separate\" in its mod.toml"
+                    "mods: {id}: its adventure is not played: a mod with one has saves = \"separate\" in its mod.toml, and                      plays in the save folder it owns"
                 ));
                 s.warned.push(id);
             }
@@ -198,7 +220,7 @@ impl Services {
         }
         let Some(map) = game_core::travel::current_map() else { return };
         let start = Self::arrival_name(&id, &a.start);
-        let begun = format!("begun:{id}");
+        let begun = format!("begun:{id}:{}", a.id);
         let (last, is_begun) = {
             let storage = self.storage.get_mut();
             (kept(storage, main, ARRIVAL), kept(storage, main, &begun).is_some())
@@ -223,7 +245,11 @@ impl Services {
             return;
         }
         s.last_ask = frame;
-        let to = adventure_to(&id, start, last, is_begun);
+        // (his last entrance, if it is still the mod's and has a place at the age he is now)
+        let child = game_core::travel::situation().is_none_or(|s| s.child);
+        let usable =
+            |name: &str| self.content_arrival(&id, name).is_some_and(|x| x.maps[usize::from(!child)].is_some());
+        let to = adventure_to(&id, start, last, is_begun, usable);
         let asked = match self.content_arrival(&id, &to) {
             Some(x) => self.arrival_ask(&to, &x, false).map(|_| ()),
             None => Err("no such entrance"),
@@ -264,11 +290,22 @@ mod tests {
     fn an_adventure_takes_him_back_to_where_he_last_came_by() {
         let id = ModId::new("a/b");
         let start = || "a/b:Shore".to_owned();
-        assert_eq!(adventure_to(&id, start(), Some("a/b:Cave".to_owned()), true), "a/b:Cave");
-        assert_eq!(adventure_to(&id, start(), Some("a/b:Cave".to_owned()), false), "a/b:Shore", "not begun: its start");
-        assert_eq!(adventure_to(&id, start(), Some("c/d:Gate".to_owned()), true), "a/b:Shore", "another mod's");
-        assert_eq!(adventure_to(&id, start(), Some("a/bc:Gate".to_owned()), true), "a/b:Shore", "a mod of a longer id");
-        assert_eq!(adventure_to(&id, start(), None, true), "a/b:Shore");
+        let all = |_: &str| true;
+        assert_eq!(adventure_to(&id, start(), Some("a/b:Cave".to_owned()), true, all), "a/b:Cave");
+        assert_eq!(
+            adventure_to(&id, start(), Some("a/b:Cave".to_owned()), false, all),
+            "a/b:Shore",
+            "not begun: its start"
+        );
+        assert_eq!(adventure_to(&id, start(), Some("c/d:Gate".to_owned()), true, all), "a/b:Shore", "another mod's");
+        assert_eq!(
+            adventure_to(&id, start(), Some("a/bc:Gate".to_owned()), true, all),
+            "a/b:Shore",
+            "a mod of a longer id"
+        );
+        assert_eq!(adventure_to(&id, start(), None, true, all), "a/b:Shore");
+        // (a gate with no place at Link's age, or one a mod update took away: his start)
+        assert_eq!(adventure_to(&id, start(), Some("a/b:Cave".to_owned()), true, |_| false), "a/b:Shore", "unusable");
     }
 
     #[test]

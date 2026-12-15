@@ -22,6 +22,9 @@ pub const RAYS_A_FRAME: usize = 64;
 pub const RAY_FRAMES: i64 = 4;
 /// Frames an ask of travel waits to be taken (30 s at 60) before it is cancelled.
 pub const TRAVEL_WAIT_FRAMES: i64 = 1800;
+/// Frames a travel the event manager answered 0 to is waited on: the game sends it once more 1.5 s after the request, and
+/// that resend is not the ticket's, so a load that comes in this time is the travel taken.
+const RESEND_FRAMES: i64 = 240;
 /// Asks of travel waiting at once (all mods).
 pub const TRAVELS: usize = 8;
 
@@ -93,7 +96,7 @@ pub(crate) struct WorldService {
     /// The travels to mods' entrances asked for and not yet taken (or not).
     arrivals: Vec<ArrivalAsk>,
     /// The entrance of a mod's Link was last taken to.
-    arrived: Option<Arrived>,
+    pub(super) arrived: Option<Arrived>,
 }
 
 /// Frames before an exit whose travel was not taken is asked for again, Link still in it (2 s at 60).
@@ -139,9 +142,9 @@ impl ExitLatch {
 
 /// Where a travel to a mod's entrance goes: its map, and the entrance's flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Arrived {
-    map: String,
-    flag: Option<String>,
+pub(super) struct Arrived {
+    pub(super) map: String,
+    pub(super) flag: Option<String>,
 }
 
 /// A travel to a mod's entrance asked for, until it is taken or not.
@@ -157,6 +160,8 @@ struct ArrivalAsk {
     /// An exit's.
     exit: bool,
     frames: i64,
+    /// Frames waited for the game's own resend of a travel its event manager answered 0 to.
+    resent: i64,
 }
 
 /// What came of a travel's ticket: `None` while it waits; taken; or not, with why (`None`: a later ask replaced it).
@@ -372,20 +377,36 @@ impl Services {
         }
         let to = Arrived { map: map.to_owned(), flag: a.flag.clone() };
         let (name, here) = (name.to_owned(), here.as_deref() == Some(map));
-        w.arrivals.push(ArrivalAsk { ticket, undo, to, name, here, exit, frames: 0 });
+        w.arrivals.push(ArrivalAsk { ticket, undo, to, name, here, exit, frames: 0, resent: 0 });
         Ok(ticket)
     }
 
     /// The travels to entrances asked for, as they are taken or not: one taken is where Link arrives; one not taken has
     /// the flags it changed put back (each still as it left it), and an exit's is asked for again while he stays in it.
-    fn arrivals_settle(&self) {
+    fn arrivals_settle(&self, main: &MainThread) {
         if self.world.borrow().arrivals.is_empty() {
             return;
         }
         let asks = std::mem::take(&mut self.world.borrow_mut().arrivals);
         let frame = self.frame_no();
+        let loading = self.game_mode() == GameMode::Loading;
         for mut a in asks {
-            let why = match taken(&game_core::travel::ticket_state(a.ticket)) {
+            let state = game_core::travel::ticket_state(a.ticket);
+            let declined = matches!(
+                state,
+                game_core::travel::TicketState::Done(game_core::travel::Outcome::Sent { accepted: false, .. })
+            );
+            let result = if declined && loading {
+                // (the game's resend was taken: Link is loading the map)
+                Some(Ok(()))
+            } else if declined && a.resent < RESEND_FRAMES {
+                a.resent += 1;
+                self.world.borrow_mut().arrivals.push(a);
+                continue;
+            } else {
+                taken(&state)
+            };
+            let why = match result {
                 None if a.frames < TRAVEL_WAIT_FRAMES => {
                     a.frames += 1;
                     self.world.borrow_mut().arrivals.push(a);
@@ -396,7 +417,7 @@ impl Services {
                     "not taken: Link was not in play (a menu, an event, a load) for 30 s".to_owned()
                 }
                 Some(Ok(())) => {
-                    self.arrival_asked(a.name, &a.to.map, a.here);
+                    self.arrival_asked(main, a.name, &a.to.map, a.here);
                     self.world.borrow_mut().arrived = Some(a.to);
                     continue;
                 }
@@ -454,7 +475,7 @@ impl Services {
     /// The world's frame (after `update`, before the Promises settle): the rays answered or given up, and the travels
     /// taken settled.
     pub(crate) fn world_step(&mut self, main: &MainThread) {
-        self.arrivals_settle();
+        self.arrivals_settle(main);
         self.arrivals_step(main);
         self.adventure_step(main);
         self.exits_step();

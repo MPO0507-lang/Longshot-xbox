@@ -167,9 +167,13 @@ A mod's entrance is there while its flag is set, and the flag is the session's, 
 the entrance as where Link starts) would load into a map that has no such entrance: an arrival that never ends. The host keeps
 the last arrival with the save, in a store of its own beside the mods' (`longshot/world+host`, `storage.save`: written as the game
 writes its save), and sets that entrance's flag each frame of a load until Link is in play
-(`game/crates/api/src/services/adventure.rs`). An arrival is kept once a map has loaded since it was asked for and the map is
-its own. `content.adventure` is followed there too: in a save that has not begun it (a key of the same store) Link is taken to
-its start, and it has begun once he is there.
+(`game/crates/api/src/services/adventure.rs`). An arrival is kept as soon as the game takes the travel (so the save it makes as the map
+changes names the entrance he is going to), and again once a map has loaded since and is the entrance's own, in his own map
+too. A travel the game's event manager answered 0 to is waited on for 4 s: a load in that time is the game's own resend of it
+taken. A save that loads sets the entrance Link was last taken to (the next travel in the map keeps its flag). `content.adventure`
+is followed there too, only in the save folder the mod owns (`saves = "separate"` and the run's profile): in a save that has not
+begun it (a key of the same store, by the mod's id and the adventure's) Link is taken to its start, and it has begun once he is
+there; when he comes back he is taken to his last entrance, or to the start when that has no place at his age or is gone.
 
 ## Reading the merged data
 

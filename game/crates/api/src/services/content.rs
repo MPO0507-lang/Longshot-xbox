@@ -53,6 +53,8 @@ pub(crate) struct ContentService {
     /// What the running module's sync reads read with.
     stage_reader: Option<Rc<dyn StageReader>>,
     added: BTreeMap<ModId, content::plan::Content>,
+    /// Each added mod's adventure, made when its content is added (it is read every frame).
+    adventures: BTreeMap<ModId, Rc<content::plan::Adventure>>,
     reader: Option<Sender<ReadRequest>>,
     waiting: Arc<Mutex<usize>>,
     /// Longshot's version and the game's build for `read.version`, when the host's are not this thread's to read (the
@@ -224,6 +226,8 @@ impl Services {
         s.stage_reader = None;
         let (id, c) = s.running.take()?;
         s.names.write().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), names_of(&c));
+        s.adventures.remove(&id);
+        s.adventures.extend(c.adventure().map(|a| (id.clone(), Rc::new(a))));
         s.added.insert(id, c.clone());
         Some(c)
     }
@@ -233,6 +237,8 @@ impl Services {
     pub fn content_added(&self, id: &ModId, c: content::plan::Content) {
         let mut s = self.content.borrow_mut();
         s.names.write().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), names_of(&c));
+        s.adventures.remove(id);
+        s.adventures.extend(c.adventure().map(|a| (id.clone(), Rc::new(a))));
         s.added.insert(id.clone(), c);
     }
 
@@ -267,11 +273,15 @@ impl Services {
         self.content.borrow().added.values().any(|c| c.arrivals().next().is_some())
     }
 
-    /// The running mods' adventures, each with its mod.
-    pub(crate) fn content_adventures(&self) -> Vec<(ModId, content::plan::Adventure)> {
+    /// The running mods' adventures, each with its mod, in load order (a mod with a content module alone is not in it: after
+    /// those that are, by id).
+    pub(crate) fn content_adventures(&self) -> Vec<(ModId, Rc<content::plan::Adventure>)> {
         let s = self.content.borrow();
-        let on = s.added.iter().filter(|(id, _)| self.content_on(id));
-        on.filter_map(|(id, c)| c.adventure().map(|a| (id.clone(), a))).collect()
+        let order = self.load_order.borrow();
+        let on = s.adventures.iter().filter(|(id, _)| self.content_on(id));
+        let mut all: Vec<_> = on.map(|(id, a)| (id.clone(), Rc::clone(a))).collect();
+        all.sort_by_key(|(id, _)| order.iter().position(|o| o == id).unwrap_or(usize::MAX));
+        all
     }
 
     /// The running stage ends with nothing kept: its module failed.
@@ -286,6 +296,7 @@ impl Services {
         let mut s = self.content.borrow_mut();
         s.names.write().unwrap_or_else(PoisonError::into_inner).remove(id);
         s.added.remove(id);
+        s.adventures.remove(id);
     }
 
     /// The `[type, component]` pairs of a mod's content declarations (content.actor's `scripts`): each new actor's

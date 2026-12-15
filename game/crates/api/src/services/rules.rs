@@ -370,14 +370,15 @@ impl Services {
         let order = Rc::clone(&self.load_order.borrow());
         let r = self.rules.borrow();
         let mut out = Vec::new();
+        if kind == Kind::Skip {
+            // (the adventure's opening skips first: a script mod that fills the table loses its last, not these)
+            out.extend(self.adventure.borrow().skips().iter().map(|n| Rule::Skip((*n).to_owned())));
+        }
         for id in order.iter() {
             let mut mine: Vec<&Entry> =
                 r.rules.iter().filter(|(_, o, e)| *o == id && e.rule.kind() == kind).map(|(_, _, e)| e).collect();
             mine.sort_by_key(|e| e.order);
             out.extend(mine.into_iter().map(|e| e.rule.clone()));
-        }
-        if kind == Kind::Skip {
-            out.extend(self.adventure.borrow().skips().iter().map(|n| Rule::Skip((*n).to_owned())));
         }
         out
     }
