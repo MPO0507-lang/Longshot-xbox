@@ -136,6 +136,7 @@ fn bare(op: &PatchOp) -> PatchOp {
         hash: op.hash,
         rail: op.rail,
         link: op.link,
+        group: op.group,
         from: op.from.clone(),
         select: None,
         relative: op.relative,
