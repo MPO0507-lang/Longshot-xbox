@@ -49,8 +49,8 @@ no window. Crash records and logs themselves are covered in [developing](../deve
    it and 256 bytes from it, inside its mapping). It holds the game's values and its lifted code, so like a minidump it
    stays on the PC it was written on: never in the record, the log, a report or the diagnostics zip, and never sent or
    shared by anyone, in public or in private. It is for whoever debugs on that PC. The builder keeps the code apart from
-   the stacks it read, so the record's backtraces never walk it, and writes no file when `local-only` is a link or a
-   junction. It goes when its record is pruned.
+   the stacks it read, so the record's backtraces never walk it, and writes no file when `local-only` is a link, a
+   junction or a folder of another case (`Local-Only`). It goes when its record is pruned, never through a link.
    A crash (not an unclean end) with a ray tracing row on in the run's settings file takes those rows and the preset out
    of it (`crash::safe`: a setting at its default has no line), so the next start has ray tracing off; the player turns
    it on again in the menu. A row set only for the run (`--set`, `LONGSHOT_SET`, `RX_VK_RT`) is not in the file.

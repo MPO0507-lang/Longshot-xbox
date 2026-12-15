@@ -250,11 +250,11 @@ pub fn prune_pending(paths: &Paths) {
         .collect();
     r.sort();
     let extra = r.len().saturating_sub(PENDING_KEEP);
-    let local = paths.reports.join("local-only");
+    // (a host file goes with its record only from local-only's own folder, never through a link: own_dir)
+    let local = own_dir(&paths.reports, "local-only").then(|| paths.reports.join("local-only"));
     for (_, n) in &r[..extra] {
-        // (the record, and its host's side with it)
-        let host = local.join(format!("{}.host.txt", n.strip_suffix(".txt").unwrap_or(n)));
-        for p in [pending.join(n), host] {
+        let host = local.as_ref().map(|l| l.join(format!("{}.host.txt", n.strip_suffix(".txt").unwrap_or(n))));
+        for p in std::iter::once(pending.join(n)).chain(host) {
             if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
                 let _ = fs::remove_file(p);
             }
@@ -262,16 +262,14 @@ pub fn prune_pending(paths: &Paths) {
     }
 }
 
-/// Whether `parent`'s folder `name` is its own: once links and junctions are resolved, still `name` in `parent` (its
-/// name's case aside on Windows). The same idea as the minidump writer's check (build_core::sandbox_windows), looser:
-/// a folder that only carries a reparse point and leads nowhere else (OneDrive's, say) and a linked `parent` (whose
-/// `pending` goes with it) pass; a link or a junction to another folder does not.
+/// Whether `parent`'s folder `name` is its own: once links and junctions are resolved, still `name` in `parent`, its
+/// case too (a `Local-Only` is the same folder to Windows but not to `update.py --logs`, which leaves out only
+/// `local-only`). The same idea as the minidump writer's check (build_core::sandbox_windows), looser: a folder that only
+/// carries a reparse point and leads nowhere else (OneDrive's, say) and a linked `parent` (whose `pending` goes with it)
+/// pass; a link or a junction to another folder does not.
 fn own_dir(parent: &Path, name: &str) -> bool {
     match (fs::canonicalize(parent), fs::canonicalize(parent.join(name))) {
-        (Ok(p), Ok(d)) => {
-            d.parent() == Some(p.as_path())
-                && d.file_name().is_some_and(|f| if cfg!(windows) { f.eq_ignore_ascii_case(name) } else { f == name })
-        }
+        (Ok(p), Ok(d)) => d.parent() == Some(p.as_path()) && d.file_name().is_some_and(|f| f == name),
         _ => false,
     }
 }
