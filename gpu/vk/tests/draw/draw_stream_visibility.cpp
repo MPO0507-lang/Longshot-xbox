@@ -110,6 +110,7 @@ std::vector<int> submitted_slots;
 std::map<VkCommandBuffer,int> slots;
 bool texture_uploads_recorded() { return true; }
 void gprof_submitted(int,bool) {}
+void perf_part_submit(int) {}   // (PerfInstr T1: the part's submit on the CPU's clock; RX_VK_GPU_TIMELINE off here)
 void gpu_time_end(Recording&) {}
 std::map<VkCommandBuffer,int> ended;
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer c) { ended[c]++; return VK_SUCCESS; }

@@ -2062,6 +2062,8 @@ int hos_site_present_poll_sleep(Ctx *A64_NOESC c) {
     }
     return 0;
 }
+/* (longshot, PerfInstr; host/rx_backend.c host_slept_ns) the present poll's sleeps so far */
+int64_t hos_poll_asleep_ns(void) { return __atomic_load_n(&hos_poll_slept_ns, __ATOMIC_ACQUIRE); }
 static void slept_since(int present_poll, int64_t t0) {
     if (!t0) return;
     const int64_t d = hos_now_ns() - t0;
