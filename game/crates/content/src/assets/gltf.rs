@@ -122,7 +122,7 @@ pub struct Model {
     pub min: [f32; 3],
     /// The greatest corner.
     pub max: [f32; 3],
-    /// The file's materials' names ("" for one without), in its order.
+    /// The names of the materials its parts use ("" for one without), each once ([`Part::material`] is a place in it).
     pub materials: Vec<String>,
     /// Primitives left out (not triangles).
     pub skipped: usize,
@@ -135,11 +135,12 @@ impl Model {
         self.indices.len() / 3
     }
 
-    /// The bytes it holds: its vertices, indices and textures' pixels.
+    /// The bytes it holds: its vertices, indices, textures' pixels and materials' names.
     #[must_use]
     pub fn bytes(&self) -> usize {
         let tex: usize = self.textures.iter().map(|t| t.rgba.len()).sum();
-        self.vertices.len() * size_of::<Vertex>() + self.indices.len() * 4 + tex
+        let names: usize = self.materials.iter().map(|n| n.len() + size_of::<String>()).sum();
+        self.vertices.len() * size_of::<Vertex>() + self.indices.len() * 4 + tex + names
     }
 }
 
@@ -716,7 +717,18 @@ impl<'a> Reader<'a> {
         }
         let materials = self.doc.get("materials").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let name = |m: &Value| m.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-        model.materials = materials.iter().take(self.limits.parts).map(name).collect();
+        // (the names of the materials the parts use, each once: a part's `material` is its place in this list, so a file
+        // of many materials costs no more than its parts)
+        let mut used: Vec<u32> = Vec::new();
+        for part in &mut model.parts {
+            let Some(file) = part.material else { continue };
+            let place = used.iter().position(|u| *u == file).unwrap_or_else(|| {
+                used.push(file);
+                used.len() - 1
+            });
+            part.material = u32::try_from(place).ok();
+        }
+        model.materials = used.iter().map(|&u| materials.get(u as usize).map(name).unwrap_or_default()).collect();
         if !model.vertices.is_empty() {
             let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
             for v in &model.vertices {

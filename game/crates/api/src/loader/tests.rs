@@ -2783,7 +2783,7 @@ fn a_content_mod_s_made_zs_files_are_written_as_zstd_frames() {
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
     let mut l = Loader::new(config(&disk, &[]));
     l.scan();
-    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
     let zs = rom.zs.lock().unwrap();
     let framed = |end: &str| zs.iter().any(|p| p.to_string_lossy().replace('\\', "/").ends_with(end));
     for layer in ["Static", "Dynamic"] {

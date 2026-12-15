@@ -245,7 +245,7 @@ pub fn swap(p: &mut Phive, section: usize, which: usize, mesh: &Mesh, materials:
         out[field..field + 8].copy_from_slice(&(at as i64 - field as i64).to_le_bytes());
         let (own, bits): (Vec<[u32; 3]>, u8) = if k == which {
             out.extend_from_slice(&built.data);
-            boxes.push(bounds(&m, i));
+            boxes.push(bounds(&built.bounds, i));
             (built.items[1..].iter().map(|t| [t[0], t[1] + at as u32, t[2]]).collect(), built.key_bits)
         } else {
             let (s, e) = (i.shape, end(i.shape));
@@ -278,12 +278,14 @@ pub fn swap(p: &mut Phive, section: usize, which: usize, mesh: &Mesh, materials:
     materials.map_or(Ok(()), |m| set_materials(p, body, m))
 }
 
-/// A child's box in the compound: its corners turned by the instance's rotation and moved by its translation.
-fn bounds(m: &Mesh, i: &Instance) -> Bounds {
+/// A child's box in the compound: the box round its shape's corners, its eight corners turned by the instance's rotation and
+/// moved by its translation (the shape's own corners, as it was written: cut, and on the steps).
+fn bounds(own: &Bounds, i: &Instance) -> Bounds {
     let mut b = Bounds::empty();
     let (q, w) = ([i.rotation[0], i.rotation[1], i.rotation[2]], i.rotation[3]);
     let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-    for &v in &m.vertices {
+    for corner in 0..8 {
+        let v: V3 = core::array::from_fn(|k| if corner >> k & 1 == 1 { own.hi[k] } else { own.lo[k] });
         let (c1, t) = (cross(q, v), i.translation);
         let c2 = cross(q, c1);
         b.add(core::array::from_fn(|k| v[k] + 2.0 * w * c1[k] + 2.0 * c2[k] + t[k]));

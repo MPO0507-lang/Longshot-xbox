@@ -179,8 +179,9 @@ compares those two and nothing else, and a leaf read as an inner node is a freez
 game does. A water box is counted by its placement's record as well as at 0xCAA0: one no placement counts is a write out of
 bounds as the map loads.
 
-**Read, not proven**: the material ids are those the game's compounds give grounds whose shapes' names say what they are; the
-bit that says climbed (0x1000 of the fourth word) is on every ladder's and ivy's entry. The bits of the second and third words
+**Read, not proven**: the material ids are those the game's compounds give grounds whose shapes' names say what they are. The
+bit that says climbed (0x1000 of the fourth word) is on every ladder's and ivy's entry, but a model made with it was not
+climbed in the game, so the writer gives no climbable ground. The bits of the second and third words
 are copied from those, not understood. Triangles' interior flags are left 0 (a game mesh with its own cleared runs).
 
 ## Reading the merged data

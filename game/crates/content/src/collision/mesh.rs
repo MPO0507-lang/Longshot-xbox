@@ -320,45 +320,84 @@ fn top_tree(secs: &[Section]) -> Vec<Node4> {
     nodes
 }
 
-/// The mesh with each triangle too wide for a section cut in two at the middle of its longest side, and the halves again.
-/// The new corners are shared by the triangles cut on one side, so no gap opens.
-/// The triangles wider than a section cut in halves until each fits; refused when that makes more than `most` (a huge
-/// triangle, a ground plane kilometres across, is thousands).
+/// Whether a triangle is wider than a section on some axis.
+fn is_wide(vertices: &[V3], t: &[u32; 3]) -> bool {
+    let mut b = Bounds::empty();
+    t.iter().for_each(|&i| b.add(vertices[i as usize]));
+    (0..3).any(|k| b.hi[k] - b.lo[k] > WIDE)
+}
+
+/// A triangle's edge `e` (from corner `e` to the next): its key, the same from either side.
+fn edge_key(t: &[u32; 3], e: usize) -> (u32, u32) {
+    let (a, b) = (t[e], t[(e + 1) % 3]);
+    (a.min(b), a.max(b))
+}
+
+/// The triangle `t` cut at the middles of its edges that have one (`mids[e]`, an edge's middle), its winding kept.
+fn split(t: [u32; 3], mids: [Option<u32>; 3], out: &mut Vec<[u32; 3]>) {
+    let cuts = mids.iter().flatten().count();
+    // (turned so the cuts come first: one cut is edge 0, two are edges 0 and 1)
+    let turn = match cuts {
+        1 => mids.iter().position(Option::is_some).unwrap_or(0),
+        2 => mids.iter().position(Option::is_none).map_or(0, |k| (k + 1) % 3),
+        _ => 0,
+    };
+    let v: [u32; 3] = core::array::from_fn(|k| t[(k + turn) % 3]);
+    let m: [Option<u32>; 3] = core::array::from_fn(|k| mids[(k + turn) % 3]);
+    match (m[0], m[1], m[2]) {
+        (None, None, None) => out.push(t),
+        (Some(a), None, None) => out.extend([[v[0], a, v[2]], [a, v[1], v[2]]]),
+        (Some(a), Some(b), None) => out.extend([[a, v[1], b], [v[0], a, b], [v[0], b, v[2]]]),
+        (Some(a), Some(b), Some(c)) => out.extend([[v[0], a, c], [a, v[1], b], [c, b, v[2]], [a, b, c]]),
+        _ => out.push(t),
+    }
+}
+
+/// The mesh with the longest side of each triangle too wide for a section cut at its middle, round after round until each
+/// fits. Each side is cut once a round, for the triangles on both of its sides, so no gap opens. Refused when that makes
+/// more than `most` triangles (a huge triangle, a ground plane kilometres across, is thousands).
 fn cut_wide(m: &Mesh, most: usize) -> R<Mesh> {
-    let mut out = Mesh { vertices: m.vertices.clone(), ..Mesh::default() };
-    let mut middles: HashMap<(u32, u32), u32> = HashMap::new();
-    for (&t, &mat) in m.triangles.iter().zip(&m.materials) {
-        let mut todo = vec![t];
-        while let Some(t) = todo.pop() {
-            if out.triangles.len() + todo.len() >= most {
-                return bad(format!(
-                    "cut to sections of {EXTENT} m, its triangles are more than {most}: cut its large triangles in the \
-                     model"
-                ));
-            }
-            let mut b = Bounds::empty();
-            t.iter().for_each(|&i| b.add(out.vertices[i as usize]));
-            if (0..3).all(|k| b.hi[k] - b.lo[k] <= WIDE) {
-                out.triangles.push(t);
-                out.materials.push(mat);
-                continue;
-            }
+    let mut out = m.clone();
+    let refuse = || {
+        bad(format!(
+            "cut to sections of {EXTENT} m, its triangles are more than {most}: cut its large triangles in the model"
+        ))
+    };
+    loop {
+        let mut cut: Vec<(u32, u32)> = Vec::new();
+        for t in out.triangles.iter().filter(|t| is_wide(&out.vertices, t)) {
             let side = |e: usize| {
                 let (p, q) = (out.vertices[t[e] as usize], out.vertices[t[(e + 1) % 3] as usize]);
-                (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>()
+                (0..3).map(|k| f64::from(p[k] - q[k]).powi(2)).sum::<f64>()
             };
             let e = (0..3).max_by(|&i, &j| side(i).total_cmp(&side(j))).unwrap_or(0);
-            let (a, b, c) = (t[e], t[(e + 1) % 3], t[(e + 2) % 3]);
-            let mid = *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
-                let (p, q) = (out.vertices[a as usize], out.vertices[b as usize]);
-                out.vertices.push(core::array::from_fn(|k| (p[k] + q[k]) * 0.5));
-                (out.vertices.len() - 1) as u32
-            });
-            todo.push([mid, b, c]);
-            todo.push([a, mid, c]);
+            cut.push(edge_key(t, e));
         }
+        if cut.is_empty() {
+            return Ok(out);
+        }
+        cut.sort_unstable();
+        cut.dedup();
+        if out.triangles.len() + 2 * cut.len() > most {
+            return refuse();
+        }
+        let mut middles: HashMap<(u32, u32), u32> = HashMap::with_capacity(cut.len());
+        for (a, b) in cut {
+            let (p, q) = (out.vertices[a as usize], out.vertices[b as usize]);
+            out.vertices.push(core::array::from_fn(|k| (p[k] + q[k]) * 0.5));
+            middles.insert((a, b), (out.vertices.len() - 1) as u32);
+        }
+        let mut next = Mesh { vertices: core::mem::take(&mut out.vertices), ..Mesh::default() };
+        for (&t, &mat) in out.triangles.iter().zip(&out.materials) {
+            let before = next.triangles.len();
+            split(t, core::array::from_fn(|e| middles.get(&edge_key(&t, e)).copied()), &mut next.triangles);
+            next.materials.resize(next.materials.len() + next.triangles.len() - before, mat);
+            if next.triangles.len() > most {
+                return refuse();
+            }
+        }
+        out = next;
     }
-    Ok(out)
 }
 
 /// A shape's objects: its `DATA`, and its items (types by the tagfile they go into).
@@ -369,6 +408,8 @@ pub struct Built {
     pub items: Vec<[u32; 3]>,
     /// The bits of its shape keys.
     pub key_bits: u8,
+    /// The box round its corners as the file holds them (cut and on the steps).
+    pub(super) bounds: Bounds,
 }
 
 /// The mesh made a shape, for a tagfile of `tag0`'s classes. `materials`: how many the body has.
@@ -390,11 +431,41 @@ pub fn build(m: &Mesh, tag0: &Chunk, materials: usize) -> R<Built> {
     for c in m.vertices.iter_mut().flatten() {
         *c = (*c * STEPS).round() / STEPS;
     }
+    // (a triangle the steps made a line or a point is none: the game's own files have no such, and a section's tree is not
+    // made over it)
+    let flat: Vec<bool> = m
+        .triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize].map(f64::from));
+            let (u, v): ([f64; 3], [f64; 3]) =
+                (core::array::from_fn(|k| b[k] - a[k]), core::array::from_fn(|k| c[k] - a[k]));
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            n.iter().all(|c| *c == 0.0)
+        })
+        .collect();
+    let mut at = 0;
+    m.triangles.retain(|_| {
+        at += 1;
+        !flat[at - 1]
+    });
+    at = 0;
+    m.materials.retain(|_| {
+        at += 1;
+        !flat[at - 1]
+    });
+    if m.triangles.is_empty() {
+        return bad("all its triangles are smaller than a millimetre");
+    }
     let secs = sections(&m);
     if secs.len() > 1 << 22 {
         return bad("it has too many triangles");
     }
-    lay_out(&secs, tag0)
+    let mut bounds = Bounds::empty();
+    secs.iter().for_each(|s| bounds.merge(&s.bounds));
+    let mut built = lay_out(&secs, tag0)?;
+    built.bounds = bounds;
+    Ok(built)
 }
 
 /// Where the parts go, as the game's files have them: the shape, the materials' entries, the top tree, the sections, then
@@ -523,7 +594,7 @@ fn lay_out(secs: &[Section], tag0: &Chunk) -> R<Built> {
             }
         }
     }
-    Ok(Built { data: d, items, key_bits })
+    Ok(Built { data: d, items, key_bits, bounds: Bounds::empty() })
 }
 
 /// A section's tree walked as the game walks it: every primitive reached once, every node at most once.
@@ -702,6 +773,31 @@ pub(crate) mod tests {
         // (a narrower pair is still one quad)
         let small = Mesh { vertices: m.vertices.iter().map(|v| v.map(|c| c / 4.0)).collect(), ..m };
         assert_eq!(primitives(&small), [([0, 1, 2, 3], 0)]);
+    }
+
+    #[test]
+    fn a_triangle_the_steps_flatten_is_left_out_and_the_box_is_the_shapes() {
+        // (the second is a 0.4 mm sliver: on the 1/512 m steps its corners are in a line)
+        let m = Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 4.0],
+                [4.0, 0.0, 0.0],
+                [10.0, 0.0, 10.0],
+                [10.0, 0.0, 10.0004],
+                [10.0004, 0.0, 10.0],
+            ],
+            triangles: vec![[0, 1, 2], [3, 4, 5]],
+            materials: vec![0, 0],
+        };
+        let b = build(&m, &tag0(&CLASSES, Vec::new(), &[]), 1).unwrap();
+        assert_eq!(read(&b.data).len(), 1);
+        assert_eq!((b.bounds.lo, b.bounds.hi), ([0.0; 3], [4.0, 0.0, 4.0]));
+        let mut all = m;
+        all.triangles.remove(0);
+        all.materials.remove(0);
+        let Err(e) = build(&all, &tag0(&CLASSES, Vec::new(), &[]), 1) else { panic!("a sliver was built") };
+        assert!(e.to_string().contains("smaller than a millimetre"), "{e}");
     }
 
     #[test]

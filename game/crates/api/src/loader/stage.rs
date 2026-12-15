@@ -603,6 +603,16 @@ impl Loader {
                         };
                         continue;
                     }
+                    if from.starts_with("collision:") {
+                        // (a collision is made of the game's own template and by the writer: either changing makes it
+                        // again)
+                        key = mix_str(key, "collision writer");
+                        key = mix(key, &content::collision::WRITER.to_le_bytes());
+                        key = match rom.game(content::collision::TEMPLATE) {
+                            Some(d) => mix(key, &d),
+                            None => mix_str(key, "no template"),
+                        };
+                    }
                     let (size, at) = disk.meta(&root.join(recipe_file(from))).unwrap_or((0, 0));
                     key = mix(mix(key, &size.to_le_bytes()), &at.to_le_bytes());
                 }
@@ -638,6 +648,10 @@ impl Loader {
                     Err(why) => {
                         // (the rest is still made: a missing model leaves the actor with its own)
                         warn(&format!("mods: {id}: content: {} is not made: {why}", o.path));
+                        if from.starts_with("collision:") {
+                            // (the map would be served without the collision its plan says it has: nothing is published)
+                            return None;
+                        }
                         again |= from.starts_with(GAME_COPY);
                         continue;
                     }

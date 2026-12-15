@@ -1,5 +1,5 @@
 //! A map's collision made of a mod's own model on the player's PC: a static compound (`.bphsc`) whose ground is the model's
-//! triangles, each of a ground of the game's (stone, grass, a ladder), with the water Link swims in.
+//! triangles, each of a ground of the game's (stone, grass, sand), with the water Link swims in.
 //!
 //! The compound is one of the game's small ones ([`TEMPLATE`], read from the player's game), its ground's shape swapped for
 //! the model's and its other shapes made a speck far below: its classes (Havok's, which this does not write) and its tables
@@ -20,6 +20,8 @@ use mesh::Mesh;
 
 /// The game's compound a mod's is made of: a small room's.
 pub const TEMPLATE: &str = "Phive/StaticCompoundBody/SageRoom/SageRoom.Nin_Ounce_NVN2.bphsc.zs";
+/// The writer's version: a collision is made again when it changes (the cache's key holds it).
+pub const WRITER: u32 = 2;
 /// Bytes of a model, at most.
 pub const FILE: usize = 64 << 20;
 /// Triangles of a model, at most.
@@ -54,15 +56,13 @@ pub struct Material {
 
 /// Solid to all, as a compound has it.
 const ALL: [u32; 4] = [0x003F_FFFF, 0, 0xEEFF_FFFF, 0x07FF_FFFF];
-/// The bit of an entry that says it is climbed.
-const CLIMB: u32 = 0x1000;
 
 const fn ground(id: u32, flags: u32) -> Material {
     Material { entry: [id, 0, flags, 0], filter: ALL }
 }
 
 /// The grounds a mod names, as the game's own compounds have them.
-pub const GROUNDS: [(&str, Material); 10] = [
+pub const GROUNDS: [(&str, Material); 8] = [
     ("stone", ground(7, 0x200)),
     ("dirt", ground(1, 0)),
     ("grass", ground(2, 0)),
@@ -71,8 +71,6 @@ pub const GROUNDS: [(&str, Material); 10] = [
     ("metal", ground(10, 0x200)),
     ("wood", ground(14, 0)),
     ("ice", ground(15, 0x200)),
-    ("ladder", Material { entry: [14, 0, 2, CLIMB], filter: [0x0039_AFFF, 0, 0xEEFF_FFFF, 0x07FF_FFFF] }),
-    ("vines", Material { entry: [2, 0x2B, 0, CLIMB], filter: ALL }),
 ];
 /// A part of the model that is no ground.
 pub const NO_GROUND: &str = "none";
@@ -118,6 +116,12 @@ pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
     };
     let mut none = |_: &str, _: usize| Err("a collision's model is one .glb file, with its data in it".to_owned());
     let model = gltf::read(model, &mut none, &limits).map_err(|e| CollisionError(e.to_string()))?;
+    if model.skipped > 0 {
+        return bad(format!(
+            "the model has {} primitives that are no triangles (strips, fans, lines or points): triangulate it before it              is exported",
+            model.skipped
+        ));
+    }
     let text = |j: &Json, key: &str| j.get(key).and_then(Json::as_str).map(str::to_owned);
     let usual = text(spec, "ground").unwrap_or_else(|| "stone".to_owned());
     let named = spec.get("materials").and_then(Json::as_object).unwrap_or_default();
@@ -166,7 +170,9 @@ fn floats(v: Option<&Json>) -> V3 {
 
 /// The model's triangles, those with no area left out, and the materials they are of, each once.
 fn mesh_of(model: &gltf::Model, usual: &str, named: &[(String, Json)]) -> R<(Mesh, Vec<Material>)> {
-    let mut mesh = Mesh { vertices: model.vertices.iter().map(|v| v.position).collect(), ..Mesh::default() };
+    let mut mesh = Mesh::default();
+    // (only the corners of the triangles kept: the model's others, a hidden part's, are no part of the shape)
+    let mut place: Vec<Option<u32>> = vec![None; model.vertices.len()];
     let mut used: Vec<usize> = Vec::new();
     for part in &model.parts {
         let name = part.material.and_then(|m| model.materials.get(m as usize));
@@ -186,7 +192,12 @@ fn mesh_of(model: &gltf::Model, usual: &str, named: &[(String, Json)]) -> R<(Mes
             let (u, v): (V3, V3) = (core::array::from_fn(|k| b[k] - a[k]), core::array::from_fn(|k| c[k] - a[k]));
             let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
             if n.iter().map(|c| c * c).sum::<f32>() > NONE {
-                mesh.triangles.push(*t);
+                mesh.triangles.push(t.map(|i| {
+                    *place[i as usize].get_or_insert_with(|| {
+                        mesh.vertices.push(model.vertices[i as usize].position);
+                        (mesh.vertices.len() - 1) as u32
+                    })
+                }));
                 mesh.materials.push(tag as u16);
             }
         }
@@ -241,15 +252,17 @@ mod tests {
     #[test]
     fn a_model_is_made_a_maps_collision() {
         let template = compound::tests::small().to_bytes();
-        let spec = br#"{"map": "M1_Cave", "ground": "stone", "materials": {"Wall": "vines"},
+        let spec = br#"{"map": "M1_Cave", "ground": "stone", "materials": {"Wall": "metal"},
             "water": [{"top": [1, 2, 3], "size": [4, 5, 6], "kind": "lava"}]}"#;
         let made = make(&template, &json::parse(spec).unwrap(), &glb()).unwrap();
         let p = compound::open(&made).unwrap();
         // (the template's materials, then the model's two)
         assert_eq!(p.sections[5].len(), 5 * 16);
         assert_eq!(&p.sections[5][48..52], &7u32.to_le_bytes());
-        assert_eq!(&p.sections[5][64..68], &2u32.to_le_bytes());
-        assert_eq!(&p.sections[5][76..80], &CLIMB.to_le_bytes());
+        assert_eq!(&p.sections[5][64..68], &10u32.to_le_bytes());
+        assert_eq!(&p.sections[5][72..76], &0x200u32.to_le_bytes());
+        // (a ground that is climbed is not one a mod can name: Link did not climb what this made)
+        assert!(ground_of("ladder").is_none() && ground_of("vines").is_none());
         assert_eq!(&p.sections[0][0xCA20..0xCA28], b"M1_Cave\0");
         assert_eq!(&p.sections[13][0x30..0x34], &31u32.to_le_bytes());
         let none = br#"{"map": "M", "materials": {"Floor": "none", "Wall": "none"}}"#;

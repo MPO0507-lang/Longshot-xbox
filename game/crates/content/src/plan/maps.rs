@@ -112,7 +112,7 @@ fn collision_ok(of: &Json) -> R {
             }
         }
         let sides = w.get("size").and_then(Json::as_array).unwrap_or_default();
-        let positive = sides.iter().all(|v| v.as_f64().is_some_and(|v| v > 0.0));
+        let positive = sides.iter().all(|v| v.as_f64().is_some_and(|v| (v as f32) > 0.0));
         if !number_list(w.get("top"), 3) || !number_list(w.get("size"), 3) || !positive {
             bail!(
                 "a box of water has \"top\", the middle of its surface ([x, y, z]), and \"size\", its sides ([across, deep, \

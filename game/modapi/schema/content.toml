@@ -155,9 +155,9 @@ export type ContentPlace = {
   /** It is there only while a bool flag is set (`not`: clear): the game's by its name, this mod's by its id (`":Id"`). */
   readonly when?: { readonly flag: string; readonly not?: boolean };
 };
-/** What a ground is: its steps' sound and dust, and whether it is climbed. */
+/** What a ground is: its steps' sound and dust. */
 export type ContentGround =
-  "stone" | "dirt" | "grass" | "sand" | "snow" | "metal" | "wood" | "ice" | "ladder" | "vines";
+  "stone" | "dirt" | "grass" | "sand" | "snow" | "metal" | "wood" | "ice";
 /** A map's collision, made of a model on the player's PC (docs/modding/content.md#collision). */
 export type ContentCollision = {
   /** The model: a `.glb` with its data in it, in metres, y up. Its textures are not read. */

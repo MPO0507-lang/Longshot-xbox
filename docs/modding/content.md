@@ -421,7 +421,7 @@ import { map, place } from "longshot/content";
 
 const cave = map({
   id: "Cave", like: "BottomOfTheWell",
-  collision: { model: "maps/cave.glb", materials: { Planks: "wood", Ivy: "vines", Leaves: "none" } },
+  collision: { model: "maps/cave.glb", materials: { Planks: "wood", Ivy: "grass", Leaves: "none" } },
 });
 place({ id: "Torch", map: cave, age: "none", actor: "Obj_Torch_A_01", position: [2, 10, 1] });
 ```
@@ -445,7 +445,6 @@ it solid. `materials` says what its parts are by the names of the model's materi
 | | |
 |---|---|
 | `stone` (when left out), `dirt`, `grass`, `sand`, `snow`, `metal`, `wood`, `ice` | the ground's steps, dust and sounds |
-| `ladder`, `vines` | climbed |
 | `none` | not solid: what is only drawn |
 
 A material the model does not have is said in the log, and the collision is not made. The model may be the one you draw, or
@@ -460,8 +459,9 @@ an actor of the game's placed over it (a water plane of 10 m at scale 1: a scale
 It is a compound of the game's own with its ground changed, so it needs nothing but your model. A `.bphsc` of your own making
 may be given in its place. **No navigation mesh and no baked light** are made: characters in such a map walk paths
 ([Paths](#paths-and-patrols)), and the light is that of the map it is `like`. **Preview**: grounds made this way by hand have
-been walked, climbed and swum in; one made by `map()` of a model has been stood on (a floor and a platform) in a game run.
-Climbing, water and the materials' steps and sounds made by `map()` are yet to be seen.
+been walked, climbed and swum in; one made by `map()` of a model has been stood on (a floor and a platform), and its water
+has been detected and floated in, in a game run. **Climbing** did not work in that run, so no ground is climbable (no ladder
+or vines): a ladder is a placement of the game's own. The materials' steps and sounds made by `map()` are yet to be seen.
 
 ## Changing the game's placements
 
