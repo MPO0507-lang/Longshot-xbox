@@ -57,9 +57,9 @@ system = packs.system
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: the hot units' level, in their objects' keys)
 # (each tool's variable, build-driver's tools/mod.rs TOOLS: the folder longshot-builder takes it from, with LONGSHOT_OWN_TOOLS=1)
 TOOL_ENV = {"windows-x64": {"llvm-mingw": "LONGSHOT_MINGW", "headers": "LONGSHOT_HEADERS", "ffmpeg": "LONGSHOT_FFMPEG",
-                            "sdl": "LONGSHOT_SDL_DIR"},
+                            "sdl": "LONGSHOT_SDL_DIR", "openxr": "LONGSHOT_OPENXR"},
             "linux-x64": {"llvm": "LONGSHOT_LLVM", "sysroot": "LONGSHOT_SYSROOT", "headers": "LONGSHOT_HEADERS",
-                          "ffmpeg": "LONGSHOT_FFMPEG", "sdl": "LONGSHOT_SDL2"}}
+                          "ffmpeg": "LONGSHOT_FFMPEG", "sdl": "LONGSHOT_SDL2", "openxr": "LONGSHOT_OPENXR"}}
 # (what host/rx_backend.c asks the renderer's DLL for: without mkwvk_init the game draws nothing)
 RENDERER_EXPORTS = ("mkwvk_init",)
 CONFIG = "dev_build.json"   # (in the development folder's config/, beside the job queue's job_queue.json)

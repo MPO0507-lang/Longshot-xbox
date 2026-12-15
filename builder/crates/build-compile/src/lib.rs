@@ -1039,6 +1039,41 @@ fn beside(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The OpenXR loader `name` from the tool's folder `from` (`LONGSHOT_OPENXR`) into the build folder `out`, every time (a
+/// new version can have the old one's size); with no tool, an earlier build's taken out, so the finish installs none.
+fn place_loader(from: Option<&Path>, out: &Path, name: &str) -> Result<()> {
+    let to = out.join(name);
+    match from {
+        Some(dir) => {
+            std::fs::copy(dir.join(name), &to).at(dir.join(name))?;
+        }
+        None if to.is_file() => std::fs::remove_file(&to).at(&to)?,
+        None => {}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod place_loader_tests {
+    use super::*;
+
+    #[test]
+    fn the_loader_is_the_tool_s_every_time_and_none_without_it() {
+        let d = crate::testdir("place-loader");
+        let (tool, out) = (d.join("tools/openxr"), d.join("build"));
+        std::fs::create_dir_all(&tool).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(tool.join(OPENXR_LOADER_SO), b"loader 2").unwrap();
+        std::fs::write(out.join(OPENXR_LOADER_SO), b"loader 1").unwrap();
+        place_loader(Some(&tool), &out, OPENXR_LOADER_SO).unwrap();
+        assert_eq!(std::fs::read(out.join(OPENXR_LOADER_SO)).unwrap(), b"loader 2", "the same size, replaced");
+        place_loader(None, &out, OPENXR_LOADER_SO).unwrap();
+        assert!(!out.join(OPENXR_LOADER_SO).exists(), "no tool: the earlier build's taken out");
+        place_loader(None, &out, OPENXR_LOADER_SO).unwrap();
+        assert!(place_loader(Some(&d.join("none")), &out, OPENXR_LOADER_SO).is_err(), "a tool without its file");
+    }
+}
+
 /// What the links made.
 struct Linked {
     game: Option<PathBuf>,
@@ -1225,6 +1260,7 @@ fn links(
             if let Some(sdl) = s.sdl2.as_ref().filter(|p| p.exists()) {
                 std::fs::copy(sdl, l.out.join("libSDL2-2.0.so.0")).at(sdl)?; // (tools.lock's sdl)
             }
+            place_loader(s.openxr.as_deref(), &l.out, OPENXR_LOADER_SO)?;
         } else {
             // (a shared FFmpeg's DLLs beside it; the static one needs none)
             if let Some(bin) = p.ffmpeg_windows.as_ref().map(|f| f.join("bin")).filter(|b| b.is_dir()) {
@@ -1242,6 +1278,7 @@ fn links(
             for f in ["SDL2.dll", "SDL3.dll"] {
                 beside(&sdl.join(f), &l.out.join(f))?;
             }
+            place_loader(s.openxr.as_deref(), &l.out, OPENXR_LOADER_DLL)?;
         }
         game = Some(exe);
     }
@@ -1464,6 +1501,13 @@ fn link_renderer(
     }
     Ok(Ok(Some(vdll)))
 }
+
+/// Khronos' OpenXR loader beside a Windows game (tools.lock's `openxr`, `LONGSHOT_OPENXR`): the one the headset loads,
+/// from the executable's folder (gpu/vk/vk_headset.cpp).
+pub const OPENXR_LOADER_DLL: &str = "openxr_loader.dll";
+/// Khronos' OpenXR loader beside a Linux game (tools.lock's `openxr`, `LONGSHOT_OPENXR`): the headset's when the system
+/// has none of its own, which it opens first (gpu/vk/vk_headset.cpp).
+pub const OPENXR_LOADER_SO: &str = "libopenxr_loader.so.1";
 
 /// (longshot) DLSS 5's forwarder, a library of its own beside the renderer: the renderer calls the community FP16 model
 /// through it (gpu/vk/vk_dlss.cpp `NrDirect`; the model refuses a caller whose module name lacks "nvngx.dll").

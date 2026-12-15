@@ -1,4 +1,4 @@
-// The headset's rules (headset_rules.h): where the screen stands for any head, which copy of the picture is written and which
+// The headset's rules (headset_rules.h): where the OpenXR loader is looked for, where the screen stands for any head, which copy of the picture is written and which
 // shown, what each session state asks for, the runtime's lists; each rule broken on purpose (mutants). And from the
 // sources: OpenXR never linked, the session states openxr.h's, queue-using calls under its lock, the row off one test.
 #include "check.h"
@@ -18,6 +18,13 @@ static Quat mul(const Quat& a, const Quat& b) {
 }
 
 TEST_CASE("the headset's rules") {
+    // the loader: Linux's own first, the game's only after it; Windows' search (the executable's folder first), then the game's
+    const auto linux_places = loader_places("/home/p/Games/Longshot/", false);
+    RULE("the system's loader first", linux_places.size() == 2 && linux_places[0] == "libopenxr_loader.so.1");
+    RULE("then the one beside the game", linux_places.size() == 2 && linux_places[1] == "/home/p/Games/Longshot/libopenxr_loader.so.1");
+    const auto windows_places = loader_places("C:\\Games\\Longshot\\", true);
+    RULE("Windows' search first", windows_places.size() == 2 && windows_places[0] == "openxr_loader.dll");
+    RULE("then the game folder's", windows_places.size() == 2 && windows_places[1] == "C:\\Games\\Longshot\\openxr_loader.dll");
     // the screen: for every turn of the head it is upright, at its height, kScreenMetres away, facing it, where the head looks
     const Vec3 at{1, 1.6f, -2};
     for (int yaw = -180; yaw <= 180; yaw += 15)

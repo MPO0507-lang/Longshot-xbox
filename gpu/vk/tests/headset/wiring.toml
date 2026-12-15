@@ -24,3 +24,17 @@ why = "the renderer exports them under the names the host looks up, and a contro
 file = "gpu/vk/vk_headset.cpp"
 has = ["controls::make(s.proc, s.instance, s.session);", "controls::frame(s.room, fs.predictedDisplayTime);"]
 why = "the controllers' actions are made on the session and read each frame"
+# (the loader: the order headset_rules.h checks, and only with the row on)
+[[rule]]
+file = "gpu/vk/vk_headset.cpp"
+has = [
+  "for (const std::string& at : rules::loader_places(game_folder_path(), windows))",
+  "const DWORD from = at.find_first_of(\"\\\\/\") == std::string::npos",
+  "? LOAD_LIBRARY_SEARCH_DEFAULT_DIRS",
+  ": LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;",
+  "if (void* m = dlopen(at.c_str(), RTLD_NOW | RTLD_LOCAL)) return",
+  "bool connect() {",
+  "asked() && connect()",
+]
+lacks = ["dlopen(\"libopenxr_loader", "LoadLibraryExA(\"openxr_loader"]
+why = "the loader is opened in loader_places' order, and only by connect, which runs only when the Headset row is on"

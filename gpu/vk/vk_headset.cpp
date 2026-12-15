@@ -3,7 +3,8 @@
 // has done (vk_headset_picture.cpp) copied into the screen's swapchain when it is another than the one there, and a frame ended
 // each time the runtime asks for one, whatever the game's own rate.
 //
-// The loader (Khronos' openxr_loader, third_party/openxr) is opened by name at run time, so a PC without one runs as before.
+// The loader (Khronos' openxr_loader, third_party/openxr) is opened at run time, and only when the Headset row is on: the
+// system's or the one beside the game (headset_rules.h loader_places), so a run without the headset loads none.
 // The session is on a queue of its own in the replay's family (dev.headset_queue): the runtime may use it inside the calls held()
 // makes (XR_KHR_vulkan_enable), each under that queue's own lock, so a runtime that waits in one (an out-of-process runtime's
 // frame calls may wait for its server, and the server for the session's GPU work) holds the headset's screen alone, never the
@@ -177,14 +178,23 @@ bool asked() {
 }
 
 PFN_xrGetInstanceProcAddr open_loader() {
-#ifdef _WIN32   // (no system library there: in the executable's folder, then the game folder, as Intel's XeSS library)
-    HMODULE m = LoadLibraryExA("openxr_loader.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (!m) m = LoadLibraryExA((game_folder_path() + "openxr_loader.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    return m ? (PFN_xrGetInstanceProcAddr)(void*)GetProcAddress(m, "xrGetInstanceProcAddr") : nullptr;
+#ifdef _WIN32
+    constexpr bool windows = true;
 #else
-    void* m = dlopen("libopenxr_loader.so.1", RTLD_NOW | RTLD_LOCAL);
-    return m ? (PFN_xrGetInstanceProcAddr)dlsym(m, "xrGetInstanceProcAddr") : nullptr;
+    constexpr bool windows = false;
 #endif
+    for (const std::string& at : rules::loader_places(game_folder_path(), windows)) {
+#ifdef _WIN32   // (a path's own folder searched for what it needs, as Intel's XeSS library)
+        const DWORD from = at.find_first_of("\\/") == std::string::npos
+                               ? LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+                               : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        if (HMODULE m = LoadLibraryExA(at.c_str(), nullptr, from))
+            return (PFN_xrGetInstanceProcAddr)(void*)GetProcAddress(m, "xrGetInstanceProcAddr");
+#else
+        if (void* m = dlopen(at.c_str(), RTLD_NOW | RTLD_LOCAL)) return (PFN_xrGetInstanceProcAddr)dlsym(m, "xrGetInstanceProcAddr");
+#endif
+    }
+    return nullptr;
 }
 
 /// The runtime and its headset
@@ -194,9 +204,9 @@ bool connect() {
     PFN_xrCreateInstance create = nullptr;
     if (!proc || XR_FAILED(proc(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction*)&create)) || !create)
 #ifdef _WIN32
-        return give_up("the OpenXR loader (openxr_loader.dll) is not in the game folder, or cannot be opened");
+        return give_up("the OpenXR loader (openxr_loader.dll) is not beside the game, or cannot be opened");
 #else
-        return give_up("the OpenXR loader (libopenxr_loader.so.1) is not installed, or cannot be opened");
+        return give_up("the OpenXR loader (libopenxr_loader.so.1) is neither installed nor in the game folder, or cannot be opened");
 #endif
     std::vector<const char*> exts{XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
     controls::instance_extensions(proc, exts);   // (the controllers' profiles that come from an extension)

@@ -1,5 +1,6 @@
-/* (longshot) The headset's choices as plain functions (gpu/vk/vk_headset.cpp, vk_headset_picture.cpp): where the screen stands,
-   which copy of the game's picture is written and shown, what a session state asks for, which queue the session is on. No Vulkan and no OpenXR:
+/* (longshot) The headset's choices as plain functions (gpu/vk/vk_headset.cpp, vk_headset_picture.cpp): where the OpenXR loader
+   is looked for, where the screen stands, which copy of the game's picture is written and shown, what a session state asks for,
+   which queue the session is on. No Vulkan and no OpenXR:
    gpu/vk/tests/headset/headset_rules.cpp compiles them as they are. Metres, right-handed, x right, y up, -z ahead, as OpenXR's spaces. */
 #pragma once
 
@@ -30,6 +31,17 @@ inline Vec3 rotate(const Quat& q, const Vec3& v) {
 
 /// Whether an eye's view is turned from the head's (a canted display): more than about a degree
 inline bool eye_turned(const Quat& eye) { return std::fabs(eye.w) < 0.99996f; }
+
+// ---- the loader ----
+
+/// Where the OpenXR loader is looked for, in this order (vk_headset.cpp open_loader): a bare name is the system's search, a
+/// path the one every build puts beside the game (tools.lock's openxr). Windows has no system loader, and its search starts in
+/// the executable's folder, where that one is. Linux's own comes first, the one its runtimes (Monado, WiVRn, SteamVR) are
+/// set up with, and the game's only when the system has none.
+inline std::vector<std::string> loader_places(const std::string& game_folder, bool windows) {
+    const std::string name = windows ? "openxr_loader.dll" : "libopenxr_loader.so.1";
+    return {name, game_folder + name};
+}
 
 // ---- the screen ----
 

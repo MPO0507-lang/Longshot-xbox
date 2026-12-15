@@ -9,6 +9,24 @@ source = "gpu/vk/headset_rules.h"
 whole = true
 
 [[headset_rules.mutant]]
+name = "the game's loader before the system's"
+replace = [
+  ["return {name, game_folder + name};", "return {game_folder + name, name};"],
+]
+
+[[headset_rules.mutant]]
+name = "no loader beside the game"
+replace = [
+  ["return {name, game_folder + name};", "return {name};"],
+]
+
+[[headset_rules.mutant]]
+name = "Windows' loader on Linux"
+replace = [
+  ["windows ? \"openxr_loader.dll\" : \"libopenxr_loader.so.1\"", "\"openxr_loader.dll\""],
+]
+
+[[headset_rules.mutant]]
 name = "the screen not at the head's height"
 replace = [
   ["head.place.y, head.place.z + ahead.z", "head.place.y + ahead.y, head.place.z - ahead.z"],

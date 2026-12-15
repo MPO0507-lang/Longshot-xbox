@@ -115,11 +115,11 @@ class Linux(OnSystem):
         env, cmd = installed(self)
         self.assertEqual(cmd[:6], ["install", packs.tools_dir(db.ROOT), "--lock", os.path.join(db.ROOT, "tools.lock"), "--system",
                                    "linux-x64"])
-        self.assertEqual(cmd[cmd.index("--only") + 1:], ["ffmpeg", "glslang", "headers", "llvm", "llvm-ar", "sdl", "shaderc",
-                                                         "sysroot"])
+        self.assertEqual(cmd[cmd.index("--only") + 1:], ["ffmpeg", "glslang", "headers", "llvm", "llvm-ar", "openxr", "sdl",
+                                                         "shaderc", "sysroot"])
         chain = os.path.join(packs.tools_dir(db.ROOT), "toolchain")
         self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_LLVM": dirs["llvm"], "LONGSHOT_SYSROOT": dirs["sysroot"],
-                               "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl"],
+                               "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl"], "LONGSHOT_OPENXR": dirs["openxr"],
                                "LONGSHOT_HEADERS": dirs["headers"], "LONGSHOT_SHADERC": os.path.join(chain, "shaderc"),
                                "LONGSHOT_GLSLANG": os.path.join(chain, "glslang", "bin", "glslangValidator" + packs.EXE)})
         with open(TOOLS_RS, encoding="utf-8") as f:
@@ -315,7 +315,8 @@ class Windows(OnSystem):
         self.assertIn("windows-x64", cmd)
         self.assertEqual({k: env[k] for k in ("LONGSHOT_OWN_TOOLS", *db.TOOL_ENV["windows-x64"].values())},
                          {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_MINGW": dirs["llvm-mingw"], "LONGSHOT_HEADERS": dirs["headers"],
-                          "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL_DIR": dirs["sdl"]})
+                          "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL_DIR": dirs["sdl"],
+                          "LONGSHOT_OPENXR": dirs["openxr"]})
 
     def test_ngx_and_shell(self):
         ngx, lib = db.ngx_sdk()
