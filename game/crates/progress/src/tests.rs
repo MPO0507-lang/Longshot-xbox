@@ -703,3 +703,81 @@ fn the_lens_of_truth_quest_is_done_once_the_lens_is_got() {
     assert!(!done(&[], b"Step07"), "the last step without the lens");
     assert!(done(&[], b"Complete"));
 }
+
+#[test]
+fn each_mask_is_borrowed_then_sold_then_paid_for_before_the_next() {
+    // (the Happy Mask Salesman's steps, in the game's order: the shop open, then for each mask borrow, sell, pay)
+    let c = shipped();
+    let lines = [
+        ("trade.market.happy_mask_shop_borrow_the_keaton_mask", "Step01_Hint"),
+        ("trade.kakariko_village.trade_1_of_8_keaton_mask", "Step02"),
+        ("trade.market.happy_mask_shop_pay_for_the_keaton_mask", "UntilRentMaskOfSkull"),
+        ("trade.market.happy_mask_shop_borrow_the_skull_mask", "Step03_Hint"),
+        ("trade.lost_wood.trade_2_of_8_skull_mask", "Step04"),
+        ("trade.market.happy_mask_shop_pay_for_the_skull_mask", "UntilRentMaskOfSpooky"),
+        ("trade.market.happy_mask_shop_borrow_the_spooky_mask", "Step05_Hint"),
+        ("trade.graveyard.trade_3_of_8_spooky_mask", "Step06"),
+        ("trade.market.happy_mask_shop_pay_for_the_spooky_mask", "UntilRentMaskOfBunny"),
+        ("trade.market.happy_mask_shop_borrow_the_bunny_hood", "Step07_Hint"),
+        ("trade.hyrule_field.trade_4_of_8_bunny_hood", "Step08"),
+        ("trade.market.happy_mask_shop_pay_for_the_bunny_hood", "Complete"),
+    ];
+    let steps = [
+        "NotReady",
+        "Ready",
+        "UntilRentMaskOfKeaton",
+        "Step01_Hint",
+        "Step01",
+        "Step02",
+        "UntilRentMaskOfSkull",
+        "Step03_Hint",
+        "Step03",
+        "Step04",
+        "UntilRentMaskOfSpooky",
+        "Step05_Hint",
+        "Step05",
+        "Step06",
+        "UntilRentMaskOfBunny",
+        "Step07_Hint",
+        "Step07",
+        "Step08",
+        "Complete",
+    ];
+    let rank = |s: &str| steps.iter().position(|x| *x == s).unwrap();
+    // (Zelda's Letter, and what the Running Man waits for: the Zora's Sapphire, the Door of Time not yet opened)
+    let flags = [(hash(b"IsGet.Item_ZeldaLetter"), 1), (hash(b"IsGet.Item_Stone_Water"), 1)];
+    for at in steps {
+        let quests =
+            [(hash(b"Step_SubEvent_MaskSalesman"), hash(at.as_bytes())), (hash(b"Step_DoorOfTime"), hash(b"Step03"))];
+        let s = Save::read(&save(&flags, &quests, &[])).unwrap();
+        // the first line not done is the one to do now; every line after it waits for it
+        let next = lines.iter().position(|(_, done)| rank(at) < rank(done));
+        for (n, (id, _)) in lines.iter().enumerate() {
+            let (_, line) = c.line(id).unwrap_or_else(|| panic!("{id}"));
+            let want = match next {
+                Some(k) if n == k => State::Available,
+                Some(k) if n > k => State::Locked,
+                _ => State::Done,
+            };
+            assert_eq!(line.state(&s), want, "{id} at {at}");
+        }
+    }
+}
+
+#[test]
+fn the_masks_lent_for_nothing_are_not_lines() {
+    // (the Goron, Zora and Gerudo masks: the shop lends them once the four sales are done, and no one buys them, so
+    // borrowing one moves no quest on)
+    let c = shipped();
+    for id in [
+        "trade.market.trade_6_of_8_goron_mask",
+        "trade.market.trade_7_of_8_zora_mask",
+        "trade.market.trade_8_of_8_gerudo_mask",
+    ] {
+        assert!(c.line(id).is_none(), "{id}");
+    }
+    assert!(
+        c.line("trade.market.trade_5_of_8_mask_of_truth").is_some(),
+        "the Mask of Truth opens a Forest Stage prize"
+    );
+}
