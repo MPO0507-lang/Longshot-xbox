@@ -7,6 +7,7 @@
 # through perf.py's reader (read_samples), with made-up maps and samples: time by layer, category, thread and function; what
 # Export report saves of it (shareable: no game function in it); the verdict (limit_of); whose each block and instruction is
 # (cpu_work, read_runs, code_of); and which of main's sites are rewrites (engine_sites, MAIN_SITES).
+import collections
 import importlib.util
 import json
 import re
@@ -139,6 +140,19 @@ class FunctionMap(unittest.TestCase):
             comp, rew = um.code_sizes(t, {0x80001000: 7, 0x80002000: 9}.get)
             assert comp == {7: 0x100 + 0x40 + 0x20} and rew == {9: 0x30 + 0x10}, (comp, rew)
             assert um.code_sizes(Path(t) / "none", {}.get) == ({}, {}), "no maps: no sizes"
+            # (the last symbol of a section has no size: the gap to the next section's first symbol is not its code)
+            (Path(t) / "longshot-game.map").write_text(" longshot-game\n\n Preferred load address is 0000000140000000\n\n Start Length Name Class\n"
+                                                       " 0001:00000000       f_80001000                 0000000140001000     a.o\n"
+                                                       " 0002:00000000       data                       0000000140002000     a.o\n", encoding="utf-8")
+            assert um.code_sizes(t, {0x80001000: 7}.get) == ({}, {}), "last of its section: left out"
+
+    def test_hot_code_per_thread(self):
+        # (a thread's code that runs counts its own sampled lines, not every thread's: two threads in one host function)
+        k = ("helper", "os/other")
+        H = um.hot_code({"A": {k: {("m", 1)}}, "B": {k: {("m", n) for n in range(2, 101)}}}, {"A": collections.Counter(), "B": collections.Counter()},
+                        {k: {0: 10000}}, lambda v: v, lambda k: k[0], lambda name: -1)
+        ran = {t[0]: t[6] for t in H["threads"]}
+        assert ran == {None: 100 * um.LINE, "A": um.LINE, "B": 99 * um.LINE}, ran
 
     def test_read_samples(self):
         # (read_samples: each sample in its frame (presents and samples on one clock), the frames sampled whole, by thread, layer and function; frames in a pause of the sampler left out; the run's PC specs without paths)
@@ -297,11 +311,14 @@ class FunctionMap(unittest.TestCase):
                 assert [r[2] for r in game] == ([a["lay"]["game"]] if a["lay"].get("game") else []), (a["lay"], game)
             for a, b in zip(samples["hot"]["threads"], R["hot"]["threads"], strict=True):
                 assert a[:5] == b[:5] and a[6:] == b[6:] and abs(sum(r[2] for r in a[5]) - sum(r[2] for r in b[5])) < 0.01, (a, b)
-                assert [r[1] for r in b[5] if not r[0]] == ([a[3]] if a[3] else []), (a[3], b[5])
+                gr = [r for r in b[5] if R["hot"]["fns"][r[0]][0] == "game code"]   # (a thread's own game row: its game functions' sizes)
+                assert [r[1] for r in gr] == ([a[3]] if a[3] else []), (a[3], b[5])
+                mine = [samples["hot"]["fns"][j] for j, *_ in a[5] if samples["hot"]["fns"][j][1].startswith("game")]
+                assert not gr or R["hot"]["fns"][gr[0][0]][3:] == [sum(f[3] or 0 for f in mine), sum(f[4] for f in mine)], (gr, mine)
             game = [f for f in samples["hot"]["fns"] if f[1].startswith("game")]
             assert R["hot"]["fns"][0] == ["game code", "game/lifted", -1, sum(f[3] or 0 for f in game), sum(f[4] for f in game)], R["hot"]["fns"][0]
             assert all(f[2] == -1 for f in R["hot"]["fns"])
-            assert not any(f[1].startswith("game") for f in R["hot"]["fns"][1:]), R["hot"]["fns"]
+            assert all(f[0] == "game code" for f in R["hot"]["fns"] if f[1].startswith("game")), R["hot"]["fns"]   # (game code: only as rows of its own)
             for a, b in zip(samples["frames"], R["frames"]):
                 assert [sum(n for _, n in f) for f in a["fns"]] == [sum(n for _, n in f) for f in b["fns"]]
                 assert all(i == -1 for _, i in b["keys"]) and len({k for k, _ in b["keys"]}) == len(b["keys"])

@@ -594,7 +594,8 @@ DIRECT_OBJ = re.compile(r"lift_direct_([0-9a-f]{8,16})\.o")   # (a function rewr
 def code_sizes(maps, fn_of):
     """From a build's linker maps ({}, {} without one): {function: bytes} of each lifted function's compiled code (all
     its bodies and cold parts), and of each function rewritten natively in that build (all code of its
-    lift_direct_<entry>.o). A symbol's size is the distance to the next symbol, alignment padding included"""
+    lift_direct_<entry>.o). A symbol's size is the distance to the next symbol of its section, alignment padding included
+    (the last symbol of a section has none: left out)"""
     from profiling import symbols as psym
     comp, rew = collections.Counter(), collections.Counter()
     for mp in ("longshot-game.map", "longshot.map", "game.so.map"):
@@ -603,7 +604,7 @@ def code_sizes(maps, fn_of):
             continue
         rows = psym.read_map(p)[1]
         for (x, sym, obj, sec), nxt in zip(rows, rows[1:]):
-            if sec not in ("0001", ".text"):
+            if sec not in ("0001", ".text") or nxt[3] != sec:
                 continue
             if (d := DIRECT_OBJ.fullmatch(obj)) and (i := fn_of(int(d.group(1), 16))) is not None:
                 rew[i] += nxt[0] - x
@@ -829,7 +830,8 @@ def hot_code(t_code, t_fn, bodies, pc, lab, gidx, part=None):
     keys = sorted(every, key=lambda k: (-len(every[k]), k))
     num = {k: j for j, k in enumerate(keys)}
     size = {k: sum(bodies[k].values()) for k in keys}
-    ran = {k: max(LINE * len(every[k]), round(size[k] * float(part[gidx(k[0])])) if part is not None and gidx(k[0]) >= 0 else 0) for k in keys}
+    est = lambda k, at: max(LINE * len(at), round(size[k] * float(part[gidx(k[0])])) if part is not None and gidx(k[0]) >= 0 else 0)
+    ran = {k: est(k, every[k]) for k in keys}
 
     def row(t, fns, time_):
         at = set().union(*fns.values())
@@ -837,7 +839,7 @@ def hot_code(t_code, t_fn, bodies, pc, lab, gidx, part=None):
         pages = lambda x: len({(m, a * LINE // PAGE) for m, a in x})
         return [t, len(at), pages(at), len(game), pages(game),
                 [[num[k], len(v), pc(time_[k])] for k, v in sorted(fns.items(), key=lambda kv: (-len(kv[1]), num[kv[0]]))],
-                sum(ran[k] for k in fns), sum(size[k] for k in fns)]
+                sum(est(k, v) for k, v in fns.items()), sum(size[k] for k in fns)]
     return {"fns": [[lab(k), c, gidx(k), size[(k, c)] or None, ran[(k, c)]] for k, c in keys],
             "threads": [row(None, every, time_)] + [row(t, t_code[t], t_fn[t]) for t in sorted(t_code, key=lambda t: (-sum(t_fn[t].values()), t))]}
 
@@ -1219,7 +1221,11 @@ def shareable(S):
         for t, n, p, gn, gp, fs, *sums in H["threads"]:
             cpu = round(sum(v for j, _, v in fs if mine[j]), 4)
             lines = gn + sum(m for j, m, _ in fs if mine[j] and layer_of(H["fns"][j][1]) != "game")
-            rows.append([t and pub(t), n, p, gn, gp, ([[0, lines, cpu]] if lines else []) + [[to[j], m, v] for j, m, v in fs if not mine[j]], *sums])
+            g = 0
+            if lines and t is not None:   # (a thread's own game row: the sizes of its game functions alone)
+                g = len(fns)
+                fns.append([GAME_ROW, "game/lifted", -1] + [sum(H["fns"][j][x] or 0 for j, *_ in fs if mine[j]) for x in (3, 4)])
+            rows.append([t and pub(t), n, p, gn, gp, ([[g, lines, cpu]] if lines else []) + [[to[j], m, v] for j, m, v in fs if not mine[j]], *sums])
         return {"fns": fns, "threads": rows}
     return {**S, "hot": hot(S["hot"]), "runs": [pub(r) for r in S["runs"]], "cats": cats, "fn": {}, "threads": threads, "frames": [frames(F) for F in S["frames"]],
             "limit": limit_of(S["fps"], S["gpu_ms"], threads, S["gpu_share"]),   # (its text names waits: from the merged ones)
@@ -1355,8 +1361,9 @@ def code_sizes_md(o, top=20):
     out += [row((f"f_{o['addr'][i]}", kb(size[i]), kb(comp[i]), x(comp[i], size[i]), f"{100 * cpu[i] / tot_c:.3f} %"))
             for i in sorted(busy, key=lambda i: -comp[i])[:top]]
     if rew:
+        both = [i for i in rew if comp[i]]   # (the ratio: only rewrites with a lifted body in --maps to compare with)
         out.append(f"\nRewritten natively (lift_direct_<entry>.o) in the build of `{o['meta']['sizes']['rewritten']}`: {len(rew)} functions, "
-                   f"{kb(sum(rew.values()))} native for {kb(s(comp, rew))} compiled lifted code ({x(sum(rew.values()), s(comp, rew))}).\n\n"
+                   f"{kb(sum(rew.values()))} native; the {len(both)} with compiled lifted code: {kb(s(rew, both))} native for {kb(s(comp, both))} ({x(s(rew, both), s(comp, both))}).\n\n"
                    "| function | original | compiled | rewritten | rewritten / compiled | CPU work |\n|---|---:|---:|---:|---:|---:|\n")
         out += [row((f"f_{o['addr'][i]}", kb(size[i]), kb(comp[i]) if comp[i] else "-", kb(b), x(b, comp[i]), f"{100 * cpu[i] / tot_c:.3f} %"))
                 for i, b in sorted(rew.items(), key=lambda kv: -cpu[kv[0]])]

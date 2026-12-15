@@ -261,6 +261,7 @@ function start(M) {
   const samplesReady = () => { setThread(-1);
     if (S.imported && metric() === "time") for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "cpu");
     for (const e of document.querySelectorAll('[data-v="time"], #viewsw, #exportbtn')) e.hidden = false;
+    for (const v of ["overhead", "frames"]) document.querySelector(`[data-v="${v}"]`).hidden = false;   // (hidden while there were no samples)
     document.querySelector('[data-v="hot"]').hidden = !S.hot;   // (a report made before it)
     $("exportbtn").hidden = !!S.imported;   // (someone else's report: its file is there to send on)
     if (S.imported) document.querySelector('[data-v="time"]').hidden = $("thrpick").hidden = true;   // (a report has no game functions to size the map by)
@@ -695,7 +696,7 @@ function start(M) {
     const sum = (v, ii) => { let s = 0; for (const i of ii) s += v[i]; return s; };
     const x = (a, b) => b ? (a / b).toFixed(2) + "×" : "";
     const known = ix.filter(i => csize[i]), rew = ix.filter(i => rsize[i]);
-    const o = sum(size, known), c = sum(csize, known), ro = sum(size, rew), rc = sum(csize, rew), rr = sum(rsize, rew);
+    const o = sum(size, known), c = sum(csize, known), both = rew.filter(i => csize[i]), ro = sum(size, both), rc = sum(csize, both), rr = sum(rsize, both);   // (ratios: rewrites with a lifted body to compare)
     const col = {orig: i => size[i], comp: i => csize[i], grow: i => size[i] ? csize[i] / size[i] : 0, rew: i => rsize[i],
       shrink: i => rsize[i] && csize[i] ? -rsize[i] / csize[i] : -Infinity, cpu: i => cpu[i]};
     const sorted = ix.sort((a, b) => col[zsort](b) - col[zsort](a) || cpu[b] - cpu[a]), shown = sorted.slice(0, zn);
@@ -707,7 +708,7 @@ function start(M) {
     const src = M.meta.sizes || {}, same = src.rewritten === src.compiled;
     $("mainview").innerHTML = `<div class="verdict"><h2>${known.length ? `The lift compiles ${fmtB(o)} of the game's code to ${fmtB(c)}: ${x(c, o)}` : "No compiled sizes for these functions"}</h2>` +
       `<p>Original: the game's own code, 4 bytes an instruction. Compiled: what the lift made of it, every body and cold part. ` +
-      `Rewritten: native code that replaces a function's lifted body${rew.length ? `; here ${rew.length.toLocaleString()} of them, ${fmtB(rr)} for ${fmtB(rc)} compiled (${x(rr, rc)}) from ${fmtB(ro)} original` : ""}. ` +
+      `Rewritten: native code that replaces a function's lifted body${rew.length ? `; here ${rew.length.toLocaleString()} of them, ${both.length === rew.length ? "" : `${fmtB(sum(rsize, rew))}; the ${both.length.toLocaleString()} with lifted code: `}${both.length ? `${fmtB(rr)} for ${fmtB(rc)} compiled (${x(rr, rc)}) from ${fmtB(ro)} original` : fmtB(sum(rsize, rew))}` : ""}. ` +
       `Code that runs competes for the CPU's caches, so the compiled size of busy functions is what counts.</p></div>` +
       `<p class="note">Compiled from the build of ${esc(src.compiled || "?")}${same ? "" : `; rewritten from the build of ${esc(src.rewritten)}`}. ` +
       `A rewrite here is one compiled in place of the lifted body (lift_direct); rewrites wired through a hook site keep their lifted body and have no size here.</p>` +
@@ -721,7 +722,7 @@ function start(M) {
       `<th${dt("Compiled code per byte of the game's code.")}>compiled / original</th><th>CPU work</th></tr>` +
       [...by].sort((a, b) => b[1][2] - a[1][2]).map(([k, [n, so, sc, sp]]) => `<tr class="click${zkind === k ? " on" : ""}" data-k="${k}"><td><button type="button">${esc(kname(k))}</button></td>` +
         `<td>${n.toLocaleString()}</td><td>${fmtB(so)}</td><td>${fmtB(sc)}</td><td>${x(sc, so)}</td><td>${pctC(sp)}</td></tr>`).join("") + `</table>` +
-      `<h3>Functions <span class="muted" style="font-weight:normal">(${ix.length.toLocaleString()}: ${fmtB(sum(size, ix))} original, ${fmtB(c)} compiled${rew.length ? `, ${fmtB(rr)} rewritten` : ""})</span></h3>` +
+      `<h3>Functions <span class="muted" style="font-weight:normal">(${ix.length.toLocaleString()}: ${fmtB(sum(size, ix))} original, ${fmtB(c)} compiled${rew.length ? `, ${fmtB(sum(rsize, rew))} rewritten` : ""})</span></h3>` +
       `<table class="hot"><tr><th>function</th><th>what it does</th><th>who has it</th>` + th("orig", "original", "The game's own code.") +
       th("comp", "compiled", "The lift's compiled code of it in this build.") + th("grow", "compiled / original", "Compiled code per byte of the game's code.") +
       th("rew", "rewritten", "Its native code, compiled in place of the lifted body.") + th("shrink", "rewritten / compiled", "The native code per byte of the lift's: lower is smaller.") +
@@ -1057,12 +1058,12 @@ function start(M) {
     ["#wrap", "Code sizes: original, compiled, rewritten", "The game's code, what the lift compiled it to and the native rewrites, by what it does and by function. Filter by who has it, what it does, module or CPU work; click a column's heading to sort by it.", "sizes", 2],
     ["#wrap", "Overhead: where the time goes", "Each bar is one thread's time: coloured while it runs, grey while it waits. A thread past the dashed line has no time left; the box at the top says what the samples show about the limit. Below: the time by layer, from the game's code to the GPU driver.", "overhead", 1],
     ["#wrap", "Frames: why a frame was slow", "One bar a frame. Click a slow (orange) frame, drag across a stretch, or pool all the slow frames: the tables say which thread, layer and function took longer than in a typical frame. Mark a region and say what happens there.", "frames", 1],
-    ["#wrap", "Hot code: what has to fit in the caches", "How much code each thread runs: all of it competes for the CPU's caches with the game's data. Click a thread for its functions; click a column's heading to sort by it.", "hot", 1],
+    ["#wrap", "Hot code: what has to fit in the caches", "How much code each thread runs: all of it competes for the CPU's caches with the game's data. Click a thread for its functions; click a column's heading to sort by it.", "hot", 4],
     ["#tools", "Share a report", "Export report saves the measured time by thread and layer, the PC's specs and your marks as one file. All game code is one row in it: the game's functions stay on this PC. Ask someone on other hardware for theirs and open it with Import report.", null, 1],
     ["#tourbtn", "That's it", "Take the tour again any time from this button."]];
   let tourAt = -1, tourFrom = "map";
   function tourShow() {
-    const steps = TOUR.filter(t => t[4] === 2 ? csize : t[4] === 3 ? S || csize : S || !t[4]), [sel, h, text, m] = steps[tourAt];
+    const steps = TOUR.filter(t => t[4] === 2 ? csize : t[4] === 3 ? S || csize : t[4] === 4 ? S && S.hot : S || !t[4]), [sel, h, text, m] = steps[tourAt];
     if (m && m !== mode) setMode(m);
     document.querySelector(sel).scrollIntoView({block: "nearest"});
     const r = document.querySelector(sel).getBoundingClientRect(), hole = $("tourhole"), card = $("tourcard");
