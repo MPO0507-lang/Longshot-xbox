@@ -146,7 +146,10 @@ fn a_host_side_whose_code_could_not_be_read_keeps_its_registers() {
     let paths = Paths::of_game(&game);
     let started = store::now() - 60;
     let mut end = crashed_with_host(started);
-    end.seen.as_mut().unwrap().memory.clear();
+    let seen = end.seen.as_mut().unwrap();
+    seen.memory.clear();
+    // (a stack read over rip's address is no code: only what the builder read as code is)
+    seen.memory.push((0x1300, vec![0xee; 0x200]));
     let s = crash::after_run(&paths, &Run { pid: 4251, started, exit: Exit { code: Some(139) }, oom: false, end })
         .expect("a crash");
     let name = s.record_name.clone().unwrap();
@@ -155,7 +158,74 @@ fn a_host_side_whose_code_could_not_be_read_keeps_its_registers() {
     )
     .unwrap();
     assert!(host.contains("rip 0000000000001400  eflags 00010246") && host.contains("code: not read"), "{host}");
-    assert!(!host.contains("code from rip"), "{host}");
+    assert!(!host.contains("code from rip") && !host.contains("ee ee"), "{host}");
+}
+
+#[test]
+fn the_code_read_around_rip_is_never_walked_as_a_stack() {
+    let game = folder("crash-host-side-code-no-stack");
+    log(&game, &[]);
+    let paths = Paths::of_game(&game);
+    let started = store::now() - 60;
+    let mut end = crashed_with_host(started);
+    let seen = end.seen.as_mut().unwrap();
+    let b = &mut seen.block;
+    // (both frame chains land in the code read around rip, 0x1000..0x1500, and no stack was read: the host's fp at
+    // 0x1400 above its sp, the guest's x29 0x400 over a window based at 0x1000)
+    b[44..48].copy_from_slice(&9u32.to_le_bytes()); // (HOS_CRASH_F_GUEST | HOS_CRASH_F_HOST)
+    b[56..64].copy_from_slice(&0x1000u64.to_le_bytes());
+    b[64..72].copy_from_slice(&0x1400u64.to_le_bytes());
+    b[80..88].copy_from_slice(&0x1000u64.to_le_bytes());
+    b[88..96].copy_from_slice(&0x1_0000u64.to_le_bytes());
+    b[96 + 29 * 8..96 + 30 * 8].copy_from_slice(&0x400u64.to_le_bytes());
+    end.head = Head::parse(&seen.block);
+    let s = crash::after_run(&paths, &Run { pid: 4253, started, exit: Exit { code: Some(139) }, oom: false, end })
+        .expect("a crash");
+    let record = std::fs::read_to_string(game.join("bug-reports/pending").join(s.record_name.unwrap())).unwrap();
+    // (the words at 0x1400 and 0x1408 are code bytes: 0706050403020100, 0f0e0d0c0b0a0908)
+    assert!(!record.contains("f0e0d0c0b0a0908") && !record.contains("706050403020100"), "{record}");
+    assert_eq!(record.matches("host_backtrace: ").count(), 1, "rip alone: {record}");
+    assert_eq!(record.matches("guest_backtrace: ").count(), 1, "x30 alone: {record}");
+}
+
+/// A `local-only` folder that is a link (here to `pending`, which the reports and `--logs` take; on Windows a junction,
+/// which needs no privilege) gets no host file.
+#[test]
+fn a_linked_local_only_folder_gets_no_host_file() {
+    let game = folder("crash-host-side-linked");
+    log(&game, &[]);
+    let reports = game.join("bug-reports");
+    std::fs::create_dir_all(reports.join("pending")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("pending", reports.join("local-only")).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            // (the target resolved: a packaged app's AppData is redirected, and a junction holds the real path)
+            .args([reports.join("local-only"), std::fs::canonicalize(reports.join("pending")).unwrap()].map(|p| {
+                let p = p.to_string_lossy().replace('/', "\\");
+                p.strip_prefix(r"\\?\").map_or(p.clone(), str::to_string)
+            }))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success(),
+        "a junction"
+    );
+    let paths = Paths::of_game(&game);
+    let started = store::now() - 60;
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 4254, started, exit: Exit { code: Some(139) }, oom: false, end: crashed_with_host(started) },
+    )
+    .expect("a crash");
+    assert!(s.record_name.is_some(), "the record is still written");
+    let pending: Vec<String> = std::fs::read_dir(reports.join("pending"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!pending.iter().any(|n| n.ends_with(".host.txt")), "{pending:?}");
 }
 
 #[test]

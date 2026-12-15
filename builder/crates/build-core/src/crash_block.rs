@@ -836,6 +836,29 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_read_stays_inside_the_window_and_rips_page() {
+        let maps = parse_maps("10000-14000 r-xp 00000000 08:01 1 /opt/longshot/longshot-game\n");
+        let every = |at: u64, n: usize| (at..at + n as u64).map(|a| a as u8).collect::<Vec<u8>>();
+        // (the first read refused where it starts, rip 2.5 KB into its page, and rip 16 bytes before its page's end:
+        // a fallback reads no more than the window, and nothing past rip's page)
+        for rip in [0x12a00u64, 0x12ff0, 0x12010] {
+            let first = rip - CODE_BEFORE;
+            let got = read_code(&maps, rip, |at, n| if at == first { Vec::new() } else { every(at, n) });
+            if let Some((from, b)) = got {
+                let page = rip & !4095;
+                assert!(from >= first.max(page), "{rip:#x}: from {from:#x}");
+                assert!(from + b.len() as u64 <= (rip + CODE_AFTER).min(page + 4096), "{rip:#x}: {} bytes", b.len());
+            }
+        }
+        assert_eq!(
+            read_code(&maps, 0x12010, |at, n| if at < 0x12000 { Vec::new() } else { every(at, n) })
+                .map(|(f, b)| (f, b.len())),
+            Some((0x12000, 0x110)),
+            "rip in its page's first KB: the fallback from the page's start"
+        );
+    }
+
+    #[test]
     fn maps_lines_parse_and_what_was_read_is_found() {
         let m = parse_maps(
             "55d0a000-55d0b000 r--p 00000000 08:01 42 /usr/bin/game\n\
