@@ -210,8 +210,9 @@ struct Device {
     // (longshot) the headset session's own queue (vk_headset.cpp): the replay family's next one, made only with the Headset row on
     // and a queue to spare in the family. The OpenXR runtime's calls that may use it, and the headset's copy, are made under its
     // own lock: a runtime that stalls in one holds the headset's screen, never the replay's submits. VK_NULL_HANDLE: the session
-    // is on `queue` under present_mu (vk_headset_picture.cpp queue_hold). Its lock is the headset thread's alone: no other lock
-    // is taken under it, nor it under one
+    // is on `queue` under present_mu (vk_headset_picture.cpp queue_hold). Its lock is the headset's alone (its thread's, and the
+    // start's before that thread is made): no other lock is taken under it, and it is taken under one only there, under the
+    // headset's `life` when a close comes before the thread (let_go)
     VkQueue headset_queue = VK_NULL_HANDLE;
     uint32_t headset_queue_index = 0;
     QueueMutex headset_queue_mu{false};

@@ -118,7 +118,9 @@ the screen is black, so a frame always has a layer.
 The session has a queue of its own: the replay family's next one (`dev.headset_queue`), which the device makes with the row
 on when the family has one to spare (`headset_rules::session_queue`). The runtime may use that queue inside the calls
 XR_KHR_vulkan_enable names, so each is made through `held()` under the queue's own lock (`dev.headset_queue_mu`), one call at
-a time and never across a wait of the thread's own (`xrWaitFrame`, `xrWaitSwapchainImage`, the fence). An out-of-process
+a time and never across a wait of the thread's own (`xrWaitFrame`, `xrWaitSwapchainImage`, the fence). The controllers'
+calls (`xrSyncActions`, the action states, `xrLocateSpace`, the vibration) are not among them: the thread makes them with no
+lock held, and they put no work on a queue. An out-of-process
 runtime's frame calls may wait for its server, and the server for the session's GPU work. On the replay's queue that work is
 queued behind the replay's own, and the call holds `dev.present_mu`, which every replay submit takes; on its own queue a
 runtime that waits holds the headset's screen alone. (PRF-39: with WiVRn on a Quest 3 the game stopped for 5 s every 30 to
