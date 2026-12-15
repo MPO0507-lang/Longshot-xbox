@@ -211,15 +211,16 @@ TEST_CASE("the builder reads the game's crash record") {
                 // (the host's registers at the fault, kept local; the code around rip read by the builder from outside,
                 // none when only the game's own copies could be had)
                 CAPTURE(host);
-                CHECK(std::regex_search(host, std::regex("\nrax [0-9a-f]{16}  rcx [0-9a-f]{16}  rdx [0-9a-f]{16}  rbx [0-9a-f]{16}\n")));
-                CHECK(std::regex_search(host, std::regex("\nrip [0-9a-f]{16}  eflags [0-9a-f]{8}\n")));
-                CHECK(src_has(host, "guest registers at "));
-                // (the very values the handler handed over, each in its place)
+                // (the very values the handler handed over, each in its place: record_child.c authors the general
+                // registers 0101…01 for rax to 1010…10 for r15, in Windows' CONTEXT order)
+                CHECK(src_has(host, "\nrax 0101010101010101  rcx 0202020202020202  rdx 0303030303030303  rbx 0404040404040404\n"
+                                    "rsp 0505050505050505  rbp 0606060606060606  rsi 0707070707070707  rdi 0808080808080808\n"
+                                    "r8  0909090909090909  r9  0a0a0a0a0a0a0a0a  r10 0b0b0b0b0b0b0b0b  r11 0c0c0c0c0c0c0c0c\n"
+                                    "r12 0d0d0d0d0d0d0d0d  r13 0e0e0e0e0e0e0e0e  r14 0f0f0f0f0f0f0f0f  r15 1010101010101010\n"));
                 std::smatch h;
-                REQUIRE(std::regex_search(r.err, h, std::regex("handed rip ([0-9a-f]{16}) eflags ([0-9a-f]{8}) r12 ([0-9a-f]{16}) rcx ([0-9a-f]{16})")));
+                REQUIRE(std::regex_search(r.err, h, std::regex("handed rip ([0-9a-f]{16}) eflags ([0-9a-f]{8})")));
                 CHECK(src_has(host, "\nrip " + h[1].str() + "  eflags " + h[2].str() + "\n"));
-                CHECK(src_has(host, "\nr12 " + h[3].str() + "  "));
-                CHECK(src_has(host, "  rcx " + h[4].str() + "  "));
+                CHECK(src_has(host, "guest registers at "));
                 if (*copy) CHECK((src_has(host, "code: not read") && !src_has(host, "code from rip")));
                 else CHECK(std::regex_search(host, std::regex("code from rip \\(\\d+ bytes at [0-9a-f]{16}\\):\n[0-9a-f]{2} ")));
                 CHECK(!src_has(r.record, "\nrax "));   // (the record, which a report quotes, holds none of it)

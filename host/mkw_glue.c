@@ -280,9 +280,13 @@ static uint64_t peek_guest(uint64_t a) {
 }
 
 #ifndef _WIN32   /* (hos_crash_record.c reads the signal bridge's CONTEXT by its head: rax to r15, rip, then EFlags) */
-_Static_assert(offsetof(CONTEXT, Rax) == 0 && offsetof(CONTEXT, R15) == 120 && offsetof(CONTEXT, Rip) == 128 &&
-                   offsetof(CONTEXT, EFlags) == 136,
-               "hos_crash_record.c HosPosixContextHead");
+_Static_assert(offsetof(CONTEXT, Rax) == 0 && offsetof(CONTEXT, Rcx) == 8 && offsetof(CONTEXT, Rdx) == 16 &&
+                   offsetof(CONTEXT, Rbx) == 24 && offsetof(CONTEXT, Rsp) == 32 && offsetof(CONTEXT, Rbp) == 40 &&
+                   offsetof(CONTEXT, Rsi) == 48 && offsetof(CONTEXT, Rdi) == 56 && offsetof(CONTEXT, R8) == 64 &&
+                   offsetof(CONTEXT, R9) == 72 && offsetof(CONTEXT, R10) == 80 && offsetof(CONTEXT, R11) == 88 &&
+                   offsetof(CONTEXT, R12) == 96 && offsetof(CONTEXT, R13) == 104 && offsetof(CONTEXT, R14) == 112 &&
+                   offsetof(CONTEXT, R15) == 120 && offsetof(CONTEXT, Rip) == 128 && offsetof(CONTEXT, EFlags) == 136,
+               "hos_crash_record.c HosPosixContextHead: rax to r15 in Windows' order, rip, then EFlags");
 #endif
 
 /* The builder's record first (host/hos_crash_record.h: the numbers into its block, then the builder reads them), before the
