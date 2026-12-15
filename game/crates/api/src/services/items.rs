@@ -1829,6 +1829,120 @@ mod tests {
         );
     }
 
+    fn playing_with_one_grant(main: &MainThread, disk: &std::sync::Arc<crate::disk::MemDisk>, key: &str) -> Services {
+        use crate::storage::Note;
+        let mut s = Services::for_tests(disk.clone());
+        let path = std::path::PathBuf::from("/u/modstore").join(JOURNAL_NAME);
+        *s.items.get_mut() = ItemsService::with_path(Some(path));
+        s.storage.get_mut().watch(main);
+        s.storage.get_mut().frame(main, 0, Some(true), s.journal.get_mut());
+        s.items_step(main, &mut Told::default());
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Read(2));
+        s.storage.get_mut().frame(main, 0, Some(false), s.journal.get_mut());
+        s.items_step(main, &mut Told::default());
+        let it = s.items.get_mut();
+        it.grants.push(keyed(key, GrantState::Queued, Some(2)));
+        it.taken(0, 1, false);
+        it.write(disk.as_ref());
+        s
+    }
+
+    fn reopen_grants(disk: &std::sync::Arc<crate::disk::MemDisk>) -> ItemsService {
+        let path = std::path::PathBuf::from("/u/modstore").join(JOURNAL_NAME);
+        let mut reopened = ItemsService::with_path(Some(path));
+        reopened.load(disk.as_ref());
+        reopened
+    }
+
+    #[test]
+    fn manual_save_as_close_without_another_frame() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "once");
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Staged(2));
+        notes.note(Note::Written(2));
+        s.storage.get_mut().flush_handle().flush(1_000_000_000, None);
+        assert_eq!(rows(&reopen_grants(&disk)), [("once", 's', Some(2))], "shutdown left the reward pending");
+    }
+
+    #[test]
+    fn manual_save_as_pause_save_to_unused_slot() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "once");
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Created(1));
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(rows(&reopen_grants(&disk)), [("once", 'q', Some(2)), ("once", 's', Some(1))], "a fresh slot forgot the key");
+    }
+
+    #[test]
+    fn manual_save_as_save_back_after_restarting_in_destination() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "");
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        drop(s);
+        let mut s = Services::for_tests(disk.clone());
+        *s.items.get_mut() = reopen_grants(&disk);
+        s.storage.get_mut().watch(&main);
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Read(1));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        notes.note(Note::Staged(2));
+        notes.note(Note::Written(2));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert!(rows(&reopen_grants(&disk)).is_empty(), "the source already has that reward after saving back, got {:?}", rows(&reopen_grants(&disk)));
+    }
+
+    #[test]
+    fn manual_save_as_title_between_file_close_and_commit() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "once");
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Staged(2));
+        s.storage.get_mut().frame(&main, 0, Some(true), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        notes.note(Note::Written(2));
+        s.storage.get_mut().frame(&main, 0, Some(true), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(rows(&reopen_grants(&disk)), [("once", 's', Some(2))], "late commit duplicated the reward");
+    }
+
+    #[test]
+    fn manual_save_as_requests_without_a_write_retry_the_reward_after_restart() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "once");
+        let notes = s.storage.get_mut().notes();
+        let mut seen = Seen::default();
+        for _ in 0..3 {
+            notes.note(Note::Request);
+            game_core::items::Sink::saved(&mut seen);
+        }
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_apply(seen, &main, &mut Told::default());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(rows(&reopen_grants(&disk)), [("once", 'q', Some(2))]);
+    }
+
     #[test]
     fn a_playthrough_saved_into_another_slot_takes_its_keys_there() {
         let mut it = ItemsService::default();
