@@ -179,6 +179,11 @@ The mod as the game would take it, without running it:
 - its images (PNG, as the game decodes them), its glTF models, and its animation files, each made again from the glTF
   beside it so it is the mod's own ([assets](assets.md));
 - its own hook sites (`sites.toml`), by the builder's reader of them;
+- its [typed patches](files.md#typed-patches-changing-keys-not-whole-files) (`patches/`), each read as the game reads
+  it (a file under `node_modules`, which a package leaves out, as a warning); in an
+  [event flow patch](files.md#event-flows), a warning for an op that names an id only a later op gives (the ops apply in
+  order, so the game leaves it out unless the flow has an event of that name). What needs the game's own file (its
+  keys, a flow's events) the game checks as it applies the patch;
 - that it holds no [`data`](#data) output;
 - with `--types`: the API's types written (as `types` writes them) and TypeScript 7's `tsgo --noEmit -p <folder>` run,
   the mod's own (`node_modules/.bin`) else the PATH's. Without tsgo it says so and exits 77.
@@ -578,8 +583,8 @@ operations](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs
 | `remove <id \| mods/folder> [--all-profiles] [--keep-files]` | A mod out of the profile (or of every profile); a mod of your own has its files in `mods/` deleted unless `--keep-files` (a folder that the game lists under another id, or that holds another mod, is kept). A folder of `mods/` that no entry names is deleted the same way |
 | `installed` | Every mod the next start sees, as the game reads it, with its updates and pins ([below](#what-the-game-will-do)) |
 | `show <id>[@version]` | A version in the store: its files, source, hash and dates, and its other versions |
-| `add <file.lsmod \| file.zip \| folder> [--plan] [--replace]` | A mod of your own copied into the profile's `mods/`. Over a mod of the same id it is refused without `--replace`, and a replace with other files drops the old mod's grants. `--plan`: only what it would add |
-| `import <folder \| file.zip> [--name NAME]` | Emulator mods (bare `romfs/`, `romfslite/`, `romfs_ext/` ([kept as they are](files.md#emulator-mods-romfslite-and-romfs_ext)), `exefs/`, or `atmosphere/exefs_patches/<name>/` patch files, up to four folders deep; a patch set inside another such mod too) converted once into mods `local/<name>` in the profile's `mods/`. Two that would be one id are refused before anything is written: import each folder alone, with `--name` for one. Over the profile's mod of the same id (an earlier import) it takes its place, and the result says so; one with other files drops the old mod's grants. `--name`: the one mod's name |
+| `add <file.lsmod \| file.zip \| folder> [--plan] [--replace [ID]]` | A mod of your own copied into the profile's `mods/`. Over a mod of the same id it is refused unless `--replace` names that id (a bare `--replace`, last: any), and a replace with other files drops the old mod's grants. `--plan`: only what it would add |
+| `import <folder \| file.zip \| file.rar \| file.7z> [--name NAME] [--plan] [--replace [ID]]...` | Emulator mods (bare `romfs/`, `romfslite/`, `romfs_ext/` ([kept as they are](files.md#emulator-mods-romfslite-and-romfs_ext)), `exefs/`, or `atmosphere/exefs_patches/<name>/` patch files, up to four folders deep; a patch set inside another such mod too) converted once into mods `local/<name>` in the profile's `mods/`. Two that would be one id are refused before anything is written: import each folder alone, with `--name` for one. Over a mod of the profile's of the same id (an earlier import, a mod added) it takes the old mod's place; given `--replace ID` (once for each), only over those it names: another is refused, naming each such mod, and nothing is written then. The result says which it replaced; one with other files drops the old mod's grants. `--name`: the one mod's name; `--plan`: only what it would add (ids, content hashes, code, permissions, which it would replace), nothing written |
 | `emulators` | The emulators on this PC (Eden and its forks, yuzu, suyu, sudachi, citron, torzu, Ryujinx) and their mods for this game, for `import` |
 | `gc [--dry-run]` | The store's versions no profile uses removed (each mod's previous version kept 14 days) |
 
@@ -640,8 +645,8 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
   written as the window's Accept writes it; `content_changed` when the files are not `HASH` now.
 - `add --plan`: `{"id", "version", "sha256", "replaces", "same_content", "code", "permissions"}`. `add`: `{"id",
   "version", "sha256", "replaced", "grants_dropped", "code", "restart"}`.
-- `import`: `[{"id", "sha256", "left_out", "code", "restart", "replaced"}]`; `replaced`: it took the place of the
-  profile's mod of that id.
+- `import`: `[{"id", "sha256", "left_out", "code", "restart", "replaced", "grants_dropped"}]`; `replaced`: it took
+  the place of the profile's mod of that id.
 - `remove`: `{"id", "profiles", "deleted"}`; for a folder no entry names, `{"id": null, "path", "profiles": [],
   "deleted"}`.
 - `emulators`: `{"emulators": [{"name", "data_folder", "mod_folders", "problem"}], "mods": [{"emulator", "name",

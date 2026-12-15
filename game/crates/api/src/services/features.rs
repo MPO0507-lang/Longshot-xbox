@@ -263,6 +263,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     let rules = game_core::rules::features();
     match name {
         // (all of its sites, not any of them)
+        "game.pauseMenu.addPage" => game_core::menus::pause_pages::pages_available(),
+        "game.pauseMenu.addFooterButton" => game_core::menus::pause_pages::footer_available(),
         "game.pauseMenu" | "game.pauseMenu.addButton" => game_core::pause_buttons::available(),
         "game.titleMenu" | "game.titleMenu.replaceButton" => game_core::title_menu::available(),
         "game.flags"
@@ -274,6 +276,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.flags.evaluate"
         | "game.flags.enumValue"
         | "game.flags.enumValues"
+        | "game.flags.getFloat"
         | "game.flags.text"
         | "game.flags.exists"
         | "game.flags.kind"
@@ -617,6 +620,13 @@ mod tests {
             assert!(named(name, kind, false, Drawn { map: true, ..Drawn::default() }), "{name}: a stand-in");
         }
         assert!(!named("actors.list", FeatureKind::Function, false, Drawn { map: true, ..Drawn::default() }));
+    }
+
+    #[test]
+    fn late_name_is_a_manifest_requirement() {
+        let name = "content.item.lateName";
+        assert!(present(false, Drawn::default()).iter().any(|n| n == name), "missing content.item.lateName");
+        assert!(is_stage_declaration(name));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xdb9fb78f6c955c30;
+pub const LAYOUT: u64 = 0x3cb8206febd87422;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -68,6 +68,7 @@ pub struct LsSettings {
     pub invert_motion_x: i32,
     pub invert_motion_y: i32,
     pub motion_deadzone: i32,
+    pub headset_aim_hand: i32,
     pub bind_a: i32,
     pub bind_b: i32,
     pub bind_x: i32,
@@ -349,7 +350,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub static SETTINGS: [(&str, &str, &[&str], bool); 323] = [
+pub static SETTINGS: [(&str, &str, &[&str], bool); 324] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -398,6 +399,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 323] = [
     ("invert_motion_x", "int", &["host"], false),
     ("invert_motion_y", "int", &["host"], false),
     ("motion_deadzone", "int", &["host"], false),
+    ("headset_aim_hand", "int", &["host"], false),
     ("bind_a", "binding", &["host"], false),
     ("bind_b", "binding", &["host"], false),
     ("bind_x", "binding", &["host"], false),
@@ -470,7 +472,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 323] = [
     ("nvidia_reflex", "int", &["renderer"], false),
     ("amd_anti-lag_2", "int", &["renderer"], false),
     ("gpu_device", "gpu", &["renderer"], true),
-    ("headset", "int", &["renderer"], true),
+    ("headset", "int", &["renderer", "host"], true),
     ("ultrawide", "aspect", &["renderer", "host"], true),
     ("output_res", "size", &["renderer", "host"], true),
     ("handheld_profile", "int", &["renderer", "host"], true),
@@ -734,6 +736,7 @@ impl LsSettings {
             invert_motion_x: 0,
             invert_motion_y: 0,
             motion_deadzone: 0,
+            headset_aim_hand: 0,
             bind_a: 0,
             bind_b: 0,
             bind_x: 0,
@@ -1067,6 +1070,7 @@ impl LsSettings {
             "invert_motion_x" => self.invert_motion_x = v,
             "invert_motion_y" => self.invert_motion_y = v,
             "motion_deadzone" => self.motion_deadzone = v,
+            "headset_aim_hand" => self.headset_aim_hand = v,
             "bind_a" => self.bind_a = v,
             "bind_b" => self.bind_b = v,
             "bind_x" => self.bind_x = v,
@@ -1398,6 +1402,7 @@ impl LsSettings {
             "invert_motion_x" => self.invert_motion_x,
             "invert_motion_y" => self.invert_motion_y,
             "motion_deadzone" => self.motion_deadzone,
+            "headset_aim_hand" => self.headset_aim_hand,
             "bind_a" => self.bind_a,
             "bind_b" => self.bind_b,
             "bind_x" => self.bind_x,

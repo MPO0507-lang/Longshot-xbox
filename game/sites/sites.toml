@@ -262,6 +262,19 @@ signature_offset = 0x24
 signature = "a9074ff4 d121c3ff"   # (stp x20, x19, [sp, #0x70]; sub sp, sp, #0x870)
 builds.e0f3ccfa = { fn = "f_802f1380" }
 
+# The pause body's pages (game_core::menus::pause_pages::carousel).
+[[site]]
+name = "pausePages.turn"
+engine = "hos_site_pause_pages_turn"
+doc = "The pause sequence is committing a category change (x0 the screen, w1 the old category, w2 the destination)"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:screen", "w1:u32:from", "w2:u32:target"]
+signature_offset = 0x148
+signature = "f9400108 ???????? ???????? b8296902"
+builds.e0f3ccfa = { fn = "f_832e5400", offset = 0x154 }
+
 # Mods' buttons on the pause menu's System page (game_core::pause_buttons).
 [[site]]
 name = "pauseButtons.layout"
@@ -3927,6 +3940,20 @@ signature_offset = 0x0
 signature = "b9400008 12197909"   # (ldr w8, [x0]; and w9, w8, #0xffffffbf)
 builds.e0f3ccfa = { fn = "f_8154caa0", offset = 0x0 }
 
+# The D-pad shortcut pictures (game_core::hud::dpad): the draw iterator's next visible subtree.
+[[site]]
+name = "hud.dpadIcon"
+engine = "hos_site_hud_dpad_icon"
+doc = "The native layout draw iterator has loaded pane visibility, before it skips an invisible subtree"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:pane", "w8:u32:flags"]
+signature_offset = 0x90
+signature = "f9400260 b9400e61 94000000/fc000000 b940a808 36000008/fff8001f 36080008/fff8001f"
+builds.e0f3ccfa = { fn = "f_81559dc0", offset = 0x9c }
+
 # ---- The named locations: a function or a datum of the game's that the game side's Rust reads by its name
 # (game/crates/game-core/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
 # locations").
@@ -4230,6 +4257,13 @@ builds.e0f3ccfa = { data = 0x84e42540 }
 [[location]]
 name = "turf.resourceVtable"      # (the turf resource's class: the first word of the area's turf resource)
 builds.e0f3ccfa = { data = 0x84b43228 }
+# The fluid effects system mod's game data.
+[[location]]
+name = "fluidEffects.root"
+builds.e0f3ccfa = { data = 0x84e5e258 }
+[[location]]
+name = "fluidEffects.managerVtable"
+builds.e0f3ccfa = { data = 0x84baa238 }
 # the game's state and flags (game_core::state, game_core::flags)
 [[location]]
 name = "state.eventMgr"           # (the event manager's holder)
@@ -4252,6 +4286,16 @@ builds.e0f3ccfa = { fn = "f_80400980" }
 [[location]]
 name = "flags.addInt"             # (an Int flag's adder, its queue's entries marked 1)
 builds.e0f3ccfa = { fn = "f_80fe42d0" }
+# the HUD's heart gauge (game_core::heart_gauge)
+[[location]]
+name = "hud.find"                 # (the directory's lookup: the directory, a key; the part)
+builds.e0f3ccfa = { fn = "f_80857240" }
+[[location]]
+name = "hud.heartGaugeSync"       # (the heart gauge takes Link's life and heart containers from the flags: ExecuteStartRecoverOrAddHeartGauge's enter)
+builds.e0f3ccfa = { fn = "f_833dc100" }
+[[location]]
+name = "hud.heartGaugeShow"       # (the same enter's second call, on the parts' holder's other member)
+builds.e0f3ccfa = { fn = "f_833de680" }
 # the rewards and the rules (game_core::rewards, game_core::rules)
 [[location]]
 name = "rewards.dropRead"

@@ -351,6 +351,12 @@ locations! {
     /// The turf resource's class: a resource is the turf when its first word is this.
     turf_resourceVtable = "turf.resourceVtable",
 
+    // ---- the fluid effects system mod (game/mods/fluid-effects) ----
+    /// The slot of the root holding the game's effects.
+    fluidEffects_root = "fluidEffects.root",
+    /// The fluid manager's class, checked before changing its enabled flag.
+    fluidEffects_managerVtable = "fluidEffects.managerVtable",
+
     // ---- the save slots mod's access (game/mods/save-slots: its README says what each is for) ----
     /// The save manager's slot (as Save_ChooseSlot reads it).
     saves_manager = "saves.manager",
@@ -448,6 +454,13 @@ locations! {
     map_floorRequest = "map.floorRequest",
     /// A floor tab of the pause map shown chosen or not.
     map_floorTab = "map.floorTab",
+    // ---- the HUD's heart gauge (crate::heart_gauge) ----
+    /// The directory's lookup.
+    hud_find = "hud.find",
+    /// The heart gauge's sync with Link's life and heart containers.
+    hud_heartGaugeSync = "hud.heartGaugeSync",
+    /// The enter's second call.
+    hud_heartGaugeShow = "hud.heartGaugeShow",
 }
 
 /// How many named locations there are.

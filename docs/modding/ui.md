@@ -42,13 +42,19 @@ const tools = mount(
 );
 ```
 
-A HUD root, the settings page and any root that is not a `Window` or a `World` say their surface in `mount()`'s options
-(`surface: "hud"`, `"settings"`, `"slot"`, `"map"`); a `Window` is a window unless it says `"debug"` (a
-[debug page](#a-debug-page)), and a `World` goes on the world. A HUD root's options: `region`, `id` and `title`
-(its name and label in the Mods tab's HUD layout, where the player may move it to another region or hide it), `anchor`
-and `margin`, `hideWithGame`. A slot's: `mod` and `name` (the slot's owner and its name). A map root's: `map` (which of
-the game's map screens, [below](#the-map-surface)). Permissions are `longshot/ui`'s: `ui.hud` (a map root's too),
-`ui.window`, `ui.settings`, and `gfx.world` for a `World`.
+For a [pause page](#pause-page-bodies), use `createPausePage()` and pass the body to `page.mount(element)`.
+A HUD root, a settings page, a slot and a map root specify their surface in `mount()`'s options
+(`surface: "hud"`, `"settings"`, `"slot"` or `"map"`). A `Window` is a window unless it says `"debug"` (a
+[debug page](#a-debug-page)), and a `World` goes on the world.
+
+HUD roots stack by region by default. Use `region`, `anchor` and `margin` to position a stacked root, and `id`
+and `title` to identify it in [HUD layout](#the-players-hud-layout). Pass `stack: false` for a root fixed to
+the top left of the screen (0, 0). It ignores `region`, `anchor` and `margin`, takes no stack space and stays
+out of HUD layout. `hideWithGame` applies to both stacked and fixed roots.
+
+A slot uses `mod` and `name` for the slot's owner and name. A map root uses `map` to choose
+[which game map to draw on](#the-map-surface). `longshot/ui` uses `ui.hud` for HUD and map roots,
+`ui.window` for windows, `ui.settings` for settings, `ui.pausemenu` for pause pages and `gfx.world` for a `World`.
 
 ## The primitives
 
@@ -305,6 +311,7 @@ the mod lays out itself), `Page` and `PageBody` (a page whole, and its rows scro
 a picker page), `SearchField`, `ScreenKeyboard` and `searchItems` ([a search](#a-search)), `Checklist` (what a player has, a row each under headings: a checkbox, a count's slider or a level's
 `Choice`; [below](#picker-pages-and-checklists)),
 `ReorderList` (a list the player puts in order, [below](#a-list-the-player-puts-in-order)),
+`HintBar` (a window's controller bar at its foot, as the Insert menu's own looks: each hint's key cap or button glyph, by the input the player uses, and its label; a hint's `also`, a second glyph for the same label),
 `SettingRow` (one of the mod's [declared settings](settings.md) as its standard row, bound to its value) and
 `HelpLine` (the `label` and `help` of the control the player is at in its window, as the Insert menu's help card shows
 them for a hosted page: a Box's `onHelp` hears them as they change). The Insert
@@ -761,19 +768,37 @@ mount(element, options?): Mounted
 | `"hud"` | any node | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`), `anchor` across it, `margin` from the edges; hidden with the game's HUD unless `hideWithGame: false`; never takes input; 8 a mod |
 | `"world"` | a `World` | over a point of the world ([below](#world-labels-over-the-world)); 64 a mod |
 | `"window"` | a `Window` | floating (or `fullscreen`), with a title bar the game draws (none with `titleBar={false}`); input only while it has the focus ([below](#windows-and-the-games-input)); 4 a mod |
+| `"pause"` | content for the page body | one [body mount](#pause-page-bodies) per page id registered by this mod |
 | `"settings"` | any node | the mod's page, which the host lays into its place: the Insert menu's body is `system/menu`'s, a mod's page in the Mods tab is a `ModPage` of it; one a mod |
 | `"debug"` | a `Window` | the mod's debug page ([below](#a-debug-page)); one a mod |
 | `"slot"` | any node | into another mod's (or its own) `Slot`: `{ mod, name }` ([below](#slots-mods-ui-together)) |
 | `"map"` | any node | over the game's map screens while one is up: `map` `"pause"` (the default), `"minimap"` or `"both"`; its `MapAnchor`s over their spots, its `MapSide`s docked inside the pause map's edge ([below](#the-map-surface)); 8 a mod |
 
-Each needs its permission in `mod.toml`: `ui.hud` for the HUD and a map root, `gfx.world` for a World, `ui.window` for a window,
-`ui.settings` for a settings or debug page, and any of the three for a slot; without it `mount()` throws
-`PermissionError`. The handle: `update(element)`, `unmount()` (and `[Symbol.dispose]`), and for a window `open()`,
-`close()` and `isOpen` (a window starts closed: `mount(el, { open: true })` opens it at once). `{ for: seconds }`
-unmounts it after that long, playing its exit ([Animation](#animation)). Mount from the top of
-the module, a handler or an effect, not while a component renders.
+The manifest declares `ui.hud` for the HUD and map roots, `gfx.world` for a World, `ui.window` for a window,
+`ui.pausemenu` for a pause page, `ui.settings` for a settings or debug page, and any of `ui.hud`, `ui.window` or
+`ui.settings` for a slot. Without the required permission `mount()` throws
+`PermissionError`. The handle provides `update(element)`, `unmount()` and `[Symbol.dispose]`. Windows also
+use `open()`, `close()` and `isOpen`. A window starts closed unless mounted with `{ open: true }`. On surfaces
+other than `"pause"`, `{ for: seconds }` unmounts the root after that long and plays its exit
+([Animation](#animation)). Call `mount()` at module level, in a handler or in an effect, outside component rendering.
 
 `<SettingRow id>` of the kit places one of the mod's declared settings on a page as its standard row, bound to it.
+
+### Pause page bodies
+
+[Register a page](pause-menu.md#adding-a-page) with `createPausePage` from `longshot/ui`.
+Use `page.mount(element)` for the body, or omit it for a blank page. Declare footer actions with
+the kit's [`<PauseMenu actions={actions}>`](pause-menu.md#declaring-actions-in-jsx) or register
+them independently with `page.addFooterButton(options)`.
+The game supplies the frame, font, scaling, slide and fade. The body clips content and input to its
+visible area. Keep `Window`, `World` and `Slot` outside the body.
+
+The selected tab controls visibility. Keep the mount across tab changes and use `body.update(element)` to
+replace its contents. Use `page.isActive()`, `page.onEnter.on(listener)` and `page.onExit.on(listener)`
+to track the visible body. Use `page.setLabel(text)` to rename the tab and `page.setVisible(false)`
+to hide it while retaining its state. [Releasing a page](pause-menu.md#hiding-clearing-or-releasing-a-page)
+removes the mount, actions and registration. The
+[lower-level API](pause-menu.md#using-the-lower-level-api) with separate mounts remains available.
 
 ### A debug page
 
@@ -791,9 +816,48 @@ hide with it too; windows do not.
 
 ### Gameplay HUD elements
 
-Use `setHudVisibility` from `longshot/ui` with the `ui.hud` permission. The first supported element is
-`"minimap"`. Pass `true` to show it during play or `false` to hide it. The full pause map is separate.
-The game controls visibility during loads, conversations and menus. Hiding the whole HUD takes precedence.
+Use `setHudVisibility` from `longshot/ui` with the `ui.hud` permission. For `"minimap"`, pass `true` to show
+it during play or `false` to hide it. The full pause map is separate. The game controls visibility during loads,
+conversations and menus. Hiding the whole HUD takes precedence.
+
+The D-pad shortcut pictures have four independent elements. `"dpadUp"` is the mask or Lens of Truth, `"dpadDown"`
+is the boots, `"dpadLeft"` is the ocarina and `"dpadRight"` is Navi. Pass `false` to hide that picture and
+`true` to let the game draw it when applicable. The D-pad glyph, input and equipment assignments follow the
+game's rules.
+
+To replace a picture, hold a hide handle for that direction and read `dpadIconAnchor(element)` when drawing
+your mod's HUD. It gives the centre in HUD virtual pixels from the top left of the screen, including the player's
+HUD placement and any bars around the picture. Use `stack: false` so HUD Layout cannot move the origin.
+Centre an `Icon`, an `Image` or another HUD node on that point. The anchor is `null` until the game draws the
+shortcut, while the gameplay HUD or native shortcut is hidden, and after the hide handle is released. The example uses `ui.hud` for the
+replacement and `state.read` for `useGame` to follow the anchor.
+
+```tsx
+import { Box, Icon, dpadIconAnchor, mount, setHudVisibility, useGame } from "longshot/ui";
+
+const hideBoots = setHudVisibility("dpadDown", false);
+
+function BootsShortcut() {
+  const pos = useGame(() => dpadIconAnchor("dpadDown"),
+    (before, after) => before?.x === after?.x && before?.y === after?.y);
+  if (!pos) return null;
+  const size = 44;
+  return (
+    <Box style={{ translate: { x: pos.x - size / 2, y: pos.y - size / 2 } }}>
+      <Icon item="Armor_Adult_HoverBoot" style={{ size: { width: size, height: size } }} />
+    </Box>
+  );
+}
+
+const replacement = mount(<Box><BootsShortcut /></Box>,
+  { surface: "hud", stack: false });
+
+// When your replacement is disabled, unmount the root and release the hide.
+export function restoreBootsShortcut() {
+  replacement.unmount();
+  hideBoots.release();
+}
+```
 
 ```ts
 import { setHudVisibility } from "longshot/ui";
@@ -804,7 +868,7 @@ hide.release();
 ```
 
 The newest active request wins. Releasing a handle twice is safe. Unloading a mod releases its requests.
-With no request, the player's saved choice applies. Script requests never change the profile.
+With no request, the game controls each picture and the player's saved minimap choice applies.
 
 ### The game's action ring: showActionPrompt
 
@@ -883,9 +947,15 @@ tests, the fake game's `game.actionPrompt` is the prompt shown (`{ button, comma
 
 ### The player's HUD layout
 
-The player can move each HUD root to another region, or hide it, on the Mods tab's **HUD layout** page. The place is kept
-with the mod by the root's `id` (else its place among the mod's HUD roots, `#1` the first mounted), and applied as the UI
-is drawn; the mod's tree is not told. Give each root an `id` and a `title` so the page names it:
+On the Mods tab's **HUD layout** page, players can move stacked HUD roots to another region or hide them.
+Longshot applies these choices when drawing the UI without changing the mod's tree.
+
+Longshot saves each choice under the root's `id`. If you omit `id`, Longshot numbers only the mod's stacked
+HUD roots in mount order (`#1`, `#2`, …). Fixed roots (`stack: false`) stay off the page and do not count
+toward that numbering. If you mount a fixed root first, the first stacked root still gets `#1` when it has no `id`.
+
+Give each stacked root a stable `id` so its saved position survives changes to the mount order. Use `title`
+for the label players see.
 
 ```tsx
 mount(<Tracker />, { surface: "hud", id: "tracker", title: "Item tracker", region: "top-right" });
@@ -906,6 +976,9 @@ A window stays in the game's picture unless its mod opts in with `popOut`: then,
 system window of its own (a desktop), the title bar has a pop-out box left of the close box: the player moves the
 window out of the game's picture, and the same box (or its close box, Esc or B) puts it back. Give it to a window the
 player may want beside the game (a tracker, a log, a tool); a window taking `popOut` away again while out comes back.
+Out, the player can resize its system window by its edges (or the desktop's own ways, such as Alt+drag) on Linux: the
+window is laid out at that size, whether or not it is `resizable`, and `onResize` tells the mod once the player lets go;
+a `width` or `height` the mod gives after that wins again. Back in the game's picture it has its own size.
 A popped-out window is a window like any: when the player clicks the game, the game's window covers it, so with the game
 in full screen on one monitor it is out of view until the player switches to it (Alt+Tab). `popOutOnTop` asks the system
 to keep it above ordinary windows instead, other programs' too while it is out (Windows: a topmost window; Linux under

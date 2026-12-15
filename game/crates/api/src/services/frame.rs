@@ -38,9 +38,10 @@ impl Services {
 
     fn acquire(&mut self, main: &MainThread, frame: u64, dt: f64, scripts: &mut dyn ScriptHost) {
         self.frame_no.set(frame);
+        self.pause_menu_permissions();
         self.log_rings.set_frame(i64::try_from(frame).unwrap_or(i64::MAX));
         game_sites::cost_step!("services.frame_begin", scripts.frame_begin(main, frame));
-        // (before any script runs or reads: Link's life held to a write)
+        // (before any script runs or reads: Link's life and heart containers held to a write)
         game_sites::cost_step!("services.writes_frame", self.writes_frame_step(main));
         // (the save's moments: the stores and the journal follow them)
         let on_title = game_core::state::read().map(|s| s.mode == game_core::state::Mode::Title);
@@ -85,6 +86,8 @@ impl Services {
         game_sites::cost_step!("services.title_menu", self.title_menu_step(main, scripts));
         // (map.changed, map.focused and map.chosen at 37 to 39)
         game_sites::cost_step!("services.map", self.map_step(main, scripts));
+        // (pause page exit, enter and footer presses at 40 to 42)
+        game_sites::cost_step!("services.pause_pages", self.pause_pages_step(main, scripts));
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         game_sites::cost_step!("services.together", self.together_step(main, scripts));
         // (each mod's requestFlush once, in load order, after the together step)
@@ -96,10 +99,11 @@ impl Services {
         game_sites::cost_step!("services.memory", self.memory_step(main));
         game_sites::cost_step!("services.actor_writes", self.actor_writes_step(main));
         let t = game_sites::cost::begin();
+        let w = self.writes.get_mut();
         for r in self.journal.get_mut().frame(
             main,
             frame,
-            &mut GameUndo { main, counters: &mut self.writes.get_mut().counters },
+            &mut GameUndo { main, counters: &mut w.counters, life: &mut w.life, hearts: &mut w.hearts },
         ) {
             if r.left > 0 || r.waiting > 0 {
                 host_sys::log::info(&format!(
@@ -295,6 +299,14 @@ impl ApiServices for Services {
     }
 
     fn game_title_menu(&self) -> &dyn bindings::GameTitleMenuApi {
+        self
+    }
+
+    fn pause_menu_page(&self) -> &dyn bindings::PauseMenuPageApi {
+        self
+    }
+
+    fn pause_menu_footer_button(&self) -> &dyn bindings::PauseMenuFooterButtonApi {
         self
     }
 

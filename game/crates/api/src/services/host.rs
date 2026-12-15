@@ -465,6 +465,11 @@ pub enum ProgramHookKind {
         /// Its key.
         program: u64,
     },
+    /// Omit a program's graphics draws while the hook is live.
+    SkipDraws {
+        /// Its key.
+        program: u64,
+    },
     /// A depth bias on the draws it matches (`gfx.programs.overridePipeline`): Vulkan's constant, slope and clamp
     /// factors, added to the game's or (`replace`) in their place.
     Pipeline {
@@ -720,6 +725,23 @@ pub trait ContentReader: Send + Sync {
     ) -> Option<Result<bool, (crate::error::ErrorClass, String)>> {
         let _ = (job, out);
         None
+    }
+}
+
+/// What the content module's sync reads (`read.placementsSync`, `rowSync`, `mapParamSync`) read with, at the call:
+/// the loader's ordered view in the game (`crate::loader::view`, the game's files with the changes of the mods above
+/// the running one), a fake game's data in a mod's tests ([`ReaderStage`]). On the thread the stage runs on.
+pub trait StageReader {
+    /// The read's answer, as [`ContentReader::read`] gives it: the value's JSON text, `None` for null, or why not.
+    fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
+}
+
+/// A [`ContentReader`] as the content module's sync reads' reader: it answers them as it answers the entry's reads.
+pub struct ReaderStage(pub Arc<dyn ContentReader>);
+
+impl StageReader for ReaderStage {
+    fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)> {
+        self.0.read(job)
     }
 }
 
