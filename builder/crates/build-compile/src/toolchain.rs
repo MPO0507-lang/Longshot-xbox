@@ -459,9 +459,23 @@ struct Cpu {
 
 fn cpu_flags(cc: &Path, target: &[String], s: &Settings, build: Build, log: &dyn Fn(&str)) -> Result<CpuFlags> {
     // (Apple silicon: -mcpu=native, not the x86-64 levels below, whose AVX2 test an arm64 CPU can never pass)
+    // The CPU clang resolves native to is named in the flags (LONGSHOT_NATIVE_CPU, as x86-64's), so in the object keys:
+    // one Apple silicon generation's objects are never restored on another. Where clang cannot say, apple-m1, the first.
     if s.macos && s.arch == "arm64" {
-        let _ = (cc, target, build, log);
-        let cpu = vec!["-mcpu=native".to_string(), "-ffp-contract=off".to_string()];
+        let _ = build;
+        let mut f = target.to_vec();
+        f.extend(["-mcpu=native".to_string(), "-ffp-contract=off".to_string()]);
+        let cpu = match probe(cc, &f) {
+            Some((c, t, feats)) => {
+                let name = native_name(&c, &t, &feats);
+                log(&format!("the game is built for this Mac's CPU ({name})"));
+                vec!["-mcpu=native".to_string(), "-ffp-contract=off".to_string(), format!("-DLONGSHOT_NATIVE_CPU={name}")]
+            }
+            None => {
+                log("clang does not say what -mcpu=native is on this Mac: the game is built for apple-m1");
+                vec!["-mcpu=apple-m1".to_string(), "-ffp-contract=off".to_string()]
+            }
+        };
         return Ok((cpu.clone(), cpu, None));
     }
     if s.macos {

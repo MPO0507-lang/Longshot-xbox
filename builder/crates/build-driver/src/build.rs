@@ -274,6 +274,19 @@ fn make_assets(
     made
 }
 
+/// A macOS game's runtime libraries beside it, and under the loader each packaged driver's ICD manifest (the build
+/// writes one only for a driver it packaged, and the loader finds the driver through it: host/posix/darwin_vulkan.c).
+/// Builder-owned: one an earlier build installed and this one did not make goes from the game folder.
+const MACOS_BESIDE: &[&str] = &[
+    "libSDL2-2.0.0.dylib",
+    "libMoltenVK.dylib",
+    "libSDL3.0.dylib",
+    "libvulkan.1.dylib",
+    "libvulkan_kosmickrisp.dylib",
+    "vulkan_moltenvk_icd.json",
+    "vulkan_kosmickrisp_icd.json",
+];
+
 /// The game folder's new files from the build: (source, destination), and the game's executable's place.
 fn finished_files(
     p: &Places,
@@ -300,8 +313,7 @@ fn finished_files(
     let beside: &[&str] = if windows {
         &["SDL2.dll", "SDL3.dll", build_compile::NR_FORWARDER]
     } else if macos {
-        &["libSDL2-2.0.0.dylib", "libMoltenVK.dylib", "libSDL3.0.dylib", "libvulkan.1.dylib",
-          "libvulkan_kosmickrisp.dylib"]
+        MACOS_BESIDE
     } else {
         &["libSDL2-2.0.so.0"]
     };
@@ -753,7 +765,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             let library = rel == "renhdrum.so" || rel == "renhdrum.dll";
             // (the name of a dump read in place, which the game reads before anything else: out in the swap itself)
             let noted = rel == build_core::game_layout::ROMFS_NOTE;
-            made || noted || library || crate::sdk::is_tools(rel) || rel.starts_with(&format!("{SYSTEM_MODS}/"))
+            // (a macOS driver, loader or manifest an earlier build installed and this one did not make)
+            let runtime = cfg!(target_os = "macos") && !windows && MACOS_BESIDE.contains(&rel);
+            made || noted || library || runtime || crate::sdk::is_tools(rel) || rel.starts_with(&format!("{SYSTEM_MODS}/"))
         })
         .map(|rel| p.out.join(rel))
         .filter(|dst| !files.iter().any(|f| &f.1 == dst))

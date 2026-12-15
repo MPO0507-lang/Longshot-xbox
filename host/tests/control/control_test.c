@@ -26,6 +26,17 @@
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
+#if defined(__APPLE__)
+/* (macOS has neither accept4 nor SOCK_CLOEXEC: the descriptors marked close-on-exec after) */
+#include <fcntl.h>
+#define SOCK_CLOEXEC 0
+static int accept4(int fd, struct sockaddr *a, socklen_t *n, int flags) {
+    (void)flags;
+    const int c = accept(fd, a, n);
+    if (c >= 0) fcntl(c, F_SETFD, FD_CLOEXEC);
+    return c;
+}
+#endif
 #endif
 
 /* A failed check: said, then this process ends. (POSIX) The bridge quit_case forked ends first: it holds this process's

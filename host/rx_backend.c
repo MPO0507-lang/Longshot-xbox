@@ -229,8 +229,9 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
     }
 #endif
     size_t n = 0, cap = 4096;
-    uint32_t *out = malloc(cap * sizeof *out);
-    if (!out) { *pages = NULL; return -1; }
+    /* (the host's fatal allocation path, not a -1: a walk that gave up would lose the marks it had taken, which the
+       renderer never sees again) */
+    uint32_t *out = hos_xmalloc(cap * sizeof *out, "the written pages' list");
     for (int r = 0; r < nranges; r++) {
         const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
         if (lo >= hi) continue;   /* (an empty range consumes no mark) */
@@ -281,12 +282,7 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
                 }
             }
             if (__atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&A64_DIRTY[p], 0, __ATOMIC_ACQUIRE)) {
-                if (n == cap) {
-                    uint32_t *next = realloc(out, (cap * 2) * sizeof *out);
-                    if (!next) { free(out); *pages = NULL; return -1; }
-                    out = next;
-                    cap *= 2;
-                }
+                if (n == cap) out = hos_xrealloc(out, (cap *= 2) * sizeof *out, "the written pages' list");
                 out[n++] = (uint32_t)p;
             }
             p++;

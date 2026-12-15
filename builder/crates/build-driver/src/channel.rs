@@ -976,15 +976,20 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         r.is_ok()
     });
     let serving = shared.net_serving.clone();
+    // (the registration is held, locked, across the spawn: a spawn that fails drops the closure, which closes `ours`,
+    // and the registration is cleared before anyone can shut down a descriptor that number may name next)
     #[cfg(unix)]
-    let net_fd = {
+    let net_fd = shared.net_fd.clone();
+    #[cfg(unix)]
+    let mut registered = {
         use std::os::fd::AsRawFd;
-        *shared.net_fd.lock().unwrap_or_else(|p| p.into_inner()) = ours.as_raw_fd();
-        shared.net_fd.clone()
+        let mut fd = shared.net_fd.lock().unwrap_or_else(|p| p.into_inner());
+        *fd = ours.as_raw_fd();
+        fd
     };
     #[cfg_attr(windows, allow(unused_mut))]
     let mut reader = ours;
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("net-channel".into())
         .spawn(move || {
             #[cfg(unix)]
@@ -999,8 +1004,15 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
                 drop(reader);
             }
             serving.store(false, Ordering::SeqCst);
-        })
-        .map_err(|e| failed(e.to_string()))?;
+        });
+    #[cfg(unix)]
+    {
+        if spawned.is_err() {
+            *registered = -1;
+        }
+        drop(registered);
+    }
+    spawned.map_err(|e| failed(e.to_string()))?;
     #[cfg(unix)]
     {
         use std::os::fd::AsFd;

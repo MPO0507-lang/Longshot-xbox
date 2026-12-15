@@ -680,6 +680,9 @@ They were the switches `RX_VK_SHADOW_BIAS`, `RX_VK_CASCADE_BIAS` (and its log, `
 
 | Switch | What it does |
 |---|---|
+| `RX_VK_DRIVER=moltenvk\|kosmickrisp` | The packaged Vulkan driver the game points the loader at (`VK_DRIVER_FILES`, set in `main` before any thread: `host/posix/darwin_vulkan.c`). Unset: MoltenVK where it is packaged, else KosmicKrisp; a driver not packaged beside the game is not used (the log says so). `VK_DRIVER_FILES` or `VK_ICD_FILENAMES` set by you wins over the default, not over this |
+| `RX_VK_LIBRARY=<path>` | The Vulkan library loaded first, before `libvulkan.1.dylib` and `libMoltenVK.dylib` beside the game and the system's `libvulkan.1.dylib` (`host/posix/darwin_vulkan.c`); the log names the one that loaded |
+| `HOS_NATIVE_CLOTH` | Off on Apple silicon (arm64), whatever it says: the cloth kernels are x86-64 code, so the cloth runs lifted (`game/crates/cloth`); under Rosetta (an x86-64 game) as on Linux |
 | `RX_VK_PRECOMPILE_STALL_S=<s>` | How long the precompile waits with nothing finished, once every item has been handed out, before the game starts and the last builds go on behind it (30; 0: wait for all) |
 | `RX_VK_SKIP_LOG=1` | Off by default. Each dispatch left out is named once per program key and reason: `vk: dispatch of <key> left out: <why> (RX_VK_SKIP_LOG)` (its program did not translate, its compute pipeline is still compiling or waits to be tried again alone, was not made, an earlier pass of a network left out here, ...), at most 512 lines (`gpu/vk/skip_log.h`) |
 | `RX_VK_MESH_CENSUS=0/1` | Read once; on by default on MoltenVK only. The mesh fallback's census: what its stages cut, counted per program in a GPU buffer (the `vk: mesh draws` line names them with `RX_VK_DRAW_REPORTS=1`), and the records area grown past its first 128 MB to the most a draw needed, while the renderer's memory allowance holds it. Off: a fixed 128 MB area, as before, whose overflow is not drawn |

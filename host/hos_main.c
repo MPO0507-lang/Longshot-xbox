@@ -1077,9 +1077,13 @@ static void driver_cache_room(void) {
     setenv("__GL_SHADER_DISK_CACHE_SIZE", "10737418240", 0);   /* (10 GiB, bytes) */
     setenv("MESA_SHADER_CACHE_MAX_SIZE", "10G", 0);
 #if defined(__APPLE__)
-    /* (MoltenVK's Metal device with shouldMaximizeConcurrentCompilation: without it Metal runs 2 compiler services and a start's
-       MSL-to-library compiles, nearly all of a warm start's precompile (the pipeline compiles), left 46% of an M4 Max idle;
-       with it 12, and the precompile took 153 s, not 476. MoltenVK reads its settings once, when it is loaded; 0 keeps it off) */
+    /* (On by default here: MoltenVK's Metal device with shouldMaximizeConcurrentCompilation. Without it Metal runs 2
+       compiler services for the MSL-to-library compiles, nearly all of a warm start's precompile; with it, 12 on an M4 Max.
+       What chose the default was one comparison on that M4 Max: a warm start's precompile took 153 s with it and 476 s
+       without, with 46% of the CPU idle without it. Its build revisions, its other settings and how many runs it took
+       are not recorded here, so it is an indication, not a measurement: compare unset against
+       MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION=0 before relying on it. MoltenVK reads its settings once, when it
+       is loaded; a value the player set is kept, and 0 keeps it off) */
     setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
 #endif
 }

@@ -1,7 +1,7 @@
 """Compile and exercise Darwin's host jumps and pause hints, without a game or a graphics device.
 
-The real nx2/rtgen.py and a64-kit's generators supply the runtime headers from checked-in source. A native emitter
-library provides runtime text only: no instructions are translated and no game is read. Object compilation (not
+The runtime headers are the Rust builder's own (builder/rt, copied as a build copies them to gen/rt): no instructions
+are translated and no game is read. Object compilation (not
 syntax-only) catches accidental x86 assembly and headers. The C fixture links hos_setjmp.c and Darwin's arm64 assembly;
 its .S companion controls every callee-saved register, SP, FP and floating-point state.
 Windows and Linux execution is deliberately unchanged: this new check is Darwin-only.
@@ -53,22 +53,15 @@ def check(args, out):
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SDKROOT", "DEVELOPER_DIR") if k in os.environ}
     generated = out / "generated"
     generated.mkdir()
-    emitter = generated / "liba64emit.dylib"
-    native = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
-    code, _ = run([args.cxx, "-arch", native, "-mmacosx-version-min=14.4", "-std=c++20", "-O0", "-shared",
-                   "-fPIC", "-Wno-everything", "third_party/a64-kit/lift/a64emit.cpp", "-o", str(emitter)],
-                  source, env, out, "build-runtime-emitter")
-    if code:
+    # (the runtime headers as the Rust builder ships them: builder/rt, which a build copies to gen/rt as
+    # scripts/check_host_compile.py does; nothing is lifted)
+    rt = source / "builder" / "rt"
+    if not (rt / "a64.h").is_file():
+        print(f"no runtime headers at {rt}", flush=True)
         return 1
-    generator = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-                 "import rtgen, build_emit; build_emit.build = lambda force=False: sys.argv[3]; "
-                 "import a64_lift, a64_rtgen, suyu_rt_fixes; suyu_rt_fixes.install(); "
-                 "a64_rtgen.write(sys.argv[2]); rtgen.write(sys.argv[2]); "
-                 "Path(sys.argv[2], 'a64_fpx.h').write_text(a64_lift.fpx_header(set()), encoding='utf-8')")
-    code, _ = run([sys.executable, "-I", "-B", "-c", generator, str(source / "nx2"), str(generated), str(emitter)],
-                  source, env, out, "generate-runtime")
-    if code:
-        return 1
+    for f in rt.iterdir():
+        if f.is_file():
+            (generated / f.name).write_bytes(f.read_bytes())
     yield_source = out / "windows_yield.c"
     yield_source.write_text('#include <windows.h>\nvoid test_yield(void) { YieldProcessor(); }\n', encoding="utf-8")
     failed = 0
@@ -99,15 +92,22 @@ def check(args, out):
                 failed += 1
                 continue
             jump_objects.append(str(obj))
-        fiber = source / "host/posix/darwin_fiber.c"
-        if fiber.is_file():
-            obj = target / "darwin_fiber.o"
-            code, _ = run([args.cc, *flags, "-Wall", "-Wextra", "-Werror", "-c", str(fiber), "-o", str(obj)],
-                          source, env, target, "darwin_fiber")
-            if code:
-                failed += 1
+        # (darwin_wait.c: windows.h's SRW locks, which hos_setjmp.c takes, are its on macOS)
+        stop = False
+        for name in ("darwin_fiber", "darwin_wait"):
+            path = source / "host/posix" / (name + ".c")
+            if not path.is_file():
                 continue
+            obj = target / (name + ".o")
+            code, _ = run([args.cc, *flags, "-Wall", "-Wextra", "-Werror", "-c", str(path), "-o", str(obj)],
+                          source, env, target, name)
+            if code:
+                stop = True
+                break
             jump_objects.append(str(obj))
+        if stop:
+            failed += 1
+            continue
         executable = target / "host_cpu_test"
         code, _ = run([args.cc, *flags, "-Wall", "-Wextra", "-Werror", str(ROOT / "tests/arm64_host_test.c"),
                        str(ROOT / "tests/arm64_host_registers.S"), *jump_objects, "-o", str(executable)],
