@@ -117,6 +117,10 @@ is not an item's name is `UnknownNameError`; a count or key out of range `Argume
   before Longshot kept a queue per profile are in the user folder's file, which a profile's run no longer reads: such a
   key is not known there, and a grant with it is given once more. A multiworld client uses the server's item index (or the sender and the location) as
   the key, and can then grant everything the server sends after a reconnect without counting.
+- **When a grant is saved.** A save request can be cancelled. Longshot waits for the game to publish the save
+  before it marks the rewards in that snapshot as saved. A manual save into a different slot keeps the rewards
+  in the destination. The older save still has its own queue. Loading it can give you a reward missing from
+  that save. Saving the newer playthrough back over the older one retires that pending copy.
 - **Saves and loads.** A grant given since the game last saved is not in the save. When a save is loaded, such grants
   wait in the queue again and are given again; once the game has saved after a grant, a load does not give it again.
 - When it arrives, `granted` fires with `mod` (your id) and `key`, `reason: "script"` (`learned` for a song):

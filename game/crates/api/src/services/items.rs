@@ -321,7 +321,11 @@ impl GrantCheckpoint {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(saved);
     }
 
-    pub(crate) fn flush(&self, disk: &dyn crate::disk::Disk, changes: &std::collections::VecDeque<crate::storage::SlotChange>) {
+    pub(crate) fn flush(
+        &self,
+        disk: &dyn crate::disk::Disk,
+        changes: &std::collections::VecDeque<crate::storage::SlotChange>,
+    ) {
         if changes.is_empty() {
             return;
         }
@@ -600,6 +604,14 @@ impl ItemsService {
     /// A request alone can still be cancelled. Retire keyless grants and
     /// remember keys only when storage reports their snapshot committed.
     fn commit_grants(&mut self, slot: i32, through: u64) {
+        // A reward delivered after the snapshot is still pending in both
+        // slots. Saving back from the destination must not retire it.
+        for g in &mut self.grants {
+            if g.delivered > through && g.rollback & (1 << slot) != 0 {
+                g.rollback &= !(1 << slot);
+                self.dirty = true;
+            }
+        }
         let mut i = self.grants.len();
         while i > 0 {
             i -= 1;
@@ -642,6 +654,24 @@ impl ItemsService {
         match c {
             C::Loaded => {
                 self.dirty |= self.given_back(true).0 > 0;
+            }
+            C::Late { from, slot, start, through } => {
+                // Loaded has requeued unsaved rewards. Only the ones delivered
+                // during the outgoing playthrough and before this cut were saved.
+                for g in &mut self.grants {
+                    if g.slot == from && g.state == GrantState::Queued && start < g.delivered && g.delivered <= through
+                    {
+                        g.state = GrantState::Given;
+                    }
+                }
+                if let Some(source) = from {
+                    if source != slot {
+                        self.slot_changed(C::Copied { from: source, to: slot });
+                    }
+                } else {
+                    self.bind(slot);
+                }
+                self.commit_grants(slot, through);
             }
             C::Committed { slot, through } => {
                 if self.grants.iter().any(|g| g.slot.is_none()) {
@@ -1806,8 +1836,11 @@ mod tests {
             if dest == 2 {
                 assert_eq!(rows(s.items.get_mut()), [("early", 's', Some(2)), ("late", 'g', Some(2))]);
             } else {
+                let it = s.items.get_mut();
+                assert_ne!(it.grants[0].rollback, 0);
+                assert_eq!(it.grants[1].rollback, 0, "late delivery absent from saved slot");
                 assert_eq!(
-                    rows(s.items.get_mut()),
+                    rows(it),
                     [("early", 'q', Some(2)), ("late", 'q', Some(2)), ("early", 's', Some(1)), ("late", 'g', Some(1))]
                 );
             }
@@ -1954,7 +1987,11 @@ mod tests {
         notes.note(Note::Written(1));
         s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
         s.items_step(&main, &mut Told::default());
-        assert_eq!(rows(&reopen_grants(&disk)), [("once", 'q', Some(2)), ("once", 's', Some(1))], "a fresh slot forgot the key");
+        assert_eq!(
+            rows(&reopen_grants(&disk)),
+            [("once", 'q', Some(2)), ("once", 's', Some(1))],
+            "a fresh slot forgot the key"
+        );
     }
 
     #[test]
@@ -1980,7 +2017,11 @@ mod tests {
         notes.note(Note::Written(2));
         s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
         s.items_step(&main, &mut Told::default());
-        assert!(rows(&reopen_grants(&disk)).is_empty(), "the source already has that reward after saving back, got {:?}", rows(&reopen_grants(&disk)));
+        assert!(
+            rows(&reopen_grants(&disk)).is_empty(),
+            "the source already has that reward after saving back, got {:?}",
+            rows(&reopen_grants(&disk))
+        );
     }
 
     #[test]

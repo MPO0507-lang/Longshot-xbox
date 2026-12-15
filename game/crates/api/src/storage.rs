@@ -146,6 +146,17 @@ pub enum SlotChange {
         /// Order of the request, or of the file close for a manual save.
         through: u64,
     },
+    /// A previous playthrough's snapshot published after a load or return to title.
+    Late {
+        /// The slot that was active at the snapshot.
+        from: Option<i32>,
+        /// The slot written.
+        slot: i32,
+        /// The start of the outgoing playthrough.
+        start: u64,
+        /// Last observation included.
+        through: u64,
+    },
     /// The slot was deleted.
     Gone(i32),
     /// A new playthrough is in the slot: a new game made there, or a new game not yet saved saved into it.
@@ -245,11 +256,12 @@ impl StorageNotes {
         g.0.push_back(Queued { note: n, order: game_core::items::observation(), at_ns: host_sys::time::now_ns() });
     }
 
-    /// Process completed writes against the outgoing playthrough before
-    /// title clears its slot and staged snapshots. Later reads stay queued.
+    /// Capture requests, closes and commits against the outgoing playthrough
+    /// before title clears the working slot. Later reads stay queued.
     fn through_last_close(&self) -> Vec<Queued> {
         let mut g = self.shared.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(end) = g.0.iter().rposition(|q| matches!(q.note, Note::Written(_) | Note::Staged(_))) else {
+        let Some(end) = g.0.iter().rposition(|q| matches!(q.note, Note::Written(_) | Note::Staged(_) | Note::Request))
+        else {
             return Vec::new();
         };
         g.0.drain(..=end).collect()
@@ -711,6 +723,13 @@ impl WriterShared {
 
 // ---- the stores ----
 
+#[derive(Clone, Copy)]
+struct GrantCut {
+    source: Option<i32>,
+    play: u64,
+    through: u64,
+}
+
 struct Inner {
     cfg: StorageConfig,
     stores: Vec<Store>,
@@ -722,11 +741,8 @@ struct Inner {
     /// the start of its snapshot's wait. Read only while a snapshot is pending.
     asked_ns: Option<i64>,
     /// Grant cutoffs, using the same observation order as item deliveries.
-    grant_request: Option<u64>,
-    staged_grants: Vec<(i32, u64)>,
-    /// A closed file can still be published after returning to title. Keep
-    /// its outgoing slot for grants only, never as the loaded playthrough.
-    closing_slot: Option<i32>,
+    grant_request: Option<GrantCut>,
+    staged_grants: Vec<(i32, GrantCut)>,
     /// The latest request's save in the undo journal ([`Journal::save_asked`]'s number), while its snapshot waits.
     asked_save: Option<u32>,
     /// Each slot closed and not yet committed: its save in the undo journal, whose snapshot its commit saves (a request
@@ -1027,16 +1043,12 @@ impl Inner {
         journal: Option<&mut Journal>,
     ) {
         self.request_expired(at_ns);
-        if self.closing_slot.is_some() && matches!(n, Note::Created(_) | Note::Request | Note::Staged(_)) {
-            self.closing_slot = None;
-            self.staged_grants.clear();
-            self.slot_changed(SlotChange::Loaded);
-        }
+        let cut = GrantCut { source: self.cur_slot, play: self.playthrough_start, through: observed_at };
         match n {
             Note::Request => {
                 self.saving = true;
                 self.asked_ns = Some(at_ns);
-                self.grant_request = Some(observed_at);
+                self.grant_request = Some(cut);
                 let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
                 self.asked_save = journal.map(|j| j.save_asked_keeping(&closed));
                 for s in &mut self.stores {
@@ -1046,9 +1058,7 @@ impl Inner {
             Note::Read(slot) => {
                 self.asked_save = None;
                 self.closed_saves.clear();
-                self.closing_slot = None;
                 self.grant_request = None;
-                self.staged_grants.clear();
                 if let Some(j) = journal {
                     j.loaded(slot);
                 }
@@ -1062,6 +1072,25 @@ impl Inner {
                 self.loaded(Some(slot), observed_at);
             }
             Note::Written(slot) => {
+                let saved = self
+                    .staged_grants
+                    .iter()
+                    .position(|&(s, _)| s == slot)
+                    .map(|i| self.staged_grants.remove(i).1)
+                    .or_else(|| self.grant_request.take())
+                    .unwrap_or(cut);
+                let through = saved.through;
+                if saved.play != self.playthrough_start {
+                    // A load or title transition overtook the commit. Publish
+                    // the old snapshot without switching the live slot back.
+                    for k in 0..self.stores.len() {
+                        if self.stores[k].staged.iter().any(|x| x.slot == slot) {
+                            self.commit(writer, k, slot);
+                        }
+                    }
+                    self.slot_changed(SlotChange::Late { from: saved.source, slot, start: saved.play, through });
+                    return;
+                }
                 let closed =
                     self.closed_saves.iter().position(|&(s, _)| s == slot).map(|i| self.closed_saves.remove(i).1);
                 if let Some(j) = journal {
@@ -1074,36 +1103,21 @@ impl Inner {
                 for k in 0..self.stores.len() {
                     self.commit(writer, k, slot);
                 }
-                match self.cur_slot.or(self.closing_slot) {
+                match self.cur_slot {
                     None => self.slot_changed(SlotChange::New(slot)),
                     Some(c) if c != slot => self.slot_changed(SlotChange::Copied { from: c, to: slot }),
                     Some(_) => (),
                 }
-                let through = self
-                    .staged_grants
-                    .iter()
-                    .position(|&(s, _)| s == slot)
-                    .map(|i| self.staged_grants.remove(i).1)
-                    .or_else(|| self.grant_request.take())
-                    .unwrap_or(observed_at);
                 self.slot_changed(SlotChange::Committed { slot, through });
-                if self.closing_slot.is_some() {
-                    if self.staged_grants.is_empty() {
-                        self.closing_slot = None;
-                        self.slot_changed(SlotChange::Loaded);
-                    } else {
-                        self.closing_slot = Some(slot);
-                    }
-                } else {
-                    self.cur_slot = Some(slot);
-                }
+                self.cur_slot = Some(slot);
                 self.saving = false;
                 // (the wait is left as it is: this may be an earlier staged save's Commit, and a newer request's
                 // snapshot still waits for its own save)
             }
             Note::Staged(slot) => {
                 self.staged_grants.retain(|&(s, _)| s != slot);
-                self.staged_grants.push((slot, self.grant_request.take().unwrap_or(observed_at)));
+                let snapshot = self.grant_request.take().unwrap_or(cut);
+                self.staged_grants.push((slot, snapshot));
                 // (the save's snapshot in the undo journal: its request's; with no request waiting (the pause menu's
                 // Save) the game as it is at its file's close, every write made so far marked as a request now would)
                 if let Some(j) = journal {
@@ -1118,8 +1132,14 @@ impl Inner {
             }
             Note::Unstaged(slot) => {
                 self.staged_grants.retain(|&(s, _)| s != slot);
-                if self.staged_grants.is_empty() && self.closing_slot.take().is_some() {
-                    self.slot_changed(SlotChange::Loaded);
+                self.closed_saves.retain(|&(s, _)| s != slot);
+                if self.grant_request.take().is_some() || self.staged_grants.is_empty() {
+                    self.saving = false;
+                    self.asked_ns = None;
+                    self.asked_save = None;
+                    for s in &mut self.stores {
+                        s.pending = None;
+                    }
                 }
                 for s in &mut self.stores {
                     s.staged.retain(|x| x.slot != slot);
@@ -1132,14 +1152,15 @@ impl Inner {
                 // keeps the data)
                 // A manual save during play can create a folder without a request.
                 // A newer file-select update still means a new game.
-                let playing = self.title_seen && !self.title_was && !game_core::menus::title_up();
+                let playing = !self.title_was
+                    && !game_core::menus::title_up()
+                    && (self.title_seen || game_core::player::seen_ns().is_some());
                 if self.saving || playing || self.cur_slot.is_none_or(|c| c == slot) {
                     return;
                 }
                 if let Some(j) = journal {
                     j.playthrough_gone();
                 }
-                self.staged_grants.clear();
                 self.grant_request = None;
                 self.slot_changed(SlotChange::New(slot));
                 for k in 0..self.stores.len() {
@@ -1292,7 +1313,6 @@ impl Storage {
             asked_ns: None,
             grant_request: None,
             staged_grants: Vec::new(),
-            closing_slot: None,
             asked_save: None,
             closed_saves: Vec::new(),
             title_was: false,
@@ -1361,20 +1381,16 @@ impl Storage {
                     inner.act(&self.writer, q.note, q.order, q.at_ns, Some(journal));
                 }
                 journal.playthrough_gone();
-                for k in 0..inner.stores.len() {
-                    inner.work_empty(k);
-                }
-                if inner.staged_grants.is_empty() {
-                    inner.slot_changed(SlotChange::Loaded);
-                } else {
-                    inner.closing_slot = inner.cur_slot;
+                // The working copy ends now, but a request may still close
+                // and publish. Its pending data expires with the request.
+                for s in &mut inner.stores {
+                    s.sc[2] = ScopeData::default();
                 }
                 inner.cur_slot = None;
                 inner.saving = false;
-                inner.asked_ns = None;
                 inner.asked_save = None;
                 inner.closed_saves.clear();
-                inner.grant_request = None;
+                inner.slot_changed(SlotChange::Loaded);
                 inner.loaded(None, game_core::items::observation());
             }
             inner.title_was = title;
