@@ -164,6 +164,7 @@ pub extern "C" fn game_init() -> c_int {
         Some(rom.as_ref()),
         Some((&content::restbl::HostSizes, &game_dir.join("modcache"))),
     );
+    game_core::arabic::enable(loader.arabic_text());
     // (hot reload: the layers rebuilt while the game runs, from the same RomFS)
     loader.set_layers_host(Box::new(runtime::HotLayers { rom, saves: saves.clone() }));
     // (texture packs and recipes: over the layers just published, before the renderer's first upload)

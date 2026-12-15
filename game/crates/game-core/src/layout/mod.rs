@@ -7,6 +7,7 @@
 pub mod action_prompt;
 pub mod actors;
 pub mod anim;
+pub mod arabic;
 pub mod attach;
 pub mod bridge;
 pub mod camera;

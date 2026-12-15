@@ -2528,6 +2528,37 @@ fn shift_f8_reloads_every_watched_folder_mod_once_a_press() {
 
 // ---- the content stage and the merged files
 
+#[test]
+fn arabic_layout_requires_the_selected_provider_and_message_patches() {
+    use crate::game_languages::{Added, GameLanguage};
+    let mut rom = DiskRom::default();
+    rom.game.insert("Mals/USen.Product.1.sarc.zs".into(), Vec::new());
+    let run = |id: Option<&str>| {
+        let sources = [LayerSource {
+            id: "local/mod".into(),
+            switched: false,
+            content: None,
+            base: Some(PathBuf::from("/mod")),
+            language: id.map(|id| Added {
+                mod_id: "local/mod".into(),
+                lang: GameLanguage { id: id.into(), name: id.into(), base: "en-US".into() },
+            }),
+        }];
+        let layers = content::layers::Layers::new();
+        let mut b = layers.builder();
+        let (_, _, _, arabic, _) =
+            build_layers(rom.disk.as_ref(), Path::new("/cache"), &sources, None, &mut b, Some(&rom));
+        arabic
+    };
+    assert!(!run(Some("ar")));
+    for id in ["ar", "sv"] {
+        rom.disk.put(format!("/mod/languages/{id}/Msg/A.msbt.json"), r#"{"A":"لا"}"#);
+    }
+    assert!(!run(None));
+    assert!(!run(Some("sv")));
+    assert!(run(Some("ar")));
+}
+
 /// The game's files in memory, the host's on the test's disk (a `.zs` kept decoded).
 #[derive(Default, Clone)]
 struct DiskRom {
@@ -6422,7 +6453,7 @@ fn an_emulator_mods_asset_patch_is_not_served_as_a_file() {
     }];
     let layers = content::layers::Layers::new();
     let mut b = layers.builder();
-    let (files, n, _, _) = build_layers(&disk, Path::new("/p/modcache"), &sources, None, &mut b, None);
+    let (files, n, ..) = build_layers(&disk, Path::new("/p/modcache"), &sources, None, &mut b, None);
     assert_eq!((files, n), (5, 1));
     assert!(b.find(&content::layers::key("Data/x.bin.lspatch")).is_none(), "never served as a file");
     assert!(b.find(&content::layers::key("Data/x.bin")).is_none(), "no game files read: not applied");

@@ -515,8 +515,21 @@ fn text_update(box_: u64, apply: bool) -> bool {
     let built = KEYBOARD_BUILT.load(Ordering::Relaxed);
     // (only decode slots that existed before this rewrite. New slots are written to the same installed font.)
     let slots = live.slots.clone();
-    rewrite(&mut s, |c| text_code(c, face, &bind, built, &slots, |b, k| key_slot(&mut live.slots, b, k, apply)))
-        && (!apply || guest::write_bytes(text, &s).is_ok())
+    let arabic = crate::arabic::enabled();
+    rewrite(&mut s, |c| {
+        if letter(c, arabic) {
+            return None;
+        }
+        text_code(c, face, &bind, built, &slots, |b, k| key_slot(&mut live.slots, b, k, apply))
+    }) && (!apply || guest::write_bytes(text, &s).is_ok())
+}
+
+/// A code the game language's text draws as a letter, never a button's: with Arabic, the title face's private-use
+/// letters ([`crate::arabic::title_letter`]: the place names), which share codes with [`BIND_BASE`]'s icons. Rewritten,
+/// they would leave the title fonts for codes those fonts have no glyph at. An icon a face change gave such a code
+/// before keeps it until its text is set again.
+fn letter(c: u32, arabic: bool) -> bool {
+    arabic && crate::arabic::title_letter(c)
 }
 
 /// Whether the HUD's owning layout pass needs to refresh its current text box for the installed font.

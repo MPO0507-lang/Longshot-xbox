@@ -112,6 +112,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
         rust("camera.lockOnPitch", on_camera_lock_on_pitch),
         rust("text.boxDraw", on_text_box_draw),
         rust("text.boxLayout", on_text_box_layout),
+        rust("text.boxLaidOut", crate::arabic::on_layout),
         rust("font.glyphRender", on_font_glyph_render),
         EngineCallback { site: "zstd.stream", handler: Handler::C(host_sys::sites::zstd_stream()) },
         EngineCallback { site: "zstd.frames", handler: Handler::C(host_sys::sites::zstd_frames()) },

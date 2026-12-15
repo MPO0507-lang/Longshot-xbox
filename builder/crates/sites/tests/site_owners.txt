@@ -65,6 +65,7 @@ menu.guideSet	core
 menu.pauseGuideSet	core
 text.boxDraw	core
 text.boxLayout	core
+text.boxLaidOut	core
 font.glyphRender	core
 zstd.stream	core
 zstd.frames	core

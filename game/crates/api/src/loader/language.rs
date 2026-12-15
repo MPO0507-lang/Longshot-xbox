@@ -3,6 +3,8 @@
 //! label, made into texts patches of the language's base's text archive that change only the labels the game's file
 //! has. Applied by the merged-file step, as the mod's own patches, only in a run played in that language.
 
+mod arabic;
+
 use std::path::Path;
 
 use crate::disk::{Disk, EntryKind};
@@ -51,18 +53,28 @@ pub fn patches(
     id: &str,
     target: &str,
     layer: usize,
-    out: &mut Vec<content::merge::PatchFile>,
+    out: &mut content::merge::Parts,
 ) -> Vec<String> {
     let mut files = Vec::new();
     let mut bad = Vec::new();
-    walk(disk, &root.join(rel(id)), "", 0, &mut files, &mut bad);
+    walk(disk, &root.join(rel(id)), "", id, 0, &mut files, &mut bad);
     files.sort();
     if files.len() > FILES {
         bad.push(format!("more than {FILES} files: those past it are left out"));
         files.truncate(FILES);
     }
+    let before = out.patches.len();
+    let mut assets = Vec::new();
     for file in files {
         let name = format!("{}/{file}", rel(id));
+        if let Some(rel) = asset(id, &file) {
+            assets.push(content::merge::AssetPatch {
+                layer,
+                rel: rel.to_owned(),
+                host: disk.host_path(&root.join(name)),
+            });
+            continue;
+        }
         let text = match disk.read_inside(root, &name, FILE_MAX) {
             Ok(t) => t,
             Err(e) => {
@@ -71,11 +83,11 @@ pub fn patches(
             }
         };
         let member = file.strip_suffix(".json").unwrap_or(&file);
-        match made(target, member, &text) {
+        match made_for(id, target, member, &text) {
             Ok(made) => {
                 bad.extend(made.left_out.into_iter().map(|why| format!("{name}: {why}")));
                 for (n, text) in made.patches.into_iter().enumerate() {
-                    out.push(content::merge::PatchFile {
+                    out.patches.push(content::merge::PatchFile {
                         layer,
                         name: format!("{name}#{n}"),
                         host: root.join(&name),
@@ -86,11 +98,28 @@ pub fn patches(
             Err(why) => bad.push(format!("{name}: {why}")),
         }
     }
+    // A manifest or stray font without any usable messages must not change the base language.
+    if out.patches.len() > before {
+        for asset in assets {
+            let key = content::layers::key(&asset.rel);
+            out.assets.retain(|a| a.layer != layer || content::layers::key(&a.rel) != key);
+            out.assets.push(asset);
+        }
+    }
     bad
 }
 
-/// The files under `dir` named `<x>.msbt.json`, by their paths from the language's folder (`/` between folders).
-fn walk(disk: &dyn Disk, dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>, bad: &mut Vec<String>) {
+/// A binary patch belonging to this language alone, relative to the mod's languages/<id>/.
+#[must_use]
+pub fn asset<'a>(id: &str, file: &'a str) -> Option<&'a str> {
+    if !id.eq_ignore_ascii_case("ar") {
+        return None;
+    }
+    content::binpatch::target_of(file.strip_prefix("romfs/")?)
+}
+
+/// Message replacements and scoped asset patches under `dir`, by their paths from the language's folder (`/` between folders).
+fn walk(disk: &dyn Disk, dir: &Path, rel: &str, id: &str, depth: usize, out: &mut Vec<String>, bad: &mut Vec<String>) {
     if depth > 8 || out.len() > FILES {
         return;
     }
@@ -99,8 +128,8 @@ fn walk(disk: &dyn Disk, dir: &Path, rel: &str, depth: usize, out: &mut Vec<Stri
         let Some(name) = e.name.filter(|n| !n.starts_with('.')) else { continue };
         let sub = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         match e.kind {
-            EntryKind::Dir => walk(disk, &dir.join(&name), &sub, depth + 1, out, bad),
-            EntryKind::File if name.ends_with(".msbt.json") => out.push(sub),
+            EntryKind::Dir => walk(disk, &dir.join(&name), &sub, id, depth + 1, out, bad),
+            EntryKind::File if name.ends_with(".msbt.json") || asset(id, &sub).is_some() => out.push(sub),
             EntryKind::File => bad.push(format!("{sub}: not a message file's texts (<name>.msbt.json): left out")),
             _ => {}
         }
@@ -121,6 +150,11 @@ pub struct Made {
 /// as written (escapes counted); a text the patch reader refuses (too long, a control character) is left out and said,
 /// so it never takes the other texts of its patch file with it.
 pub fn made(target: &str, member: &str, text: &[u8]) -> Result<Made, String> {
+    made_for("", target, member, text)
+}
+
+/// As [`made`], with joining applied for the selected language before the game measures its text.
+pub fn made_for(id: &str, target: &str, member: &str, text: &[u8]) -> Result<Made, String> {
     let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("not JSON: {e}"))?;
     let serde_json::Value::Object(o) = v else { return Err("not a JSON object of texts by label".to_owned()) };
@@ -137,6 +171,13 @@ pub fn made(target: &str, member: &str, text: &[u8]) -> Result<Made, String> {
     let mut bytes = around;
     for (label, t) in o {
         let Some(t) = t.as_str() else { return Err(format!("\"{label}\" is not a text (a string)")) };
+        let joined;
+        let t = if id.eq_ignore_ascii_case("ar") {
+            joined = arabic::join(t);
+            &joined
+        } else {
+            t
+        };
         let op = serde_json::json!({"op": "set", "label": label, "text": t});
         // (a text the patch reader refuses would take its whole patch file with it: each is read alone first)
         let alone = patch(vec![op.clone()]);
@@ -213,6 +254,73 @@ mod tests {
         }
         let n: usize = got.patches.iter().map(|m| content::patch::Patch::parse(m).unwrap().ops.len()).sum();
         assert_eq!(n, many + 1);
+    }
+
+    #[test]
+    fn the_chosen_language_alone_supplies_its_font_and_joins_its_text() {
+        let disk = crate::disk::MemDisk::new();
+        let root = Path::new("mod");
+        for id in ["ar", "sv"] {
+            let dir = root.join(rel(id));
+            disk.put(dir.join("romfs/Font/F.zs.lspatch"), b"patch");
+            disk.put(dir.join("Msg/Test.msbt.json"), r#"{"hello":"لا"}"#);
+            let mut parts = content::merge::Parts::default();
+            let bad = patches(&disk, root, id, "Mals/X.sarc.zs", 2, &mut parts);
+            if id == "sv" {
+                assert_eq!(bad.len(), 1);
+                assert!(parts.assets.is_empty());
+                assert_eq!(
+                    parts.patches[0].text.as_ref().unwrap(),
+                    &made("Mals/X.sarc.zs", "Msg/Test.msbt", r#"{"hello":"لا"}"#.as_bytes()).unwrap().patches[0]
+                );
+                continue;
+            }
+            assert!(bad.is_empty());
+            assert_eq!(parts.assets.len(), 1);
+            assert_eq!(parts.assets[0].host, dir.join("romfs/Font/F.zs.lspatch"));
+            assert_eq!(parts.assets[0].rel, "Font/F.zs");
+            let patch = std::str::from_utf8(parts.patches[0].text.as_ref().unwrap()).unwrap();
+            assert!(patch.contains("ﻻ"));
+        }
+    }
+
+    #[test]
+    fn other_languages_keep_the_original_patch_bytes() {
+        let target = "Mals/X.sarc.zs";
+        let member = "Msg/Test.msbt";
+        for (id, text) in [
+            ("en-US", "Press {color:highlight}Start{/color} \u{e001}"),
+            ("fr", "Épée à 12 € \u{f28f}"),
+            ("ja", "次へ \u{e000}"),
+            ("sv", "Läs لا"),
+        ] {
+            let input = serde_json::to_vec(&serde_json::json!({"A": text})).unwrap();
+            let expected = serde_json::to_vec(&serde_json::json!({
+                "target": target, "file": member, "replace": true,
+                "texts": [{"op": "set", "label": "A", "text": text}]
+            }))
+            .unwrap();
+            let got = made_for(id, target, member, &input).unwrap();
+            assert!(got.left_out.is_empty());
+            assert_eq!(got.patches, [expected], "{id}");
+        }
+    }
+
+    #[test]
+    fn arabic_assets_alone_cannot_override_the_base() {
+        let disk = crate::disk::MemDisk::new();
+        let root = Path::new("mod");
+        disk.put(root.join("languages/ar/romfs/F.zs.lspatch"), b"patch");
+        let mut parts = content::merge::Parts::default();
+        assert!(patches(&disk, root, "ar", "Mals/X.sarc.zs", 1, &mut parts).is_empty());
+        assert!(parts.is_empty());
+    }
+
+    #[test]
+    fn only_asset_patches_inside_the_language_romfs_are_assets() {
+        assert_eq!(asset("ar", "romfs/Font2/A.zs.lspatch"), Some("Font2/A.zs"));
+        assert_eq!(asset("ar", "Font2/A.zs.lspatch"), None);
+        assert_eq!(asset("ar", "romfs/A.zs"), None);
     }
 
     #[test]

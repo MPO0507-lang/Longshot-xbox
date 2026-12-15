@@ -648,6 +648,18 @@ signature = "d10543ff 6d0f33ed"   # (sub sp, sp, #0x150; stp d13, d12, [sp, #0xf
 builds.e0f3ccfa = { fn = "f_8152aec0" }
 
 [[site]]
+name = "text.boxLaidOut"
+engine = "hos_site_text_box_laid_out"
+doc = "The horizontal text layout has returned, before the box consumes its glyph positions (x19 the box pane)"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:box"]
+signature_offset = 0x314
+signature = "b900dfea 94000000/fc000000 f9401695 b4000335"
+builds.e0f3ccfa = { fn = "f_8152aec0", offset = 0x31c }
+
+[[site]]
 name = "font.glyphRender"
 engine = "hos_site_glyph_render"
 doc = "FreeType is about to render a glyph (ft_smooth_render; x1 the glyph slot)"

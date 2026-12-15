@@ -350,6 +350,18 @@ fn the_engine_callbacks_find_the_font_and_rewrite_the_texts() {
         "laid out again (drawn: not allowed)"
     );
 
+    // With the Arabic pack off, even an icon in the title range follows the ordinary prompt mapping.
+    let mut sample = "Next / Suivant / 次へ {color:highlight}Épée{/color} ".as_bytes().to_vec();
+    sample.extend(utf8(0xf28f));
+    sample.extend(utf8(SWITCH_CODE[0]));
+    let mut expected = sample.clone();
+    assert!(rewrite(&mut expected, |c| text_code(c, 2, &controller, true, &[], |_, _| None)));
+    fake::write(text, &sample);
+    fake::write_u32(box_ + 0x124, sample.len() as u32);
+    text_layout(box_);
+    assert_eq!(fake::read(text, sample.len()), expected);
+    fake::write_u32(box_ + 0x124, t.len() as u32);
+
     // (the keyboard face: a button on a key takes a slot, pointed at the key's icon where the game keeps the font)
     let keys = default_bind();
     let mut keyboard = f.clone();
@@ -455,5 +467,24 @@ fn the_codes_are_the_fonts_as_built() {
     }
     const {
         assert!(SLOT_BASE as usize + SLOTS <= BIND_BASE as usize);
+    }
+}
+
+/// The Arabic place names (LocationMsg) are stored at the title face's private-use letters, which [`BIND_BASE`]'s icons
+/// share: with Arabic they stay letters while a button beside them still follows the face; without it they are icons.
+#[test]
+fn arabic_place_names_keep_their_letters() {
+    let bind = default_bind();
+    let name = [0xF28F, 0xF290, 0xF291]; // Synthetic title glyphs.
+    let code = |c| text_code(c, 0, &bind, true, &[], |_, _| None);
+    assert!(name.iter().all(|&c| code(c).is_some_and(|to| to != c)), "the letters are icons' codes too");
+    let mut text: Vec<u8> = name.iter().flat_map(|&c| utf8(c)).collect();
+    text.extend(utf8(SWITCH_CODE[0]));
+    let a = utf8(code(SWITCH_CODE[0]).unwrap());
+    for arabic in [true, false] {
+        let mut s = text.clone();
+        assert!(rewrite(&mut s, |c| if letter(c, arabic) { None } else { code(c) }));
+        assert_eq!(s[..9] == text[..9], arabic, "Arabic {arabic}");
+        assert_eq!(s[9..], a, "the button follows the face");
     }
 }

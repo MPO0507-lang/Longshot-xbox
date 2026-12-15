@@ -571,6 +571,7 @@ pub struct Loader {
     start_waiting: Vec<String>,
     /// The resource size table the start served (`None` inside: the game's own), what a rebuild holds files to.
     start_sizes: Option<Option<Vec<u8>>>,
+    arabic_text: bool,
     /// (tests) The changed paths a rebuild holds back, by their path under the RomFS, in place of the size table's.
     #[cfg(test)]
     hold_only: Option<Vec<String>>,
@@ -1234,6 +1235,7 @@ impl Loader {
             start_failures: Vec::new(),
             start_waiting: Vec::new(),
             start_sizes: None,
+            arabic_text: false,
             #[cfg(test)]
             hold_only: None,
             offline: false,
@@ -1727,9 +1729,10 @@ impl Loader {
         }
         let mut b = layers.builder();
         let sources = self.layer_sources();
-        let (files, layer, merged, archives) =
+        let (files, layer, merged, arabic_text, archives) =
             build_layers(self.cfg.disk.as_ref(), &self.cfg.cache_dir, &sources, None, &mut b, rom);
         self.files_from = self.files_sources();
+        self.arabic_text = arabic_text;
         self.archives = archives;
         if layer == 0 && sizes.is_some() {
             // (the game reads its own size table: what a mod switched on later is checked against)
@@ -1751,6 +1754,12 @@ impl Loader {
             self.publish_rows(None);
         }
         files
+    }
+
+    /// Whether the selected Arabic provider supplied message patches at startup.
+    #[must_use]
+    pub fn arabic_text(&self) -> bool {
+        self.arabic_text
     }
 
     /// Where each loading mod's layer comes from, in the list's order: what [`build_layers`] reads of the rows, taken on
@@ -4518,8 +4527,9 @@ fn package_file_served(n: &str) -> bool {
 pub(crate) const ROMFS_PARTS: [&str; 3] = ["romfs", "romfslite", "romfs_ext"];
 
 /// Each source's layer added to `b` (see [`Loader::publish_layers`]), and with `rom` the merged-file step run over them:
-/// the files added, the layers, what the step did, and the archives it serves as one. `served`: a rebuild while the
-/// game runs, with the switched mods it serves (the layers' lines are not said again). Any thread.
+/// the files added, the layers, what the step did, whether it loaded Arabic text, and the archives it serves as one.
+/// `served`: a rebuild while the game runs, with the switched mods it serves (the layers' lines are not said again).
+/// Any thread.
 fn build_layers(
     disk: &dyn Disk,
     cache_dir: &Path,
@@ -4527,8 +4537,9 @@ fn build_layers(
     served: Option<&[String]>,
     b: &mut content::layers::Builder<'_>,
     rom: Option<&dyn content::merge::Rom>,
-) -> (usize, usize, Option<content::merge::Merged>, SharedArchives) {
+) -> (usize, usize, Option<content::merge::Merged>, bool, SharedArchives) {
     let again = served.is_some();
+    let mut arabic_text = false;
     let mut parts = content::merge::Parts::default();
     // (each layer's mod, by its number: 0 is the game)
     let mut names: Vec<String> = vec!["the game".to_owned()];
@@ -4610,7 +4621,9 @@ fn build_layers(
         if let Some((a, root)) = &language {
             match rom.and_then(|r| language::target(r, &a.lang.base)) {
                 Some(target) => {
-                    let bad = language::patches(disk, root, &a.lang.id, &target, layer, &mut parts.patches);
+                    let before = parts.patches.len();
+                    let bad = language::patches(disk, root, &a.lang.id, &target, layer, &mut parts);
+                    arabic_text = a.lang.id.eq_ignore_ascii_case("ar") && parts.patches.len() > before;
                     if !again {
                         for why in bad {
                             warn(&format!("mods: {}: game language {}: {why}", id, a.lang.id));
@@ -4660,7 +4673,7 @@ fn build_layers(
             (key.clone(), of.collect())
         })
         .collect();
-    (files, layer, merged, archives)
+    (files, layer, merged, arabic_text, archives)
 }
 
 /// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,

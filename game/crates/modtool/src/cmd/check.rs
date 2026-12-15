@@ -399,13 +399,22 @@ fn game_languages(m: &ModDir, report: &mut Report) {
         files.sort();
         for f in files {
             let rel = format!("{rel}/{f}");
+            if language::asset(&d, &f).is_some() {
+                if let Err(why) = std::fs::read(m.dir.join(&rel))
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| content::binpatch::head(&b).map_err(|e| e.to_string()))
+                {
+                    report.error("languages.asset", Some(&rel), why);
+                }
+                continue;
+            }
             let Some(member) = f.strip_suffix(".json").filter(|m| m.ends_with(".msbt")) else {
                 report.error("languages.file", Some(&rel), "not a message file's texts (<name>.msbt.json)");
                 continue;
             };
             let made = std::fs::read(m.dir.join(&rel))
                 .map_err(|e| e.to_string())
-                .and_then(|b| language::made("Mals/USen.Product.110.sarc.zs", member, &b));
+                .and_then(|b| language::made_for(&d, "Mals/USen.Product.110.sarc.zs", member, &b));
             let made = match made {
                 Ok(made) => {
                     for why in made.left_out {
