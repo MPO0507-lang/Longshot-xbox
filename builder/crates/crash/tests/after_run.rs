@@ -240,7 +240,8 @@ fn a_linked_local_only_folder_gets_no_host_file() {
 const PLANTED: &str = "unclean-20000101T000000Z.host.txt";
 
 /// A `Local-Only` folder (Windows: the same folder as `local-only` to the file system, another to `update.py --logs`,
-/// which leaves out only `local-only`) gets no host file.
+/// which leaves out only `local-only`) gets no host file. (It means something only where names ignore case, Windows; on
+/// Linux the two are two folders and the file goes to `local-only` either way.)
 #[test]
 fn a_local_only_folder_of_another_case_gets_no_host_file() {
     let game = folder("crash-host-side-case");

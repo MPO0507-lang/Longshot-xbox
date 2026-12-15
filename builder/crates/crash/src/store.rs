@@ -264,9 +264,9 @@ pub fn prune_pending(paths: &Paths) {
 
 /// Whether `parent`'s folder `name` is its own: once links and junctions are resolved, still `name` in `parent`, its
 /// case too (a `Local-Only` is the same folder to Windows but not to `update.py --logs`, which leaves out only
-/// `local-only`). The same idea as the minidump writer's check (build_core::sandbox_windows), looser: a folder that only
-/// carries a reparse point and leads nowhere else (OneDrive's, say) and a linked `parent` (whose `pending` goes with it)
-/// pass; a link or a junction to another folder does not.
+/// `local-only`). The same idea as the minidump writer's check (build_core::sandbox_windows), not its rule: a folder that
+/// only carries a reparse point and leads nowhere else (OneDrive's, say) and a linked `parent` (whose `pending` goes with
+/// it) pass, a name of another case does not; a link or a junction to another folder does not.
 fn own_dir(parent: &Path, name: &str) -> bool {
     match (fs::canonicalize(parent), fs::canonicalize(parent.join(name))) {
         (Ok(p), Ok(d)) => d.parent() == Some(p.as_path()) && d.file_name().is_some_and(|f| f == name),
