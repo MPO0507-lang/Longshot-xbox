@@ -668,11 +668,18 @@ They were the switches `RX_VK_SHADOW_BIAS`, `RX_VK_CASCADE_BIAS` (and its log, `
 | `HOS_MIC_LOG=1` | Each microphone stream's frames read and its peak, once a second (`audio in:`) |
 | `HOS_MOTION_DEBUG=1` | The motion sensors: what the game gets, twice a second |
 
+### Measuring the renderer
+
+| Switch | What it does |
+|---|---|
+| `RX_VK_BENCH_AB=<name>` | With `RX_VK_BENCH`: its replays in three blocks, A, B with `<name>` changed, then A again. `pass_barrier`: every draw pass starts with a full barrier (as `RX_VK_PASS_BARRIER=full`). `dedupe_off`: no full barrier left out (as `RX_VK_BARRIER_DEDUPE_OFF=1`). `chunk:<n>`: B's parts end at `<n>` draws instead of the part length A uses (`RX_VK_CHUNK` itself is gone). `mesh_batch`: the mesh fallback's batches on where A has them off (MoltenVK, `RX_VK_MESH_BATCH=0`). Each block's CPU and GPU medians (the GPU time of the replay alone, not the hash's copy) and the window texture's hash after each replay, and whether B's picture is A's bit for bit. A name or value nothing reads is refused with a log line; when B changed no decision on this frame (the setting already in effect, or its code not reached on this setup) the bench says so and gives no verdict. Without it, the bench logs medians and hashes for all its replays |
+| `RX_VK_PERF_LINES=1` | Every 120 presents (log only): why render passes ended (L1), the attachments' load bytes, the leading whole clears and the load ops that clear (L2), MoltenVK's draw splits: 8-bit indices, fans, occlusion (L3), NVN's discards and what reads a discarded target first (L4; the host records the discards only with this set), the mesh fallback's runs a batch could take (L6); every 600, the readback waits by thread, inside and outside the present poll's sleeps (L5) |
+| `RX_VK_GPU_TIMELINE=1/2` | Besides `longshot_gpu_timeline.csv`, every 120 presents the GPU timeline of the frames (T1): each recording's two timestamps, as busy time, gaps, idle before the frame, parts, and with `VK_KHR_calibrated_timestamps` the CPU-side fields (submit to GPU start, the frame's end to its present), by frame type. `=2` also a timestamp pair around each pass and dispatch of the replay's own command buffer, with the top spans per frame type |
+
 ### macOS: Metal's compiler service and preparation
 
 | Switch | What it does |
 |---|---|
-| `RX_VK_BENCH_AB=<name>` | With `RX_VK_BENCH`: its replays in three blocks, A, B (the change `<name>` on: `pass_barrier` as `RX_VK_PASS_BARRIER=game`, `dedupe_off` as `RX_VK_BARRIER_DEDUPE_OFF=1`, `chunk:<n>` as `RX_VK_CHUNK=<n>`, `mesh_batch` as the mesh fallback's batches on MoltenVK, with `RX_VK_MESH_BATCH=0` for A), A again; each replay's GPU time and a hash of the window texture after it, and whether B's picture is A's bit for bit. Without it, the bench logs those for every replay too |
 | `RX_VK_PRECOMPILE_STALL_S=<s>` | How long the precompile waits with nothing finished, once every item has been handed out, before the game starts and the last builds go on behind it (30; 0: wait for all) |
 | `RX_VK_SKIP_LOG=1` | Off by default. Each dispatch left out is named once per program key and reason: `vk: dispatch of <key> left out: <why> (RX_VK_SKIP_LOG)` (its program did not translate, its compute pipeline is still compiling or waits to be tried again alone, was not made, an earlier pass of a network left out here, ...), at most 512 lines (`gpu/vk/skip_log.h`) |
 | `RX_VK_MESH_CENSUS=0/1` | Read once; on by default on MoltenVK only. The mesh fallback's census: what its stages cut, counted per program in a GPU buffer (the `vk: mesh draws` line names them with `RX_VK_DRAW_REPORTS=1`), and the records area grown past its first 128 MB to the most a draw needed, while the renderer's memory allowance holds it. Off: a fixed 128 MB area, as before, whose overflow is not drawn |
