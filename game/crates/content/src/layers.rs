@@ -1035,6 +1035,30 @@ mod tests {
         assert_ne!(layers.fingerprint(), one, "another mod's file served");
     }
 
+    /// A reader that compares what it read under by the fingerprint can take a table that came and went during its
+    /// read for the one before (A, B, then A again: the same print). The publish count grows with every table made
+    /// live, the same files or not, so a count the same before and after a read is one table read.
+    #[test]
+    fn the_publish_count_grows_with_every_table_made_live() {
+        host_sys::fake::reset();
+        let layers = Box::new(Layers::new());
+        let none = layers.published();
+        let mut b = layers.builder();
+        add(&mut b, "Pack/A.pack", "/m0/A.pack", 0);
+        b.publish();
+        let (one, print) = (layers.published(), layers.fingerprint());
+        assert_ne!(one, none);
+        assert_eq!(layers.published(), one, "the same table");
+        let mut b = layers.builder();
+        add(&mut b, "Pack/A.pack", "/m0/A.pack", 0);
+        b.publish();
+        assert_eq!(layers.fingerprint(), print, "the same files served");
+        assert_ne!(layers.published(), one, "another table");
+        let two = layers.published();
+        layers.swap_layers(0, 0);
+        assert_ne!(layers.published(), two, "a swap's table");
+    }
+
     #[test]
     fn a_folder_and_a_file_keep_the_last_alone() {
         let layers = Box::new(Layers::new());
