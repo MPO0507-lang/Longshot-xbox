@@ -153,6 +153,9 @@ pub struct Grant {
     // A queued fallback belongs to an older save. Each bit names a slot that
     // already contains the reward and can safely replace that older save.
     rollback: u128,
+    // Copies of an unkeyed grant may both be pending. This local row id
+    // distinguishes them from unrelated grants of the exact same item.
+    pair: u64,
     told_full: bool,
     /// Made by a mod's tests: kept for this session only, not written to the file.
     from_tests: bool,
@@ -183,6 +186,7 @@ impl Grant {
             given_at: 0,
             delivered: 0,
             rollback: 0,
+            pair: 0,
             told_full: false,
             from_tests: false,
             setup_run: None,
@@ -292,8 +296,8 @@ pub fn format(grants: &[Grant]) -> String {
             Some(s) => s.to_string(),
         };
         // Older readers skip comment lines and still see the ordinary queued row.
-        if g.rollback != 0 {
-            out.push_str(&format!("# copied-to {:x}\n", g.rollback));
+        if g.rollback != 0 || g.pair != 0 {
+            out.push_str(&format!("# copied-to {:x} {}\n", g.rollback, g.pair));
         }
         out.push_str(&format!("{} {slot} {} {} {} {}\n", g.state.char(), g.count, g.owner, g.item, key_escape(&g.key)));
     }
@@ -316,6 +320,7 @@ impl GrantCheckpoint {
             row.slot = g.slot;
             row.delivered = g.delivered;
             row.rollback = g.rollback;
+            row.pair = g.pair;
             saved.grants.push(row);
         }
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(saved);
@@ -502,11 +507,12 @@ impl ItemsService {
         }
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(JOURNAL_MAX)]).into_owned();
         let (mut n, mut bad) = (0, 0);
-        let mut copied = 0;
+        let mut copied = (0, 0);
         for line in text.lines() {
-            let rollback = std::mem::take(&mut copied);
+            let (rollback, pair) = std::mem::take(&mut copied);
             if let Some(bits) = line.strip_prefix("# copied-to ") {
-                copied = u128::from_str_radix(bits, 16).unwrap_or_default();
+                let (mask, id) = bits.split_once(' ').unwrap_or((bits, "0"));
+                copied = (u128::from_str_radix(mask, 16).unwrap_or_default(), id.parse().unwrap_or_default());
                 continue;
             }
             if line.is_empty() || line.starts_with('#') {
@@ -516,6 +522,9 @@ impl ItemsService {
                 Some(mut g) if self.grants.len() < GRANTS_MAX => {
                     if g.state == GrantState::Queued && g.slot.is_some() {
                         g.rollback = rollback;
+                        if g.key.is_empty() {
+                            g.pair = pair;
+                        }
                     }
                     self.grants.push(g);
                     n += 1;
@@ -612,6 +621,18 @@ impl ItemsService {
                 self.dirty = true;
             }
         }
+        let completed: std::collections::HashSet<_> = self
+            .grants
+            .iter()
+            .filter(|g| g.slot == Some(slot) && g.pair != 0 && g.state == GrantState::Given && g.delivered <= through)
+            .map(|g| g.pair)
+            .collect();
+        for g in &mut self.grants {
+            if g.state == GrantState::Queued && completed.contains(&g.pair) {
+                g.rollback |= 1 << slot;
+                self.dirty = true;
+            }
+        }
         let mut i = self.grants.len();
         while i > 0 {
             i -= 1;
@@ -692,7 +713,15 @@ impl ItemsService {
                 // Saving back over the original file removes its fallback. Ordinary
                 // waiting grants still follow the usual rules for an overwritten slot.
                 let before = self.grants.len();
-                self.grants.retain(|g| !(g.slot == Some(to) && g.rollback & (1 << from) != 0));
+                let mut next = self.grants.iter().map(|g| g.pair).max().unwrap_or(0);
+                let replayed: std::collections::HashSet<_> = self
+                    .grants
+                    .iter()
+                    .filter(|g| g.slot == Some(from) && g.pair != 0 && g.state == GrantState::Given)
+                    .map(|g| g.pair)
+                    .collect();
+                self.grants
+                    .retain(|g| !(g.slot == Some(to) && (g.rollback & (1 << from) != 0 || replayed.contains(&g.pair))));
                 for g in &mut self.grants {
                     if g.rollback & (1 << from) != 0 {
                         g.rollback |= 1 << to;
@@ -720,6 +749,11 @@ impl ItemsService {
                         // (the playthrough saved as `to` has it; `from`'s file does not)
                         (n.tag, n.given_at, n.reported, n.promise) = (g.tag, g.given_at, g.reported, g.promise.take());
                         n.delivered = g.delivered;
+                        if g.key.is_empty() && !g.from_tests && g.pair == 0 {
+                            next = next.saturating_add(1);
+                            g.pair = next;
+                        }
+                        n.pair = g.pair;
                         g.rollback = 1 << to;
                         n.promise_of.clone_from(&g.promise_of);
                         (g.state, g.tag) = (GrantState::Queued, 0);

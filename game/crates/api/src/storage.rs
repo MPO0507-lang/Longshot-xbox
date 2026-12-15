@@ -333,7 +333,7 @@ struct Store {
     ver: Version,
     attached: bool,
     sc: [ScopeData; 3],
-    pending: Option<Data>,
+    pending: Option<ScopeData>,
     staged: Vec<Staged>,
     base: Option<(i32, Data)>,
     base_refused: Option<(i32, (String, String))>,
@@ -983,8 +983,8 @@ impl Inner {
             ));
             s.staged.remove(0);
         }
-        let d = s.pending.take().unwrap_or_else(|| s.sc[2].d.clone());
-        s.staged.push(Staged { slot, refused: s.sc[2].refused.is_some(), touched: s.sc[2].touched, d });
+        let snapshot = s.pending.take().unwrap_or_else(|| s.sc[2].clone());
+        s.staged.push(Staged { slot, refused: snapshot.refused.is_some(), touched: snapshot.touched, d: snapshot.d });
     }
 
     /// `storage.save` committed to `slot`: what a staged save's close kept for it, else the snapshot of the game's
@@ -996,7 +996,10 @@ impl Inner {
                 let x = s.staged.remove(i);
                 (x.d, x.refused, x.touched)
             }
-            None => (s.pending.take().unwrap_or_else(|| s.sc[2].d.clone()), s.sc[2].refused.is_some(), s.sc[2].touched),
+            None => {
+                let snapshot = s.pending.take().unwrap_or_else(|| s.sc[2].clone());
+                (snapshot.d, snapshot.refused.is_some(), snapshot.touched)
+            }
         };
         if refused {
             // (a newer version's data: kept on the disk as it is, in the slot it was read from)
@@ -1052,7 +1055,7 @@ impl Inner {
                 let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
                 self.asked_save = journal.map(|j| j.save_asked_keeping(&closed));
                 for s in &mut self.stores {
-                    s.pending = Some(s.sc[2].d.clone());
+                    s.pending = Some(s.sc[2].clone());
                 }
             }
             Note::Read(slot) => {
