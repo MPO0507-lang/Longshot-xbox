@@ -671,7 +671,7 @@ private:
 };
 
 // ======== B1: the bench's A/B arm (RX_VK_BENCH_AB=<name>), read by the code under test ========
-inline bool g_bench_b = false;   // (the bench is replaying its B arm now)
+inline thread_local bool g_bench_b = false;   // (this thread is replaying the bench's B arm now: the display thread's commands never see it)
 inline char g_bench_ab[32] = "";   // (RX_VK_BENCH_AB=<name>[:<value>]: the name)
 inline int64_t g_bench_ab_value = 0;   // (and its value: chunk:60's 60)
 /// The bench's B arm asks for name now (a switch the code under test reads each time it decides)
