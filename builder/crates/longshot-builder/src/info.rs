@@ -39,7 +39,9 @@ pub const PROTOCOL: u32 = 2;
 /// `dev_runtime`: `dev runtime` (a build, a copy, `--prepare-only`, `--give-back`: docs/dev/reference/build.md).
 /// `d3d12`: `build --d3d12 on|off` writes the profile's choice of the Direct3D 12 back end, which a Windows build then
 /// makes and the game plays on.
-pub const BUILDER_CAPABILITIES: [&str; 15] = [
+/// `gamebanana`: `mod gamebanana` (GameBanana's mods searched and installed with their origin, a RAR or 7z unpacked by
+/// `mod add`/`mod import`) and packs' `gamebanana` pins (docs/dev/reference/mod-ops.md, "GameBanana").
+pub const BUILDER_CAPABILITIES: [&str; 16] = [
     "play",
     "profiles",
     "fetch",
@@ -55,6 +57,7 @@ pub const BUILDER_CAPABILITIES: [&str; 15] = [
     "d3d12",
     "steam-art",
     "dev_runtime",
+    "gamebanana",
 ];
 
 /// Who is asked: this program and what it carries.
