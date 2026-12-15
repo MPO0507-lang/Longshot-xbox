@@ -98,7 +98,7 @@ fn crashed_with_host(started: i64) -> End {
         b[576 + k * 8..584 + k * 8].copy_from_slice(&v.to_le_bytes());
     }
     b[720..728].copy_from_slice(&0x7f00_dead_b000u64.to_le_bytes());
-    seen.memory.push((0x1000, (0x1000u64..0x1500).map(|a| a as u8).collect()));
+    seen.code = Some((0x1000, (0x1000u64..0x1500).map(|a| a as u8).collect()));
     end.head = Head::parse(&seen.block);
     end
 }
@@ -147,7 +147,7 @@ fn a_host_side_whose_code_could_not_be_read_keeps_its_registers() {
     let started = store::now() - 60;
     let mut end = crashed_with_host(started);
     let seen = end.seen.as_mut().unwrap();
-    seen.memory.clear();
+    seen.code = None;
     // (a stack read over rip's address is no code: only what the builder read as code is)
     seen.memory.push((0x1300, vec![0xee; 0x200]));
     let s = crash::after_run(&paths, &Run { pid: 4251, started, exit: Exit { code: Some(139) }, oom: false, end })

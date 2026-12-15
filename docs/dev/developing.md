@@ -512,7 +512,8 @@ time>.txt` beside the log: version, time, exception or signal, thread, module of
 it. A run that ended neither cleanly nor through its crash handler (killed, out of memory) gets an `unclean-<UTC
 time>.txt`. The newest 15 are kept. A fault's record also gets `bug-reports/local-only/<record>.host.txt`: the host
 registers at the fault and the code around rip, read by the builder from outside. It holds the game's values and its
-code: like a minidump, **never share it** in public (ask a player for it in private). The builder then shows the [crash
+code: like a minidump, it stays on that PC, **never share it** (not in an issue, a chat or a message, in public or in
+private). The builder then shows the [crash
 window](reference/crash-window.md).
 
 | Switch | What it does |

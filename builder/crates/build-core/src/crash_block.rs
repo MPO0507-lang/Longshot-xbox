@@ -240,6 +240,9 @@ pub struct Seen {
     pub when: i64,
     /// Windows: what became of the minidump (None: none asked).
     pub dump: Option<String>,
+    /// The code read around a fault's rip ([`F_HOST`]): its start and bytes. Apart from [`Seen::memory`], so that no
+    /// stack walk of the shareable record ever reads it; only the local-only host file shows it.
+    pub code: Option<(u64, Vec<u8>)>,
 }
 
 impl Seen {
@@ -437,14 +440,19 @@ pub fn read_process(pid: u32, at: u64, n: usize) -> std::io::Result<Vec<u8>> {
 
 /// The code around a fault's `rip` (`host[16]`, [`F_HOST`]) read through `read` (`n` bytes at an address, as many as
 /// could be from it): up to [`CODE_BEFORE`] before it and [`CODE_AFTER`] from it, inside the mapping that holds it (rip's
-/// page alone when none does); from rip's page when the bytes before it can't be read. None when rip itself can't be.
+/// page alone when none does); when that can't be read from its start, the same window cut to rip's page. None when rip
+/// itself can't be.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 fn read_code(maps: &[Map], rip: u64, read: impl Fn(u64, usize) -> Vec<u8>) -> Option<(u64, Vec<u8>)> {
     let page = rip & !4095;
     let (lo, hi) =
         maps.iter().find(|m| m.lo <= rip && rip < m.hi).map_or((page, page.saturating_add(4096)), |m| (m.lo, m.hi));
-    let to = rip.saturating_add(CODE_AFTER).min(hi);
-    for from in [rip.saturating_sub(CODE_BEFORE).max(lo), page.max(lo)] {
+    let window = (rip.saturating_sub(CODE_BEFORE).max(lo), rip.saturating_add(CODE_AFTER).min(hi));
+    let in_page = (window.0.max(page), window.1.min(page.saturating_add(4096)));
+    for (k, (from, to)) in [window, in_page].into_iter().enumerate() {
+        if k == 1 && in_page == window {
+            break;
+        }
         let b = read(from, usize::try_from(to.saturating_sub(from)).ok()?);
         if b.len() as u64 > rip - from {
             return Some((from, b));
@@ -486,12 +494,10 @@ fn look(pid: u32, block: Vec<u8>, h: &Head) -> Seen {
         Source::None
     };
     // (the code around the fault, from outside: a page the game can't give is an error here, never a fault there)
-    if h.flags & F_HOST != 0
-        && let Some(code) = read_code(&maps, h.host[16], |at, n| read_process(pid, at, n).unwrap_or_default())
-    {
-        memory.push(code);
-    }
-    Seen { block, maps, memory, frames: None, source, when: now(), dump: None }
+    let code = (h.flags & F_HOST != 0)
+        .then(|| read_code(&maps, h.host[16], |at, n| read_process(pid, at, n).unwrap_or_default()))
+        .flatten();
+    Seen { block, maps, memory, frames: None, source, when: now(), dump: None, code }
 }
 
 #[cfg(windows)]
@@ -756,12 +762,8 @@ mod win {
             }
         }
         let source = if frames.is_some() || !memory.is_empty() { Source::Process } else { Source::None };
-        if h.flags & F_HOST != 0
-            && let Some(code) = read_code(&maps, h.host[16], |at, n| read(game, at, n))
-        {
-            memory.push(code);
-        }
-        Seen { block, maps, memory, frames, source, when: now(), dump: None }
+        let code = (h.flags & F_HOST != 0).then(|| read_code(&maps, h.host[16], |at, n| read(game, at, n))).flatten();
+        Seen { block, maps, memory, frames, source, when: now(), dump: None, code }
     }
 }
 

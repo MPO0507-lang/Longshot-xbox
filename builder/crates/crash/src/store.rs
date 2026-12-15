@@ -262,12 +262,25 @@ pub fn prune_pending(paths: &Paths) {
     }
 }
 
+/// Whether `p` is a folder itself: not a link to one, nor (Windows) a junction or another reparse point.
+fn plain_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| {
+        #[cfg(windows)]
+        let reparse = std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0; // (FILE_ATTRIBUTE_REPARSE_POINT)
+        #[cfg(not(windows))]
+        let reparse = false;
+        m.is_dir() && !m.file_type().is_symlink() && !reparse
+    })
+}
+
 /// A local-only file of record `record` (`local-only/<record stem>.<ending>`: the host's side of its crash,
-/// crate::record::host_side), never over another file or through a link. Local only: never sent, never in a report.
+/// crate::record::host_side), never over another file or through a link: none when `local-only` is a link or a
+/// junction (to `pending`, say, which reports take). Local only: never sent, never in a report.
 pub fn write_local(paths: &Paths, record: &str, ending: &str, text: &str) -> bool {
     let dir = paths.reports.join("local-only");
     let stem = record.strip_suffix(".txt").unwrap_or(record);
     fs::create_dir_all(&dir).is_ok()
+        && plain_dir(&dir)
         && fs::OpenOptions::new()
             .write(true)
             .create_new(true)

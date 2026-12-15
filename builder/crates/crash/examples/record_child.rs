@@ -25,7 +25,9 @@ fn main() {
     if rest.iter().any(|a| a == "copy")
         && let Some(s) = end.seen.as_mut()
     {
+        // (as when Yama refuses the builder's reads: the game's own copies alone, and no code read around rip)
         s.memory = Seen::copies(&s.block);
+        s.code = None;
         s.source = if s.memory.is_empty() { Source::None } else { Source::Copy };
     }
     match status.code() {

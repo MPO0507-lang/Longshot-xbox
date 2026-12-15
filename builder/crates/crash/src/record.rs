@@ -253,8 +253,8 @@ pub fn host_side(seen: &Seen, record: &str) -> Option<String> {
         ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
     let rip = h.host[16];
     let mut o = format!(
-        "Longshot crash, the host's side: local only. It holds the game's values and its code: never attach it to a \
-         public issue.\nrecord: {record}\n"
+        "Longshot crash, the host's side: it holds the game's values and its code, so it stays on this PC. Never \
+         send or share it, in public or in private.\nrecord: {record}\n"
     );
     for row in NAMES.chunks(4).zip(h.host.chunks(4)) {
         let cells: Vec<String> = row.0.iter().zip(row.1).map(|(n, v)| format!("{n:<3} {v:016x}")).collect();
@@ -263,7 +263,8 @@ pub fn host_side(seen: &Seen, record: &str) -> Option<String> {
     }
     o.push_str(&format!("rip {rip:016x}  eflags {:08x}\n", h.host[17] as u32));
     o.push_str(&format!("guest registers at {:016x} (the thread's Ctx; 0 on a host thread)\n", h.guest_file));
-    let code = seen.memory.iter().find(|(at, b)| *at <= rip && rip - at < b.len() as u64);
+    // (only what the builder read as code: never a stack read over the same addresses)
+    let code = seen.code.as_ref().filter(|(at, b)| *at <= rip && rip - at < b.len() as u64);
     let Some((from, bytes)) = code else {
         o.push_str("code: not read (the builder could not read the game there)\n");
         return Some(o);
@@ -444,6 +445,7 @@ mod tests {
             source: Source::Copy,
             when: 1_000_100,
             dump: None,
+            code: None,
         }
     }
 
