@@ -1295,6 +1295,16 @@ int hos_fs_resolve_read(const char *guest, char *path, size_t cap) {
     fs_overlay_path(guest, path, cap);
     return 1;
 }
+/* Only a save mount can supply a slot. Resolve the in-place fallback at open, before an unmount can
+   change the meaning of the guest path. Both separators are understood by storage's slot_of. */
+static void direct_save_file(const char *path, char *relative) {
+    if (!named(path, "progress.sav")) return;
+    AcquireSRWLockShared(&mount_lock);
+    const size_t n = strlen(save_root);
+    if (n && under(path, save_root) && (path[n] == '\\' || path[n] == '/'))
+        snprintf(relative, HOS_FS_PATH, "%s", path + n + 1);
+    ReleaseSRWLockShared(&mount_lock);
+}
 /* OpenFile(FileHandle*, char const* path, int mode): mode bit 0 read, bit 1 write, bit 2 append */
 HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     char path[HOS_FS_PATH];
@@ -1372,6 +1382,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     if (want_write) __atomic_add_fetch(&writes_open, 1, __ATOMIC_RELAXED);
     if (want_write) slot_opened(fh, path);   /* (a writable mount's: staged, or in place) */
     fh->save = save;
+    if (!save && writable) direct_save_file(path, fh->relative);
     if (save) {
         save->handles++;
         snprintf(fh->relative, sizeof fh->relative, "%s", relative);
@@ -1382,9 +1393,9 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
         }
     }
     snprintf(fh->path, sizeof fh->path, "%s", g);
+    if (!want_write && *fh->relative) game_save_note(1, fh->relative);
     G64(ARG(0)) = new_handle(fh);
     if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
-    if (save && !want_write) game_save_note(1, relative);   /* (a slot's progress.sav read: the mods' storage loads it) */
     if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s)", g);
     { const size_t n = strlen(g);   /* (game.h: the widescreen mod's movie site, told once the movie is open, so a movie
                                        that fails to open changes nothing) */
@@ -1520,7 +1531,6 @@ static void fs_write_file(Ctx *c, Handle *fh) {
     ov.OffsetHigh = (DWORD)(ARG(1) >> 32);
     DWORD put = 0;
     int ok = 0;
-    fh->written = 1;
     /* (longshot) from guest memory only, and the whole size: a DWORD cut wrote less than asked and said so */
     if (ARG(3) <= 0xFFFFFFFFu && hos_guest_range(ARG(2), ARG(3))) {
         if (ARG(3) && !hos_commit(ARG(2), ARG(3))) {   /* (as the read: refused, an error, not a short write) */
@@ -1536,6 +1546,7 @@ static void fs_write_file(Ctx *c, Handle *fh) {
         wrote_now();
     }
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
+    if (ok && put) fh->written = 1;
     const int success = fh->save ? ok : put == ARG(3);
     if (!success) fh->spoiled = 1;
     if (fh->writable && fs_trace()) hos_log("fs: write %s at %llu, %llu bytes, %lu written, result %#x", fh->path,
@@ -1548,7 +1559,10 @@ static void fs_set_file_size(Ctx *c, Handle *fh) {
     sz.QuadPart = (LONGLONG)ARG(1);
     wrote_now();
     const int ok = SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN) && SetEndOfFile(fh->h);
-    fh->written = 1;
+    if (ok && !sz.QuadPart) {
+        fh->written = 0;
+        if (fh->save) game_save_note(6, fh->relative);
+    }
     if (!ok) fh->spoiled = 1;
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     if (fh->writable && fs_trace()) hos_log("fs: resize %s to %llu", fh->path, (unsigned long long)ARG(1));
@@ -1573,15 +1587,20 @@ static void fs_close_file(Ctx *c, Handle *fh) {
         if (n) {
             n->writers--;
             if (!closed) n->failed = 1;
-            if (n->failed && !n->writers) {
-                int restored = save_restore(s, n);
-                hos_log("fs: save: failed write to %s; %s", fh->relative, restored ? "restored committed file" : "restore pending");
-            }
-            if (!n->failed) game_save_note(2, fh->relative);   /* (staged for the mods' storage: its Commit to come) */
+            if (n->failed) {
+                /* A restore also discards any earlier close of this file waiting for Commit. */
+                game_save_note(6, fh->relative);
+                if (!n->writers) {
+                    int restored = save_restore(s, n);
+                    hos_log("fs: save: failed write to %s; %s", fh->relative, restored ? "restored committed file" : "restore pending");
+                }
+            } else if (fh->written) game_save_note(2, fh->relative);
         }
     }
     if (!fh->save && (fh->progress || fh->caption)) {   /* (written in place) */
         char file[HOS_FS_PATH];
+        if (closed && fh->written && !fh->spoiled && *fh->relative)
+            game_save_note(7, fh->relative);   /* (already on disk, no staged publish) */
         slot_closed(fh, host_path(fh->path, file, sizeof file, NULL) ? file : NULL, closed);
     }
     if (fh->progress) {

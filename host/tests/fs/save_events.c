@@ -15,6 +15,9 @@ static SaveNote note;
 static int writes_open, progress_writers, event, closed_ok;
 #define hos_romfs_file_close(a) ((void)0)
 #define CloseHandle(a) closed_ok
+#define AcquireSRWLockShared(a) ((void)0)
+#define ReleaseSRWLockShared(a) ((void)0)
+static const char save_root[] = "user/save";
 #define save_note(a,b,c) (&note)
 #define save_join(a,b,c) 0
 #define slot_closed(a,b,c) ((void)0)
@@ -34,7 +37,9 @@ static int check(const char *name, int direct, int written, int failed, int clos
     Save save = {1, 1, "committed"};
     Handle *h = calloc(1, sizeof *h);
     h->save = direct ? NULL : &save;
-    h->relative = direct == 2 ? "" : "slot_02/progress.sav";
+    char relative[HOS_FS_PATH] = "";
+    if (direct) direct_save_file(direct == 2 ? "user/save2/slot_02/progress.sav" : "user\\save\\slot_02/progress.sav", relative);
+    h->relative = direct ? relative : "slot_02/progress.sav";
     h->writable = h->progress = writes_open = progress_writers = 1;
     h->written = written;
     h->spoiled = failed;
@@ -54,6 +59,7 @@ int main(void) {
     errors += check("no bytes", 0, 0, 0, 1, 0);
     errors += check("in place", 1, 1, 0, 1, 7);
     errors += check("in place failed", 1, 1, 1, 1, 0);
+    errors += check("in place close failed", 1, 1, 0, 0, 0);
     errors += check("in place empty", 1, 0, 0, 1, 0);
     errors += check("other mount", 2, 1, 0, 1, 0);
     return errors != 0;

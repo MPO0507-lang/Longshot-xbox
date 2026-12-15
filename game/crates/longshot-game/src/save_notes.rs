@@ -25,6 +25,10 @@ pub const CREATED: i32 = 3;
 pub const DELETED: i32 = 4;
 /// The save mount's Commit published what was staged.
 pub const COMMITTED: i32 = 5;
+/// A failed write discarded any earlier staged version of the slot.
+const DISCARDED: i32 = 6;
+/// A successful in-place close, already published without a mount commit.
+const IN_PLACE: i32 = 7;
 
 /// Sets where the notes go (when the services are made).
 pub fn set(notes: StorageNotes) {
@@ -69,6 +73,15 @@ fn notes_of(kind: i32, rel: &str, staged: &mut Vec<i32>) -> Vec<Note> {
             .into_iter()
             .collect(),
         COMMITTED => staged.drain(..).map(Note::Written).collect(),
+        DISCARDED => slot_of(rel, true)
+            .and_then(|slot| {
+                let index = staged.iter().position(|&s| s == slot)?;
+                staged.remove(index);
+                Some(Note::Unstaged(slot))
+            })
+            .into_iter()
+            .collect(),
+        IN_PLACE => slot_of(rel, true).map(|slot| vec![Note::Staged(slot), Note::Written(slot)]).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -88,8 +101,8 @@ pub unsafe extern "C" fn game_save_note(kind: core::ffi::c_int, rel: *const core
         // SAFETY: the caller's promise: a NUL-terminated string.
         unsafe { core::ffi::CStr::from_ptr(rel) }.to_string_lossy().into_owned()
     };
-    let said = notes_of(kind, &rel, &mut STAGED.lock().unwrap_or_else(PoisonError::into_inner));
-    send(said);
+    let mut staged = STAGED.lock().unwrap_or_else(PoisonError::into_inner);
+    send(notes_of(kind, &rel, &mut staged));
 }
 
 #[cfg(test)]

@@ -87,6 +87,7 @@ static void hos_romfs_file_close(HosRomfsFile *f) { (void)f; }
 typedef struct { HANDLE h; HosRomfsFile *rom; int writable; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; } Handle;
 static uint64_t new_handle(Handle *h) { free(h); return 7; }
 /* (which files are a save slot's: host/tests/fs/save_commit.cpp's) */
+static void direct_save_file(const char *, char *) {}
 static void slot_opened(Handle *h, const char *path) { (void)h; (void)path; }
 static int writes_open;
 
