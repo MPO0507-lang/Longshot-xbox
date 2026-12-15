@@ -705,6 +705,26 @@ fn the_lens_of_truth_quest_is_done_once_the_lens_is_got() {
 }
 
 #[test]
+fn a_silver_rock_or_block_waits_for_the_silver_gauntlets_not_the_goron_bracelet() {
+    // (the Gerudo Valley grotto by the signboard is under a silver rock; the Spirit Temple's adult side is past a
+    // silver block: a save with only the Goron Bracelet was told it could open their chests)
+    let c = shipped();
+    let flag = |name: &[u8]| hash(name);
+    let base = [(flag(b"IsGet.Weapon_Sword_Master"), 1), (flag(b"IsGet.Item_Melody_SpiritRequiem"), 1)];
+    let with = |more: &[(u32, u32)]| Save::read(&save(&[&base[..], more].concat(), &[], &[])).unwrap();
+    for id in [
+        "chest.gerudo_valley.octorok_grotto_chest",
+        "chest.spirit_temple.corridor_invisible_chest_right",
+        "chest.spirit_temple.corridor_invisible_chest_left",
+        "chest.desert_colossus.mirror_shield_chest",
+    ] {
+        let (_, l) = c.line(id).unwrap();
+        assert!(!l.feasible(&with(&[(flag(b"IsGet.Armor_Child_Gauntlet_Goron"), 1)])), "{id}: the bracelet alone");
+        assert!(l.feasible(&with(&[(flag(b"IsGet.Armor_Adult_Gauntlet_Silver"), 1)])), "{id}: the silver gauntlets");
+    }
+}
+
+#[test]
 fn each_mask_is_borrowed_then_sold_then_paid_for_before_the_next() {
     // (the Happy Mask Salesman's steps, in the game's order: the shop open, then for each mask borrow, sell, pay)
     let c = shipped();
