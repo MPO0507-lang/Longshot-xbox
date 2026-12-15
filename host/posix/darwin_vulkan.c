@@ -238,6 +238,6 @@ int hos_darwin_vulkan_capture(void *window) {
 int hos_darwin_vulkan_extensions(uint32_t *count, const char *const **names) {
     *count = extension_count;
     *names = extension_names;
-    return 1;
+    return extension_count != 0;   /* (headless, --prepare-shaders: no window was made, so no list: 0, as MkwVkHost says) */
 }
 #endif
