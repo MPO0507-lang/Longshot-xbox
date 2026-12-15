@@ -419,8 +419,8 @@ mod tests {
         let file = bntx::from_rgba("T", bntx::format::RGBA8_UNORM, [4, 0, 2, 1], &px, 8, 8).unwrap();
         let (got, w, h) = texture_fit(&file, 8).unwrap();
         assert_eq!((w, h), (8, 8));
-        for (g, p) in got.chunks_exact(4).zip(px.chunks_exact(4)) {
-            assert_eq!(g, [p[2], 0, p[0], 255]);
+        for (g, p) in got.as_chunks::<4>().0.iter().zip(px.as_chunks::<4>().0) {
+            assert_eq!(*g, [p[2], 0, p[0], 255]);
         }
         assert_eq!(texture(&file, 8).unwrap().1, px, "the stored channels as they are");
     }
