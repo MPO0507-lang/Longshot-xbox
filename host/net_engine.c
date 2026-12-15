@@ -1317,13 +1317,30 @@ static int engine_ready(void) {
 /* The options every connection has: no proxy (it would resolve the host itself, past the address rule), the address
    pinned (bnet_resolve_entry: the address bnet_hop_check checked), no signals, the one protocol */
 /* The connection's socket, opened for libcurl and kept (Conn.sock) while it connects; none once the connection is closing */
+#if defined(__APPLE__)
+#include <fcntl.h>
+#endif
+/* (longshot) A socket closed on exec, non-blocking if asked: SOCK_CLOEXEC and SOCK_NONBLOCK where the system has them;
+   macOS has neither, so they are set with fcntl after */
+static int net_socket(int family, int type, int protocol, int nonblock) {
+#if defined(__APPLE__)
+    const int s = socket(family, type, protocol);
+    if (s >= 0) {
+        fcntl(s, F_SETFD, FD_CLOEXEC);
+        if (nonblock) fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+    }
+    return s;
+#else
+    return socket(family, type | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0), protocol);
+#endif
+}
 static int on_open_socket(void *ud, int purpose, CurlSockaddr *a) {
     (void)purpose;
     Conn *c = (Conn *)ud;
     lock(&c->e->lk);
     int s = -1;   /* (CURL_SOCKET_BAD: libcurl's connect fails) */
     if (!conn_closing(c)) {
-        s = socket(a->family, a->socktype | SOCK_CLOEXEC, a->protocol);
+        s = net_socket(a->family, a->socktype, a->protocol, 0);
         if (s >= 0) c->sock = s;
     }
     unlock(&c->e->lk);
@@ -2125,7 +2142,7 @@ static void ipc_main(void *arg) {
     memset(&a, 0, sizeof a);
     a.sun_family = AF_UNIX;
     memcpy(a.sun_path, path, strlen(path));
-    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    fd = net_socket(AF_UNIX, SOCK_STREAM, 0, 1);
     buf = (uint8_t *)malloc(BNET_IPC_MESSAGE_MAX);
     if (fd < 0 || !buf) {
         result = BNET_E_FAILED, snprintf(why, sizeof why, "no socket (out of descriptors or memory)");

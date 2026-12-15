@@ -154,14 +154,17 @@ if(LS_HAVE_spirv_headers)
       "${eden}/frontend/ir/program.h" "${eden}/frontend/ir/ir_emitter.h" "${eden}/backend/spirv/spirv_emit_context.h")
     target_precompile_headers(ls_recompiler_maxwell PRIVATE "${env}" ${fmt} "${eden}/environment.h"
       "${eden}/frontend/maxwell/translate/impl/impl.h")
+    # (these two define SPV_ENABLE_UTILITY_CODE before spirv.hpp11, which the header above has already included)
+    set_source_files_properties("${eden}/backend/spirv/msl_depth.cpp" "${eden}/backend/spirv/msl_scope.cpp"
+      PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
   endif()
 endif()
 
 # ---- the precompiled headers: ls_pch_doctest for doctest checks, ls_pch_std for NO_DOCTEST ones (a check of its own
 # harness may name its own CHECK). They define nothing: clang takes a check's extra -D beside a PCH, never one less.
 # One pair per -O level a check uses. A check whose FLAGS or DEFINES change what a PCH may serve (-std=, any -f..
-# such as -fsanitize or -fwrapv, NDEBUG, _GLIBCXX_..) or whose sources are all C gets none (ls_test). ccache: the PCH is built with
-# -fno-pch-timestamp; ccache needs sloppiness pch_defines,time_macros,include_file_mtime,include_file_ctime ----
+# such as -fsanitize or -fwrapv, NDEBUG, _GLIBCXX_..) or whose sources are all C gets none (ls_test). ccache: the PCH itself is
+# never cached (its absolute paths), built with -fno-pch-timestamp; its users need sloppiness pch_defines,time_macros,include_file_mtime,include_file_ctime ----
 if(LS_PCH)
   set(LS_PCH_HEADERS <algorithm> <array> <atomic> <chrono> <cmath> <condition_variable> <cstdarg> <cstddef> <cstdint>
       <cstdio> <cstdlib> <cstring> <deque> <filesystem> <fstream> <functional> <initializer_list> <iterator> <map>
@@ -182,9 +185,14 @@ function(ls_pch_target kind opt out)
     endif()
     add_library(${t} OBJECT "${CMAKE_BINARY_DIR}/pch/pch.cpp")
     target_compile_options(${t} PRIVATE ${opt})
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")   # (the same PCH bytes every build: ccache can hit)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")   # (the same PCH bytes every build: the checks using it can hit)
       target_compile_options(${t} PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
     endif()
+    # (never through ccache: a .pch holds its inputs' absolute paths, and CCACHE_BASEDIR makes a .pch built in a checkout
+    # at another path (another runner's) a hit, which clang then refuses: "malformed or corrupted AST file". The checks
+    # that use it still go through ccache, which hashes the .pch's bytes, so a check compiled against another path's
+    # .pch is a miss, never served)
+    set_target_properties(${t} PROPERTIES CXX_COMPILER_LAUNCHER "" C_COMPILER_LAUNCHER "")
     target_precompile_headers(${t} PRIVATE ${h})
     if(LS_PCH_CODEGEN)   # (the PCH's own object: clang compiles the .pch file itself)
       target_compile_options(${t} PRIVATE -fpch-codegen)
@@ -477,6 +485,22 @@ foreach(entry ${LS_TEST_DIRS})
   string(REGEX REPLACE "^[^=]*=" "" d "${entry}")
   include("${d}/tests.cmake")
 endforeach()
+# (macOS: win32_posix.c's locks, waits and fibers are darwin_wait.c's and darwin_fiber.c's, and a check reaches them through windows.h too: every check links them, a static library's objects taken as used)
+if(APPLE)
+  get_property(all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  add_library(ls_darwin_wait STATIC "${REPO}/host/posix/darwin_wait.c" "${REPO}/host/posix/darwin_fiber.c"
+              "${REPO}/host/posix/darwin_mem.c" "${REPO}/host/posix/darwin_fault.c" "${REPO}/host/posix/darwin_process.c")
+  target_include_directories(ls_darwin_wait PRIVATE "${REPO}/host" "${REPO}/host/posix")
+  foreach(t ${all_targets})
+    get_target_property(srcs ${t} SOURCES)
+    get_target_property(type ${t} TYPE)
+    if(type STREQUAL "EXECUTABLE" AND NOT "${REPO}/host/posix/darwin_wait.c" IN_LIST srcs)
+      target_link_libraries(${t} PRIVATE ls_darwin_wait)
+      # (win32_posix.c's weak hooks, absent from a check: Mach-O's linker wants them named as allowed to stay undefined)
+      target_link_options(${t} PRIVATE -Wl,-U,_hos_log_close -Wl,-U,_game_builder_message_box)
+    endif()
+  endforeach()
+endif()
 foreach(entry ${LS_AREAS})
   string(REGEX REPLACE "=.*" "" area "${entry}")
   get_property(targets GLOBAL PROPERTY LS_TARGETS_${area})
