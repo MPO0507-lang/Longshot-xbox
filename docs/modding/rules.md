@@ -192,10 +192,12 @@ reward) counts for the dungeon the player is in when it is given, and outside on
 Longshot's name is a chest's reward: a pot's or an enemy's drop keeps its own item. A chest's reward of one wins over
 any gift naming the chest.
 
-An event's give (`where.gives`: an NPC's prize, a scrub's sale, a Great Fairy's gift) can be one too, in place of any
-item the event gives (**Preview**: game runs have confirmed one small key outside a dungeon and inside another, by a
-shop's sale and by `items.grant`, kept by a save, three small keys and a map by `items.grant`, and a take of the
-event's own item giving nothing; not yet a compass or Boss Key, nor an NPC's or a scrub's give):
+An event reward (`where.gives`) can also become a named dungeon item. Automated Windows runs covered shop
+and scrub sales, an NPC gift, and scripted grants of keys, a map, a compass and a Boss Key. A separate step
+in the event can still give another reward. For example, replacing the rooftop gift in Kakariko left its
+separate Heart Piece step intact.
+
+This example replaces the Kokiri shop's shield with a Forest Temple key.
 
 ```ts
 // (the Kokiri shop's Deku Shield: a sale gives it as Weapon_Shield_Deku)
@@ -205,9 +207,12 @@ rewards.add({ where: { gives: "Weapon_Shield_Deku", map: "KokiriForest_Child" },
 The event gives the game's own item of the kind (`Item_Dungeon_SmallKey`) in place of its own, and the named
 dungeon's: its `count` of small keys, else one (a map, compass or Boss Key is one, whatever the `count`). In place of the game's own item of the kind
 (`gives: "Item_Dungeon_SmallKey"`), no `count` gives the event's own count; in place of any other item, one, never
-the event's count (ten bombs give one key, not ten), and the event gives one of the game's item. As from a chest, the
-named dungeon's count goes up and no other dungeon's. An event that takes the item (`where.gives`) is left alone: it
-takes its own item, and nothing is given. `where.gives` is the item as the event names it, which is not always the
+the event's count (ten bombs give one key, not ten), and the event gives one of the game's item. The named dungeon gets the keys.
+Suppressing the current dungeon's credit depends on the next dungeon update following the gift without another
+reward action intervening. An intervening action on another thread can clear that protection in a simulated
+sequence. This has not been observed in play. An event that takes the item keeps its original behavior.
+
+`where.gives` is the item as the event names it, which is not always the
 name a chest or `items.grant` uses: a shop sells its Deku Shield as `Weapon_Shield_Deku` (an `items.granted` listener
 shows the name, `reason: "bought"`).
 
