@@ -270,17 +270,17 @@ impl SettingsApi for Services {
             J::Null => None,
             J::Array(a) => Some(
                 a.iter()
-                    .map(|h| match h.as_str() {
-                        Some(t)
-                            if t.len() <= crate::manifest::setting::HELP_MAX
-                                && !t.bytes().any(|c| c < 0x20 || c == 0x7f) =>
-                        {
-                            Ok(t.to_owned())
-                        }
-                        _ => Err(ApiError::argument(format!(
-                            "setHints(\"{id}\"): a hint is text of at most {} bytes, with no control character",
-                            crate::manifest::setting::HELP_MAX
-                        ))),
+                    // (as mod.toml's hints: its line breaks kept, a \r\n one)
+                    .map(|h| {
+                        h.as_str()
+                            .and_then(|t| crate::manifest::setting::para_text(t, crate::manifest::setting::HELP_MAX))
+                            .ok_or_else(|| {
+                                ApiError::argument(format!(
+                                    "setHints(\"{id}\"): a hint is text of at most {} bytes, with no control \
+                                     character but line breaks",
+                                    crate::manifest::setting::HELP_MAX
+                                ))
+                            })
                     })
                     .collect::<ApiResult<Vec<String>>>()?,
             ),

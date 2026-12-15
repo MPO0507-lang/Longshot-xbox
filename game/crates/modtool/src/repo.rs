@@ -273,8 +273,14 @@ fn check_mod(m: &RepoMod) -> Result<(), String> {
     if let Some(u) = m.source_code.as_deref().filter(|u| !api::manifest::source_url_ok(u)) {
         return Err(format!("source_code {u}: not an https:// URL"));
     }
-    if m.description.as_deref().is_some_and(|d| d.is_empty() || d.len() > 1024 || d.chars().any(char::is_control)) {
-        return Err("description: empty, longer than 1024 bytes, or with a control character".into());
+    // (its line breaks are the manifest's: builders before them refuse the whole index for one, publishing.md)
+    if m.description
+        .as_deref()
+        .is_some_and(|d| d.is_empty() || d.len() > 1024 || d.chars().any(|c| c.is_control() && c != '\n'))
+    {
+        return Err(
+            "description: empty, longer than 1024 bytes, or with a control character other than a line break".into()
+        );
     }
     if m.releases.len() > RELEASES_MAX {
         return Err(format!("more than {RELEASES_MAX} releases"));

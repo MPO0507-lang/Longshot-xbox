@@ -459,7 +459,7 @@
       "type": "string"
     },
     "author": {
-      "description": "Who made it, as the Mods tab shows it: 1 to 128 bytes, no control characters",
+      "description": "Who made it, as the Mods tab shows it: one line of 1 to 128 bytes, no control character",
       "maxLength": 128,
       "minLength": 1,
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
@@ -503,10 +503,10 @@
       "uniqueItems": true
     },
     "description": {
-      "description": "What the mod does, a sentence or two (1 to 1024 bytes): the launcher shows it when the mod is selected, and a repo's index carries it. Longshot's built-in mods each have one",
+      "description": "What the mod does, a sentence or two (1 to 1024 bytes, line breaks kept): the launcher shows it when the mod is selected, and a repo's index carries it. Longshot's built-in mods each have one",
       "maxLength": 1024,
       "minLength": 1,
-      "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+      "pattern": "^(?:[^\\x00-\\x1f\\x7f]|\\r?\\n)*$",
       "type": "string"
     },
     "entry": {
@@ -682,7 +682,7 @@
       ]
     },
     "name": {
-      "description": "The name players see: 1 to 128 bytes, no control characters",
+      "description": "The name players see: one line of 1 to 128 bytes, no line break or other control character",
       "maxLength": 128,
       "minLength": 1,
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
@@ -2020,10 +2020,10 @@
             "type": "array"
           },
           "help": {
-            "description": "What the help box says when its row is selected, up to 1024 bytes",
+            "description": "What the help box says when its row is selected, up to 1024 bytes; line breaks kept",
             "maxLength": 1024,
             "minLength": 1,
-            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "pattern": "^(?:[^\\x00-\\x1f\\x7f]|\\r?\\n)*$",
             "type": "string"
           },
           "hidden": {
@@ -2078,7 +2078,7 @@
             "description": "(choice) a line of help an option, shown under its row; settings.setHints changes them",
             "items": {
               "maxLength": 1024,
-              "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+              "pattern": "^(?:[^\\x00-\\x1f\\x7f]|\\r?\\n)*$",
               "type": "string"
             },
             "maxItems": 1024,
@@ -2091,7 +2091,7 @@
             "type": "string"
           },
           "label": {
-            "description": "Its row's name, 1 to 128 bytes, no control character",
+            "description": "Its row's name, one line of 1 to 128 bytes, no line break or other control character",
             "maxLength": 128,
             "minLength": 1,
             "pattern": "^[^\\x00-\\x1f\\x7f]*$",
@@ -2153,7 +2153,7 @@
                 "description": "Why it is locked, shown under its help",
                 "maxLength": 1024,
                 "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+                "pattern": "^(?:[^\\x00-\\x1f\\x7f]|\\r?\\n)*$",
                 "type": "string"
               }
             },
@@ -2319,10 +2319,10 @@
                       "type": "boolean"
                     },
                     "hint": {
-                      "description": "(Its line of help)",
+                      "description": "(Its line of help; line breaks kept)",
                       "maxLength": 1024,
                       "minLength": 1,
-                      "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+                      "pattern": "^(?:[^\\x00-\\x1f\\x7f]|\\r?\\n)*$",
                       "type": "string"
                     },
                     "label": {

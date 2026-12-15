@@ -1400,8 +1400,8 @@ impl Settings {
 
     /// A native mod's row locked: shown, but the player cannot change it, `why` saying so under its help (`"Visit an
     /// area to tune its simulated turf."`); `None` unlocks it. The mod itself still sets it. Not kept: a start shows
-    /// it unlocked. An unknown key, or a reason that is empty, too long or holds a control character, is an
-    /// ArgumentError.
+    /// it unlocked. Its line breaks are kept (a `\r\n` one). An unknown key, or a reason that is empty, too long or holds
+    /// another control character, is an ArgumentError.
     pub fn native_set_locked(&mut self, id: &str, key: &str, why: Option<&str>) -> ApiResult<()> {
         self.set_locked(id, key, why)
     }
@@ -1417,19 +1417,19 @@ impl Settings {
     fn set_locked(&mut self, id: &str, key: &str, why: Option<&str>) -> ApiResult<()> {
         self.native_spec(id, key).ok_or_else(|| unknown(key))?;
         let k = (id.to_owned(), key.to_owned());
+        // (shown under the row's help, as a lockedBy's why: its line breaks kept)
+        let why = why.map(|w| crate::manifest::setting::para_text(w, crate::manifest::setting::HELP_MAX));
         match why {
-            Some(w)
-                if !crate::manifest::setting::setting_text_ok(w, crate::manifest::setting::HELP_MAX)
-                    || w.is_empty() =>
-            {
+            Some(w) if w.as_deref().is_none_or(str::is_empty) => {
                 return Err(ApiError::argument(format!(
-                    "{key}: a lock's reason is text of 1 to {} bytes, with no control character",
+                    "{key}: a lock's reason is text of 1 to {} bytes, with no control character but line breaks",
                     crate::manifest::setting::HELP_MAX
                 )));
             }
             Some(w) => {
-                if self.locked_now.get(&k).map(String::as_str) != Some(w) {
-                    self.locked_now.insert(k, w.to_owned());
+                let w = w.unwrap_or_default();
+                if self.locked_now.get(&k) != Some(&w) {
+                    self.locked_now.insert(k, w);
                     self.menu_dirty = true;
                 }
             }

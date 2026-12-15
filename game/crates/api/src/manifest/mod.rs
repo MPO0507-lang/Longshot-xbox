@@ -464,9 +464,11 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     if id.starts_with("system/") && !system {
         return bad("id", "system/ is Longshot's own built-in mods");
     }
+    // (one line, as the menu shows it: a line break said so, a text shown as paragraphs takes them)
+    const ONE_LINE: &str = "empty, longer than 128 bytes, or with a control character (it is one line: no line break)";
     let name = req_str(root, "name")?;
     if !setting::text_ok(name, 128) {
-        return bad("name", "empty, longer than 128 bytes, or with a control character");
+        return bad("name", ONE_LINE);
     }
     let ver = req_str(root, "version")?;
     let Some(version) = Version::parse(ver, false) else {
@@ -476,15 +478,22 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         match opt_str(root, field)? {
             None => Ok(None),
             Some(s) if setting::text_ok(s, 128) => Ok(Some(s.to_owned())),
-            Some(_) => bad(field, "empty, longer than 128 bytes, or with a control character"),
+            Some(_) => bad(field, ONE_LINE),
         }
     };
     let license = text128("license")?;
     let author = text128("author")?;
     let description = match opt_str(root, "description")? {
         None => None,
-        Some(s) if setting::text_ok(s, 1024) => Some(s.to_owned()),
-        Some(_) => return bad("description", "empty, longer than 1024 bytes, or with a control character"),
+        Some(s) => match setting::para_text(s, 1024).filter(|d| !d.is_empty()) {
+            Some(d) => Some(d),
+            None => {
+                return bad(
+                    "description",
+                    "empty, longer than 1024 bytes, or with a control character other than a line break",
+                );
+            }
+        },
     };
     // (where the mod's source can be read: a web page the launcher opens in a browser, so https alone)
     let source_code = match opt_str(root, "sourceCode")? {

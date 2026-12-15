@@ -61,9 +61,9 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
     if !read.id.starts_with("system/") {
         return bad("id", "a built-in mod's id is system/<name>");
     }
-    let description = match root.get("description").and_then(J::as_str) {
-        Some(d) if setting::text_ok(d, 1024) => d.to_owned(),
-        _ => return bad("description", "text of 1 to 1024 bytes, with no control character"),
+    let description = match root.get("description").and_then(J::as_str).and_then(|d| setting::para_text(d, 1024)) {
+        Some(d) if !d.is_empty() => d,
+        _ => return bad("description", "text of 1 to 1024 bytes, with no control character but line breaks"),
     };
     let (enabled, required) = match &read.system {
         Some(s) => (if s.always { Enabled::Always } else { Enabled::WithMods }, s.required),
