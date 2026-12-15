@@ -452,7 +452,7 @@ mod tests {
             r#"{{"id": "G", "map": "{glade}", "age": "none", "kind": "turf", "plant": 2, "points": [[0, 3, 0]]}}"#
         );
         c.declare("plants", def.as_bytes()).unwrap();
-        let e = c.outputs(&Game { files: Some(&f), ..Game::default() }).unwrap_err().to_string();
+        let e = c.outputs(&Game::default()).unwrap_err().to_string();
         assert!(e.contains("FoliageScene"), "{e}");
     }
 
