@@ -94,7 +94,7 @@ void grant("Obj_Rupee_Red", { show: true });                                // t
 
 `grant(item, options)` answers with a **Promise** that settles when the grant is done: `"given"` once the item has
 reached Link (at the frame after its `granted`), `"known"` at once when a grant with this key was made before, and
-`"dropped"` when the game takes nothing of that name. A pouch with no room keeps it waiting, the Promise too. It takes
+`"dropped"` when the game has no pouch content of that name. A pouch with no room keeps it waiting, the Promise too. It takes
 an options record, `{ count, key, show }` ([GrantOptions](reference.md#grantoptions-record)):
 each may be left out (one, no key, no window), and so may the record. `count` is 1 to 999; a `key` is 1 to 200 bytes. A name that
 is not an item's name is `UnknownNameError`; a count or key out of range `ArgumentError`; a full queue (65,536 grants)
@@ -145,9 +145,12 @@ granted.on((e) => {
 - `remove(item, { count })` takes items from Link at the call (count 1 to 999, one when left out; a song by unlearning
   it), in play only: elsewhere it takes nothing and returns `false`. Nothing is queued, a load does not give it back,
   and `granted` does not report it.
-- A name the game does not have is dropped when its turn comes, with a line in the log. A pouch with no room takes
-  nothing: the grant then waits in the queue and is tried again some seconds later (the log says so once), and
-  `granted` fires when it is taken.
+- A name the game does not have is dropped when its turn comes, with a line in the log: one with no row in the
+  game's `PouchActorInfo` as the mods leave it (a mod's content item counts as the game's). The game's answer is the
+  same for that and for a full pouch, so the row is read then, once a name, and the grant waits a few frames for it.
+  A pouch with no room takes nothing: the grant then waits in the queue and is tried again some seconds later (the
+  log says so once), and `granted` fires when it is taken. A name that is no item's name at all (a wrong character,
+  over 63 bytes) is `UnknownNameError` at the call.
 - A mod keeps at most 16,384 distinct grant keys across its save slots. A key known in several slots counts once.
   A grant that would add a new key past the limit is `LimitError`, and the log says so.
 

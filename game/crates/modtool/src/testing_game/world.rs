@@ -320,8 +320,7 @@ fn pouch_takes(name: &str) -> bool {
         return false;
     }
     let reader = POUCH_ROWS.with_borrow(Clone::clone);
-    let job = api::services::host::ReadJob::Row { table: "PouchActorInfo".into(), key: name.into() };
-    !matches!(reader.map(|r| r.read(&job)), Some(Ok(None)))
+    reader.and_then(|r| r.has_row("PouchActorInfo", name)) != Some(false)
 }
 
 /// A rupee's worth, for the fake wallet (a test's choice of values: green 1, blue 5, red 20, any other 50).

@@ -6,7 +6,10 @@
 //! **Grants.** `grant(item, { count, key })` queues (mod, item, count, key) in one of three states: queued (waits; one
 //! grant a frame is given when the game can take one and its mod runs), given (the game took it since its last save: a
 //! save loaded puts it back to queued, and so does the game's next start) and saved (the game saved after it was
-//! given: a grant with a key is kept so for ever, so the key stays known; one without is dropped then).
+//! given: a grant with a key is kept so for ever, so the key stays known; one without is dropped then). A grant the game
+//! takes nothing of (its action finishes, nothing added) waits for room, unless the game has no pouch content of its
+//! name (no `PouchActorInfo` row as the mods' layers serve it, and no running mod's content item): it is dropped then
+//! ([`Services::pouch_content`]).
 //!
 //! **Save slots.** Each grant belongs to the save slot whose playthrough was loaded when it was made (storage's
 //! `slot()`: the slot last loaded or saved), and is given only while that slot's playthrough is the one played: a
@@ -42,8 +45,9 @@
 //! as it goes when the run ends; one given whose add is reported after the run ended is kept by its tag (`unreported`)
 //! through the poll that reports it, or for a while when none comes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use game_sites::MainThread;
 
@@ -70,6 +74,13 @@ pub const KEYED_PER_MOD: usize = 16_384;
 pub const GIVEN_GRACE_FRAMES: i64 = 600;
 /// Frames a grant waits after a full pouch took nothing of it.
 pub const FULL_RETRY_FRAMES: i64 = 300;
+/// Frames a grant the game took nothing of waits while whether the game has pouch content of its name is read.
+pub const POUCH_ASK_FRAMES: i64 = 10;
+/// Item names whose pouch content is asked about, kept at most: past them, a name not asked yet waits as for a full
+/// pouch.
+pub const POUCH_ASKED_MAX: usize = 1024;
+/// The table of the game's pouch contents (`RSDB/PouchActorInfo`), one row an item.
+const POUCH_TABLE: &str = "PouchActorInfo";
 /// The queue's file's name, in its save tree's folder ([`journal_path`]).
 pub const JOURNAL_NAME: &str = "longshot_mod_items.txt";
 /// The file's most bytes read.
@@ -318,7 +329,24 @@ pub(crate) struct ItemsService {
     /// ([`SHOW_STUCK_FRAMES`]).
     window_seen: Option<game_core::items::Window>,
     window_same: i64,
+    /// For each name a give took nothing of, whether the game has pouch content of it ([`Services::pouch_content`]):
+    /// `None` while its row is read, then whether `PouchActorInfo`, as the mods' layers serve it, has one. Kept while
+    /// the layers serve the same files (`pouch_layers`, their fingerprint: a dev mode's reload of a mod's files asks
+    /// again); shared with the thread that reads.
+    pouch_rows: Arc<Mutex<HashMap<String, Option<bool>>>>,
+    pouch_layers: u64,
     pub(crate) path: Option<PathBuf>,
+}
+
+/// Whether the game has pouch content of a name, as far as is known ([`Services::pouch_content`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pouch {
+    /// It has (or it cannot be told: a grant of it waits for room, as before).
+    Has,
+    /// It has none: a grant of it is dropped.
+    None,
+    /// Its row is being read.
+    Asking,
 }
 
 fn reason(r: game_core::items::Reason) -> ItemReason {
@@ -1006,21 +1034,9 @@ impl Services {
         let tag = it.next_tag;
         let g = &mut it.grants[i];
         g.tag = tag;
-        match game_core::items::give(main, &g.item, g.count, tag) {
-            Err(game_core::items::GiveError::NotNow) => (),
-            Ok(game_core::items::Given::Full) => {
-                g.retry = frames + FULL_RETRY_FRAMES;
-                g.tag = 0;
-                // (given once there is room, maybe long after: its window was for the moment it was asked)
-                g.show = false;
-                if !g.told_full {
-                    g.told_full = true;
-                    host_sys::log::info(&format!(
-                        "items: no room for {} {} from {}: the grant waits and is tried again",
-                        g.count, g.item, g.owner
-                    ));
-                }
-            }
+        let took_none = match game_core::items::give(main, &g.item, g.count, tag) {
+            Err(game_core::items::GiveError::NotNow) => false,
+            Ok(game_core::items::Given::Full) => true,
             Ok(game_core::items::Given::Taken(moved)) => {
                 // (a window for what the game took: none for a song or a dungeon item, flags the window has no
                 // picture for. Not by what moved: a rupee goes to the wallet, so its pouch count never moves, and a
@@ -1039,6 +1055,7 @@ impl Services {
                     let w = Write::ItemGiven { item: moved.item, count: moved.count.unsigned_abs() };
                     self.journal.get_mut().write_item(main, &owner, w, shown, tag);
                 }
+                false
             }
             Err(game_core::items::GiveError::Refused) => {
                 host_sys::log::warn(&format!(
@@ -1048,8 +1065,103 @@ impl Services {
                 g.settle(GrantResult::Dropped);
                 it.remove(i);
                 it.dirty = true;
+                false
+            }
+        };
+        if took_none {
+            self.took_none(i);
+        }
+    }
+
+    /// The grant `i` the game took nothing of: its action finished with nothing added, which is the game's answer both
+    /// for a pouch with no room for it and for a name it has no pouch content of. One it has (or one not told yet:
+    /// [`Services::pouch_content`]) waits and is tried again; one it has not is dropped, with a line in the log.
+    fn took_none(&mut self, i: usize) {
+        let item = self.items.get_mut().grants[i].item.clone();
+        let pouch = self.pouch_content(&item);
+        let it = self.items.get_mut();
+        let frames = it.frames;
+        let g = &mut it.grants[i];
+        g.tag = 0;
+        // (given once there is room, maybe long after: its window was for the moment it was asked)
+        g.show = false;
+        match pouch {
+            Pouch::Has => {
+                g.retry = frames + FULL_RETRY_FRAMES;
+                if !g.told_full {
+                    g.told_full = true;
+                    host_sys::log::info(&format!(
+                        "items: no room for {} {} from {}: the grant waits and is tried again",
+                        g.count, g.item, g.owner
+                    ));
+                }
+            }
+            // (tried again once its row is read)
+            Pouch::Asking => g.retry = frames + POUCH_ASK_FRAMES,
+            Pouch::None => {
+                host_sys::log::warn(&format!(
+                    "items: the game has no pouch content named {}: the grant of {} from {} is dropped",
+                    g.item, g.count, g.owner
+                ));
+                g.settle(GrantResult::Dropped);
+                it.remove(i);
+                it.dirty = true;
             }
         }
+    }
+
+    /// Whether the game has pouch content named `name`, for a give it took nothing of: a running mod's content item
+    /// has; any other name has when `PouchActorInfo`, as the mods' layers serve it, has its row (`content.read`'s
+    /// reader, `ContentReader::has_row`). The row is read once, on a thread of its own (counted with the reads waiting,
+    /// so the fake game's frame waits for it): `Asking` until it is read, its answer kept while the mods' layers serve
+    /// the same files. `Has` when it cannot be told (no reader, the table not read, past [`POUCH_ASKED_MAX`] names), so
+    /// such a grant waits as one for a full pouch.
+    fn pouch_content(&self, name: &str) -> Pouch {
+        if self.content_item(name) {
+            return Pouch::Has;
+        }
+        let layers = content::layers::LAYERS.fingerprint();
+        let rows = {
+            let mut it = self.items.borrow_mut();
+            if it.pouch_layers != layers {
+                it.pouch_layers = layers;
+                it.pouch_rows.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            }
+            Arc::clone(&it.pouch_rows)
+        };
+        let mut asked = rows.lock().unwrap_or_else(PoisonError::into_inner);
+        match asked.get(name) {
+            Some(Some(true)) => return Pouch::Has,
+            Some(Some(false)) => return Pouch::None,
+            Some(None) => return Pouch::Asking,
+            None => (),
+        }
+        let Some(reader) = self.hosts().reader else { return Pouch::Has };
+        if asked.len() >= POUCH_ASKED_MAX {
+            return Pouch::Has;
+        }
+        asked.insert(name.to_owned(), None);
+        drop(asked);
+        let (theirs, key, hold) = (Arc::clone(&rows), name.to_owned(), self.content_read_hold());
+        let made = std::thread::Builder::new().name("lsmod-pouch".into()).stack_size(1 << 20).spawn(move || {
+            // (no row in the table read: none; a row, or not known: has)
+            let has = reader.has_row(POUCH_TABLE, &key) != Some(false);
+            let mut asked = theirs.lock().unwrap_or_else(PoisonError::into_inner);
+            // (the layers changed while it read: an answer of the files before, which a clear of the answers may
+            // have missed. Asked again)
+            if content::layers::LAYERS.fingerprint() == layers {
+                asked.insert(key, Some(has));
+            } else {
+                asked.remove(&key);
+            }
+            drop(asked);
+            drop(hold);
+        });
+        if made.is_err() {
+            rows.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), Some(true));
+            return Pouch::Has;
+        }
+        Pouch::Asking
     }
 
     /// A mod's grants as the queue keeps them, in order: each its item, count, key ("" none), state's letter (q

@@ -202,6 +202,19 @@ impl ContentReader for FakeReader {
         FakeReader::language(self)
     }
 
+    fn has_row(&self, table: &str, key: &str) -> Option<bool> {
+        let mut d = self.lock();
+        // (a table the test did not give is not known: as one the game could not read)
+        if !d.tables.contains_key(table) {
+            return None;
+        }
+        d.layered();
+        let d = &*d;
+        let changed = d.layered.as_ref().and_then(|l| l.tables.get(table));
+        let rows = changed.or_else(|| d.tables.get(table)).into_iter().flatten();
+        Some(rows.into_iter().any(|r| r.get("__RowId").and_then(J::as_str) == Some(key)))
+    }
+
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (ErrorClass, String)> {
         match job {
             ReadJob::Row { table, key } => {

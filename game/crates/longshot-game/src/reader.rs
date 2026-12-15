@@ -500,6 +500,20 @@ impl RomfsReader {
 }
 
 impl ContentReader for RomfsReader {
+    fn has_row(&self, table: &str, key: &str) -> Option<bool> {
+        let rel = {
+            let mut c = self.lock();
+            let tables = c.tables.get_or_insert_with(|| served::table_files(&Layered));
+            served::table_file(tables, table).ok()?
+        };
+        // (a file that could not be read is null for its reads: not known here)
+        self.with(&rel, As::Table, |k| match k {
+            Kept::Table(t) => Some(t.has(key.as_bytes())),
+            _ => None,
+        })
+        .flatten()
+    }
+
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (ErrorClass, String)> {
         match job {
             ReadJob::Row { table, key } => self.row(table, key),
@@ -589,6 +603,26 @@ mod tests {
         assert!(row("ModTable", "Mod_Row").is_some(), "a table only the layer has");
         assert!(row("ActorInfo", "Enemy_Keese").is_some(), "the layer's newer version");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `has_row` answers "none" only from a table it read: a table whose file cannot be read reads as null for
+    /// `content.read`, but is not known here, so the item service never drops a grant for it.
+    #[test]
+    fn a_row_is_none_only_in_a_table_that_was_read() {
+        use content::byml::{Dict, Document, Node};
+        let mut d = Dict::new();
+        d.insert("__RowId", Node::string("Item_Bomb"));
+        let good = Document { big_endian: false, version: 7, root: Some(Node::Array(vec![Node::Dict(d)])) };
+        host_sys::fake::reset();
+        host_sys::fake::put_romfs("RSDB/PouchActorInfo.Product.100.rstbl.byml.zs", &good.write().unwrap());
+        host_sys::fake::put_romfs("RSDB/BrokenInfo.Product.100.rstbl.byml.zs", b"no table");
+        let r = RomfsReader::default();
+        assert_eq!(r.has_row("PouchActorInfo", "Item_Bomb"), Some(true));
+        assert_eq!(r.has_row("PouchActorInfo", "Item_NoSuchThing"), Some(false));
+        let row = r.read(&ReadJob::Row { table: "BrokenInfo".into(), key: "Item_Bomb".into() });
+        assert_eq!(row, Ok(None), "content.read: null for a table it cannot read");
+        assert_eq!(r.has_row("BrokenInfo", "Item_Bomb"), None, "not known: never none");
+        assert_eq!(r.has_row("NoSuchInfo", "Item_Bomb"), None, "no such table");
     }
 
     #[test]
