@@ -35,10 +35,26 @@ def synthetic_gen(work):
 DIRS = ("host", "game")
 
 
+def plain(text):
+    """text with every Windows extended-length prefix taken off: \\\\?\\UNC\\server\\share becomes the ordinary UNC
+    \\\\server\\share, \\\\?\\C:\\ becomes C:\\ (the prefix's case as Windows takes it, any)"""
+    out, i, low = [], 0, text.lower()
+    while True:
+        j = low.find("\\\\?\\", i)
+        if j < 0:
+            return "".join(out) + text[i:]
+        out.append(text[i:j])
+        if low.startswith("unc\\", j + 4):
+            out.append("\\\\")
+            i = j + 8
+        else:
+            i = j + 4
+
+
 def norm(path):
-    """The path normalised as the plan's sources are compared: on Windows its case, and without a \\\\?\\ prefix"""
-    path = os.path.normcase(os.path.normpath(path))
-    return path[4:] if path.startswith("\\\\?\\") else path
+    """The path normalised as the plan's sources are compared: without an extended-length prefix (plain), and on
+    Windows its case"""
+    return os.path.normcase(os.path.normpath(plain(path)))
 
 
 def host_commands(plan_json, dirs=DIRS, root=ROOT):
@@ -66,7 +82,7 @@ def syntax_only(cmd):
             skip = True
         elif a not in ("-MD", "-MMD", "-c"):
             # (a \\?\ path on Windows, a source or in an -I: clang finds no header beside or under one named so)
-            out.append(a.replace("\\\\?\\", ""))
+            out.append(plain(a))
     return out + ["-fsyntax-only"]
 
 
