@@ -196,6 +196,16 @@ export default {
     assert.deepEqual(kindCount(c, states, "chest"), { done: 1, total: 3 });
   },
 
+  "what is left is every line not done, whatever its chapter": async (_game, assert) => {
+    // (the story is in its first chapter: the area's lines all come later in it)
+    const c = cat([{ id: "story", place: "Story", area: "Story" }, { id: "later", chapter: 2 }, { id: "now", chapter: 1 },
+      { id: "done", chapter: 1 }]);
+    const states: State[] = ["locked", "locked", "available", "done"];
+    const names = (show: Show): string[] => groups(c, states, "A", show, new Set()).flatMap((g) => g.lines.map((i) => c.lines[i].id));
+    assert.deepEqual(names("feasible"), ["now"]);
+    assert.deepEqual(names("left"), ["now", "later"], "what is feasible, and what is not yet, from any chapter");
+  },
+
   "a line its bean must be planted for shows once it is; one with another way shows all along": async (_game, assert) => {
     const BEAN = "bool IsPlantedMagicBean_SmallFarm.@A_Adult:Obj_SmallFarm_A_01 0", SWORD = "bool IsGet.Weapon_Sword_Master 0";
     const lines: Partial<Line>[] = [
