@@ -28,6 +28,7 @@ namespace rec { struct Settled {}; }
 static int queues[2];
 static struct {
     VkQueue queue = &queues[0], headset_queue = nullptr;
+    uint32_t headset_queue_index = 0;
     QueueMutex present_mu, headset_queue_mu{false};
 } dev;
 namespace headset {
@@ -74,8 +75,9 @@ static XrResult stalls(int ms) {   // (a runtime call that waits ms: its server,
 }
 
 TEST_CASE("the runtime's calls on the session's own queue: the replay's submits go on") {
-    dev.headset_queue = &queues[1];
+    dev.headset_queue = &queues[1], dev.headset_queue_index = 1;
     CHECK(headset::session_queue() == dev.headset_queue);
+    CHECK_MESSAGE(headset::session_queue_index() == 1, "the session is made on the queue its calls are held for");
     locks_held = queue_locks_held;
     said.clear();
     CHECK(headset::held("xrEndFrame", stalls, 150) == 0);
@@ -98,6 +100,7 @@ TEST_CASE("the runtime's calls on the session's own queue: the replay's submits 
 TEST_CASE("no queue to spare: the replay's queue, under its lock") {
     dev.headset_queue = nullptr;
     CHECK(headset::session_queue() == dev.queue);
+    CHECK(headset::session_queue_index() == 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(1000));   // (the line before's second over)
     said.clear();
     headset::held("xrEndFrame", stalls, 120);

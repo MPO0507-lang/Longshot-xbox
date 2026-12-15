@@ -271,7 +271,7 @@ bool make_session() {
     gb.physicalDevice = dev.physical;
     gb.device = dev.device;
     gb.queueFamilyIndex = dev.queue_family;
-    gb.queueIndex = dev.headset_queue ? dev.headset_queue_index : 0;
+    gb.queueIndex = session_queue_index();
     XrSessionCreateInfo ci{XR_TYPE_SESSION_CREATE_INFO};
     ci.next = &gb;
     ci.systemId = s.system;

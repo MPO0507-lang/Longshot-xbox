@@ -177,8 +177,13 @@ between = ["/// (longshot) A call that may wait, made with a queue's lock held",
 source = "gpu/vk/vk_headset_picture.cpp"
 parts = [
   { block = "VkQueue session_queue() {" },
+  { block = "uint32_t session_queue_index() {" },
   { block = "std::unique_lock<QueueMutex> queue_hold() {" },
 ]
+
+[[headset_queue_hold.mutant]]
+name = "the session made on the replay's queue's index, its calls under its own queue's lock"
+replace = [["uint32_t session_queue_index() { return dev.headset_queue ? dev.headset_queue_index : 0; }", "uint32_t session_queue_index() { return 0; }"]]
 
 [[headset_queue_hold.mutant]]
 name = "the runtime's calls under the replay's queue's lock, as on main"

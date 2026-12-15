@@ -134,6 +134,7 @@ void picture_give() {
 }
 
 VkQueue session_queue() { return dev.headset_queue ? dev.headset_queue : dev.queue; }
+uint32_t session_queue_index() { return dev.headset_queue ? dev.headset_queue_index : 0; }
 
 std::unique_lock<QueueMutex> queue_hold() {
     if (dev.headset_queue) return std::unique_lock(dev.headset_queue_mu);
