@@ -6548,3 +6548,35 @@ fn a_made_file_serves_the_next_version_and_the_sweep_keeps_what_is_used() {
     assert_eq!(l.sweep_content(), 4, "eight old folders that were never served: the newest four kept");
     assert!(disk.get(earlier.join("plan.json")).is_some(), "a folder served since the start is kept");
 }
+
+/// A folder made or served in the last two days is not another run's to remove; one with no time known, or older, is.
+#[test]
+fn a_folder_used_lately_is_left_by_the_sweep() {
+    let day = 24 * 3600 * 10_000_000u64;
+    let now = 100 * day;
+    assert!(super::stage::recently(now - day, now));
+    assert!(super::stage::recently(now, now));
+    assert!(!super::stage::recently(now - 3 * day, now));
+    assert!(!super::stage::recently(0, now), "a time not known is no use to go by");
+}
+
+/// An evicted folder is removed whole: an alias may go 24 folders below `romfs`.
+#[test]
+fn an_evicted_folder_with_a_deep_alias_is_removed_whole() {
+    let disk = Arc::new(MemDisk::new());
+    let base = std::path::PathBuf::from("/g/modcache/content");
+    let mut deep = base.join("00000000000000a0").join("romfs");
+    for k in 0..24 {
+        deep = deep.join(format!("d{k}"));
+    }
+    disk.put(deep.join("f.bin"), "x");
+    disk.put(base.join("00000000000000a0").join("plan.json"), "{}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    for n in 1..=4u64 {
+        disk.put(base.join(format!("{:016x}", 0xb0 + n)).join("plan.json"), "{}");
+    }
+    assert_eq!(l.sweep_content(), 1);
+    assert!(disk.get(deep.join("f.bin")).is_none());
+    assert!(disk.get(base.join("00000000000000a0").join("plan.json")).is_none());
+}

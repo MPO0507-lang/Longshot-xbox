@@ -65,6 +65,9 @@ pub const NAME: usize = 64;
 pub const DECLS: usize = 4096;
 /// Bytes of one declaration's JSON, at most.
 pub const DEF_MAX: usize = 65536;
+/// Bytes of all of a mod's declarations' JSON together, at most: with the plan's other lines it stays within the
+/// 16 MiB the loader reads a saved plan back with, so a module that fits is not run again at every start.
+pub const DEF_TOTAL: usize = 12 << 20;
 /// Files a plan keeps as read by its module's sync reads, at most.
 pub const READS: usize = 8192;
 /// Points of one path, at most.
@@ -224,6 +227,9 @@ pub enum DeclareError {
     /// The declaration's JSON is longer than [`DEF_MAX`].
     #[error("a declaration is at most {DEF_MAX} bytes as JSON")]
     TooLarge,
+    /// The declarations together are longer than [`DEF_TOTAL`].
+    #[error("a mod's declarations are at most {} MiB as JSON together", DEF_TOTAL >> 20)]
+    TooMuch,
     /// The declaration is not JSON.
     #[error("not JSON: {0}")]
     NotJson(JsonError),
@@ -263,6 +269,7 @@ impl DeclareError {
             DeclareError::UnknownKind { .. } => "plan.unknown_kind",
             DeclareError::TooMany => "plan.too_many",
             DeclareError::TooLarge => "plan.too_large",
+            DeclareError::TooMuch => "plan.too_much",
             DeclareError::NotJson(_) => "plan.not_json",
             DeclareError::NotObject => "plan.not_object",
             DeclareError::BadId => "plan.bad_id",
@@ -409,6 +416,9 @@ impl Content {
         }
         if def.len() > DEF_MAX {
             return Err(DeclareError::TooLarge);
+        }
+        if self.decls.iter().map(|d| d.def.len()).sum::<usize>() + def.len() > DEF_TOTAL {
+            return Err(DeclareError::TooMuch);
         }
         let d = json::parse(def).map_err(DeclareError::NotJson)?;
         // (valid JSON is UTF-8 throughout, so this is the text as given)
@@ -696,6 +706,27 @@ mod tests {
         assert_ne!(rail, path_hash("local/seven-rupee", "Banc/Field/Field_Child_Static.bcett.byml.zs", "Loop"));
         assert_ne!(rail, place_hash("local/seven-rupee", "Banc/Field/Field_Adult_Static.bcett.byml.zs", "Loop"));
         assert_ne!(path_point_hash(rail, 0), path_point_hash(rail, 1));
+    }
+
+    /// The declarations together stay within what the loader reads a saved plan back with, so such a plan is kept.
+    #[test]
+    fn declarations_are_bounded_together_so_their_plan_can_be_read_back() {
+        let mut c = Content::new("a/b", "");
+        let text = "x".repeat(60_000);
+        let mut refused = None;
+        for n in 0..300 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "params": {{"Text": "{text}"}}}}"#
+            );
+            if let Err(e) = c.declare("place", def.as_bytes()) {
+                refused = Some((n, e));
+                break;
+            }
+        }
+        let (n, e) = refused.expect("12 MiB of declarations is refused");
+        assert_eq!(e, DeclareError::TooMuch);
+        assert!(n > 150, "{n} declarations fit");
+        assert!(c.plan().len() < 16 << 20, "{} bytes of plan", c.plan().len());
     }
 
     #[test]

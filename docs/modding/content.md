@@ -1187,10 +1187,14 @@ not there is the stage's error (`error`); without it every name is the model `<n
 
 What a content module declares is made into the game's files on the player's PC, once: the images of a mod with many models
 take most of it (they are encoded on several threads, and the log says how far it is). A file made by a recipe (a texture,
-a sound, a copy of the game's) is kept by what it is made of, so a **new version** of the mod makes only what changed in it.
-The outputs of earlier versions are removed as newer ones come: the newest four that no mod that is on uses are kept.
+a sound, a copy of the game's) is kept by its recipe, its place in the mod's folder and the file's size and last write, so
+a **new version** of a mod that is a folder (a mod being developed, or one in the profile's mods folder) makes only what
+changed in it. A mod installed as a package is unpacked anew for each version, and makes its files again.
+The outputs of earlier versions are removed as newer ones come: the newest four that no mod that is on uses are kept,
+and none that was made or served in the last two days, which another run of the game on the same PC may still use.
 
-A mod declares at most **4,096** things, and one declaration is at most 64 KB as JSON.
+A mod declares at most **4,096** things, one declaration is at most 64 KB as JSON, and all of them together at most 12 MiB
+(the saved plan is read back within 16 MiB: a mod past it would run its module again at every start).
 
 ## What is not yet
 

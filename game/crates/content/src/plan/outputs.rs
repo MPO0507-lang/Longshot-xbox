@@ -653,7 +653,8 @@ impl Content {
                 // several)
                 if any == PLACEMENTS || (any > 0 && b.0.len() + 1 + one.0.len() + 4 > PLACEMENT_BYTES) {
                     b.s("\n]}\n");
-                    o.emit(format!("patches/place-{fi}-{part}.json"), std::mem::take(&mut b));
+                    // (the part's number padded: patches apply in their paths' order, and part 10 is not to come before part 2)
+                    o.emit(format!("patches/place-{fi}-{part:04}.json"), std::mem::take(&mut b));
                     (part, any) = (part + 1, 0);
                     start(&mut b, file);
                 }
@@ -662,7 +663,7 @@ impl Content {
             }
             b.s("\n]}\n");
             if any > 0 {
-                let part = if part > 0 { format!("-{part}") } else { String::new() };
+                let part = if part > 0 { format!("-{part:04}") } else { String::new() };
                 o.emit(format!("patches/place-{fi}{part}.json"), b);
             }
         }
@@ -1938,7 +1939,7 @@ mod tests {
         }
         let out = c.outputs(&Game::default()).unwrap();
         let mut count = 0;
-        for path in ["patches/place-0-0.json", "patches/place-0-1.json", "patches/place-0-2.json"] {
+        for path in ["patches/place-0-0000.json", "patches/place-0-0001.json", "patches/place-0-0002.json"] {
             let Some(Output { file: OutputFile::Bytes(text), .. }) = out.iter().find(|o| o.path == path) else {
                 panic!("no {path}")
             };
@@ -1969,6 +1970,32 @@ mod tests {
             count += crate::patch::Patch::parse(text).unwrap().ops.len();
         }
         assert_eq!(count, 40);
+    }
+
+    /// The patches apply in their paths' order: with a part 10 and more, the placements still come in declaration order.
+    #[test]
+    fn placement_parts_apply_in_declaration_order_past_part_nine() {
+        let mut c = Content::new("a/b", "");
+        let text = "x".repeat(60_000);
+        for n in 0..200 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "params": {{"Text": "{text}"}}}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        let mut parts: Vec<&Output> = out.iter().filter(|o| o.path.starts_with("patches/place-0")).collect();
+        assert!(parts.len() > 10, "{} parts", parts.len());
+        parts.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut seen = Vec::new();
+        for p in parts {
+            let OutputFile::Bytes(bytes) = &p.file else { panic!("{} is no patch", p.path) };
+            let text = String::from_utf8_lossy(bytes);
+            for chunk in text.split("\"Translate\": [").skip(1) {
+                seen.push(chunk.split(',').next().unwrap().trim().parse::<f64>().unwrap() as usize);
+            }
+        }
+        assert_eq!(seen, (0..200).collect::<Vec<_>>());
     }
 
     #[test]
