@@ -126,10 +126,23 @@ mod tests {
         assert_eq!(notes_of(WRITTEN, file, &mut st), [Note::Staged(2)]);
         assert_eq!(notes_of(WRITTEN, "slot_03/progress.sav", &mut st), [Note::Staged(3)]);
         assert_eq!(notes_of(6, file, &mut st), [Note::Unstaged(2)]);
-        assert!(notes_of(6, file, &mut st).is_empty());
+        assert!(notes_of(8, file, &mut st).is_empty());
         assert_eq!(notes_of(7, file, &mut st), [Note::Staged(2), Note::Written(2)]);
         assert!(notes_of(7, "slot_02/caption.sav", &mut st).is_empty());
         assert_eq!(notes_of(COMMITTED, "", &mut st), [Note::Written(3)]);
+    }
+
+    #[test]
+    fn failed_first_write_ends_the_request_but_truncation_only_discards_a_staged_file() {
+        let mut st = Vec::new();
+        let file = "slot_02/progress.sav";
+        assert_eq!(notes_of(6, file, &mut st), [Note::Unstaged(2)]);
+        assert!(notes_of(8, file, &mut st).is_empty());
+        assert_eq!(notes_of(WRITTEN, file, &mut st), [Note::Staged(2)]);
+        assert_eq!(notes_of(COMMITTED, "", &mut st), [Note::Written(2)]);
+        assert_eq!(notes_of(WRITTEN, file, &mut st), [Note::Staged(2)]);
+        assert_eq!(notes_of(8, file, &mut st), [Note::Unstaged(2)]);
+        assert!(notes_of(COMMITTED, "", &mut st).is_empty());
     }
 
     #[test]

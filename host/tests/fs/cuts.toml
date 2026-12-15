@@ -49,7 +49,9 @@ source = "host/nn_fs.c"
 parts = [{block = "static int named(const char *path, const char *name) {"},
          {block = "static int under(const char *path, const char *root) {"},
          {block = "static void direct_save_file(const char *path, char *relative) {"},
-         {block = "static void fs_close_file(Ctx *c, Handle *fh) {"}]
+         {block = "static void fs_close_file(Ctx *c, Handle *fh) {"},
+         {block = "static void fs_delete_file(Ctx *c, const char *path, Save *save, const char *relative) {"},
+         {block = "static void fs_set_file_size(Ctx *c, Handle *fh) {"}]
 
 [[fs_save_events.mutant]]
 name = "an empty close stages a save"
