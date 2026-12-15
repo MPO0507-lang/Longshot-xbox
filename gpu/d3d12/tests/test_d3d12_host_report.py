@@ -137,6 +137,7 @@ static void hos_start_mark(const char *what) { (void)what; }
 static void *InterlockedExchangePointer(PVOID *at, void *v) { void *was = *at; *at = v; return was; }
 static void *texture_decoder;
 static void *startup_renderer;
+static void *headset_pad_fn, *headset_rumble_fn;   /* (#4033: load_vulkan fills them) */
 
 static const MkwVkHost vk_host;
 static const MkwVkRenderer *vk;
