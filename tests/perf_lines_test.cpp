@@ -276,6 +276,20 @@ static void l4_discards() {
     pl::discard(0, false, false, 0);   // (no texture bound there: counted, nothing followed)
     CHECK(pl::dis.n.load() == pl::Discards::kMax && pl::dis.color == 4 + 1 + pl::Discards::kMax + 5 + 1);
     pl::dis.n = 0;
+    // (a load op that clears it, the deferred clear: rewritten, not loaded by the draw after, not a dead load; the pass not empty)
+    reset_counts();
+    pl::dis.cleared = 0, pl::dis.read[0] = 0;
+    pl::discard(T1, false, false, 0);
+    const uint64_t s6 = pl::pass_begin(6, 0, false);
+    pl::discard_attach(&T1, 1, s6);
+    pl::pass_load_op_clear(0, true, T1);
+    pl::pass_draw({});
+    pl::pass_end(true);
+    CHECK(pl::dis.cleared == 1 && pl::dis.read[0] == 0 && pl::dis.n.load() == 0 && get(pl::g.dead_loads) == 0);
+    pl::pass_begin(7, 0, false);   // (a pass whose only work is its load op's clear: not empty)
+    pl::pass_load_op_clear(8, false, 0);
+    pl::pass_end(true);
+    CHECK(get(pl::g.empty_passes) == 0);
 }
 
 static void l5_readbacks() {
@@ -433,7 +447,23 @@ static void b1_bench() {
     CHECK(!pl::bench_b("pass_barrier"));
     pl::g_bench_b = true;
     CHECK(pl::bench_b("pass_barrier") && !pl::bench_b("dedupe_off") && !pl::bench_b("pass"));
+    // (each yes counted: the decisions B changed; a B that changed none gives no verdict)
+    pl::g_bench_b_took = 0;
+    (void)pl::bench_b("pass_barrier"), (void)pl::bench_b("dedupe_off");
+    CHECK(pl::g_bench_b_took == 1);
     pl::g_bench_b = false, pl::g_bench_ab[0] = 0;
+    // (only the names the code under test reads, with their values)
+    CHECK(!pl::bench_ab_invalid("pass_barrier", false, 0) && !pl::bench_ab_invalid("dedupe_off", false, 0) &&
+          !pl::bench_ab_invalid("mesh_batch", false, 0) && !pl::bench_ab_invalid("chunk", true, 60));
+    CHECK(pl::bench_ab_invalid("chunk", true, 0) && pl::bench_ab_invalid("chunk", false, 0) &&
+          pl::bench_ab_invalid("pass_barier", false, 0) && pl::bench_ab_invalid("pass_barrier", true, 1) &&
+          pl::bench_ab_invalid("", false, 0));
+    // (the arm is the replaying thread's own: another thread never sees it)
+    pl::g_bench_b = true;
+    bool other = true;
+    std::thread([&] { other = pl::g_bench_b; }).join();
+    CHECK(!other);
+    pl::g_bench_b = false;
 }
 
 // ---- what a hook costs where it sits in the replay: off (the flag clear) and on ----

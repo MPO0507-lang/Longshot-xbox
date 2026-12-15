@@ -68,7 +68,8 @@ def source_checks():
     switch = (VK / "vk_draw_mesh_batch.cpp").read_text(encoding="utf-8")   # (the batch's switch, moved out of vk_draw.cpp)
     require('#include "mesh_batch.h"' in draw, "vk_draw.cpp: mesh_batch.h not included")
     on = block(switch, "bool mesh_batch_on() {")
-    in_order(on, ["if (!dev.policy.mesh_batch) return false;", 'if (!mesh_batch_members() && !perf_lines::bench_b("mesh_batch")) return false;', "return !tools && !dump_on() && !rec::on();"],
+    in_order(on, ["if (!dev.policy.mesh_batch) return false;", "if (tools || dump_on() || rec::on()) return false;",
+                  'return mesh_batch_members() || perf_lines::bench_b("mesh_batch");'],
              "mesh_batch_on (MoltenVK only, the switch or the bench's B arm, no dump, recorder thread or parallel replay)")
     members = block(switch, "int mesh_batch_members() {")
     require('static const int n = [] {' in members and 'getenv("RX_VK_MESH_BATCH")' in members and "mesh_batch::parse_members" in members,
@@ -112,7 +113,7 @@ def source_checks():
     # (MeshBatch: begin_pass's segment is the batch's; where it is not, the rendering is begun in cmd right there)
     bp = block(draw, "void begin_pass(VkCommandBuffer cmd")
     in_order(bp, ["pass_start_barrier(cmd);", "const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;",
-                  "perf_pass_begins(rec, at);", "gprof_begin(rec);", "ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;",
+                  "perf_pass_begins(rec, at, ca, at.depth ? depth_clear_aspect : 0);", "gprof_begin(rec);", "ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;",
                   "if (rec == cmd) vkCmdBeginRendering(cmd, &ri);", "ps.open = true;"], "begin_pass")
     op = block(draw, "bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingInfo& ri) {")
     in_order(op, ["!mesh_batch_opens || cmd != rec_cmd || !cur || at.has_block_images", "!mesh_batch_on()", "!desc_carry(VK_NULL_HANDLE, false)",

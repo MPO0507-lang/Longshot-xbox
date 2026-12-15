@@ -285,6 +285,14 @@ inline void pass_clear(int slot, bool whole, uint64_t bytes, uint64_t tex) {
     g.dead_load_bytes.fetch_add((int64_t)bytes, std::memory_order_relaxed);
     discard_cleared(tex);
 }
+/// A clear the open pass's load op made (slot: colour i, depth 8; whole: every texel and aspect): rewritten before any draw, as a
+/// whole leading clear is, but nothing was loaded for it (not a dead load)
+inline void pass_load_op_clear(int slot, bool whole, uint64_t tex) {
+    tls.any_clear = true;
+    if (!whole || slot < 0 || slot > 8) return;
+    tls.cleared |= (uint16_t)(1u << slot);
+    discard_cleared(tex);
+}
 struct DrawFacts {
     bool index8 = false, fan = false, occ = false, fallback = false, writes_memory = false;
 };

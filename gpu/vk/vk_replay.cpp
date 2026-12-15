@@ -3470,8 +3470,9 @@ void split_part(VkCommandBuffer& cmd) {
     // (asked for in another command buffer of the submission: what maybe_split refuses is refused here too, and it asks
     // again at the next draw it would cut after)
     if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
-    perf_lines::why(perf_lines::PassEnd::PartSplit);
     if (fallback_batch_pending()) fallback_batch_flush(cmd);   // (RX_VK_FALLBACK_OVERLAP: its draws go out in this part)
+    // (said after the flush: a pass it ends is not this split's)
+    perf_lines::why(perf_lines::PassEnd::PartSplit);
     end_pass(cmd);
     // (a part's end does not write the stream's uniform updates recorded so far into guest memory, nor start a new window
     // of them: the submission's last part writes them all, as an unsplit submission does (finish_recording). A uniform binding is not what changes: one overlapping an update gets an overlay copy built

@@ -8721,27 +8721,39 @@ bool pending_targets_match(const PendingClears& p, const Targets& b) {
 }
 
 /// (PerfInstr: RX_VK_PERF_LINES L1, L2, L4; RX_VK_GPU_TIMELINE T1) a pass begins on at: its attachments' key and the bytes loading
-/// them reads (and storing them writes), the discarded targets it takes up, its span
-void perf_pass_begins(VkCommandBuffer cmd, const Targets& at) {
+/// them reads (and storing them writes), the discarded targets it takes up, its span. ca / depth_cleared: its colour attachments'
+/// load ops, and the depth aspects its load ops clear: a clear there (the deferred clears, RX_VK_CLEAR_LOAD_OP) loads nothing
+void perf_pass_begins(VkCommandBuffer cmd, const Targets& at, const VkRenderingAttachmentInfo* ca, VkImageAspectFlags depth_cleared) {
     if (perf_lines::lines()) {
+        uint8_t cleared = 0;
+        for (int i = 0; i < at.n; i++)
+            if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) cleared |= (uint8_t)(1u << i);
         const uint64_t area = (uint64_t)at.width * at.height * std::max<uint32_t>(1, (uint32_t)at.samples);
         uint64_t key = perf_lines::mix((uint64_t)at.width << 32 | at.height, (uint64_t)(uintptr_t)at.depth_view), bytes = 0;
         uint64_t mem[9];
         int n = 0;
         bool unknown = false;
+        const VkImageAspectFlags every = at.depth ? (depth_aspect(at.depth_format) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
+                                                    (has_stencil(at.depth_format) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0) : 0;
+        const bool depth_whole = at.depth && every && (depth_cleared & every) == every;
         for (int i = 0; i < at.n; i++) {
             key = perf_lines::mix(key, (uint64_t)(uintptr_t)at.color_view[i]);
             if (!at.color_view[i]) continue;
             const uint32_t b = perf_lines::texel_bytes((uint32_t)at.color_format[i]);
-            unknown |= !b, bytes += area * b;
+            unknown |= !b;
+            if (!(cleared >> i & 1)) bytes += area * b;   // (a load op that clears reads nothing)
             if (at.color[i]) mem[n++] = at.color[i]->gpu;
         }
         if (at.depth) {
             const uint32_t b = perf_lines::texel_bytes((uint32_t)at.depth_format);
-            unknown |= !b, bytes += area * b;
+            unknown |= !b;
+            if (!depth_whole) bytes += area * b;
             mem[n++] = at.depth->gpu;
         }
         perf_lines::discard_attach(mem, n, perf_lines::pass_begin(key, bytes, unknown));
+        for (int i = 0; i < at.n; i++)
+            if (cleared >> i & 1 && at.color_view[i]) perf_lines::pass_load_op_clear(i, true, at.color[i] ? at.color[i]->gpu : 0);
+        if (depth_cleared && at.depth) perf_lines::pass_load_op_clear(8, depth_whole, at.depth->gpu);
     }
     if (perf_timeline_on()) {
         perf_lines::Shape sh;
@@ -8772,7 +8784,6 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
         same = pass_keeps(ps, at) && !depth_clear_aspect && !color_clear_mask;
     }
     if (same) return;
-    perf_lines::why(perf_lines::PassEnd::TargetChange);
     int consumed_clears = 0;
     if (ps.pending.active && !depth_clear_aspect && !color_clear_mask && pending_targets_match(ps.pending, at)) {
         ps.pending.active = false;   // (read in place, no copy: nothing writes it again before this pass has begun)
@@ -8782,6 +8793,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
         depth_clear_val = ps.pending.ds_val;
         consumed_clears = ps.pending.count;
     }
+    perf_lines::why(perf_lines::PassEnd::TargetChange);
     end_pass(cmd);
     if (at.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice loads)");
@@ -8848,7 +8860,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     // (MeshBatch: the fallback draw's pass opened in a segment, its rendering begun in cmd at the emission. The span and the gprof pass
     // asked of the segment are none (neither knows it): mesh_batch_emit begins them in cmd)
     const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;
-    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_pass_begins(rec, at);
+    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_pass_begins(rec, at, ca, at.depth ? depth_clear_aspect : 0);
     gprof_begin(rec);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
@@ -10506,13 +10518,17 @@ void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char*
 }
 void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
-    if (perf_lines::lines()) [[unlikely]] perf_lines::pass_end(ps.open);   // (PerfInstr L1, L2, L3, L6: why it ends, before the open check)
     if (ps.pending.active) {
+        // (PerfInstr L1: the clear-only pass is begun here and ended below; begin_pass says a reason of its own for the end_pass it
+        // makes, with nothing open, so this end's reason is kept across it and counted where the clears' pass really ends)
+        const perf_lines::PassEnd said = perf_lines::tls.said;
         ps.pending.active = false;   // (read in place, no copy: begin_pass's own end_pass finds none waiting, and nothing writes it)
         const PendingClears& pend = ps.pending;
         begin_pass(cmd, pend.at, pend.ds_aspect, pend.ds_val, pend.color_mask, pend.color_val);
         ps.clears += pend.count;
+        perf_lines::tls.said = said;
     }
+    if (perf_lines::lines()) [[unlikely]] perf_lines::pass_end(ps.open);   // (PerfInstr L1, L2, L3, L6: why it ends, before the open check)
     if (!ps.open) return;
     mesh_batch_owed = false;   // (MeshBatch: the pass end this draw owed is this one)
     // (MeshBatch: a batch's pass emitted into its primary first; then the rendering ended there, and what the segments had bound carried)
