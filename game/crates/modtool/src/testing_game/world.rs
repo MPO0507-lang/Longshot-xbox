@@ -303,6 +303,8 @@ thread_local! {
     static PICKUP: std::cell::RefCell<PickUp> = std::cell::RefCell::new(PickUp::default());
     /// Rupees added since the last frame, put into the wallet at the next (the pouch's add has no world at hand).
     static WALLET_ADDS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    /// The most Link holds of an item (`game.setMost`): an add past it is taken and adds what fits.
+    static MOST: std::cell::RefCell<HashMap<String, i32>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// A rupee's worth, for the fake wallet (a test's choice of values: green 1, blue 5, red 20, any other 50).
@@ -442,14 +444,21 @@ fn gift_action(cell: u64, text: u64, delta: i32) -> (u64, i32) {
 }
 
 /// The pouch's add (`delta` > 0, its sites hit: x1 the cell holding the name's pointer, w3 the count, w4 the game's
-/// reason) or remove (down to none).
+/// reason) or remove (down to none). An add past the most Link holds of the item (`game.setMost`) adds what fits, and
+/// is reported added all the same, as the game's add of ammunition past its bag.
 fn pouch_add(cell: u64, text: u64, name: &str, delta: i32, reason: game_core::items::Reason) {
     let n = held(name);
     // (a rupee goes to the wallet, as the game's: its pouch count stays 0, while the add is reported)
     if name.starts_with("Obj_Rupee_") {
         WALLET_ADDS.set(WALLET_ADDS.get() + i64::from(delta.max(0)) * rupee_worth(name));
     } else {
-        POUCH.with_borrow_mut(|p| p.insert(name.to_owned(), (n + delta).clamp(0, game_core::layout::items::COUNT_MAX)));
+        let mut to = (n + delta).clamp(0, game_core::layout::items::COUNT_MAX);
+        if delta > 0
+            && let Some(most) = MOST.with_borrow(|m| m.get(name).copied())
+        {
+            to = to.min(most.max(n));
+        }
+        POUCH.with_borrow_mut(|p| p.insert(name.to_owned(), to));
     }
     if delta <= 0 {
         return;
@@ -984,6 +993,7 @@ impl World {
     /// game-core's game-call boundary: its counts by name, not the game's pouch in memory.)
     fn make_items(&mut self) {
         POUCH.with_borrow_mut(HashMap::clear);
+        MOST.with_borrow_mut(HashMap::clear);
         // (a test that ended before its rupees reached the wallet leaves none for the next world)
         WALLET_ADDS.set(0);
         let pouch = self.alloc(0x4000);
@@ -1589,6 +1599,15 @@ impl World {
     /// How many of an item Link holds, set without an event (`game.setHeld`).
     pub fn set_held(name: &str, count: i32) {
         POUCH.with_borrow_mut(|p| p.insert(name.to_owned(), count));
+    }
+
+    /// The most Link holds of an item (`game.setMost`; `None`: no most), as the game's bag holds its ammunition: the
+    /// pouch's add past it is taken and adds what fits.
+    pub fn set_most(name: &str, most: Option<i32>) {
+        MOST.with_borrow_mut(|m| match most {
+            Some(n) => m.insert(name.to_owned(), n),
+            None => m.remove(name),
+        });
     }
 
     fn container(&mut self, kind: FlagKind) -> Option<&mut Container> {

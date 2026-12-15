@@ -1147,6 +1147,9 @@ declare module "longshot/testing" {
     checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;
     takeItem(item: string, count?: number, reason?: ItemReason): this;
     setHeld(item: string, count: number): this;
+    /** The most Link holds of the item (`null`, or left out: no most), as the game's bag holds its ammunition: the
+     *  pouch's add past it is taken and adds what fits (none when he holds that many). */
+    setMost(item: string, most?: number | null): this;
     /** Before start(): what `version` says for the session. */
     setVersion(partial: Partial<Omit<Version, "api">>): this;
     hasFeature(name: string): boolean;

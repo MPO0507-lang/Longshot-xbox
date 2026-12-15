@@ -1395,6 +1395,10 @@
         call("setHeld", { item, count });
         return self();
       },
+      setMost(item, most = null) {
+        call("setMost", { item, most });
+        return self();
+      },
       removeActor(key) {
         call("removeActor", key);
         return self();
