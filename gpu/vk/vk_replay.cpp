@@ -1460,6 +1460,7 @@ struct PartSubmit {
     bool uploads, signal_value, upload_begun;
 };
 void post_part_submit(const PartSubmit& s);   // (below)
+Texture* bench_hash_tex = nullptr;   // (PerfInstr B1, bench_replay: the texture whose copy the next submit_recording makes)
 void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at = 0) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("submit_recording");
@@ -1486,6 +1487,8 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     if (up_rec == &r) up_rec = nullptr;
     gprof_submitted(r.slot, uploads || r.upload_idx > 0);
     gpu_time_end(r);
+    // (PerfInstr B1: the hash's copy after the end timestamp, out of the replay's GPU time; full_barrier keeps it after the replay)
+    if (bench_hash_tex) perf_bench_copy(bench_hash_tex, r.cmd), bench_hash_tex = nullptr;
     host_read_barrier(r.cmd);
     if (!rec::parts_wanted()) {   // (RX_VK_RECORDER_PARTS: the recorder ends it instead, part_submit)
         if (upload_begun) vkEndCommandBuffer(r.upload);
@@ -3669,7 +3672,7 @@ void bench_replay(const CapturedSubmit& submit, Texture* hash_tex = nullptr) {
     flush_ub_updates(r.cmd);
     memory_end_submission(r.cmd, r.part);
     full_barrier(r.cmd);
-    if (hash_tex) perf_bench_copy(hash_tex, r.cmd);   // (PerfInstr B1: the window texture after the frame, read once it is done)
+    bench_hash_tex = hash_tex;   // (PerfInstr B1: the window texture after the frame, copied after the recording's end timestamp)
     submit_recording(r, false);
     rec_close();
 }
@@ -3723,14 +3726,16 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
     prof_full++;   // (every phase timed, not one draw in eight: the A/B differences are small)
     std::memcpy(prof0, prof_ns, sizeof prof0);
     const size_t ub_before = ub_updates.size();
-    // (the idle waits the renderer's, under the queues' locks: a headset session's queue is the OpenXR runtime's)
+    // (the idle waits the renderer's, under the queues' locks: a headset session's queue is the OpenXR runtime's. Each sends
+    // the held batch first (batch_submits, on by default with RADV): a replay's last recordings may still be held there, their
+    // timestamps and the hash's copy unwritten. A replay's results are read only once its wait succeeded)
     const auto idle = [] {
         std::lock_guard qk(dev.present_mu);
-        device_wait_idle_locked();
+        return device_idle_for_probe_locked();
     };
-    idle();
-    gpu_time_collect_all();   // (the frame's own recordings: not the replays')
-    for (int i = 0; i < times; i++) {
+    bool idle_ok = idle();
+    if (idle_ok) gpu_time_collect_all();   // (the frame's own recordings: not the replays')
+    for (int i = 0; i < times && idle_ok; i++) {
         perf_bench(true, ab && i >= block && i < 2 * block);
         ub_updates.resize(ub_before);   // (the last time's uniform updates are written: as if pruned)
         ub_active_recompute();
@@ -3738,7 +3743,7 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
         const auto t0 = std::chrono::steady_clock::now();
         for (size_t k = 0; k < frame_submits.size(); k++) bench_replay(frame_submits[k], k + 1 == frame_submits.size() ? tex : nullptr);
         ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-        idle();
+        if (!(idle_ok = idle())) break;
         gpu_time_collect_all();
         gpu.push_back((st_gpu_ns - g0) / 1e6);
         hashes.push_back(perf_bench_read());
@@ -3748,6 +3753,10 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
     int64_t draws1 = 0;
     draw_stats(&draws1, &sk, &di, &pl);
     replayed_hold = 0;
+    if (!idle_ok) {   // (a replay's results unread: no median and no verdict from part of them)
+        logf("vk: bench: the device's idle wait failed after %zu of %d replays: no results", gpu.size(), times);
+        return;
+    }
     std::vector<double> sorted = ms;
     std::sort(sorted.begin(), sorted.end());
     double sum = 0;
