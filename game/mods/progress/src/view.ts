@@ -309,10 +309,11 @@ export function onFrame(f: Frame, at: readonly [number, number, number]): [numbe
  *  its `MapIconFacilityIsOpen`), in the area's maps */
 export const DOORS: Readonly<Record<string, string>> = (() => {
   const at: Record<string, string[]> = {
-    Market_HappyMaskShop_FirstTalk: ["trade.market.happy_mask_shop_pay_for_the_keaton_mask",
-      "trade.market.happy_mask_shop_pay_for_the_skull_mask", "trade.market.happy_mask_shop_pay_for_the_spooky_mask",
+    Market_HappyMaskShop_FirstTalk: ["trade.market.happy_mask_shop_borrow_the_keaton_mask",
+      "trade.market.happy_mask_shop_pay_for_the_keaton_mask", "trade.market.happy_mask_shop_borrow_the_skull_mask",
+      "trade.market.happy_mask_shop_pay_for_the_skull_mask", "trade.market.happy_mask_shop_borrow_the_spooky_mask",
+      "trade.market.happy_mask_shop_pay_for_the_spooky_mask", "trade.market.happy_mask_shop_borrow_the_bunny_hood",
       "trade.market.happy_mask_shop_pay_for_the_bunny_hood", "trade.market.trade_5_of_8_mask_of_truth",
-      "trade.market.trade_6_of_8_goron_mask", "trade.market.trade_7_of_8_zora_mask", "trade.market.trade_8_of_8_gerudo_mask",
       "quest.market.happy_mask_shopkeeper"],
     Market_MiniGame_HitTarget_FirstTalk: ["minigame.market.castle_town_shooting_gallery"],
     Market_MiniGame_BombchuBowling_FirstTalk: ["minigame.market.bombchu_bowling_level_1",
