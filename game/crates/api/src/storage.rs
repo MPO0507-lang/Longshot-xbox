@@ -138,6 +138,17 @@ pub enum Note {
 /// What became of a save slot's playthrough, for the items' grant queue (`services::items`), in the notes' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotChange {
+    /// Do not reassign or replay these deliveries until the file is published or discarded.
+    Staged {
+        /// Destination file.
+        slot: i32,
+        /// Start of the playthrough.
+        start: u64,
+        /// Last included observation.
+        through: u64,
+    },
+    /// The staged file was abandoned.
+    Released(i32),
     /// A load or a return to title ended the previous playthrough.
     Loaded,
     /// A successful write, after any change of slot. Only grants delivered
@@ -756,7 +767,7 @@ struct Inner {
     // Compare actual screen updates. The inferred title mode can lag file select.
     title_screen_at: i64,
     player_at: i64,
-    asked_title: Option<i64>,
+    requested_at: i64,
     loaded_pending: bool,
     loaded_slot: Option<i32>,
     save_serial: u32,
@@ -1057,7 +1068,7 @@ impl Inner {
         match n {
             Note::Request => {
                 self.saving = true;
-                self.asked_title = Some(self.title_screen_at);
+                self.requested_at = at_ns;
                 self.asked_ns = Some(at_ns);
                 self.grant_request = Some(cut);
                 let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
@@ -1129,6 +1140,7 @@ impl Inner {
                 self.staged_grants.retain(|&(s, _)| s != slot);
                 let snapshot = self.grant_request.take().unwrap_or(cut);
                 self.staged_grants.push((slot, snapshot));
+                self.slot_changed(SlotChange::Staged { slot, start: snapshot.play, through: snapshot.through });
                 // (the save's snapshot in the undo journal: its request's; with no request waiting (the pause menu's
                 // Save) the game as it is at its file's close, every write made so far marked as a request now would)
                 if let Some(j) = journal {
@@ -1142,6 +1154,7 @@ impl Inner {
                 }
             }
             Note::Unstaged(slot) | Note::Removed(slot) => {
+                self.slot_changed(SlotChange::Released(slot));
                 self.staged_grants.retain(|&(s, _)| s != slot);
                 self.closed_saves.retain(|&(s, _)| s != slot);
                 // Removing an older staged file must leave the next request intact.
@@ -1168,9 +1181,19 @@ impl Inner {
                 let playing = if self.title_screen_at == 0 {
                     self.saving
                 } else {
-                    self.player_at > self.title_screen_at
-                        || (self.saving && self.asked_title == Some(self.title_screen_at))
+                    self.player_at > self.title_screen_at || (self.saving && self.requested_at >= self.title_screen_at)
                 };
+                // A request can be queued before file select and drained afterwards.
+                // Even if title cleared the working slot, discard the older pending snapshot.
+                if !playing && self.requested_at < self.title_screen_at {
+                    self.grant_request = None;
+                    self.asked_save = None;
+                    self.asked_ns = None;
+                    self.saving = false;
+                    for store in &mut self.stores {
+                        store.pending = None;
+                    }
+                }
                 if playing || self.cur_slot.is_none_or(|c| c == slot) {
                     return;
                 }
@@ -1335,7 +1358,7 @@ impl Storage {
             title_seen: false,
             title_screen_at: 0,
             player_at: 0,
-            asked_title: None,
+            requested_at: 0,
             loaded_pending: false,
             loaded_slot: None,
             save_serial: 0,
@@ -1907,7 +1930,12 @@ mod tests {
         assert_eq!(s.slot(&main), Some(1));
         assert!(matches!(
             s.take_slot_changes(&main).as_slice(),
-            [SlotChange::Loaded, SlotChange::Copied { from: 0, to: 1 }, SlotChange::Committed { slot: 1, .. }]
+            [
+                SlotChange::Loaded,
+                SlotChange::Staged { slot: 1, .. },
+                SlotChange::Copied { from: 0, to: 1 },
+                SlotChange::Committed { slot: 1, .. }
+            ]
         ));
         assert!(disk.text("/u/modstore/save/0001/slot_01/a~b.json").unwrap().contains("\"k\":1"));
         // (a slot made with no save asked for is still a new game there)

@@ -169,15 +169,17 @@ slot. After a save is loaded, nothing is given until the game has said which slo
 What happens to a slot's grants follows its playthrough:
 
 - **Deleted, or a new game made or saved over it**: the old playthrough's keys are forgotten there (a key sent again
-  is given to the new one), and its grants still waiting go to no slot, so they reach whatever is played next.
+  is given to the new one), and ordinary waiting grants move to the next playthrough. A pending copy of a reward
+  already saved elsewhere is retired when its original slot goes away. Two pending copies of the same reward
+  become one if they meet in the same slot.
 - **The played game saved into another slot** (a copy): the keys it knows, and the grants given since its last save,
   go with it to that slot; the slot it came from keeps its own, and is given again what its file does not have. Grants
   still waiting stay with the slot they were sent to.
 - **A queue from before grants had slots**: its saved keys are known in every slot, so nothing granted before is
   granted twice in any of them.
 
-These follow what the game tells of its save files (Preview: a slot deleted, a new game and a copy are not yet
-checked in the game).
+These rules follow the game's save notifications. A pause-menu copy and reload have been checked in game on
+Windows. Deletion and starting a new game still need in-game checks.
 
 ## In the fake game
 

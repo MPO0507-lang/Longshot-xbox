@@ -153,6 +153,8 @@ pub struct Grant {
     // A queued fallback belongs to an older save. Each bit names a slot that
     // already contains the reward and can safely replace that older save.
     rollback: u128,
+    // In-flight files containing this delivery. Only meaningful within this process.
+    staged: u128,
     // Copies of an unkeyed grant may both be pending. This local row id
     // distinguishes them from unrelated grants of the exact same item.
     pair: u64,
@@ -186,6 +188,7 @@ impl Grant {
             given_at: 0,
             delivered: 0,
             rollback: 0,
+            staged: 0,
             pair: 0,
             told_full: false,
             from_tests: false,
@@ -320,6 +323,7 @@ impl GrantCheckpoint {
             row.slot = g.slot;
             row.delivered = g.delivered;
             row.rollback = g.rollback;
+            row.staged = g.staged;
             row.pair = g.pair;
             saved.grants.push(row);
         }
@@ -520,7 +524,7 @@ impl ItemsService {
             }
             match parse_line(line) {
                 Some(mut g) if self.grants.len() < GRANTS_MAX => {
-                    if g.state == GrantState::Queued && g.slot.is_some() {
+                    if g.state == GrantState::Queued {
                         g.rollback = rollback;
                         if g.key.is_empty() {
                             g.pair = pair;
@@ -569,7 +573,7 @@ impl ItemsService {
     /// key there is dropped instead, unless the one bound is a test's and that row the mod's own: the mod's row stays
     /// (it alone goes in the file) beside the test's until the test run ends.
     fn bind(&mut self, slot: i32) {
-        self.bind_matching(slot, |_| true);
+        self.bind_matching(slot, |g| g.staged == 0);
     }
 
     fn bind_matching(&mut self, slot: i32, include: impl Fn(&Grant) -> bool) {
@@ -583,7 +587,9 @@ impl ItemsService {
             let g = &self.grants[i];
             // (a test's row makes no grant of the mod's own known: it goes when the run ends, and is never in the file)
             let same = |o: &Grant| {
-                !g.key.is_empty() && o.owner == g.owner && o.key == g.key && (g.from_tests || !o.from_tests)
+                o.owner == g.owner
+                    && (g.from_tests || !o.from_tests)
+                    && ((!g.key.is_empty() && o.key == g.key) || (g.pair != 0 && o.pair == g.pair))
             };
             if g.state == GrantState::Queued {
                 if self.grants.iter().any(|o| same(o) && knows(o.slot, Some(slot))) {
@@ -683,10 +689,24 @@ impl ItemsService {
             }
         };
         match c {
+            C::Staged { slot, start, through } => {
+                for g in &mut self.grants {
+                    g.staged &= !(1 << slot);
+                    if start < g.delivered && g.delivered <= through {
+                        g.staged |= 1 << slot;
+                    }
+                }
+            }
+            C::Released(slot) => {
+                for g in &mut self.grants {
+                    g.staged &= !(1 << slot);
+                }
+            }
             C::Loaded => {
                 self.dirty |= self.given_back(true).0 > 0;
             }
             C::Late { from, slot, start, through } => {
+                self.slot_changed(C::Released(slot));
                 // Loaded has requeued unsaved rewards. Only the ones delivered
                 // during the outgoing playthrough and before this cut were saved.
                 for g in &mut self.grants {
@@ -706,12 +726,16 @@ impl ItemsService {
                 self.commit_grants(slot, through);
             }
             C::Committed { slot, through } => {
+                self.slot_changed(C::Released(slot));
                 if self.grants.iter().any(|g| g.slot.is_none()) {
                     self.bind(slot);
                 }
                 self.commit_grants(slot, through);
             }
             C::Gone(s) | C::New(s) => {
+                if matches!(c, C::Gone(_)) {
+                    self.slot_changed(C::Released(s));
+                }
                 for g in &mut self.grants {
                     if g.rollback & (1 << s) != 0 {
                         g.rollback &= !(1 << s);
@@ -902,8 +926,9 @@ struct Granting<'a> {
 
 impl Granting<'_> {
     fn may_give(&self, g: &Grant) -> bool {
-        self.mods.iter().any(|m| m.as_str() == g.owner)
-            || g.setup_run.is_some_and(|run| self.setup.iter().any(|(m, r)| *r == run && m.as_str() == g.owner))
+        g.staged == 0
+            && (self.mods.iter().any(|m| m.as_str() == g.owner)
+                || g.setup_run.is_some_and(|run| self.setup.iter().any(|(m, r)| *r == run && m.as_str() == g.owner)))
     }
 }
 
@@ -2366,6 +2391,30 @@ mod tests {
         let mut last = reopen_grants(&disk);
         last.bind(1);
         assert_eq!(rows(&last), [("", 'q', Some(1))]);
+    }
+
+    #[test]
+    fn review_save_replay_waits_for_the_older_delivery_to_commit_or_cancel() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let ids = [ModId::new("me/mod")];
+        let giving = Granting { mods: &ids, setup: &[] };
+        for publish in [false, true] {
+            let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+            let mut s = playing_with_one_grant(&main, &disk, "first");
+            let notes = s.storage.get_mut().notes();
+            notes.note(Note::Staged(1));
+            notes.note(Note::Read(2));
+            s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+            s.items_step(&main, &mut Told::default());
+            assert!(!giving.may_give(&s.items.get_mut().grants[0]));
+            notes.note(if publish { Note::Written(1) } else { Note::Removed(1) });
+            s.storage.get_mut().frame(&main, 1, Some(false), s.journal.get_mut());
+            s.items_step(&main, &mut Told::default());
+            let it = s.items.get_mut();
+            assert!(giving.may_give(&it.grants[0]));
+            assert_eq!(rows(it).contains(&("first", 's', Some(1))), publish);
+        }
     }
 
     #[test]
