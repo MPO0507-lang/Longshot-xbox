@@ -440,7 +440,6 @@ mod tests {
     /// A map of the mod's takes the scene made for its plants: a `FoliageScene` of its params would leave them unused.
     #[test]
     fn a_map_with_plants_refuses_a_foliage_scene_of_its_own() {
-        let f = game(turf().write());
         let mut c = Content::new("a/b", "");
         let glade = c
             .declare(
