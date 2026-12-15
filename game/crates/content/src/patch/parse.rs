@@ -1417,7 +1417,7 @@ mod tests {
         ] {
             assert_eq!(
                 bad(op),
-                "op 1: \"group\": true goes with an add op and \"value\", the group (an object): no path, rail or link",
+                "op 1: \"group\": true goes with an add op, \"hash\" and \"value\", the group (an object): no path, rail, link or where",
                 "{op}"
             );
         }
