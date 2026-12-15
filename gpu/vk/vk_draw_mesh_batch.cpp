@@ -173,9 +173,10 @@ int mesh_batch_members() {
 /// thread, no parallel replay), and none of the tools that record work around a pass (dumps, probes, draw statistics, a pass a draw)
 bool mesh_batch_on() {
     if (!dev.policy.mesh_batch) return false;
-    if (!mesh_batch_members() && !perf_lines::bench_b("mesh_batch")) return false;
     static const bool tools = probe_on() || getenv("RX_VK_DRAW_STATS") || env_on("RX_VK_BARRIER_EVERY_DRAW");
-    return !tools && !dump_on() && !rec::on();
+    if (tools || dump_on() || rec::on()) return false;
+    // (the bench's B arm asked last: only where it turns batching on, perf_lines::bench_b's count)
+    return mesh_batch_members() || perf_lines::bench_b("mesh_batch");
 }
 /// The members a batch may hold
 int mesh_batch_most() {

@@ -228,7 +228,12 @@ void perf_start() {
     if (const char* e = getenv("RX_VK_GPU_TIMELINE")) perf_lines::g_timeline = std::clamp(atoi(e), 0, 2);
     if (const char* e = getenv("RX_VK_BENCH_AB")) {
         snprintf(perf_lines::g_bench_ab, sizeof perf_lines::g_bench_ab, "%s", e);
-        if (char* c = strchr(perf_lines::g_bench_ab, ':')) *c = 0, perf_lines::g_bench_ab_value = atoll(c + 1);
+        const char* c = strchr(perf_lines::g_bench_ab, ':');
+        if (c) perf_lines::g_bench_ab[c - perf_lines::g_bench_ab] = 0, perf_lines::g_bench_ab_value = atoll(c + 1);
+        if (const char* why = perf_lines::bench_ab_invalid(perf_lines::g_bench_ab, c != nullptr, perf_lines::g_bench_ab_value)) {
+            logf("vk: RX_VK_BENCH_AB=%s: %s: no B arm", e, why);
+            perf_lines::g_bench_ab[0] = 0, perf_lines::g_bench_ab_value = 0;
+        }
     }
     if (perf_lines::g_lines)
         logf("vk: RX_VK_PERF_LINES=1: pass ends, attachment traffic, MoltenVK's splits, NVN's discards and mesh fallback runs every "

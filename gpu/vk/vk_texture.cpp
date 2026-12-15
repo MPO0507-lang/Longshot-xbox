@@ -5192,8 +5192,9 @@ void barrier_stats(int64_t* made, int64_t* left_out) {
 // start barrier, then a dispatch's, were two or three in a row. RX_VK_BARRIER_DEDUPE_OFF=1: all recorded, as before.
 void full_barrier(VkCommandBuffer cmd, const char* why) {
     static const bool off = env_on("RX_VK_BARRIER_DEDUPE_OFF");
-    const bool dedupe = !off && !perf_lines::bench_b("dedupe_off");   // (the count and the last barrier are the recording thread's own: vk_work.h)
-    if (dedupe && cmd == last_barrier_cmd && work_epoch == last_barrier_epoch) {
+    // (the count and the last barrier are the recording thread's own: vk_work.h. The bench's B arm asked last: only where it
+    // changes what is recorded, perf_lines::bench_b's count)
+    if (!off && cmd == last_barrier_cmd && work_epoch == last_barrier_epoch && !perf_lines::bench_b("dedupe_off")) {
         st_barriers_left_out.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -5270,8 +5271,8 @@ void pass_start_barrier(VkCommandBuffer cmd) {
         if (on) logf("vk: RX_VK_PASS_BARRIER=full: every draw pass starts with a full barrier");
         return on;
     }();
-    if (always_full || perf_lines::bench_b("pass_barrier") || other_work_since_barrier || cmd != last_barrier_cmd ||
-        work_epoch == last_barrier_epoch) {
+    if (always_full || other_work_since_barrier || cmd != last_barrier_cmd || work_epoch == last_barrier_epoch ||
+        perf_lines::bench_b("pass_barrier")) {   // (the bench's B arm asked last: only where it changes the barrier)
         full_barrier(cmd, "barrier (pass start)");
         return;
     }

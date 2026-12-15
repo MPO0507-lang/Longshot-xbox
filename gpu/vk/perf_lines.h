@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -674,8 +675,22 @@ private:
 inline thread_local bool g_bench_b = false;   // (this thread is replaying the bench's B arm now: the display thread's commands never see it)
 inline char g_bench_ab[32] = "";   // (RX_VK_BENCH_AB=<name>[:<value>]: the name)
 inline int64_t g_bench_ab_value = 0;   // (and its value: chunk:60's 60)
-/// The bench's B arm asks for name now (a switch the code under test reads each time it decides)
-inline bool bench_b(const char* name) { return g_bench_b && !std::strcmp(g_bench_ab, name); }
+inline thread_local int64_t g_bench_b_took = 0;   // (times bench_b said yes on this thread: the B arm changed a decision)
+/// The bench's B arm asks for name now (a switch the code under test reads each time it decides). Each caller asks last, only
+/// where a yes changes what is recorded, so g_bench_b_took counts the decisions B changed: 0 after B's replays, nothing exercised
+inline bool bench_b(const char* name) {
+    const bool b = g_bench_b && !std::strcmp(g_bench_ab, name);
+    if (b) g_bench_b_took++;
+    return b;
+}
+/// RX_VK_BENCH_AB's name and value: one the code under test reads (pass_barrier, dedupe_off, mesh_batch with no value; chunk with
+/// a value over 0). nullptr when valid, else why not
+inline const char* bench_ab_invalid(const char* name, bool has_value, int64_t value) {
+    if (!std::strcmp(name, "chunk")) return has_value && value > 0 ? nullptr : "chunk needs a part length over 0 (chunk:<n>)";
+    for (const char* n : {"pass_barrier", "dedupe_off", "mesh_batch"})
+        if (!std::strcmp(name, n)) return has_value ? "this name takes no value" : nullptr;
+    return "not a name the code under test reads (pass_barrier, dedupe_off, chunk:<n>, mesh_batch)";
+}
 /// 64-bit FNV-1a: the bench's hash of the window texture's bytes
 inline uint64_t fnv1a(const uint8_t* p, size_t n, uint64_t h = 0xCBF29CE484222325ull) {
     for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;

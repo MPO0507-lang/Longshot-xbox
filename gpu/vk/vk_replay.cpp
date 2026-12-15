@@ -3197,9 +3197,9 @@ void maybe_split(VkCommandBuffer& cmd) {
     const int index = mode == 5 && can_split && rec_parts >= 2 && part_work + 1 >= kPartMin
         ? feedback_index(rec_cur->part, rec_parts) : rec_parts;
     // (PerfInstr B1: RX_VK_BENCH_AB=chunk:<n> gives the bench's B arm a part length of its own)
-    const int64_t bench = perf_lines::bench_b("chunk") ? perf_lines::g_bench_ab_value : 0;
-    const int64_t need = bench > 0 ? bench
-                                   : part_adaptive_fast::part_threshold(index, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
+    // (asked only where it differs from the part length A uses: perf_lines::bench_b's count)
+    const int64_t a_need = part_adaptive_fast::part_threshold(index, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
+    const int64_t need = perf_lines::g_bench_ab_value != a_need && perf_lines::bench_b("chunk") ? perf_lines::g_bench_ab_value : a_need;
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
@@ -3733,6 +3733,7 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
         std::lock_guard qk(dev.present_mu);
         return device_idle_for_probe_locked();
     };
+    perf_lines::g_bench_b_took = 0;
     bool idle_ok = idle();
     if (idle_ok) gpu_time_collect_all();   // (the frame's own recordings: not the replays')
     for (int i = 0; i < times && idle_ok; i++) {
@@ -3782,6 +3783,13 @@ void bench_frame(int64_t presents, const nvn_tex* shown) {
     bench_block("A", ms, gpu, hashes, 0, block);
     bench_block(arm, ms, gpu, hashes, block, 2 * block);
     bench_block("A again", ms, gpu, hashes, 2 * block, 3 * block);
+    if (!perf_lines::g_bench_b_took) {   // (B ran A's policy: its blocks say nothing about the change)
+        logf("vk: bench: RX_VK_BENCH_AB=%s: no verdict: B changed nothing on this frame (the setting is already in effect, or its "
+             "code is not reached on this setup)", perf_lines::g_bench_ab);
+        return;
+    }
+    logf("vk: bench: RX_VK_BENCH_AB=%s: B changed %lld decisions over its replays", perf_lines::g_bench_ab,
+         (long long)perf_lines::g_bench_b_took);
     const perf_lines::Verdict v = perf_lines::bench_verdict({hashes.begin(), hashes.begin() + block},
                                                             {hashes.begin() + block, hashes.begin() + 2 * block},
                                                             {hashes.begin() + 2 * block, hashes.end()});
