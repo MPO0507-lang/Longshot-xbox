@@ -17,9 +17,6 @@ static uint8_t a64_dirty[A64_DIRTY_PAGES];
 static uint64_t guest_size = A64_DIRTY_PAGES << 12;
 static uint64_t hos_guest_size(void) { return guest_size; }
 static int word_wide_calls, wide_calls, vector_calls, vector256_calls, logged;
-#if defined(__APPLE__)
-static int word_clear_calls, clear_calls;   /* (macOS: the byte walk's tests of 256 marks) */
-#endif
 static char log_line[256];
 void hos_log(const char *fmt, ...) {   /* (not static: unused where the vector walk is not built) */
     va_list ap;
@@ -29,6 +26,13 @@ void hos_log(const char *fmt, ...) {   /* (not static: unused where the vector w
     logged++;
 }
 static int hos_ab_value(const char *name, int normal) { (void)name; return normal; }   /* (host/hos_ab.c: no A/B here) */
+/* (host/mkw_glue.c: the host's fatal allocation path, which collect_in's list takes) */
+static void *hos_xrealloc(void *old, size_t size, const char *what) {
+    void *p = realloc(old, size);
+    if (!p) { printf("out of memory: %s\n", what); exit(2); }
+    return p;
+}
+static void *hos_xmalloc(size_t size, const char *what) { return hos_xrealloc(NULL, size, what); }
 
 /* the seam: a producer's mark published while a page is taken. Both walks take a page with
    __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE); in the code cut out below that call is this function, which takes the
@@ -41,23 +45,9 @@ static inline uint8_t seam_exchange(uint8_t *m, uint8_t v) {
     if (old && ++seam_taken == seam_after) a64_dirty[seam_page] = 1;
     return old;
 }
-#if defined(__APPLE__)
-static void hos_fatal(void *ctx, const char *message) {   /* (collect_in's allocation failures on macOS) */
-    (void)ctx;
-    fprintf(stderr, "%s\n", message);
-    abort();
-}
-#endif
 
 /* the word walk: the source with the vector walk left out */
 #define HOS_MARKS_VECTOR 0
-#if defined(__APPLE__)
-/* (macOS: the byte walk, at the writer's granule: 256 marks a test while none is set, else 32 and 8) */
-#define marks_clear word_marks_clear
-@MARKS_CLEAR@
-#undef marks_clear
-#define marks_clear(m, n) (word_clear_calls += (n) == 256, word_marks_clear(m, n))
-#else
 #define marks_clear_256 word_marks_clear_256
 #include "cut/marks_clear_256.inc"
 #undef marks_clear_256
@@ -67,11 +57,7 @@ static void hos_fatal(void *ctx, const char *message) {   /* (collect_in's alloc
 #define __atomic_exchange_n(m, v, o) seam_exchange((m), (v))
 #include "cut/marks_collect_in.inc"
 #undef collect_in
-#if defined(__APPLE__)
-#undef marks_clear
-#else
 #undef marks_clear_256
-#endif
 #undef HOS_MARKS_VECTOR
 
 /* the walk as built here */
@@ -89,7 +75,6 @@ static void hos_fatal(void *ctx, const char *message) {   /* (collect_in's alloc
 #undef marks_clear_256
 #undef marks_from
 #undef marks_vclear_256
-#endif
 #undef __atomic_exchange_n
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -104,9 +89,7 @@ static size_t plain(const uint64_t (*ranges)[2], int n, const uint8_t *marks, ui
     memcpy(left, marks, A64_DIRTY_PAGES);
     for (int r = 0; r < n; r++) {
         const uint64_t hi = ranges[r][1] < guest_size ? ranges[r][1] : guest_size;
-#if defined(__APPLE__)
-        if (ranges[r][0] >= hi) continue;   /* (an empty range consumes no mark) */
-#endif
+        if (ranges[r][0] >= hi) continue;   /* (an empty range consumes no mark, as collect_in's) */
         uint64_t p1 = (hi + 4095) >> 12;
         if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
         for (uint64_t p = ranges[r][0] >> 12; p < p1; p++)
@@ -267,22 +250,6 @@ static int run(int argc, char **argv) {
         printf("a mark published after each page taken: %ld schedules, both walks take it in the pass if it lies after the page, else leave it\n",
                schedules);
     }
-#if defined(__APPLE__)
-    /* (the steps are taken: 4096 clear marks in 16 tests of 256 in each byte walk, none with the wide step off) */
-    memset(marks, 0, sizeof marks);
-    guest_size = A64_DIRTY_PAGES << 12;
-    ranges[0][0] = 0, ranges[0][1] = 4096ull << 12;
-    word_clear_calls = clear_calls = 0;
-    if (walk(word_collect_in, cranges, 1, got_word) != 0) return 1;
-    if (walk(collect_in, cranges, 1, got) != 0) return 1;
-    (void)want_vector;   /* (no vector walk in a Mac binary) */
-    if (word_clear_calls != (want_wide ? 16 : 0) || clear_calls != (want_wide ? 16 : 0) || word_wide_calls || wide_calls ||
-        vector_calls || vector256_calls) {
-        printf("4096 clear marks: %d and %d byte tests of 256, %d and %d word, %d and %d vector\n", word_clear_calls,
-               clear_calls, word_wide_calls, wide_calls, vector_calls, vector256_calls);
-        return 1;
-    }
-#else
     /* (the steps are taken: 4096 clear marks in 16 tests of 256 in the word walk and in the vector walk, none with a switch
        off; the vector walk's tests of 64 only where fewer than 256 are left) */
     memset(marks, 0, sizeof marks);
@@ -335,7 +302,6 @@ static int run(int argc, char **argv) {
         printf("4096 set marks: %d vector tests of 64, %d of 256\n", vector_calls, vector256_calls);
         return 1;
     }
-#endif
     if (logged != BUILT) {
         printf("the walk was logged %d times\n", logged);
         return 1;
