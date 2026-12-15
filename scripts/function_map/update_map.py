@@ -604,7 +604,7 @@ def code_sizes(maps, fn_of):
             continue
         rows = psym.read_map(p)[1]
         for (x, sym, obj, sec), nxt in zip(rows, rows[1:]):
-            if sec not in ("0001", ".text") or nxt[3] != sec:
+            if sec not in ("0001", ".text") or nxt[3] != sec or nxt[1].startswith("["):   # ([module .plt]: an ELF section's start)
                 continue
             if (d := DIRECT_OBJ.fullmatch(obj)) and (i := fn_of(int(d.group(1), 16))) is not None:
                 rew[i] += nxt[0] - x
@@ -832,6 +832,7 @@ def hot_code(t_code, t_fn, bodies, pc, lab, gidx, part=None):
     size = {k: sum(bodies[k].values()) for k in keys}
     est = lambda k, at: max(LINE * len(at), round(size[k] * float(part[gidx(k[0])])) if part is not None and gidx(k[0]) >= 0 else 0)
     ran = {k: est(k, every[k]) for k in keys}
+    prof = {k: est(k, ()) for k in keys}   # (the play profile's estimate alone: a thread's own lines raise it)
 
     def row(t, fns, time_):
         at = set().union(*fns.values())
@@ -840,7 +841,7 @@ def hot_code(t_code, t_fn, bodies, pc, lab, gidx, part=None):
         return [t, len(at), pages(at), len(game), pages(game),
                 [[num[k], len(v), pc(time_[k])] for k, v in sorted(fns.items(), key=lambda kv: (-len(kv[1]), num[kv[0]]))],
                 sum(est(k, v) for k, v in fns.items()), sum(size[k] for k in fns)]
-    return {"fns": [[lab(k), c, gidx(k), size[(k, c)] or None, ran[(k, c)]] for k, c in keys],
+    return {"fns": [[lab(k), c, gidx(k), size[(k, c)] or None, ran[(k, c)], prof[(k, c)]] for k, c in keys],
             "threads": [row(None, every, time_)] + [row(t, t_code[t], t_fn[t]) for t in sorted(t_code, key=lambda t: (-sum(t_fn[t].values()), t))]}
 
 
@@ -1212,11 +1213,12 @@ def shareable(S):
 
     def hot(H):   # (the game's functions as one row, its lines counted once; a name only the local map can tell is in it too)
         mine = [g >= 0 or bool(GAME_FN.search(k)) or layer_of(c) == "game" for k, c, g, *_ in H["fns"]]
-        to, fns = {}, [[GAME_ROW, "game/lifted", -1] + [sum(f[x] or 0 for f, m in zip(H["fns"], mine) if m) for x in (3, 4)]]
-        for j, (k, c, _, size, ran) in enumerate(H["fns"]):
+        game = [sum(f[x] or 0 for f, m in zip(H["fns"], mine) if m) for x in (3, 4)]
+        to, fns = {}, [[GAME_ROW, "game/lifted", -1, *game, game[1]]]   # (a game row's estimate: its code that runs)
+        for j, (k, c, _, size, ran, *prof) in enumerate(H["fns"]):
             if not mine[j]:
                 to[j] = len(fns)
-                fns.append([pub(k), c, -1, size, ran])
+                fns.append([pub(k), c, -1, size, ran, *prof[:1]])
         rows = []
         for t, n, p, gn, gp, fs, *sums in H["threads"]:
             cpu = round(sum(v for j, _, v in fs if mine[j]), 4)
@@ -1224,7 +1226,8 @@ def shareable(S):
             g = 0
             if lines and t is not None:   # (a thread's own game row: the sizes of its game functions alone)
                 g = len(fns)
-                fns.append([GAME_ROW, "game/lifted", -1] + [sum(H["fns"][j][x] or 0 for j, *_ in fs if mine[j]) for x in (3, 4)])
+                r = sum(max(LINE * m, H["fns"][j][5] if len(H["fns"][j]) > 5 else H["fns"][j][4]) for j, m, _ in fs if mine[j])   # (its own lines)
+                fns.append([GAME_ROW, "game/lifted", -1, sum(H["fns"][j][3] or 0 for j, *_ in fs if mine[j]), r, r])
             rows.append([t and pub(t), n, p, gn, gp, ([[g, lines, cpu]] if lines else []) + [[to[j], m, v] for j, m, v in fs if not mine[j]], *sums])
         return {"fns": fns, "threads": rows}
     return {**S, "hot": hot(S["hot"]), "runs": [pub(r) for r in S["runs"]], "cats": cats, "fn": {}, "threads": threads, "frames": [frames(F) for F in S["frames"]],
@@ -1413,7 +1416,7 @@ def measured(S):
             for t, n, p, _, _, fs, ran, size in H["threads"][:16]]
     out.append("\n| function | runs KB | compiled KB | sampled KB | category | % of a core |\n|---|---:|---:|---:|---|---:|\n")
     for j, n, v in sorted(H["threads"][0][5], key=lambda r: -H["fns"][r[0]][4])[:40]:
-        k, c, _, size, ran = H["fns"][j]
+        k, c, _, size, ran, *_ = H["fns"][j]
         out.append(f"| {md(k)} | {kb(ran)} | {kb(size) if size else '-'} | {kb(n * LINE)} | {c} | {v:.2f} |\n")
     if S.get("frames"):
         out.append("\n## Frames\n\nEach presented frame of a run, its samples on the CPU by thread. Slow: over 1.5 times the median. "

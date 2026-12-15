@@ -145,6 +145,12 @@ class FunctionMap(unittest.TestCase):
                                                        " 0001:00000000       f_80001000                 0000000140001000     a.o\n"
                                                        " 0002:00000000       data                       0000000140002000     a.o\n", encoding="utf-8")
             assert um.code_sizes(t, {0x80001000: 7}.get) == ({}, {}), "last of its section: left out"
+            (Path(t) / "longshot-game.map").write_text("             VMA              LMA     Size Align Out     In      Symbol\n"
+                                                       "             1000             1000       20    16 .text\n"
+                                                       "             1000             1000       20    16         /b/lifted/code_hot_1.o:(.text.f_80001000)\n"
+                                                       "             1000             1000       20     1                 f_80001000\n"
+                                                       "             2000             2000       40    16 .plt\n", encoding="utf-8")
+            assert um.code_sizes(t, {0x80001000: 7}.get) == ({}, {}), "an ELF map's last of .text, before .plt: left out"
 
     def test_hot_code_per_thread(self):
         # (a thread's code that runs counts its own sampled lines, not every thread's: two threads in one host function)
@@ -153,6 +159,7 @@ class FunctionMap(unittest.TestCase):
                         {k: {0: 10000}}, lambda v: v, lambda k: k[0], lambda name: -1)
         ran = {t[0]: t[6] for t in H["threads"]}
         assert ran == {None: 100 * um.LINE, "A": um.LINE, "B": 99 * um.LINE}, ran
+        assert H["fns"][0][4:] == [100 * um.LINE, 0], H["fns"]   # (all threads' lines; no play-profile estimate for a host function)
 
     def test_read_samples(self):
         # (read_samples: each sample in its frame (presents and samples on one clock), the frames sampled whole, by thread, layer and function; frames in a pause of the sampler left out; the run's PC specs without paths)
@@ -203,7 +210,7 @@ class FunctionMap(unittest.TestCase):
             assert named[None]["f_80001000"] == (3, 55.5556), named   # (a line two threads ran counts once)
             # (compiled: the bodies that ran, each up to the next symbol; none for a module without names)
             # (what runs: a quarter of it in the profile; only the sampled lines of a function no profile counts, or that ran less in it)
-            assert {k: f[2:] for k, f in zip(label, H["fns"])} == {"f_80001000": [7, 0x2000, 0x800], "draw": [-1, None, 64], "amdvlk64.dll": [-1, None, 128]}, H["fns"]
+            assert {k: f[2:] for k, f in zip(label, H["fns"])} == {"f_80001000": [7, 0x2000, 0x800, 0x800], "draw": [-1, None, 64, 0], "amdvlk64.dll": [-1, None, 128, 0]}, H["fns"]
             assert [r[6:] for r in H["threads"]] == [[0x800 + 192, 0x2000], [0x800 + 64, 0x2000], [0x800 + 128, 0x2000]], H["threads"]
             part[7] = 0.001
             low = um.read_samples([str(hc)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [], part=part)["hot"]
@@ -313,10 +320,11 @@ class FunctionMap(unittest.TestCase):
                 assert a[:5] == b[:5] and a[6:] == b[6:] and abs(sum(r[2] for r in a[5]) - sum(r[2] for r in b[5])) < 0.01, (a, b)
                 gr = [r for r in b[5] if R["hot"]["fns"][r[0]][0] == "game code"]   # (a thread's own game row: its game functions' sizes)
                 assert [r[1] for r in gr] == ([a[3]] if a[3] else []), (a[3], b[5])
-                mine = [samples["hot"]["fns"][j] for j, *_ in a[5] if samples["hot"]["fns"][j][1].startswith("game")]
-                assert not gr or R["hot"]["fns"][gr[0][0]][3:] == [sum(f[3] or 0 for f in mine), sum(f[4] for f in mine)], (gr, mine)
+                mine = [(samples["hot"]["fns"][j], m) for j, m, _ in a[5] if samples["hot"]["fns"][j][1].startswith("game")]
+                r = sum(max(um.LINE * m, f[5]) for f, m in mine)   # (the thread's own lines, or the play profile's estimate)
+                assert not gr or R["hot"]["fns"][gr[0][0]][3:] == ([sum(f[3] or 0 for f, _ in mine), r, r] if a[0] is not None else R["hot"]["fns"][0][3:]), (gr, mine)
             game = [f for f in samples["hot"]["fns"] if f[1].startswith("game")]
-            assert R["hot"]["fns"][0] == ["game code", "game/lifted", -1, sum(f[3] or 0 for f in game), sum(f[4] for f in game)], R["hot"]["fns"][0]
+            assert R["hot"]["fns"][0] == ["game code", "game/lifted", -1, sum(f[3] or 0 for f in game), sum(f[4] for f in game), sum(f[4] for f in game)], R["hot"]["fns"][0]
             assert all(f[2] == -1 for f in R["hot"]["fns"])
             assert all(f[0] == "game code" for f in R["hot"]["fns"] if f[1].startswith("game")), R["hot"]["fns"]   # (game code: only as rows of its own)
             for a, b in zip(samples["frames"], R["frames"]):

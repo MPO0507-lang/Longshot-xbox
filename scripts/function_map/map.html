@@ -651,9 +651,10 @@ function start(M) {
     const H = S.hot; if (!H) return setMode("overhead");
     const T = H.threads, sel = T[hthr] || T[hthr = 0], [tn, , , , , rows, ran, comp] = sel, name = t => t === null ? "All threads together" : esc(t);
     const cpuOf = Object.fromEntries(S.threads.map(t => [t.name, t.cpu])), pool = Object.fromEntries(S.threads.filter(t => t.pool).map(t => [t.name, t.n]));
-    const F = r => H.fns[r[0]], part = r => F(r)[3] ? F(r)[4] / F(r)[3] : 0;
-    const col = {ran: r => F(r)[4], size: r => F(r)[3] || 0, part, lines: r => r[1], cpu: r => r[2]};
-    const sorted = [...rows].sort((a, b) => col[hsort](b) - col[hsort](a) || F(b)[4] - F(a)[4] || b[2] - a[2]), shown = hall ? sorted : sorted.slice(0, 100);
+    const F = r => H.fns[r[0]], run = r => Math.max(64 * r[1], F(r).length > 5 ? F(r)[5] : F(r)[4]);   // (this thread's own: its lines, or the play profile's estimate)
+    const part = r => F(r)[3] ? run(r) / F(r)[3] : 0;
+    const col = {ran: run, size: r => F(r)[3] || 0, part, lines: r => r[1], cpu: r => r[2]};
+    const sorted = [...rows].sort((a, b) => col[hsort](b) - col[hsort](a) || run(b) - run(a) || b[2] - a[2]), shown = hall ? sorted : sorted.slice(0, 100);
     const th = (k, t, h) => `<th${hsort === k ? ` aria-sort="descending"` : ""}><button type="button" data-s="${k}"${dt(h)}>${t}${hsort === k ? " \u25BE" : ""}</button></th>`;
     const RAN = "The code that runs. A game function: estimated, its compiled code times the share of its instructions that ran in the play profile. Any other function: only the cache lines samples landed in, so too low.";
     const SAMPLED = "The 64-byte cache lines a sample landed in. Far below what really ran: more samples find more.";
@@ -671,10 +672,10 @@ function start(M) {
       `<h3>Functions${tn === null ? "" : " on " + esc(tn)} <span class="muted" style="font-weight:normal">(${rows.length.toLocaleString()}: ${kB(ran)} runs, ${kB(comp)} compiled)</span></h3><table class="hot"><tr><th>function</th>` +
       th("ran", "runs (est.)", RAN) + th("size", "compiled", "Its whole compiled code in this build. Unknown for other modules' functions.") +
       th("part", "part that runs", "The code that runs of its compiled code.") + th("lines", "sampled", SAMPLED) + th("cpu", "CPU", "Its measured time, of one core.") + `</tr>` +
-      shown.map(r => { const [k, c, i, size, run] = F(r), floor = LAYER_ORDER.find(l => S.cats.some(x => x[0] === c && x[1] === l)) !== "game";
+      shown.map(r => { const [k, c, i, size] = F(r), ran = run(r), floor = LAYER_ORDER.find(l => S.cats.some(x => x[0] === c && x[1] === l)) !== "game";
         return `<tr><td><i class="key" style="background:${LCOL[LAYER_ORDER.find(l => S.cats.some(x => x[0] === c && x[1] === l))] || LCOL.unclassified}"${dt(esc(c))}></i>` +
           (i >= 0 ? `<button type="button" data-i="${i}" title="Show it on the map">${esc(k)}</button>` : esc(k)) + `${i >= 0 && nameOf(i) ? ` <span class="muted">${esc(nameOf(i).slice(0, 50))}</span>` : ""}</td>` +
-          `<td>${floor ? "over " : ""}${kB(run)}</td><td>${size ? kB(size) : ""}</td><td>${size ? (floor ? "over " : "") + Math.min(100, 100 * run / size).toFixed(0) + " %" : ""}</td><td>${kB(64 * r[1])}</td><td>${fmtCore(r[2])}</td></tr>`; }).join("") + `</table>` +
+          `<td>${floor ? "over " : ""}${kB(ran)}</td><td>${size ? kB(size) : ""}</td><td>${size ? (floor ? "over " : "") + Math.min(100, 100 * ran / size).toFixed(0) + " %" : ""}</td><td>${kB(64 * r[1])}</td><td>${fmtCore(r[2])}</td></tr>`; }).join("") + `</table>` +
       (shown.length < rows.length ? `<button type="button" id="hmore">Show all ${rows.length.toLocaleString()}</button>` : "");
     const again = sel => { const y = $("mainview").scrollTop; tip.style.display = "none"; hotView(); $("mainview").scrollTop = y; const e = $("mainview").querySelector(sel); if (e) e.focus({preventScroll: true}); };
     for (const b of $("mainview").querySelectorAll("button[data-s]")) b.onclick = () => { hsort = b.dataset.s; again(`button[data-s="${hsort}"]`); };
@@ -708,7 +709,7 @@ function start(M) {
     const src = M.meta.sizes || {}, same = src.rewritten === src.compiled;
     $("mainview").innerHTML = `<div class="verdict"><h2>${known.length ? `The lift compiles ${fmtB(o)} of the game's code to ${fmtB(c)}: ${x(c, o)}` : "No compiled sizes for these functions"}</h2>` +
       `<p>Original: the game's own code, 4 bytes an instruction. Compiled: what the lift made of it, every body and cold part. ` +
-      `Rewritten: native code that replaces a function's lifted body${rew.length ? `; here ${rew.length.toLocaleString()} of them, ${both.length === rew.length ? "" : `${fmtB(sum(rsize, rew))}; the ${both.length.toLocaleString()} with lifted code: `}${both.length ? `${fmtB(rr)} for ${fmtB(rc)} compiled (${x(rr, rc)}) from ${fmtB(ro)} original` : fmtB(sum(rsize, rew))}` : ""}. ` +
+      `Rewritten: native code that replaces a function's lifted body${rew.length ? `; here ${rew.length.toLocaleString()} of them, ${fmtB(sum(rsize, rew))}${both.length ? `${both.length === rew.length ? "" : `; the ${both.length.toLocaleString()} with lifted code: ${fmtB(rr)}`} for ${fmtB(rc)} compiled (${x(rr, rc)}) from ${fmtB(ro)} original` : ""}` : ""}. ` +
       `Code that runs competes for the CPU's caches, so the compiled size of busy functions is what counts.</p></div>` +
       `<p class="note">Compiled from the build of ${esc(src.compiled || "?")}${same ? "" : `; rewritten from the build of ${esc(src.rewritten)}`}. ` +
       `A rewrite here is one compiled in place of the lifted body (lift_direct); rewrites wired through a hook site keep their lifted body and have no size here.</p>` +
@@ -923,7 +924,7 @@ function start(M) {
     const m2 = arr(R.marks).filter(m => m && typeof m === "object").map(m => ({run: str(m.run), ri: Math.trunc(n(m.ri)), from: Math.trunc(n(m.from)), to: Math.trunc(n(m.to)), note: str(m.note)}));
     const H = D.hot;   // (a function's layer by its category; a row naming no function is left out)
     if (H && Array.isArray(H.fns) && Array.isArray(H.threads)) {
-      const fns = H.fns.map(f => Array.isArray(f) ? [str(f[0]), str(f[1]), -1, n(f[3]) || null, n(f[4])] : ["", "", -1, null, 0]);
+      const fns = H.fns.map(f => Array.isArray(f) ? [str(f[0]), str(f[1]), -1, n(f[3]) || null, n(f[4]), ...(f.length > 5 ? [n(f[5])] : [])] : ["", "", -1, null, 0]);
       const threads = arr(H.threads).filter(Array.isArray).map((t, j) => [j ? str(t[0]) : null, n(t[1]), n(t[2]), n(t[3]), n(t[4]),
         arr(t[5]).filter(r => Array.isArray(r) && Number.isInteger(r[0]) && fns[r[0]]).map(r => [r[0], n(r[1]), n(r[2])]), n(t[6]), n(t[7])]);
       if (threads.length) X.hot = {fns, threads};
