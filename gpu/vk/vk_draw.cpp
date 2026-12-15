@@ -161,6 +161,8 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
 #include "vk_draw_quirks.h"   // (the draw-side driver workarounds, vk_draw_quirks.cpp)
+#include "vk_draw_mesh_batch.h"   // (MeshBatch's switch and tally, vk_draw_mesh_batch.cpp)
+#include "vk_draw_resolver.h"   // (the operation's resolver: draw_demands and the rest, vk_draw_resolver.cpp)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -6776,13 +6778,6 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
-struct StorageBinding {
-    uint64_t addr = 0, size = 0;   // (the descriptor's words: the address, and the size word or a bare entry's guess)
-    uint64_t base = 0, n = 0;      // (bound from base, addr aligned down to the translator's storage alignment, n bytes)
-    uint64_t wide_n = 0;           // (RX_VK_SSBO_WIDE: the longer binding of the same buffer, nothing more written)
-    bool bare = false;             // (a guessed range: not written back)
-    bool plausible = false;        // (a table entry past the table's end that does not look like a buffer: not bound)
-};
 
 // (cached: the address and size the descriptor memo already read, tex_desc_memo; #3328's reuse with ubo_ssbo_fast_mode 1,
 // and with mode 2 checked against the banks)
@@ -8909,38 +8904,9 @@ struct MeshBatchOwed {   // (the draw's, on every way out of it)
         end_pass(mesh_bp().primary);
     }
 };
-struct MeshBatchTally {   // (draw_mesh_batch_report)
-    std::atomic<int64_t> batches{0}, members{0}, splits{0}, slots{0}, slot_mb{0};
-    std::atomic<int64_t> refused[mesh_batch::kRefusals]{};
-};
-MeshBatchTally mesh_batch_tally;
 bool desc_carry(VkCommandBuffer to, bool record);   // (below: the graphics descriptors a draw may keep, bound again in another command buffer)
 void draw_binds_carry(VkCommandBuffer to);          // (below: what the old command buffer had bound, forgotten or bound again in `to`)
 
-/// RX_VK_MESH_BATCH, read once: the members a batch may hold (0: off)
-int mesh_batch_members() {
-    static const int n = [] {
-        bool bad = false;
-        const char* e = getenv("RX_VK_MESH_BATCH");
-        const int v = mesh_batch::parse_members(e, &bad);
-        if (bad) logf("vk: RX_VK_MESH_BATCH=%s is not 0 or a number from 2 to %d: ignored", e, mesh_batch::kMostMembers);
-        return v;
-    }();
-    return n;
-}
-/// Whether this recording thread batches now: on MoltenVK alone (KosmicKrisp and every other driver never), with RX_VK_MESH_BATCH not 0, the replay recording its own command buffers in order (no recorder
-/// thread, no parallel replay), and none of the tools that record work around a pass (dumps, probes, draw statistics, a pass a draw)
-bool mesh_batch_on() {
-    if (!dev.policy.mesh_batch) return false;
-    if (!mesh_batch_members()) return false;
-    static const bool tools = probe_on() || getenv("RX_VK_DRAW_STATS") || env_on("RX_VK_BARRIER_EVERY_DRAW");
-    return !tools && !dump_on() && !rec::on();
-}
-/// The members a batch may hold
-int mesh_batch_most() {
-    const int n = mesh_batch_members();
-    return n ? n : mesh_batch::kMembers;
-}
 /// The command buffer a draw or a clear in the open pass records into: the batch's segment where cmd is its primary
 VkCommandBuffer mesh_batch_cmd(VkCommandBuffer cmd) {
     const MeshBatchPass& b = mesh_bp();
@@ -14894,16 +14860,7 @@ static bool fallback_list_held(uint64_t list) {
     return false;
 }
 
-// ---- (longshot) The operation's resolver: what a draw or a dispatch binds of guest memory (vk_internal.h memory_admit) ----
-// Every buffer the binding paths below bind, from the helpers they bind with, binding none: the uniform buffers (uniform_range:
-// uniform_used, uniform_bind_size; a range the stream's updates overlay is admitted too, needed or not), the storage buffers
-// (storage_binding, its wide binding and a table entry's first shrink), the texel buffers (texel_buffer_extent), the storage of
-// every image it samples or writes, whose upload as the view is made may take the GPU unswizzle (texture_unswizzle_source), the
-// vertex, index, indirect, count and mesh argument buffers as draw() and dispatch() bind them (the *_bytes helpers), the
-// temporal upscaler's actor motion where a dispatch's stand-in may run it (temporal_actor_demands), and the diagnostic readers'
-// copies (RX_VK_DRAW_STATS: stats_demands; RX_VK_DUMP: a mesh draw's arguments). tests/test_resolver_coverage.py holds every
-// binding call site of the renderer to one of these.
-bool gameplay_network(uint64_t key);   // (below, with the upscale stand-ins)
+// (the operation's resolver: vk_draw_resolver.cpp; the byte helpers draw() binds with, stats_demands and seg_variant_lost stay here)
 DemandList& demand_scratch() {
     static thread_local DemandList list;
     return list;
@@ -14938,28 +14895,6 @@ uint64_t index_extent(const DrawArgs& d) {
     if (end <= d.ibuf) return 4;
     return std::max<uint64_t>(4, std::min<uint64_t>(end - d.ibuf, (uint64_t)unit << 33));
 }
-/// (SegBind, design 3 "Vertex") The bytes vertex stream b's gather takes when they lie across a segment's cut: its size, or for a
-/// stream bound whole (size 0, VK_WHOLE_SIZE: the vertex fetch may read up to the end of what holds it) up to its pool's end, clipped
-/// to the segmented domain holding its start; 1, the byte draw() binds, when no domain holds it. 0: no stream. Binding nothing
-uint64_t vertex_gather_bytes(const NvnState& s, uint32_t b) {
-    const uint64_t addr = s.vbuf[b].address;
-    if (!addr) return 0;
-    if (s.vbuf[b].size) return s.vbuf[b].size;
-    SpanLayout l;
-    const uint64_t end = gpu_pool_end(addr);
-    if (end <= addr + 1 || !gpu_span_layout(addr, 1, &l) || l.hi <= addr) return 1;
-    return std::min(end, l.hi) - addr;
-}
-/// A texture slot's image storage, should the image's upload take the GPU unswizzle when the operation makes its view
-/// (texture_view_of, xfer resolve, upscale_stub: texture_get for sampling, upload_unswizzle_gpu)
-void texture_demand(uint32_t handle, DemandList& out) {
-    nvn_tex t;
-    nvn_view v;
-    bool has_view = false;
-    uint64_t gpu = 0, size = 0;
-    if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view) && texture_unswizzle_source(&t, &gpu, &size))
-        out.push_back({gpu, size, DemandClass::Storage, false});
-}
 /// (EvilOOT, RX_VK_DRAW_STATS) What the operation's StatsQuery copies out of guest memory, when its query may begin: the indirect
 /// arguments and count (copy_args), a dispatch's watched words (copy_watch), a wanted program's storage buffers (gpu_dump)
 void stats_demands(const NvnState& s, uint64_t prog, const DrawArgs& d, bool dispatch, DemandList& out) {
@@ -14980,105 +14915,6 @@ void stats_demands(const NvnState& s, uint64_t prog, const DrawArgs& d, bool dis
             }
         }
 }
-/// The descriptors' buffers of program p, as build_descriptors binds them
-void descriptor_demands(const NvnState& s, const Program& p, DemandList& out) {
-    const uint64_t salign = storage_binding_align();
-    for (const Stage& st : p.stages) {
-        const Shader::Info& info = st.info;
-        if (!ub_snapshot_wanted())   // (a snapshot is a copy in the stream; the driver's banks and c1 are the stream's always)
-            for (const auto& d : info.constant_buffer_descriptors)
-                for (uint32_t k = 0; k < d.count; k++) {
-                    const uint32_t index = d.index + k;
-                    if (index < 3 || index >= 3 + 16) continue;
-                    const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
-                    if (u.addr) out.push_back({u.addr, uniform_bind_size(u, uniform_used(st, index)), DemandClass::Uniform, false});
-                }
-        for (const auto& d : info.storage_buffers_descriptors)
-            for (uint32_t k = 0; k < d.count; k++) {
-                if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) continue;   // (miss_binding: the renderer's own)
-                const StorageBinding b = storage_binding(s, st, d, k, salign);
-                if (!b.addr || !b.plausible) continue;
-                const bool written = d.is_written && !b.bare;
-                out.push_back({b.base, b.n, DemandClass::Storage, written});
-                if (b.wide_n) out.push_back({b.base, b.wide_n, DemandClass::Storage, false});
-                if (d.count > 1)   // (a table entry over its pool's end: build_descriptors' first smaller try)
-                    if (const uint64_t end = gpu_pool_end(b.base); end > b.base && end - b.base < b.n && end - b.base >= (1ull << 20))
-                        out.push_back({b.base, end - b.base, DemandClass::Storage, written});
-            }
-        const auto texels = [&](const auto& list, bool storage) {
-            for (const auto& d : list)
-                for (uint32_t k = 0; k < d.count; k++) {
-                    const uint32_t handle = handle_of(s, st, d, k);
-                    nvn_tex t;
-                    nvn_view v;
-                    bool has_view = false;
-                    VkFormat f = VK_FORMAT_UNDEFINED;
-                    uint32_t bpb = 0;
-                    uint64_t size = 0;
-                    if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view) &&
-                        texel_buffer_extent(&t, has_view ? &v : nullptr, &f, &bpb, &size))
-                        out.push_back({t.gpu, size, DemandClass::Texel, storage});
-                }
-        };
-        texels(info.texture_buffer_descriptors, false);
-        texels(info.image_buffer_descriptors, true);
-        const auto images = [&](const auto& list) {   // (texture_view_of for sampling or storage: its image may be uploaded)
-            for (const auto& d : list)
-                for (uint32_t k = 0; k < d.count; k++) texture_demand(handle_of(s, st, d, k), out);
-        };
-        images(info.texture_descriptors);
-        images(info.image_descriptors);
-    }
-}
-/// A draw's buffers once its program p is ready (draw(), from its admission seam on)
-void draw_demands(const NvnState& s, const DrawArgs& d, const Program& p, DemandList& out) {
-    descriptor_demands(s, p, out);
-    stats_demands(s, p.key, d, false, out);
-    if (mesh_args_rewrite_on() && d.mesh && d.indirect)   // (draw()'s mesh-args rewrite reads the records)
-        out.push_back({d.indirect, mesh_rewrite_bytes(d), DemandClass::Gather, false});
-    if (d.mesh) {
-        if (p.fallback) {   // (fallback_record: its task program's indirect input; the draw reads its own records)
-            if (d.count_addr && d.indirect && d.max >= 0 && d.stride >= 0) {   // (MeshCountDraws: fallback_record_count's records and count)
-                out.push_back({d.indirect, fallback_count_bytes(d), DemandClass::Gather, false});
-                out.push_back({d.count_addr, 4, DemandClass::Gather, false});
-            } else if (p.fallback_task && d.indirect) out.push_back({d.indirect, 8, DemandClass::Gather, false});
-            return;
-        }
-        if (d.indirect) {
-            if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
-            if (d.max >= 0 && d.stride >= 0) out.push_back({d.indirect, mesh_args_bytes(d), DemandClass::Gather, false});
-            if (dump_on()) out.push_back({d.indirect, 16, DemandClass::Gather, false});   // (end_pass's dump of its arguments)
-        }
-        return;
-    }
-    for (uint32_t b = 0; b < 15; b++)
-        if (s.vbuf[b].address) out.push_back({s.vbuf[b].address, std::max<uint64_t>(s.vbuf[b].size, 1), DemandClass::Gather, false});
-    if (gpu_span_any())   // (SegBind: a stream bound whole whose start a segmented domain holds: up to its pool's end, its gather's)
-        for (uint32_t b = 0; b < 15; b++)
-            if (s.vbuf[b].address && !s.vbuf[b].size) out.push_back({s.vbuf[b].address, vertex_gather_bytes(s, b), DemandClass::Gather, false});
-    if (d.prim == NVN_DRAW_PRIMITIVE_QUADS && !d.indirect) return;   // (its indices are read on the CPU into the stream)
-    if (d.indirect) {
-        if (d.max < 0 || d.stride < 0) return;
-        out.push_back({d.indirect, indirect_bytes(d), DemandClass::Gather, false});
-        if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
-        if (d.indexed) out.push_back({d.ibuf, index_extent(d), DemandClass::Gather, false});   // (SegBind, O9: all it may read)
-    } else if (d.indexed) {
-        out.push_back({d.ibuf, index_bytes(d), DemandClass::Gather, false});
-    }
-}
-/// A dispatch's buffers once its program p is ready (dispatch(), from its admission seam on)
-void dispatch_demands(const NvnState& s, const Program& p, uint64_t indirect, DemandList& out) {
-    descriptor_demands(s, p, out);
-    if (indirect) out.push_back({indirect, 12, DemandClass::Gather, false});
-    // (temporal_stand_in: the temporal upscaler in place of a network, its actor motion binding the skinned draws' buffers. A
-    // superset of its own test: every network the upscaler may take)
-    if ((temporal_wanted() || temporal_spatial()) && !p.stages.empty() &&
-        (gameplay_network(p.key) || p.stages[0].info.uses_cooperative_matrix))
-        temporal_actor_demands(out);
-    DrawArgs a{};
-    a.indirect = indirect;
-    stats_demands(s, p.key, a, true, out);
-}
 /// (SegBind) Whether a draw or dispatch asks for its segmented variant (seg_sig_of): on Apple always, since a texel view longer than
 /// maxTexelBufferElements is cut into pieces with no domain at all (TexelDesc's texel_view_pieces, under the parent's Apple gate);
 /// elsewhere only while a segmented domain exists, which never happens off alias isolation: nothing runs there
@@ -15089,65 +14925,6 @@ bool seg_variants_on() {
     return gpu_span_any();
 #endif
 }
-/// (SegBind) The descriptors of p (a plain variant, its draw or dispatch just admitted) bound as pieces: its storage buffers whose
-/// bytes, as build_descriptors binds them, lie across a segmented domain's cut (while one exists, gpu_span_any), each with the pieces
-/// gpu_span_bind will give (a table's: the most any entry needs; gpu_span_pieces), and its count-1 texel buffers TexelDesc's
-/// texel_view_pieces cuts (a cut, or a view past maxTexelBufferElements); binding nothing. seg_sig's signature of them, hash 0 when
-/// there are none (the plain variant is drawn). *refused: one needs more pieces than a SegEntry holds (255): left out, logged and
-/// counted, never truncated. One span-layout lock a storage descriptor while a domain exists (plan R1e: cache it by (program,
-/// bind_gen, cut_gen) once measured)
-SegSig seg_sig_of(const NvnState& s, const Program& p, bool* refused) {
-    std::vector<SegSig::Entry> entries;
-    const uint64_t salign = storage_binding_align();
-    const bool spans = gpu_span_any();
-    *refused = false;
-    const auto add = [&](size_t stage, Shader::SegEntry::Kind kind, size_t desc, uint32_t pieces) {
-        if (pieces < 2) return;
-        if (pieces > 255) {
-            *refused = true;
-            return seg_lost("a descriptor across more than 255 segments", p.key, 0, pieces);
-        }
-        entries.push_back({(uint16_t)stage, {kind, (uint16_t)desc, (uint8_t)pieces}});
-    };
-    for (size_t si = 0; si < p.stages.size(); si++) {
-        const Stage& st = p.stages[si];
-        const Shader::Info& info = st.info;
-        for (size_t i = 0; spans && i < info.storage_buffers_descriptors.size(); i++) {
-            const auto& d = info.storage_buffers_descriptors[i];
-            if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) continue;   // (miss_binding: the renderer's own)
-            uint32_t most = 0;
-            for (uint32_t k = 0; k < d.count; k++) {
-                const StorageBinding b = storage_binding(s, st, d, k, salign);
-                if (!b.addr || !b.plausible) continue;
-                most = std::max(most, gpu_span_pieces(b.base, b.n));
-                if (b.wide_n) most = std::max(most, gpu_span_pieces(b.base, b.wide_n));   // (a wide binding's pieces)
-            }
-            add(si, d.count > 1 ? Shader::SegEntry::Kind::Table : Shader::SegEntry::Kind::Storage, i, most);
-        }
-        for (size_t i = 0; i < info.texture_buffer_descriptors.size(); i++) {   // (TexelDesc's texel_view_pieces: 1 until it lands)
-            const auto& d = info.texture_buffer_descriptors[i];
-            nvn_tex t;
-            nvn_view v;
-            bool has_view = false;
-            const uint32_t handle = d.count == 1 ? handle_of(s, st, d, 0) : 0;
-            if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) continue;
-            const texel_codec::Plan plan = texel_plan(vk_format(view_nvn_format(&t, has_view ? &v : nullptr)).format,
-                                                      Shader::ImageFormat::Typeless, false);
-            add(si, Shader::SegEntry::Kind::TexBuf, i, texel_view_pieces(&t, has_view ? &v : nullptr, false, plan));
-        }
-        for (size_t i = 0; i < info.image_buffer_descriptors.size(); i++) {
-            const auto& d = info.image_buffer_descriptors[i];
-            nvn_tex t;
-            nvn_view v;
-            bool has_view = false;
-            const uint32_t handle = d.count == 1 ? handle_of(s, st, d, 0) : 0;
-            if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) continue;
-            const texel_codec::Plan plan = texel_plan(vk_format(view_nvn_format(&t, has_view ? &v : nullptr)).format, d.format, true);
-            add(si, Shader::SegEntry::Kind::ImgBuf, i, texel_view_pieces(&t, has_view ? &v : nullptr, true, plan));
-        }
-    }
-    return seg_sig(std::move(entries));
-}
 /// (SegBind) A draw or dispatch whose segmented variant did not translate (program_segmented null): left out, logged and counted,
 /// never drawn with its plain variant, whose single descriptors would not reach every piece
 void seg_variant_lost(const Program& plain, const SegSig& sig) {
@@ -15156,17 +14933,6 @@ void seg_variant_lost(const Program& plain, const SegSig& sig) {
         logf_at(log_error, "vk: program %016llx: segmented variant not translated (%zu descriptors in pieces, signature %016llx): its "
                 "draw or dispatch is left out (%lld so far)", (unsigned long long)plain.key, sig.entries.size(),
                 (unsigned long long)sig.hash, (long long)n);
-}
-/// What upscale_stub may bind for a dispatch whose program is missing, failed or a slow network (dispatch(), its admission seam
-/// before the stub): the images of the program's texture and image slots (it samples the largest texture and writes the largest
-/// image, each made as it is resolved) and, when it offers the frame to the temporal upscaler (temporal_rejected_network), the
-/// actor motion's buffers
-void upscale_stub_demands(const NvnState& s, DemandList& out) {
-    uint32_t ntex = 0, nimg = 0;
-    cs_slot_counts(s, &ntex, &nimg);
-    for (uint32_t i = 0; i < std::min(ntex, 128u); i++) texture_demand((uint32_t)s.tex[5][i], out);
-    for (uint32_t i = 0; i < std::min(nimg, 32u); i++) texture_demand((uint32_t)s.img[5][i], out);
-    if (temporal_wanted() || temporal_spatial()) temporal_actor_demands(out);
 }
 
 
@@ -21796,3 +21562,35 @@ bool writes_memory(const Program& p) { return mkwvk::writes_memory(p); }
 const std::vector<const Texture*>& sampled() { return gfx_sampled(); }
 uint64_t index_extent(const DrawArgs& d) { return mkwvk::index_extent(d); }
 } // namespace mkwvk::draw_glue
+
+namespace mkwvk {   // (vk_draw_resolver.h: the binding paths' helpers vk_draw_resolver.cpp asks, draw_glue::)
+bool draw_glue::ub_snapshot_wanted() { return mkwvk::ub_snapshot_wanted(); }
+uint32_t draw_glue::uniform_used(const Stage& st, uint32_t index) { return mkwvk::uniform_used(st, index); }
+uint64_t draw_glue::uniform_bind_size(const nvn_p_bind_buf& u, uint32_t used) { return mkwvk::uniform_bind_size(u, used); }
+StorageBinding draw_glue::storage_binding(const NvnState& s, const Stage& st, const Shader::StorageBufferDescriptor& d, uint32_t k,
+                                          uint64_t salign) {
+    return mkwvk::storage_binding(s, st, d, k, salign);
+}
+uint32_t draw_glue::handle_of(const NvnState& s, const Stage& st, const Shader::TextureBufferDescriptor& d, uint32_t k) {
+    return mkwvk::handle_of(s, st, d, k);
+}
+uint32_t draw_glue::handle_of(const NvnState& s, const Stage& st, const Shader::ImageBufferDescriptor& d, uint32_t k) {
+    return mkwvk::handle_of(s, st, d, k);
+}
+uint32_t draw_glue::handle_of(const NvnState& s, const Stage& st, const Shader::TextureDescriptor& d, uint32_t k) {
+    return mkwvk::handle_of(s, st, d, k);
+}
+uint32_t draw_glue::handle_of(const NvnState& s, const Stage& st, const Shader::ImageDescriptor& d, uint32_t k) {
+    return mkwvk::handle_of(s, st, d, k);
+}
+void draw_glue::stats_demands(const NvnState& s, uint64_t prog, const DrawArgs& d, bool dispatch, DemandList& out) {
+    mkwvk::stats_demands(s, prog, d, dispatch, out);
+}
+bool draw_glue::mesh_args_rewrite_on() { return mkwvk::mesh_args_rewrite_on(); }
+uint64_t draw_glue::fallback_count_bytes(const DrawArgs& d) { return mkwvk::fallback_count_bytes(d); }
+uint64_t draw_glue::indirect_bytes(const DrawArgs& d) { return mkwvk::indirect_bytes(d); }
+uint64_t draw_glue::index_bytes(const DrawArgs& d) { return mkwvk::index_bytes(d); }
+uint64_t draw_glue::mesh_args_bytes(const DrawArgs& d) { return mkwvk::mesh_args_bytes(d); }
+uint64_t draw_glue::mesh_rewrite_bytes(const DrawArgs& d) { return mkwvk::mesh_rewrite_bytes(d); }
+void draw_glue::seg_lost(const char* what, uint64_t prog, uint64_t gpu, uint64_t size) { mkwvk::seg_lost(what, prog, gpu, size); }
+} // namespace mkwvk

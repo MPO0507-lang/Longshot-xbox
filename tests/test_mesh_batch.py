@@ -65,11 +65,12 @@ def in_order(text, parts, what):
 
 def source_checks():
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    switch = (VK / "vk_draw_mesh_batch.cpp").read_text(encoding="utf-8")   # (the batch's switch, moved out of vk_draw.cpp)
     require('#include "mesh_batch.h"' in draw, "vk_draw.cpp: mesh_batch.h not included")
-    on = block(draw, "bool mesh_batch_on() {")
+    on = block(switch, "bool mesh_batch_on() {")
     in_order(on, ["if (!dev.policy.mesh_batch) return false;", "if (!mesh_batch_members()) return false;", "return !tools && !dump_on() && !rec::on();"],
              "mesh_batch_on (MoltenVK only, the switch, no dump, recorder thread or parallel replay)")
-    members = block(draw, "int mesh_batch_members() {")
+    members = block(switch, "int mesh_batch_members() {")
     require('static const int n = [] {' in members and 'getenv("RX_VK_MESH_BATCH")' in members and "mesh_batch::parse_members" in members,
             "mesh_batch_members: RX_VK_MESH_BATCH not read once through parse_members")
     # draw(): the order of the decisions the model makes
