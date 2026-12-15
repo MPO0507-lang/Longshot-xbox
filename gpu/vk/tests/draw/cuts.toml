@@ -262,7 +262,7 @@ parts = [
 [[pb_barriers.mutant]]
 name = "other work ignored"
 replace = [
-  ["perf_lines::bench_b(\"pass_barrier\") || other_work_since_barrier || cmd != last_barrier_cmd ||", "perf_lines::bench_b(\"pass_barrier\") || cmd != last_barrier_cmd ||"],
+  ["always_full || other_work_since_barrier || cmd != last_barrier_cmd ||", "always_full || cmd != last_barrier_cmd ||"],
 ]
 
 [[pb_barriers.mutant]]
