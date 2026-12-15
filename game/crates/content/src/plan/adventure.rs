@@ -136,7 +136,8 @@ mod tests {
         let a = c.adventure().unwrap();
         assert_eq!((a.start.as_str(), a.skip_opening, a.stays), (":Shore", true, true));
         assert_eq!(a.id, "A");
-        let mut maps = vec![map, "SomeVillage_Child".to_owned(), "LakeHylia_Child".to_owned()];
+        let mut maps =
+            vec![map, "SomeVillage_Adult".to_owned(), "SomeVillage_Child".to_owned(), "LakeHylia_Child".to_owned()];
         maps.sort();
         assert_eq!(a.maps, maps);
         assert!(a.has("LakeHylia_Child") && !a.has("LakeHylia_Adult"));
