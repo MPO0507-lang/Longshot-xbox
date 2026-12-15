@@ -3169,7 +3169,12 @@ NV(nvnCommandBufferSetSubpixelPrecisionBias) {}
 /* (longshot, PerfInstr) The discards change nothing here (every pass loads and stores its attachments). With RX_VK_PERF_LINES they
    go into the recording as NOP_DISCARD, for the renderer to count where they fall and what reads a discarded target after (L4:
    whether DONT_CARE would be exact); without it nothing is recorded, as before */
-static int discards_recorded(void) { static int v = -1; if (v < 0) v = env_on("RX_VK_PERF_LINES"); return v; }
+static int discards_recorded(void) {   /* (read once; two recording threads may ask first together: atomic, either's answer the same) */
+    static int v = -1;
+    int r = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (r < 0) r = env_on("RX_VK_PERF_LINES"), __atomic_store_n(&v, r, __ATOMIC_RELAXED);
+    return r;
+}
 NV(nvnCommandBufferDiscardColor) {
     if (!discards_recorded()) return;
     nvn_p_discard *d = REC(CB(P(0)), NOP_DISCARD, nvn_p_discard);
