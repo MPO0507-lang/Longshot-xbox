@@ -36,5 +36,11 @@
  "Close": "关闭",
  "{n} feasible": "可获得 {n}",
  "{n} done": "已完成 {n}",
- "{n} total": "共 {n}"
+ "{n} total": "共 {n}",
+ "{place} (dive)": "{place}（潜水）",
+ "From {place}": "从{place}进入",
+ "Skull Kid": "骷髅小孩",
+ "Skull Kids (ocarina)": "骷髅小孩（陶笛）",
+ "Bridge (chest, Deku Scrub)": "桥（宝箱、德库）",
+ "An exit that leads back to {place}": "回到{place}的出口"
 }

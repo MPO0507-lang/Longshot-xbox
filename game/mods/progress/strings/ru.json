@@ -36,5 +36,11 @@
  "Close": "Закрыть",
  "{n} feasible": "доступно: {n}",
  "{n} done": "сделано: {n}",
- "{n} total": "всего: {n}"
+ "{n} total": "всего: {n}",
+ "{place} (dive)": "{place} (нырнуть)",
+ "From {place}": "Из: {place}",
+ "Skull Kid": "Скалл Кид",
+ "Skull Kids (ocarina)": "Скалл Киды (окарина)",
+ "Bridge (chest, Deku Scrub)": "Мост (сундук, деку)",
+ "An exit that leads back to {place}": "Выход обратно в: {place}"
 }

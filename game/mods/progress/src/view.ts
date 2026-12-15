@@ -304,6 +304,45 @@ export function onFrame(f: Frame, at: readonly [number, number, number]): [numbe
   return [(at[0] - f.left) / (f.right - f.left), (at[2] - f.top) / (f.bottom - f.top)];
 }
 
+type XZ = readonly [number, number];
+
+/** The Lost Woods as a player finds their way through them, drawn over their map (the game's picture shows only the
+ *  treetops of a maze): world metres, X and Z, measured in play. `view` is the part shown, `clearings` the clearings,
+ *  `way` the way from Kokiri Forest to the Sacred Forest Meadow, `goron` and `zora` the ways off it to Goron City and
+ *  to Zora's River, `side` the ways to the other places, `back` the exits that lead back to Kokiri Forest. `theater`
+ *  is the Deku Theater, a grotto drawn as no place (no grotto is): `stage`, under the ground just west of its hole,
+ *  where its lines are done (the leader of the Deku Scrubs) and Link stands on the map when there. `labels`: a name, where it is, its colour, the side of the place it sits on and
+ *  its distance from it in pixels, and the place a `{place}` in the name is (its name in the game's language). */
+export const WOODS = {
+  view: { left: -62, right: 84, top: -104, bottom: 80 },
+  clearings: [[0, 0], [24, 0], [24, -24], [48, -26], [48, -48], [48, -72], [24, -72], [14, -47], [-34, -4], [44, 10],
+    [-40, 62]] as XZ[],
+  way: [[0, 7], [0, 0], [24, 0], [24, -24], [48, -26], [48, -48], [48, -72], [24, -72], [24, -84]] as XZ[],
+  goron: [[24, -24], [24, -36]] as XZ[],
+  zora: [[48, -26], [69, -26]] as XZ[],
+  side: [[[0, 0], [-34, -4]], [[-34, -4], [-38, 12], [-33, 31], [-31, 49], [-40, 62]], [[24, 0], [40, 2], [48, 16]],
+    [[48, -48], [14, -47]]] as XZ[][],
+  back: [[0, -9], [24, 10], [15, -24], [48, -14], [58, -48], [58, -72], [48, -81], [15, -72], [24, -62]] as XZ[],
+  theater: { stage: [-10, -54.5] as XZ, lines: ["minigame.lost_wood.forest_stage_skull_mask",
+      "minigame.lost_wood.forest_stage_mask_of_truth"] },
+  labels: [[24, -84, "{place}", "#7fe08a", "up", 14, "SacredForestMeadow"],
+    [24, -31, "{place}", "#f5b450", "left", 8, "GoronCity"], [69, -26, "{place} (dive)", "#6cbcf5", "right", 10, "ZoraRiver"],
+    [0, 7, "From {place}", "#ffffff", "down", 14, "KokiriForest"], [-34, -4, "Skull Kid", "#e8dfc8", "up", 14],
+    [44, 10, "Skull Kids (ocarina)", "#e8dfc8", "right", 36], [-40, 62, "Bridge (chest, Deku Scrub)", "#e8dfc8", "right", 14],
+  ] as [number, number, string, string, "up" | "down" | "left" | "right", number, string?][],
+};
+
+/** The map's area key the Lost Woods' drawing is for */
+export const WOODS_AREA = "LostWood";
+
+/** Where `frame`'s picture is drawn in a `w` x `h` box for WOODS.view to fill it, proportions kept */
+export function woodsFit(frame: Frame, w: number, h: number): { x: number; y: number; w: number; h: number } {
+  const v = WOODS.view, k = Math.min(w / (v.right - v.left), h / (v.bottom - v.top));
+  const ox = (w - (v.right - v.left) * k) / 2, oy = (h - (v.bottom - v.top) * k) / 2;
+  return { x: ox - (v.left - frame.left) * k, y: oy - (v.top - frame.top) * k, w: k * (frame.right - frame.left),
+    h: k * (frame.bottom - frame.top) };
+}
+
 /** The lines done inside a building, a game or a fairy's fountain, which have no placement on their area's map: by
  *  line id, the facility the game's map screen shows its icon for at the door (its `MapIconFacilityAnchor`, named by
  *  its `MapIconFacilityIsOpen`), in the area's maps */

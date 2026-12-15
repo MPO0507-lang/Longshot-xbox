@@ -36,5 +36,11 @@
  "Close": "Fechar",
  "{n} feasible": "{n} possíveis",
  "{n} done": "{n} feitos",
- "{n} total": "{n} no total"
+ "{n} total": "{n} no total",
+ "{place} (dive)": "{place} (mergulhar)",
+ "From {place}": "Vindo de {place}",
+ "Skull Kid": "Skull Kid",
+ "Skull Kids (ocarina)": "Skull Kids (ocarina)",
+ "Bridge (chest, Deku Scrub)": "Ponte (baú, Deku)",
+ "An exit that leads back to {place}": "Saída que volta para {place}"
 }

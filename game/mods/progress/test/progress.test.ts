@@ -10,8 +10,22 @@ import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
 import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, WINDOW_LEAST, areaMaps, areaOf, catalogueOf, cell, doorKey,
   bestMap, drawnWith, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints,
-  markLabel, marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view.ts";
+  markLabel, marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, WOODS, woodsFit, zones }
+  from "../src/view.ts";
 import type { Line, Show, State } from "../src/view.ts";
+import s_de from "../strings/de.json" with { type: "json" };
+import s_es from "../strings/es.json" with { type: "json" };
+import s_es_419 from "../strings/es-419.json" with { type: "json" };
+import s_fr from "../strings/fr.json" with { type: "json" };
+import s_it from "../strings/it.json" with { type: "json" };
+import s_ja from "../strings/ja.json" with { type: "json" };
+import s_ko from "../strings/ko.json" with { type: "json" };
+import s_nl from "../strings/nl.json" with { type: "json" };
+import s_pl from "../strings/pl.json" with { type: "json" };
+import s_pt_BR from "../strings/pt-BR.json" with { type: "json" };
+import s_ru from "../strings/ru.json" with { type: "json" };
+import s_zh_Hans from "../strings/zh-Hans.json" with { type: "json" };
+import s_zh_Hant from "../strings/zh-Hant.json" with { type: "json" };
 
 // (the window has no title of its own: its title bar is the mod's name alone)
 const TITLE = "";
@@ -320,6 +334,33 @@ export default {
     assert.ok(Math.abs(headingOn(f, 800, 400, 0, 1) + Math.PI / 2) < 1e-9, "+Z is up this picture");
     assert.ok(Math.abs(headingOn({ ...f, top: -50, bottom: 50 }, 800, 400, 0, 1) - Math.PI / 2) < 1e-9, "and down this one");
     assert.deepEqual(["LakeHylia", "LonLonRanch", "Graveyard"].map(mapAreaOf), ["HyruleField", "HyruleField", "Graveyard"]);
+  },
+
+  "the Lost Woods' map shows their way through, their names in every language": async (_game, assert) => {
+    const frame = { left: -200, right: 200, top: -200, bottom: 200 }, v = WOODS.view;
+    for (const [w, h] of [[800, 400], [300, 900]]) {
+      const r = woodsFit(frame, w, h);
+      const at = (x: number, z: number): [number, number] => {
+        const [u, t] = onFrame(frame, [x, 0, z]);
+        return [r.x + u * r.w, r.y + t * r.h];
+      };
+      const [l, top] = at(v.left, v.top), [right, bottom] = at(v.right, v.bottom);
+      assert.ok(l >= -1e-9 && top >= -1e-9 && right <= w + 1e-9 && bottom <= h + 1e-9, `${w}x${h}: the view inside the box`);
+      assert.ok(Math.abs(right - l - w) < 1e-9 || Math.abs(bottom - top - h) < 1e-9, `${w}x${h}: and filling it one way`);
+      assert.ok(Math.abs((right - l) / (bottom - top) - (v.right - v.left) / (v.bottom - v.top)) < 1e-9, "its proportions kept");
+      assert.ok(Math.abs(l + right - w) < 1e-9 && Math.abs(top + bottom - h) < 1e-9, "in the middle");
+    }
+    const inside = ([x, z]: readonly [number, number]): boolean => x >= v.left && x <= v.right && z >= v.top && z <= v.bottom;
+    for (const at of [...WOODS.clearings, ...WOODS.way, ...WOODS.back, WOODS.theater.stage, ...WOODS.labels.map(
+      (l): [number, number] => [l[0], l[1]])])
+      assert.ok(inside(at), `${at} is in the view`);
+    const words = [...WOODS.labels.filter((l) => l[2] !== "{place}").map((l) => l[2]), "An exit that leads back to {place}"];
+    const all: Record<string, Record<string, string>> = { de: s_de, es: s_es, "es-419": s_es_419, fr: s_fr, it: s_it,
+      ja: s_ja, ko: s_ko, nl: s_nl, pl: s_pl, "pt-BR": s_pt_BR, ru: s_ru, "zh-Hans": s_zh_Hans, "zh-Hant": s_zh_Hant };
+    for (const [lang, strings] of Object.entries(all)) {
+      for (const k of words)
+        assert.ok(strings[k] && (!k.includes("{place}") || strings[k].includes("{place}")), `${lang}: "${k}"`);
+    }
   },
 
   // (each point clamped into the box, then fanned round their middle: two of four fell back on one spot at the corner)
