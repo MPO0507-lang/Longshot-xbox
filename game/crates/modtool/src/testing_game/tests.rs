@@ -689,6 +689,63 @@ export default {
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
+/// Willow Woods report, part 4: a grant of a name the game has no pouch content of settles `dropped` when its turn
+/// comes, with a line in the log (the game's add finishes having added nothing, as for a pouch with no room, and the
+/// grant waited for room for ever); a name the game has (its PouchActorInfo row, or a running mod's content item) whose
+/// pouch has no room keeps waiting, and is given once there is room.
+#[test]
+fn a_grant_of_no_pouch_content_is_dropped_and_a_full_one_waits() {
+    let s = Scratch::new("grant-no-such-item");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "content": "src/content.js", "entry": "src/main.js", "permissions": ["content.add", "items.grant"],
+  "multiplayer": "all" }"#,
+        ),
+    );
+    s.write(
+        "src/content.js",
+        r#"import { item } from "longshot/content";
+item({ id: "Gem", from: "Item_Bomb" });"#,
+    );
+    s.write(
+        "src/main.js",
+        r#"import { grant } from "longshot/items";
+import log from "longshot/log";
+for (const name of ["Item_NoSuchThing", "Item_Bomb", ":Gem"])
+  void grant(name).then((r) => log.info(`${name}: ${r}`));"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "dropped and waiting": async (game, assert) => {
+    // (the game's pouch contents: the bomb; the mod's gem is its content's own row)
+    game.contentData({ tables: { PouchActorInfo: [{ __RowId: "Item_Bomb" }] } });
+    await game.start();
+    const gem = game.content.names.Gem;
+    game.setNoRoom("Item_Bomb").setNoRoom(gem);
+    game.enterMap("test-field");
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    const all = () => game.logs.concat(game.hostLogs).map((l) => l.text).join("\n");
+    await game.frames(30);
+    assert.deepEqual(said("Item_NoSuchThing: "), ["Item_NoSuchThing: dropped"], all());
+    assert.equal(game.hostLogs.filter((l) => l.text.includes("no pouch content named Item_NoSuchThing")).length, 1, all());
+    // (past two of a full pouch's retries: the known names wait)
+    await game.frames(700);
+    assert.deepEqual(game.grants.map((g) => [g.item, g.state]), [["Item_Bomb", "queued"], [gem, "queued"]], all());
+    assert.deepEqual(said("Item_Bomb: ").concat(said(":Gem: ")), [], all());
+    game.setNoRoom("Item_Bomb", false).setNoRoom(gem, false);
+    await game.frames(700);
+    assert.deepEqual(said("Item_Bomb: ").concat(said(":Gem: ")), ["Item_Bomb: given", ":Gem: given"], all());
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "dropped and waiting");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 #[test]
 fn the_filter_keeps_the_tests_whose_name_holds_it() {
     let s = a_mod(

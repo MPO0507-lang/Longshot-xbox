@@ -182,6 +182,7 @@ checked in the game).
 | `game.checkPlace(id, { map, resets })` | Link checks a place (`id`: 16 hex digits; the map is the current one unless given) |
 | `game.takeItem(item, count, reason)` | An item reaches the inventory by the game's doing (`reason` default `pickedUp`) |
 | `game.setHeld(item, count)` | What `held` reads, with no event |
+| `game.setNoRoom(item, none)` | The pouch has no room for the item (`none` false: room again): a grant of it waits. The pouch also takes none of a name the `PouchActorInfo` of `game.contentData` has no row of, as the game's; without that table it takes every name |
 | `game.saveGame(slot)`, `game.loadSlot(slot)`, `game.reload()` | The game saves (the grants given so far are in the save); a save is loaded (grants given since the last save wait again) |
 | `game.grants` | The mod's grants as the game's queue keeps them: `{ item, count, key, state }`, `state` `"queued"`, `"given"` or `"saved"` |
 
