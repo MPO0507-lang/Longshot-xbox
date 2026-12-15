@@ -1892,6 +1892,28 @@ mod tests {
         assert_eq!(s.take_loaded(&main), Some(None));
     }
 
+    #[test]
+    fn late_save_keeps_the_requested_data_after_title() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, Some(false), &mut j);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Request);
+        s.frame(&main, 0, Some(true), &mut j);
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.frame(&main, 0, Some(true), &mut j);
+        assert_eq!(s.slot(&main), None);
+        assert!(disk.text("/u/modstore/save/0001/slot_01/a~b.json").is_some_and(|x| x.contains("\"k\":1")));
+    }
+
     /// The host's clock and the frame's both at `t` (a note is stamped with the host's clock as it is queued).
     fn at(s: &mut Storage, main: &MainThread, j: &mut Journal, t: i64) {
         host_sys::fake::set_now(t);

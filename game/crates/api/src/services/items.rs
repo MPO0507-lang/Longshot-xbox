@@ -2104,6 +2104,31 @@ mod tests {
     }
 
     #[test]
+    fn late_save_keyless_reward_after_restart_and_save_back() {
+        use crate::storage::SlotChange::{Committed, Copied};
+        for replay in [false, true] {
+            let mut it = ItemsService::default();
+            it.grants.push(keyed("", GrantState::Queued, Some(2)));
+            let cut = game_core::items::observation();
+            it.taken(0, 1, false);
+            it.slot_changed(Copied { from: 2, to: 1 });
+            it.slot_changed(Committed { slot: 1, through: cut });
+            let disk = crate::disk::MemDisk::new();
+            it.path = Some(std::path::PathBuf::from("/u/modstore").join(JOURNAL_NAME));
+            it.write(&disk);
+            let mut again = ItemsService::with_path(it.path);
+            again.load(&disk);
+            if replay {
+                again.taken(1, 2, false);
+            }
+            again.slot_changed(Copied { from: 1, to: 2 });
+            again.slot_changed(Committed { slot: 2, through: u64::MAX });
+            let waiting = again.grants.iter().filter(|g| g.slot == Some(2) && g.state == GrantState::Queued).count();
+            assert_eq!(waiting, usize::from(!replay), "pending in original slot after replay={replay}");
+        }
+    }
+
+    #[test]
     fn a_playthrough_saved_into_another_slot_takes_its_keys_there() {
         let mut it = ItemsService::default();
         it.grants.push(keyed("s", GrantState::Saved, Some(1)));
