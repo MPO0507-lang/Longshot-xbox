@@ -19289,16 +19289,16 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
-/// (PerfInstr: RX_VK_PERF_LINES L4; RX_VK_GPU_TIMELINE T1) a dispatch is recorded: the rendered textures it samples or stores (its
-/// descriptors' build), and its span
-static void perf_dispatched(VkCommandBuffer cmd, const Program& p) {
-    if (perf_lines::lines())
-        for (const Texture* t : draw_sampled()) perf_lines::discard_read(t->gpu, perf_lines::Read::Sampled);
-    if (perf_timeline_on()) {
-        perf_lines::Shape sh;
-        sh.dispatch = 1, sh.prog = p.key;
-        perf_span_begin(cmd, sh);
-    }
+/// (PerfInstr: RX_VK_PERF_LINES L4) a dispatch is recorded: the rendered textures it samples or stores (its descriptors' build)
+static void perf_dispatched() {
+    for (const Texture* t : draw_sampled()) perf_lines::discard_read(t->gpu, perf_lines::Read::Sampled);
+}
+/// (PerfInstr: RX_VK_GPU_TIMELINE T1) the dispatch's span, begun right before its dispatch command: after every check that can
+/// still leave the dispatch out (SKIP_DISPATCH), so a span begun is always ended by its own dispatch's perf_span_end
+static void perf_dispatch_span(VkCommandBuffer cmd, const Program& p) {
+    perf_lines::Shape sh;
+    sh.dispatch = 1, sh.prog = p.key;
+    perf_span_begin(cmd, sh);
 }
 /// (longshot) RX_VK_SKIP_LOG=1: a dispatch left out, named with its program key and why, once per key and reason (skip_log.h).
 /// Off, nothing of it is worked out: SKIP_DISPATCH asks skip_log_on() before its arguments
@@ -19758,7 +19758,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     push_constants_disturbed();
     if (!(draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_DISPATCH(p.key, "its descriptors were not bound");
     push_constants(cmd, p, nullptr);
-    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_dispatched(cmd, p);
+    if (perf_lines::lines()) [[unlikely]] perf_dispatched();
     gprof_begin(cmd);
     if (stats_frame_now()) {   // (EvilOOT, RX_VK_DRAW_STATS) the pointers this dispatch's small buffers hold
         const auto scan = [&](const nvn_p_bind_buf& b, uint64_t most) {
@@ -19827,8 +19827,10 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                          (unsigned long long)indirect);
                 dump_buffer(cmd, args.buffer, args.offset, 12, what);
             }
+            if (perf_timeline_on()) [[unlikely]] perf_dispatch_span(cmd, p);
             vkCmdDispatchIndirect(cmd, args.buffer, args.offset);
         } else {
+            if (perf_timeline_on()) [[unlikely]] perf_dispatch_span(cmd, p);
             vkCmdDispatch(cmd, x, y, z);
         }
     }
