@@ -40,6 +40,8 @@ _Static_assert(sizeof(EXCEPTION_RECORD) <= 256 && sizeof(CONTEXT) <= 1280, "Wind
 static int block_fd = -1;
 /* (host/posix/windows.h's CONTEXT, its head: what win32_posix.c context_from fills; mkw_glue.c asserts the offsets) */
 typedef struct { uint64_t gpr[16], rip; uint32_t eflags; } HosPosixContextHead;
+_Static_assert(offsetof(HosPosixContextHead, rip) == 128 && offsetof(HosPosixContextHead, eflags) == 136,
+               "host/posix/windows.h CONTEXT's Rip and EFlags (mkw_glue.c asserts its side)");
 #endif
 
 static void copy_text(char *out, size_t cap, const char *s) {
@@ -146,7 +148,9 @@ int hos_crash_record_write(const HosCrashContext *c) {
     copy_in(offsetof(HosCrashBlock, thread), (uintptr_t)c->thread, sizeof b->thread - 1);
     b->thread[sizeof b->thread - 1] = 0;
     b->guest_file = (uint64_t)(uintptr_t)c->guest_registers;
-    if (c->native_context) {   /* (the fault's host registers, the same words on both systems) */
+    /* (a fault's host registers, the same words on both systems; never a fatal error's, whose context was only
+       captured where the record was asked for) */
+    if (c->native_context && (c->reason == HOS_CRASH_REASON_EXCEPTION || c->reason == HOS_CRASH_REASON_SIGNAL)) {
 #ifdef _WIN32
         const CONTEXT *x = (const CONTEXT *)c->native_context;
         const uint64_t gpr[16] = {x->Rax, x->Rcx, x->Rdx, x->Rbx, x->Rsp, x->Rbp, x->Rsi, x->Rdi,
