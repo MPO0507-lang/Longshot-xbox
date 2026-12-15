@@ -477,7 +477,7 @@ impl Content {
 
     /// A plan's declarations read back for the mod `mod_id`, each declared again.
     pub fn from_plan(mod_id: &str, default_language: &str, text: &[u8]) -> Result<Content, PlanError> {
-        let root = json::parse_with_members(text, DECLS.max(READS) + 8).map_err(PlanError::NotJson)?;
+        let root = json::parse_plan(text, DECLS.max(READS) + 8).map_err(PlanError::NotJson)?;
         let ok = root.get("content").and_then(Json::as_f64) == Some(1.0)
             && root.get("mod").and_then(Json::as_str) == Some(mod_id);
         let Some(decls) = root.get("decls").and_then(Json::as_array).filter(|_| ok) else {
@@ -726,7 +726,11 @@ mod tests {
         let (n, e) = refused.expect("12 MiB of declarations is refused");
         assert_eq!(e, DeclareError::TooMuch);
         assert!(n > 150, "{n} declarations fit");
-        assert!(c.plan().len() < 16 << 20, "{} bytes of plan", c.plan().len());
+        let plan = c.plan();
+        assert!(plan.len() < 16 << 20, "{} bytes of plan", plan.len());
+        assert!(plan.len() > 1 << 20, "a plan over a content file's 1 MiB");
+        let again = Content::from_plan("a/b", "", plan.as_bytes()).unwrap();
+        assert_eq!(again.plan(), plan, "read back whole");
     }
 
     #[test]
