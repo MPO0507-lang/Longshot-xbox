@@ -108,6 +108,32 @@ class Linux(OnSystem):
         with open(SCRIPT, encoding="utf-8") as f:
             self.assertIn("env = environment(quiet=True, tree=tree)", f.read())
 
+    def test_an_older_tree_without_the_openxr_loader(self):
+        # (`dev.py builder --tree` of a tree from before tools.lock named openxr: its tools, and no LONGSHOT_OPENXR)
+        old = os.path.join(self.tmp, "old")
+        os.makedirs(old)
+        with open(os.path.join(db.ROOT, "tools.lock"), encoding="utf-8") as f:
+            lines = [l for l in f if l.startswith("tool ") and " linux-x64 " in l and l.split()[1] != "openxr"]
+        with open(os.path.join(old, "tools.lock"), "w", encoding="utf-8") as f:
+            f.write("".join(lines))
+        for name, d in db.tool_dirs(old).items():
+            if name != "openxr":
+                os.makedirs(d)
+        env, cmd = installed(self, old)
+        self.assertNotIn("openxr", cmd[cmd.index("--only") + 1:])
+        self.assertNotIn("LONGSHOT_OPENXR", env)
+        self.assertEqual(env["LONGSHOT_SDL2"], db.tool_dirs(old)["sdl"])
+
+    def test_a_windows_build_on_linux_takes_no_linux_openxr_loader(self):
+        # (RX_TARGET=windows: Linux's libopenxr_loader.so.1 is no Windows game's; Windows' comes with its own tools)
+        for d in db.tool_dirs().values():
+            os.makedirs(d)
+        with mock.patch.dict(os.environ, {"RX_TARGET": "windows"}):
+            env, _ = installed(self)
+        self.assertNotIn("LONGSHOT_OPENXR", env)
+        env, _ = installed(self)
+        self.assertEqual(env["LONGSHOT_OPENXR"], db.tool_dirs()["openxr"])
+
     def test_toolchain_env(self):
         dirs = db.tool_dirs()
         for d in dirs.values():

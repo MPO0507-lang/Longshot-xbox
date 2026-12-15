@@ -1040,15 +1040,32 @@ fn beside(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// The OpenXR loader `name` from the tool's folder `from` (`LONGSHOT_OPENXR`) into the build folder `out`, every time (a
-/// new version can have the old one's size); with no tool, an earlier build's taken out, so the finish installs none.
+/// new version can have the old one's size), as a new file of the builder's own renamed over the last one: never the
+/// source's permissions, so a read-only one (a package store's) leaves no copy the next build cannot replace. With no
+/// tool, an earlier build's taken out, so the finish installs none.
 fn place_loader(from: Option<&Path>, out: &Path, name: &str) -> Result<()> {
     let to = out.join(name);
+    // (Windows: a read-only copy an earlier build left refuses the rename over it, and its removal)
+    #[cfg(windows)]
+    if let Ok(mut p) = std::fs::metadata(&to).map(|m| m.permissions())
+        && p.readonly()
+    {
+        #[allow(clippy::permissions_set_readonly_false)] // (Windows' read-only attribute alone)
+        p.set_readonly(false);
+        let _ = std::fs::set_permissions(&to, p);
+    }
     match from {
         Some(dir) => {
-            std::fs::copy(dir.join(name), &to).at(dir.join(name))?;
+            let src = dir.join(name);
+            let bytes = std::fs::read(&src).map_err(|e| {
+                Error::format(
+                    src.display().to_string(),
+                    format!("LONGSHOT_OPENXR (tools.lock's openxr) has no {name}: {e}"),
+                )
+            })?;
+            build_core::fsx::write_replace(&to, &bytes)?;
         }
-        None if to.is_file() => std::fs::remove_file(&to).at(&to)?,
-        None => {}
+        None => build_core::fsx::remove_file(&to)?,
     }
     Ok(())
 }
@@ -1071,6 +1088,15 @@ mod place_loader_tests {
         assert!(!out.join(OPENXR_LOADER_SO).exists(), "no tool: the earlier build's taken out");
         place_loader(None, &out, OPENXR_LOADER_SO).unwrap();
         assert!(place_loader(Some(&d.join("none")), &out, OPENXR_LOADER_SO).is_err(), "a tool without its file");
+        // (a read-only source, as a package store's: the work copy is the builder's, replaced by the next build)
+        let mut ro = std::fs::metadata(tool.join(OPENXR_LOADER_SO)).unwrap().permissions();
+        ro.set_readonly(true);
+        std::fs::set_permissions(tool.join(OPENXR_LOADER_SO), ro).unwrap();
+        place_loader(Some(&tool), &out, OPENXR_LOADER_SO).unwrap();
+        assert!(!std::fs::metadata(out.join(OPENXR_LOADER_SO)).unwrap().permissions().readonly(), "writable");
+        place_loader(Some(&tool), &out, OPENXR_LOADER_SO).unwrap();
+        place_loader(None, &out, OPENXR_LOADER_SO).unwrap();
+        assert!(!out.join(OPENXR_LOADER_SO).exists());
     }
 }
 

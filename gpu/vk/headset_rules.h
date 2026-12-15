@@ -40,7 +40,26 @@ inline bool eye_turned(const Quat& eye) { return std::fabs(eye.w) < 0.99996f; }
 /// set up with, and the game's only when the system has none.
 inline std::vector<std::string> loader_places(const std::string& game_folder, bool windows) {
     const std::string name = windows ? "openxr_loader.dll" : "libopenxr_loader.so.1";
+    if (game_folder.empty()) return {name};   // (the game folder not told: the name once, never opened twice)
     return {name, game_folder + name};
+}
+
+/// Whether a place is a bare name, for the system's search (Windows: LoadLibraryEx's default folders), not a path (whose
+/// own folder is searched too for what it needs)
+inline bool by_name(const std::string& place) { return place.find_first_of("\\/") == std::string::npos; }
+
+/// The loader's entry point (xrGetInstanceProcAddr) from the first of places that gives one: open(place) a library or
+/// none, entry(library) its entry point or none; a library that opens without one (another program's file of that name)
+/// is let go (close) and the search goes on
+template <class Entry, class Open, class Get, class Close>
+inline Entry first_loader(const std::vector<std::string>& places, Open open, Get entry, Close close) {
+    for (const std::string& at : places) {
+        const auto m = open(at);
+        if (!m) continue;
+        if (const Entry e = entry(m)) return e;
+        close(m);
+    }
+    return Entry{};
 }
 
 // ---- the screen ----

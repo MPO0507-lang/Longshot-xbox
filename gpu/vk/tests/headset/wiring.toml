@@ -28,13 +28,17 @@ why = "the controllers' actions are made on the session and read each frame"
 [[rule]]
 file = "gpu/vk/vk_headset.cpp"
 has = [
-  "for (const std::string& at : rules::loader_places(game_folder_path(), windows))",
-  "const DWORD from = at.find_first_of(\"\\\\/\") == std::string::npos",
-  "? LOAD_LIBRARY_SEARCH_DEFAULT_DIRS",
-  ": LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;",
-  "if (void* m = dlopen(at.c_str(), RTLD_NOW | RTLD_LOCAL)) return",
+  "const std::vector<std::string> places = rules::loader_places(game_folder_path(), windows);",
+  "rules::by_name(at) ? LOAD_LIBRARY_SEARCH_DEFAULT_DIRS",
+  ": LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);",
+  "GetProcAddress(m, \"xrGetInstanceProcAddr\");",
+  "[](HMODULE m) { FreeLibrary(m); });",
+  "return dlopen(at.c_str(), RTLD_NOW | RTLD_LOCAL); },",
+  "dlsym(m, \"xrGetInstanceProcAddr\");",
+  "[](void* m) { dlclose(m); });",
+  "if (proc) logf(\"vk: headset: the OpenXR loader %s\",",
   "bool connect() {",
   "asked() && connect()",
 ]
 lacks = ["dlopen(\"libopenxr_loader", "LoadLibraryExA(\"openxr_loader"]
-why = "the loader is opened in loader_places' order, and only by connect, which runs only when the Headset row is on"
+why = "the loader is searched in loader_places' order by first_loader, a library without the entry point let go, and only by connect, which runs only when the Headset row is on"

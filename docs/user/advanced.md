@@ -62,8 +62,10 @@ Iris Xe GPUs, and on other GPUs whose Vulkan driver supports what it needs. Ther
 ## Headset
 
 The **VR Headset** row (Graphics, More graphics settings) needs your headset's OpenXR runtime (SteamVR, Meta Quest Link,
-Monado, WiVRn), set as the active one. Khronos' OpenXR loader, which finds that runtime, comes with the game: every build
-puts it in the game folder (`openxr_loader.dll` on Windows, `libopenxr_loader.so.1` on Linux). On Linux the system's own
+Monado, WiVRn), set as the active one. Khronos' OpenXR loader, which finds that runtime, comes with the game: a release's
+builder (the Longshot Launcher's) puts it in the game folder (`openxr_loader.dll` on Windows, `libopenxr_loader.so.1` on
+Linux). A developer's build with its own tools gets it only with `LONGSHOT_OPENXR` set ([setting up the
+compiler](../dev/setup.md#3-set-up-the-compiler)). On Linux the system's own
 loader is used first when it has one (your distribution's package, such as Debian's and Ubuntu's `libopenxr-loader1`), and
 the game's only when it has none.
 

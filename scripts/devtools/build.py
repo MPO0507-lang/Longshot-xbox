@@ -152,13 +152,18 @@ def tool_dirs(tree=ROOT):
 
 def toolchain(tree=ROOT):
     """tree's tools.lock's tools for this system (this checkout's, or the tree `dev.py builder --tree` builds with),
-    installed once (packs.install_tools), as {variable: path}"""
+    installed once (packs.install_tools), as {variable: path}. A tool the tree's lock does not name (an older tree's:
+    no openxr before it shipped the OpenXR loader) is left out, its variable unset; so is this system's OpenXR loader in a
+    Windows build made on Linux (RX_TARGET=windows), which takes Windows' from LONGSHOT_OPENXR as its own tools"""
     b = packs.install_tools(tree)
+    named = set(packs.lock_names(tree))
     dirs, env = tool_dirs(tree), {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_SHADERC": os.path.join(b, "toolchain", "shaderc"),
                                   "LONGSHOT_GLSLANG": packs.toolchain_env(tree)["LONGSHOT_GLSLANG"]}
     for name, var in TOOL_ENV[system()].items():
+        if name not in named or (name == "openxr" and cross()):
+            continue
         if not os.path.isdir(dirs.get(name, "")):
-            die("tools.lock has no %s for %s: its tool folder %s is not there" % (name, system(), dirs.get(name)))
+            die("tools.lock's %s for %s left no tool folder %s: install the tools again" % (name, system(), dirs.get(name)))
         env[var] = dirs[name]
     return env
 

@@ -183,18 +183,39 @@ PFN_xrGetInstanceProcAddr open_loader() {
 #else
     constexpr bool windows = false;
 #endif
-    for (const std::string& at : rules::loader_places(game_folder_path(), windows)) {
+    const std::vector<std::string> places = rules::loader_places(game_folder_path(), windows);
+    std::string file;   // (the file the entry point came from, for the log)
 #ifdef _WIN32   // (a path's own folder searched for what it needs, as Intel's XeSS library)
-        const DWORD from = at.find_first_of("\\/") == std::string::npos
-                               ? LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
-                               : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
-        if (HMODULE m = LoadLibraryExA(at.c_str(), nullptr, from))
-            return (PFN_xrGetInstanceProcAddr)(void*)GetProcAddress(m, "xrGetInstanceProcAddr");
+    const auto proc = rules::first_loader<PFN_xrGetInstanceProcAddr>(
+        places,
+        [](const std::string& at) {
+            return LoadLibraryExA(at.c_str(), nullptr,
+                                  rules::by_name(at) ? LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+                                                     : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        },
+        [&file](HMODULE m) {
+            const auto e = (PFN_xrGetInstanceProcAddr)(void*)GetProcAddress(m, "xrGetInstanceProcAddr");
+            if (e) {
+                file.assign(kPathCap, '\0');
+                const DWORD n = GetModuleFileNameA(m, file.data(), kPathCap);
+                file.resize(n < kPathCap ? n : 0);
+            }
+            return e;
+        },
+        [](HMODULE m) { FreeLibrary(m); });
 #else
-        if (void* m = dlopen(at.c_str(), RTLD_NOW | RTLD_LOCAL)) return (PFN_xrGetInstanceProcAddr)dlsym(m, "xrGetInstanceProcAddr");
+    const auto proc = rules::first_loader<PFN_xrGetInstanceProcAddr>(
+        places, [](const std::string& at) { return dlopen(at.c_str(), RTLD_NOW | RTLD_LOCAL); },
+        [&file](void* m) {
+            const auto e = (PFN_xrGetInstanceProcAddr)dlsym(m, "xrGetInstanceProcAddr");
+            Dl_info di{};
+            if (e && dladdr((void*)e, &di) && di.dli_fname) file = di.dli_fname;
+            return e;
+        },
+        [](void* m) { dlclose(m); });
 #endif
-    }
-    return nullptr;
+    if (proc) logf("vk: headset: the OpenXR loader %s", file.empty() ? "(its file not told)" : file.c_str());
+    return proc;
 }
 
 /// The runtime and its headset

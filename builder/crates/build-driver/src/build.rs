@@ -752,7 +752,14 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             let library = rel == "renhdrum.so" || rel == "renhdrum.dll";
             // (the name of a dump read in place, which the game reads before anything else: out in the swap itself)
             let noted = rel == build_core::game_layout::ROMFS_NOTE;
-            made || noted || library || crate::sdk::is_tools(rel) || rel.starts_with(&format!("{SYSTEM_MODS}/"))
+            // (the OpenXR loader an earlier build put there, when this one has none: a builder without tools.lock's
+            // openxr. The game would still open it; a player's own copy stays, as every removal's)
+            let loader = rel == build_compile::OPENXR_LOADER_SO || rel == build_compile::OPENXR_LOADER_DLL;
+            made || noted
+                || library
+                || loader
+                || crate::sdk::is_tools(rel)
+                || rel.starts_with(&format!("{SYSTEM_MODS}/"))
         })
         .map(|rel| p.out.join(rel))
         .filter(|dst| !files.iter().any(|f| &f.1 == dst))

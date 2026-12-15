@@ -28,20 +28,24 @@ sandbox gives a headset nothing yet: leave it off (the default).
 
 ## The loader
 
-Every build puts Khronos' OpenXR loader, of the version of `third_party/openxr`'s headers, beside the game's executable:
+A build whose builder carries the tool (every release's) puts Khronos' OpenXR loader, of the version of `third_party/openxr`'s headers, beside the game's executable:
 tools.lock's `openxr` (`openxr_loader.dll`, Khronos' own x64 build; `libopenxr_loader.so.1`, built from OpenXR-SDK by
 `builder/tools/linux-x64/openxr.sh`), which the compile copies from `LONGSHOT_OPENXR` ([the build](build.md#build-switches))
 and the finish installs with its notices in `data/licenses/openxr/` (`third_party/openxr/PROVENANCE.md` says where each
-comes from). A builder without the tool, a developer's own, puts none there.
+comes from). A builder without the tool, a developer's own, puts none there, and takes out one an earlier build put there
+(a player's own copy stays).
 
 The game looks for it only when the row is on, in `headset_rules.h`'s `loader_places` order, and takes the first that
-opens:
+opens and gives `xrGetInstanceProcAddr` (`first_loader`: a library of that name without it is closed and the search goes
+on):
 
 - **Windows:** `openxr_loader.dll` by the system's search, which starts in the executable's folder (the one the build put
   there), then the game folder's.
 - **Linux:** `libopenxr_loader.so.1` by the system's search first (a distribution's package, the loader the runtimes
-  there are set up with: Monado, WiVRn, SteamVR's), then the game folder's, only when the system has none. The
+  there are set up with: Monado, WiVRn, SteamVR's), then the game folder's, only when the system has none that works. The
   [sandbox](sandbox.md) maps a shared object beside the executable, so it opens confined too.
+
+The log's `vk: headset: the OpenXR loader <file>` line names the file it took.
 
 ## The picture
 

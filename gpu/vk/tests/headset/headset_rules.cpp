@@ -25,6 +25,54 @@ TEST_CASE("the headset's rules") {
     const auto windows_places = loader_places("C:\\Games\\Longshot\\", true);
     RULE("Windows' search first", windows_places.size() == 2 && windows_places[0] == "openxr_loader.dll");
     RULE("then the game folder's", windows_places.size() == 2 && windows_places[1] == "C:\\Games\\Longshot\\openxr_loader.dll");
+    RULE("the game folder not told: the system's alone", loader_places("", false) == std::vector<std::string>{"libopenxr_loader.so.1"});
+    RULE("a bare name, the system's search", by_name("openxr_loader.dll") && by_name("libopenxr_loader.so.1"));
+    RULE("a path, its own folder's", !by_name(windows_places[1]) && !by_name(linux_places[1]) && !by_name("a/b.dll"));
+    // the search: a library that opens without the entry point is let go and the next one tried; the first that has it wins
+    struct Library {
+        std::string at;
+        bool entry;
+    };
+    const auto search = [&](const std::vector<Library>& there, std::vector<std::string>& opened, std::vector<int>& closed) {
+        return first_loader<const char*>(
+            linux_places,
+            [&](const std::string& at) {
+                opened.push_back(at);
+                for (size_t i = 0; i < there.size(); i++)
+                    if (there[i].at == at) return (int)i + 1;
+                return 0;
+            },
+            [&](int m) { return there[m - 1].entry ? there[m - 1].at.c_str() : nullptr; }, [&](int m) { closed.push_back(m); });
+    };
+    {
+        std::vector<std::string> opened;
+        std::vector<int> closed;
+        const std::vector<Library> both{{linux_places[0], true}, {linux_places[1], true}};
+        const char* e = search(both, opened, closed);
+        RULE("the system's, when it has the entry point", e && linux_places[0] == e && opened.size() == 1 && closed.empty());
+    }
+    {
+        std::vector<std::string> opened;
+        std::vector<int> closed;
+        const std::vector<Library> broken{{linux_places[0], false}, {linux_places[1], true}};
+        const char* e = search(broken, opened, closed);
+        RULE("one without the entry point: the game's", e && linux_places[1] == e);
+        RULE("the one without it let go", closed.size() == 1 && closed[0] == 1);
+    }
+    {
+        std::vector<std::string> opened;
+        std::vector<int> closed;
+        const std::vector<Library> game_only{{linux_places[1], true}};
+        const char* e = search(game_only, opened, closed);
+        RULE("none on the system: the game's", e && linux_places[1] == e && opened.size() == 2 && closed.empty());
+    }
+    {
+        std::vector<std::string> opened;
+        std::vector<int> closed;
+        const std::vector<Library> useless{{linux_places[0], false}, {linux_places[1], false}};
+        RULE("none has it: none", !search(useless, opened, closed) && closed.size() == 2);
+        RULE("none opens: none", !search({}, opened, closed));
+    }
     // the screen: for every turn of the head it is upright, at its height, kScreenMetres away, facing it, where the head looks
     const Vec3 at{1, 1.6f, -2};
     for (int yaw = -180; yaw <= 180; yaw += 15)
