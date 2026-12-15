@@ -439,7 +439,8 @@ const PLACED: Record<string, readonly string[]> = {
     "> fps_details", "# resolution", "dlss", "dlss_model", "fsr4_model", "dlss_pre_bloom", "game_aa",
     "dynamic_resolution", "drs_target_fps", "drs_min_scale", "resolution", "sharpness", "# neural", "dlss5", "> dlss5_settings", "# detail",
     "ray_tracing_preset", "> ray_tracing_settings", "anisotropic_filtering", "bloom_resolution", "shadow_resolution", "shadow_steady_fit",
-    "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "> fog_settings",
+    "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "fluid_simulation_off",
+    "ground_mist_off", "> fog_settings",
     "tree_shadow_smoothing", "tree_shadow_radius", "# more", "gpu_device", "headset",
     "# benchmark", "benchmark_preset", "run_benchmark", "last_benchmark",
   ],
@@ -521,7 +522,7 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   motion: [
     "motion_controls", "motion_sensitivity_x", "motion_sensitivity_y", "invert_motion_x", "invert_motion_y",
-    "motion_deadzone",
+    "motion_deadzone", "headset_aim_hand",
   ],
   controller_speaker: [
     "pad_speaker_enabled",
