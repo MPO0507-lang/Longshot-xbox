@@ -718,6 +718,13 @@ pub trait ContentReader: Send + Sync {
         None
     }
 
+    /// The revision of what it serves beyond the mods' layers (`content::layers::LAYERS`, whose fingerprint tells of
+    /// theirs): a fake game's data that a test replaced. An answer kept of an earlier revision (the item service's of
+    /// [`ContentReader::has_row`]) is asked again. 0: it serves nothing of its own.
+    fn revision(&self) -> u64 {
+        0
+    }
+
     /// The language a read with none reads in (the game's own): one of `content.read.version`'s parts.
     fn language(&self) -> String {
         host_sys::info::game_language()

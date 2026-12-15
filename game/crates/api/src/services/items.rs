@@ -76,9 +76,11 @@ pub const GIVEN_GRACE_FRAMES: i64 = 600;
 pub const FULL_RETRY_FRAMES: i64 = 300;
 /// Frames a grant the game took nothing of waits while whether the game has pouch content of its name is read.
 pub const POUCH_ASK_FRAMES: i64 = 10;
-/// Item names whose pouch content is asked about, kept at most: past them, a name not asked yet waits as for a full
-/// pouch.
+/// Answers of whether the game has pouch content of a name, kept at most: past them, the answers read are let go (the
+/// reads still running kept) and a name is asked again on its next try.
 pub const POUCH_ASKED_MAX: usize = 1024;
+/// Names whose pouch content is read at once, at most: another name's grant waits [`POUCH_ASK_FRAMES`] for a turn.
+pub const POUCH_READS_MAX: usize = 8;
 /// The table of the game's pouch contents (`RSDB/PouchActorInfo`), one row an item.
 const POUCH_TABLE: &str = "PouchActorInfo";
 /// The queue's file's name, in its save tree's folder ([`journal_path`]).
@@ -329,13 +331,24 @@ pub(crate) struct ItemsService {
     /// ([`SHOW_STUCK_FRAMES`]).
     window_seen: Option<game_core::items::Window>,
     window_same: i64,
-    /// For each name a give took nothing of, whether the game has pouch content of it ([`Services::pouch_content`]):
-    /// `None` while its row is read, then whether `PouchActorInfo`, as the mods' layers serve it, has one. Kept while
-    /// the layers serve the same files (`pouch_layers`, their fingerprint: a dev mode's reload of a mod's files asks
-    /// again); shared with the thread that reads.
-    pouch_rows: Arc<Mutex<HashMap<String, Option<bool>>>>,
-    pouch_layers: u64,
+    /// For each name a give took nothing of, whether the game has pouch content of it ([`Services::pouch_content`]),
+    /// as asked under one revision of what the reader serves; shared with the threads that read.
+    pouch_rows: Arc<Mutex<HashMap<String, PouchAsk>>>,
+    /// The last ask's id ([`PouchAsk::id`]).
+    pouch_asks: u64,
     pub(crate) path: Option<PathBuf>,
+}
+
+/// One name's ask of whether the game has pouch content of it ([`Services::pouch_content`]).
+#[derive(Debug)]
+struct PouchAsk {
+    /// What the reader served when it was asked: the mods' layers' fingerprint and the reader's own revision
+    /// (`ContentReader::revision`). An answer of another is not used: the name is asked again.
+    rev: (u64, u64),
+    /// Which ask it is: a read that finishes after its name was asked again leaves the newer ask's entry be.
+    id: u64,
+    /// `None` while its row is read, then whether `PouchActorInfo`, as served, has one.
+    has: Option<bool>,
 }
 
 /// Whether the game has pouch content of a name, as far as is known ([`Services::pouch_content`]).
@@ -1112,53 +1125,69 @@ impl Services {
 
     /// Whether the game has pouch content named `name`, for a give it took nothing of: a running mod's content item
     /// has; any other name has when `PouchActorInfo`, as the mods' layers serve it, has its row (`content.read`'s
-    /// reader, `ContentReader::has_row`). The row is read once, on a thread of its own (counted with the reads waiting,
-    /// so the fake game's frame waits for it): `Asking` until it is read, its answer kept while the mods' layers serve
-    /// the same files. `Has` when it cannot be told (no reader, the table not read, past [`POUCH_ASKED_MAX`] names), so
-    /// such a grant waits as one for a full pouch.
+    /// reader, `ContentReader::has_row`). The row is read on a thread of its own (counted with the reads waiting, so
+    /// the fake game's frame waits for it), at most [`POUCH_READS_MAX`] names at once: `Asking` until it is read. Its
+    /// answer is used only while the reader serves what it served when asked (the layers' fingerprint and the reader's
+    /// revision): after a dev mode's reload of a mod's files, or a test's new data, the name is asked again. `Has` when
+    /// it cannot be told (no reader, the table not read, no thread), so such a grant waits as one for a full pouch.
     fn pouch_content(&self, name: &str) -> Pouch {
         if self.content_item(name) {
             return Pouch::Has;
         }
-        let layers = content::layers::LAYERS.fingerprint();
-        let rows = {
+        let Some(reader) = self.hosts().reader else { return Pouch::Has };
+        let served = || (content::layers::LAYERS.fingerprint(), reader.revision());
+        let mut rev = served();
+        let (rows, id) = {
             let mut it = self.items.borrow_mut();
-            if it.pouch_layers != layers {
-                it.pouch_layers = layers;
-                it.pouch_rows.lock().unwrap_or_else(PoisonError::into_inner).clear();
-            }
-            Arc::clone(&it.pouch_rows)
+            it.pouch_asks += 1;
+            (Arc::clone(&it.pouch_rows), it.pouch_asks)
         };
         let mut asked = rows.lock().unwrap_or_else(PoisonError::into_inner);
         match asked.get(name) {
-            Some(Some(true)) => return Pouch::Has,
-            Some(Some(false)) => return Pouch::None,
-            Some(None) => return Pouch::Asking,
-            None => (),
+            Some(a) if a.rev == rev => match a.has {
+                Some(true) => return Pouch::Has,
+                // (dropped only on the answer of what is served still: one served since, as a reload publishes on
+                // a thread of its own, asks again, of what is served now)
+                Some(false) => {
+                    let now = served();
+                    if now == rev {
+                        return Pouch::None;
+                    }
+                    rev = now;
+                }
+                None => return Pouch::Asking,
+            },
+            _ => (),
         }
-        let Some(reader) = self.hosts().reader else { return Pouch::Has };
         if asked.len() >= POUCH_ASKED_MAX {
-            return Pouch::Has;
+            // (the answers read go, and the asks of another revision; this revision's reads running stay)
+            asked.retain(|_, a| a.has.is_none() && a.rev == rev);
         }
-        asked.insert(name.to_owned(), None);
+        if asked.values().filter(|a| a.has.is_none() && a.rev == rev).count() >= POUCH_READS_MAX {
+            return Pouch::Asking;
+        }
+        // (an ask of this name before, of another revision, is replaced: its read's answer is let go)
+        asked.insert(name.to_owned(), PouchAsk { rev, id, has: None });
         drop(asked);
         let (theirs, key, hold) = (Arc::clone(&rows), name.to_owned(), self.content_read_hold());
         let made = std::thread::Builder::new().name("lsmod-pouch".into()).stack_size(1 << 20).spawn(move || {
             // (no row in the table read: none; a row, or not known: has)
-            let has = reader.has_row(POUCH_TABLE, &key) != Some(false);
+            // (a read that panicked: not told, so it waits as for a full pouch, and its slot is free again)
+            let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.has_row(POUCH_TABLE, &key)));
+            let has = row.map_or(true, |row| row != Some(false));
             let mut asked = theirs.lock().unwrap_or_else(PoisonError::into_inner);
-            // (the layers changed while it read: an answer of the files before, which a clear of the answers may
-            // have missed. Asked again)
-            if content::layers::LAYERS.fingerprint() == layers {
-                asked.insert(key, Some(has));
-            } else {
-                asked.remove(&key);
+            if let Some(a) = asked.get_mut(&key).filter(|a| a.id == id) {
+                a.has = Some(has);
             }
             drop(asked);
             drop(hold);
         });
         if made.is_err() {
-            rows.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), Some(true));
+            // (no thread: not told; asked again at its next try)
+            let mut asked = rows.lock().unwrap_or_else(PoisonError::into_inner);
+            if asked.get(name).is_some_and(|a| a.id == id) {
+                asked.remove(name);
+            }
             return Pouch::Has;
         }
         Pouch::Asking

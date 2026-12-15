@@ -123,10 +123,13 @@ A dungeon's small keys taken back are taken from its count ever got too, and giv
 A give the action finished having added nothing (no add of its tag reached the pouch's add site) is the game's answer
 both for a pouch with no room and for a name it has no pouch content of. The service tells them apart by the table:
 a running mod's content item, or a row of `PouchActorInfo` as the mods' layers serve it (`content.read`'s reader, read
-once a name on a thread of its own, `lsmod-pouch`, and kept while the layers serve the same files), is a full pouch, and the grant is tried
+on a thread of its own, `lsmod-pouch`, at most `POUCH_READS_MAX` names at once), is a full pouch, and the grant is tried
 again after `FULL_RETRY_FRAMES`; a name with no row is dropped (`dropped`, a warning in the log). While the row is read
-the grant waits `POUCH_ASK_FRAMES`. A name that cannot be told (no reader, the table not read, past
-`POUCH_ASKED_MAX` names) waits as for a full pouch.
+the grant waits `POUCH_ASK_FRAMES`. An answer is used only while the reader serves what it served when the name was
+asked (the layers' fingerprint and `ContentReader::revision`, which a fake game's test data counts): after a dev mode's
+reload, or new test data, the name is asked again, and a drop is decided only on the answer of what is served still.
+Past `POUCH_ASKED_MAX` answers the answers read are let go. A name that cannot be told (no reader, the table not read,
+no thread) waits as for a full pouch.
 
 A grant is queued, then given (the game took it since its last save: a save loaded or the game's next start puts it
 back to queued), then saved (the game saved after it: one with a key is kept so for ever, so the key stays known; one
