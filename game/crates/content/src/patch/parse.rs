@@ -409,7 +409,7 @@ fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
             (g, op.op, path, rail, link, val, op.select.as_ref())
         else {
             return Err(
-                "\"group\": true goes with an add op, \"hash\" and \"value\", the group (an object): no path, rail, link                  or where"
+                "\"group\": true goes with an add op, \"hash\" and \"value\", the group (an object): no path, rail, link or where"
                     .to_owned(),
             );
         };
