@@ -498,7 +498,7 @@ static void host_output_picture(uint32_t *width, uint32_t *height) {
     }
     const uint32_t ow = hos_output_size(0), oh = hos_output_size(1);
     unsigned w = 0, h = 0;
-    hos_wide_shown(ow, oh, follows, headset, (int)ws, (int)hs, hos_wide_max_env(), &w, &h);
+    hos_wide_shown(ow, oh, follows, headset, ws, hs, hos_wide_max_env(), &w, &h);
     *width = w, *height = h;
 }
 static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: the widescreen system mod's) */

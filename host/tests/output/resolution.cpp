@@ -147,7 +147,7 @@ TEST_CASE("none chosen: the game's 2560x1440, or the screen's own size where tha
 /* host/hos_wide_size.h's functions as the C calls them: game/crates/wide-size's C ABI, the one copy of the picture's
    size the host's start, the renderer and the Insert menu share (its own tests check the sizes themselves). */
 TEST_CASE("the picture's size from C: the crate's exports") {
-    struct Shown { unsigned ow, oh; int ultrawide, sw, sh; double max; unsigned w, h; };
+    struct Shown { unsigned ow, oh; int ultrawide; unsigned sw, sh; double max; unsigned w, h; };
     const Shown cases[] = {
         {1920, 1080, 1, 3440, 1440, 0.0, 2584, 1080},      // (2580 exactly, half way between two multiples of 8: up)
         {1920, 1080, 0, 3440, 1440, 0.0, 1920, 1080},      // (the game's 16:9)
@@ -193,7 +193,7 @@ TEST_CASE("only a headset's picture is narrower than 5:4 (hos_wide_shown: game/c
     // (a 2560x1440 output, the Aspect ratio at the screen's shape: an eye's 0.9 and a square screen are the game's 16:9 for a
     // screen and their own shape for a headset, at the output's height; 0.5 is kept at 3:4; a 1.1 screen is 5:4 for a screen,
     // its own for a headset; 4:3 and 21:9 the same for both)
-    const struct { int sw, sh, headset; unsigned w, h; } cases[] = {
+    const struct { unsigned sw, sh; int headset; unsigned w, h; } cases[] = {
         {1296, 1440, 0, 2560, 1440}, {1296, 1440, 1, 1296, 1440}, {1440, 1440, 0, 2560, 1440}, {1440, 1440, 1, 1440, 1440},
         {720, 1440, 1, 1080, 1440},  {1584, 1440, 0, 1800, 1440}, {1584, 1440, 1, 1584, 1440}, {1920, 1440, 0, 1920, 1440},
         {1920, 1440, 1, 1920, 1440}, {3440, 1440, 0, 3440, 1440}, {3440, 1440, 1, 3440, 1440}};
@@ -245,22 +245,27 @@ TEST_CASE("the renderer is told the picture made where an output is chosen, and 
         CHECK(hos_wide_start_shape(nullptr, 0, 1296, 1440, &w, &h) == 0);
         CHECK(w == 0u);
         CHECK(hos_wide_start_shape(nullptr, 1, 0, 0, &w, &h) == 0);
-        // (a number's digits past an int: its shape kept within hos_wide_shown's screen)
-        // (2.147483649: 2147483649 / 10^9 in lowest terms, its numerator past 2^31 - 1)
+        // (a shape's sides past an int, whole (BeanBot F20): 2.147483649 is 2147483649 / 10^9; 4294967295:1 the
+        // widest a shape is, held to 48:9 as the start holds it: the picture of a 48:9 screen)
         CHECK(hos_wide_start_shape("2.147483649", 1, 0, 0, &w, &h) == 1);
-        CHECK(w <= 0x7fffffffu);
-        CHECK(h <= 0x7fffffffu);
-        CHECK(h > 0u);
-        CHECK((double)w / h > 2.14748);
-        CHECK((double)w / h < 2.14749);
-        CHECK(hos_wide_start_shape_of(1, 4294967295u, 2u, 0, 0, 0, &w, &h) == 1);
-        CHECK(w == 2147483647u);
+        CHECK(w == 2147483649u);
+        CHECK(h == 1000000000u);
+        CHECK(hos_wide_start_shape_of(1, 4294967295u, 1u, 0, 0, 0, &w, &h) == 1);
+        CHECK(w == 4294967295u);
         CHECK(h == 1u);
+        {
+            unsigned ww = 0, wh = 0, sw48 = 0, sh48 = 0;
+            hos_wide_shown(1920, 1080, 1, 0, w, h, 0.0, &ww, &wh);
+            hos_wide_shown(1920, 1080, 1, 0, 7680, 1440, 0.0, &sw48, &sh48);
+            CHECK(ww == sw48);
+            CHECK(wh == sh48);
+            CHECK(ww > 1920u);
+        }
         CHECK(hos_wide_start_shape_of(1, 0, 0, 1, 3440, 1440, &w, &h) == 0);
         // (HOS_ASPECT=16:9 with the Aspect ratio at a 21:9 monitor's shape: the start's 16:9, not the monitor's)
         unsigned pw = 0, ph = 0;
         CHECK(hos_wide_start_shape("16:9", 1, 3440, 1440, &w, &h) == 1);
-        hos_wide_shown(1920, 1080, 1, 0, (int)w, (int)h, 0.0, &pw, &ph);
+        hos_wide_shown(1920, 1080, 1, 0, w, h, 0.0, &pw, &ph);
         CHECK(pw == 1920u);
         CHECK(ph == 1080u);
     }

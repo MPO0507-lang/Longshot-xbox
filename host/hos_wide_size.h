@@ -43,7 +43,7 @@ double hos_wide_max_parse(const char *text);
    Headset row as the run started, of any shape: an eye's, down to 3:4); otherwise the output itself. At most HOS_WIDE_MAX_PX's pixels (max_switch_px, hos_wide_max_env's: 0 when not set) or 5120 x 2160's with the
    shape kept; an output already of that shape that the game accepts keeps its own pixels (7680 x 2160) unless
    HOS_WIDE_MAX_PX is set. */
-void hos_wide_shown(unsigned ow, unsigned oh, int ultrawide, int headset, int sw, int sh, double max_switch_px,
+void hos_wide_shown(unsigned ow, unsigned oh, int ultrawide, int headset, unsigned sw, unsigned sh, double max_switch_px,
                     unsigned *w, unsigned *h);
 
 /* Whether the renderer is told the picture host/hos_main.c made (hos_wide_out, w x h; 0 x 0 none) rather than one worked out
@@ -64,13 +64,12 @@ static inline int hos_wide_eye(int headset, unsigned w, unsigned h) {
 
 /* The shape the start's picture takes (host/hos_main.c): HOS_ASPECT's (aspect_set, its shape an x ad: 0 x 0 none, "0")
    whatever the Aspect ratio says; else the screen's (sw x sh) where the Aspect ratio follows it (ultrawide). *w x *h,
-   each within an int (hos_wide_shown's screen): 1 when there is one, else 0 (both 0). */
+   whole (hos_wide_shown's screen, as the start's game_wide_picture takes it): 1 when there is one, else 0 (both 0). */
 static inline int hos_wide_start_shape_of(int aspect_set, uint32_t an, uint32_t ad, int ultrawide, int sw, int sh,
                                           unsigned *w, unsigned *h) {
     uint32_t n = 0, d = 0;
     if (aspect_set) n = an, d = ad;
     else if (ultrawide && sw > 0 && sh > 0) n = (uint32_t)sw, d = (uint32_t)sh;
-    while (n > 0x7fffffffu || d > 0x7fffffffu) n >>= 1, d >>= 1;   /* (a number's digits over 2^31: its shape kept) */
     *w = n, *h = d;
     return n && d;
 }

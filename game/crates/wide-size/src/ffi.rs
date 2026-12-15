@@ -95,18 +95,17 @@ pub unsafe extern "C" fn hos_wide_shown(
     oh: c_uint,
     ultrawide: c_int,
     headset: c_int,
-    sw: c_int,
-    sh: c_int,
+    sw: c_uint,
+    sh: c_uint,
     max_switch_px: f64,
     w: *mut c_uint,
     h: *mut c_uint,
 ) {
-    let side = |v: c_int| u32::try_from(v).unwrap_or(0);
     let max = crate::max_of(max_switch_px);
     let size = crate::shown(
         (ow, oh),
         ultrawide != 0,
-        (side(sw), side(sh)),
+        (sw, sh),
         max.unwrap_or(crate::WIDE_MAX_PX),
         max.is_some(),
         headset != 0,
