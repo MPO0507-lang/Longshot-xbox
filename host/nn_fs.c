@@ -1561,7 +1561,7 @@ static void fs_set_file_size(Ctx *c, Handle *fh) {
     const int ok = SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN) && SetEndOfFile(fh->h);
     if (ok && !sz.QuadPart) {
         fh->written = 0;
-        if (fh->save) game_save_note(6, fh->relative);
+        if (fh->save) game_save_note(8, fh->relative);   /* (only discard an earlier staged version) */
     }
     if (!ok) fh->spoiled = 1;
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
@@ -1599,8 +1599,10 @@ static void fs_close_file(Ctx *c, Handle *fh) {
     }
     if (!fh->save && (fh->progress || fh->caption)) {   /* (written in place) */
         char file[HOS_FS_PATH];
-        if (closed && fh->written && !fh->spoiled && *fh->relative)
-            game_save_note(7, fh->relative);   /* (already on disk, no staged publish) */
+        if (*fh->relative) {
+            if (!closed || fh->spoiled) game_save_note(6, fh->relative);
+            else if (fh->written) game_save_note(7, fh->relative);   /* (on disk, no staged publish) */
+        }
         slot_closed(fh, host_path(fh->path, file, sizeof file, NULL) ? file : NULL, closed);
     }
     if (fh->progress) {
@@ -1661,6 +1663,7 @@ static void fs_create_file(Ctx *c, const char *path, Save *save, const char *rel
     if (save && (!positioned || !sized || !closed)) {
         SaveNote *n = save_note(save, relative, 'F');
         if (n) { n->failed = 1; save_restore(save, n); }
+        game_save_note(6, relative);
         hos_log("fs: save: failed create of %s; restore %s", relative, n && !n->failed ? "done" : "pending");
         RET(0x2EE202); return;
     }
@@ -1675,7 +1678,10 @@ static void fs_delete_file(Ctx *c, const char *path, Save *save, const char *rel
         save_free_notes(&deleted); RET(0x2EE202); return;
     }
     if (!DeleteFileA(path)) { save_free_notes(&deleted); RET(R_PATH_NOT_FOUND); return; }
-    if (save) save_keep_deleted(save, deleted);
+    if (save) {
+        save_keep_deleted(save, deleted);
+        game_save_note(8, relative);   /* (a deleted staged file cannot be published at Commit) */
+    }
     save_changed(save, save ? relative : path, 'T', "delete file");
     RET(0);
 }

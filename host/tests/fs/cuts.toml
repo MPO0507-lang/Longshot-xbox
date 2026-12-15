@@ -57,3 +57,8 @@ parts = [{block = "static int named(const char *path, const char *name) {"},
 name = "an empty close stages a save"
 replace = [["else if (fh->written) game_save_note(2,", "else game_save_note(2,"]]
 output = "no bytes: expected event 0, got 2"
+
+[[fs_save_events.mutant]]
+name = "a deleted file stays staged"
+replace = [["game_save_note(8, relative);", "(void)relative;"]]
+output = "deletion: expected conditional discard 8, got 0"

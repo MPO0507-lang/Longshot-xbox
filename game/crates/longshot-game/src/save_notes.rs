@@ -25,10 +25,12 @@ pub const CREATED: i32 = 3;
 pub const DELETED: i32 = 4;
 /// The save mount's Commit published what was staged.
 pub const COMMITTED: i32 = 5;
-/// A failed write discarded any earlier staged version of the slot.
+/// A failed write ends its request even if the file was never staged.
 const DISCARDED: i32 = 6;
 /// A successful in-place close, already published without a mount commit.
 const IN_PLACE: i32 = 7;
+/// Deletion or truncation before writing may simply be preparing a new file.
+const REMOVED: i32 = 8;
 
 /// Sets where the notes go (when the services are made).
 pub fn set(notes: StorageNotes) {
@@ -73,11 +75,11 @@ fn notes_of(kind: i32, rel: &str, staged: &mut Vec<i32>) -> Vec<Note> {
             .into_iter()
             .collect(),
         COMMITTED => staged.drain(..).map(Note::Written).collect(),
-        DISCARDED => slot_of(rel, true)
-            .and_then(|slot| {
-                let index = staged.iter().position(|&s| s == slot)?;
-                staged.remove(index);
-                Some(Note::Unstaged(slot))
+        DISCARDED | REMOVED => slot_of(rel, true)
+            .filter(|slot| kind == DISCARDED || staged.contains(slot))
+            .map(|slot| {
+                staged.retain(|&s| s != slot);
+                Note::Unstaged(slot)
             })
             .into_iter()
             .collect(),
