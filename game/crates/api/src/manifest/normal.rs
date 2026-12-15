@@ -60,8 +60,9 @@ pub fn store_name(s: Store) -> &'static str {
 
 /// One declared setting, in the one-setting format: `{id, type, label, help, default, store, scope, restart, place,
 /// presetExempt, shownIf, hints, defaultText, secret}` and its type's own fields (a choice's `options`; a slider's or a
-/// number's `min`, `max`, `step`, `unit`; a text's `maxLength`). `default` is its canonical value; `place` is
-/// `{tab, section, after, before, order}` or `null` (the mod's own page alone).
+/// number's `min`, `max`, `step`, `unit`, unscaled, and `displayScale`, `null` for none; a text's `maxLength`).
+/// `default` is its canonical value; `place` is `{tab, section, after, before, order}` or `null` (the mod's own page
+/// alone).
 #[must_use]
 pub fn setting(s: &SettingSpec) -> J {
     let place = s.place.as_ref().map(|p| {
@@ -96,12 +97,14 @@ pub fn setting(s: &SettingSpec) -> J {
             o["max"] = json!(max);
             o["step"] = json!(step);
             o["unit"] = json!(unit);
+            o["displayScale"] = json!(s.display_scale);
         }
         SettingType::Number { min, max, step, unit } => {
             o["min"] = json!(min);
             o["max"] = json!(max);
             o["step"] = json!(step);
             o["unit"] = json!(unit);
+            o["displayScale"] = json!(s.display_scale);
         }
         SettingType::Text { max_length, .. } => o["maxLength"] = json!(max_length),
         SettingType::Binding { pad, toggle } => {

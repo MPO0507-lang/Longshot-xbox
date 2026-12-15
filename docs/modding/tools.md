@@ -745,7 +745,8 @@ fails with the code `no_game` (exit status 1).
 - `settings`: `{"format", "id", "version", "settings", "changed"}`, `changed` the keys `--set` and `--reset` gave. Each
   setting: `{"id", "type", "label", "help", "default", "store", "scope", "restart", "place", "presetExempt",
   "shownIf", "lockedBy", "hints", "defaultText", "secret", "value", "text", "is_default", "editable"}` and its type's own (`options`;
-  `min`, `max`, `step`, `unit`; `maxLength`). `store` is `options` (a line of the player's settings file: the profile's
+  `min`, `max`, `step`, `unit`, `displayScale`; `maxLength`). A slider's or a number's `min`, `max`, `step`, `default` and
+  `value` are unscaled; its `text` shows the value times its `displayScale` (`null`: none), as the menu's row does. `store` is `options` (a line of the player's settings file: the profile's
   `settings/settings.toml`, under the mod's id), `run`, or its scope's (`global`, `profile`, `save`: the mod's settings store in the game's user
   folder); `place` is `{"tab", "section", "after", "before", "order"}` or `null`. A choice setting's `value` is
   the index of its option (0 for the first), and `text` is that option's label, read-only; every setting's `text` is
