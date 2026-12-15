@@ -54,6 +54,7 @@ def check_source():
     main = (VK / "vk_main.cpp").read_text(encoding="utf-8")
     perf = (VK / "vk_perf.cpp").read_text(encoding="utf-8")
     fps = (VK / "vk_fps.cpp").read_text(encoding="utf-8")
+    quirks = (VK / "vk_draw_quirks.cpp").read_text(encoding="utf-8")   # (count_rewrite_records, perf_drawn)
     nvn = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
     thread = (ROOT / "host" / "hos_thread.c").read_text(encoding="utf-8")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
@@ -63,7 +64,7 @@ def check_source():
     for name, src in (("vk_draw.cpp", draw), ("vk_replay.cpp", replay)):
         lines = src.splitlines()
         for i, line in enumerate(lines):
-            for call in re.findall(r"\b(perf_(?:pass_begins|cleared|drawn|dispatched|span_end|readback)|draw_perf_op|"
+            for call in re.findall(r"\b(perf_(?:pass_begins|cleared|drawn|dispatched|dispatch_span|span_end|readback)|draw_perf_op|"
                                    r"perf_lines::pass_end)\(", line):
                 if line.lstrip().startswith(("void ", "static void ", "///", "//")):
                     continue
@@ -81,17 +82,21 @@ def check_source():
 
     end = function(draw, "void end_pass(VkCommandBuffer cmd) {")
     before(end, "perf_lines::pass_end(ps.open);", "if (!ps.open) return;", "end_pass: a pass end's reason is not taken first")
+    # (a deferred clear's pass, begun in end_pass, is counted as it ends there, with the end's own reason)
+    before(end, "begin_pass(cmd, pend.at,", "perf_lines::pass_end(ps.open);", "end_pass: the deferred clears' pass is not counted")
+    before(end, "perf_lines::tls.said = said;", "perf_lines::pass_end(ps.open);", "end_pass: the end's reason lost to the clears' pass")
     before(end, "vkCmdEndRendering(cmd);", "perf_span_end(cmd);", "end_pass: the span ends before the pass")
     begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,")
     said_before_end(begin, "TargetChange", "begin_pass")
     # (MeshBatch: rec, the command buffer the pass is recorded into: cmd, or a batch's first segment, whose rendering cmd begins later)
-    before(begin, "perf_pass_begins(rec, at);", "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the pass is counted after it begins")
+    before(begin, "perf_pass_begins(rec, at, ca, at.depth ? depth_clear_aspect : 0);", "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the pass is counted after it begins")
     # (MeshCountDraws: a count draw's rewrite, and its end_pass, live in count_rewrite_records, which count_rewrite and the mesh
     # fallback's count draws (fallback_record_count, its own pass end said MeshFallback first) both call)
-    for start, reason in (("uint16_t draw_hazards(", "Hazard"), ("bool fallback_record(", "MeshFallback"),
-                          ("bool fallback_record_count(", "MeshFallback"), ("bool count_rewrite_records(VkCommandBuffer cmd,", "CountDraw"),
-                          ("void reactive_scene_draw(", "ReactiveCopy"), ("bool mesh_indirect_convert(", "MeshArgs")):
-        said_before_end(function(draw, start), reason, start.rstrip("("))
+    for src, start, reason in ((draw, "uint16_t draw_hazards(", "Hazard"), (draw, "bool fallback_record(", "MeshFallback"),
+                               (draw, "bool fallback_record_count(", "MeshFallback"),
+                               (quirks, "bool count_rewrite_records(VkCommandBuffer cmd,", "CountDraw"),
+                               (draw, "void reactive_scene_draw(", "ReactiveCopy"), (draw, "bool mesh_indirect_convert(", "MeshArgs")):
+        said_before_end(function(src, start), reason, start.rstrip("("))
     d = function(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     said_before_end(d, "Gathers", "draw's segment gathers")
     said_before_end(d, "MeshArgs", "draw's mesh arguments")

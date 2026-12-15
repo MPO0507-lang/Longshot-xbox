@@ -217,9 +217,13 @@ def bind_checks(draw):
               "pass().open ? t.find(w8_serial, c, d.ibuf, indirect ? 0 : (uint64_t)d.count, indirect,",
               "(uint64_t)(uintptr_t)ib.buffer, ib.offset)", "(r ? w8_tally.off_at_draw : w8_tally.off_8bit).fetch_add(1",
               "w8_drawn16 = true;", "return {(VkBuffer)(uintptr_t)r->dst_buffer, r->dst_offset};"], "widen8_range")
-    perf = function(draw, "static void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo,")
-    if "f.index8 = d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && !w8_drawn16;" not in perf:
+    # (perf_drawn lives in vk_draw_quirks.cpp; it reads w8_drawn16 through draw_glue::drawn_16bit)
+    quirks = (VK / "vk_draw_quirks.cpp").read_text(encoding="utf-8")
+    perf = function(quirks, "void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo,")
+    if "f.index8 = d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && !draw_glue::drawn_16bit();" not in perf:
         raise SystemExit("perf_drawn: PerfInstr's L3 counts a draw bound with widened indices as one MoltenVK splits for")
+    if "bool drawn_16bit() { return w8_drawn16; }" not in draw:
+        raise SystemExit("draw_glue::drawn_16bit: not Widen8's w8_drawn16")
     rep = function(draw, "void draw_index8_report(const char* when) {")
     if "widen8_report(when);" not in rep:
         raise SystemExit("draw_index8_report: the widening is not reported with the frame statistics")
