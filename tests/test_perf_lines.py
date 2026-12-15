@@ -163,7 +163,7 @@ def check_source():
     for name in ("nvnCommandBufferDiscardColor", "nvnCommandBufferDiscardDepthStencil"):
         body = function(nvn, "NV(%s) {" % name)
         before(body, "if (!discards_recorded()) return;", "REC(CB(P(0)), NOP_DISCARD, nvn_p_discard)", name)
-    if 'v = env_on("RX_VK_PERF_LINES")' not in nvn:
+    if 'r = env_on("RX_VK_PERF_LINES")' not in function(nvn, "static int discards_recorded(void) {"):
         raise SystemExit("nvn_native.c: discards are recorded under another switch")
 
     # (B1) the B arm reaches only the switches it names
