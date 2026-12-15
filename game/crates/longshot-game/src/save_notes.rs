@@ -107,6 +107,19 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_cancels_only_its_slot_and_in_place_writes_finish_on_close() {
+        let mut st = Vec::new();
+        let file = "slot_02/progress.sav";
+        assert_eq!(notes_of(WRITTEN, file, &mut st), [Note::Staged(2)]);
+        assert_eq!(notes_of(WRITTEN, "slot_03/progress.sav", &mut st), [Note::Staged(3)]);
+        assert_eq!(notes_of(6, file, &mut st), [Note::Unstaged(2)]);
+        assert!(notes_of(6, file, &mut st).is_empty());
+        assert_eq!(notes_of(7, file, &mut st), [Note::Staged(2), Note::Written(2)]);
+        assert!(notes_of(7, "slot_02/caption.sav", &mut st).is_empty());
+        assert_eq!(notes_of(COMMITTED, "", &mut st), [Note::Written(3)]);
+    }
+
+    #[test]
     fn loads_new_slots_and_deletes_are_told() {
         let mut st = Vec::new();
         assert_eq!(notes_of(READ, "/slot_07/progress.sav", &mut st), [Note::Read(7)]);

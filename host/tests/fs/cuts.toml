@@ -42,3 +42,7 @@ replace = [["int hos_zs_keep(const char *path, const uint8_t *data, size_t n) { 
 [fs_close_finish]
 source = "host/hos_close.c"
 block = "void hos_close_finish(void) {"
+# The mod storage events at a progress file close, including the in-place fallback.
+[fs_save_events]
+source = "host/nn_fs.c"
+block = "static void fs_close_file(Ctx *c, Handle *fh) {"

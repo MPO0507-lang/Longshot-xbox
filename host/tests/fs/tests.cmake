@@ -28,3 +28,4 @@ ls_test(fs_save_commit SOURCES save_commit.cpp save_commit_stubs.c "${REPO}/host
         INCLUDES "${REPO}/tests/support/a64_stub" "${REPO}/host" "${REPO}/host/posix" DEFINES _GNU_SOURCE A64_WRITE_TRACK
         LIBS ${sc_wraps} dl FLAGS $<$<COMPILE_LANGUAGE:C>:-std=gnu11> -Wno-unused-parameter
         NO_DOCTEST ENV HOS_FS_TRACE=1 NEEDS linux TIMEOUT 300)
+ls_test(fs_save_events SOURCES save_events.c NO_DOCTEST CUTS fs_save_events FLAGS -std=gnu11)
