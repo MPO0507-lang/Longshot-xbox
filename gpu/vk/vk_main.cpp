@@ -70,6 +70,7 @@
 extern char** environ;
 #endif
 #if defined(__APPLE__)
+#include "metal_archive.h"
 #include "precompile_handoff.h"   // (the compile board: the giant compiles in flight, which the archives' saver waits for)
 namespace mkwvk {
 precompile_handoff::Board& compile_board();   // (vk_draw.cpp)
@@ -87,6 +88,16 @@ VKX_DEVICE3(VKX_DEFINE)
 #undef VKX_DEFINE
 
 static PFN_vkGetInstanceProcAddr get_instance_proc;
+#if defined(__APPLE__)
+// (RX_VK_METAL_ARCHIVE_DIR: begun after the device, closed with the window; never destroyed, because a pipeline's job may still run
+// on its own thread while the process exits)
+static metal_archive::Archives& metal_archives = *new metal_archive::Archives;
+// (what the archives wait on: their saver while a giant compile is in flight or the game is in play; their adds from the game's
+// first frame on, when pipelines are only looked up)
+static const metal_archive::Gate metal_archive_gate{
+    [] { return mkwvk::compile_board().giants(); },
+    [] { return __atomic_load_n(&mkwvk::presents_now, __ATOMIC_RELAXED) > 0; }};
+#endif
 
 bool load_global() {
     // (longshot: NVIDIA DLSS Frame Generation through Streamline, vk_dlssg.cpp) NVIDIA Streamline's loader in place of
@@ -2691,6 +2702,9 @@ void mkwvk_close_asked(void) {
         std::chrono::steady_clock::now() - close_t0).count();
     logf("vk: renderer close continuing after XeSS at %lld ms", (long long)close_xess_ms);
     pipeline_cache_close();   // (in play: the pipelines made since the last save, kept for the next start)
+#if defined(__APPLE__)
+    vkx::metal_archives.close();   // (this start's binary archives saved: the next start makes their pipelines without a compile)
+#endif
     if (prep_running.load() && !prepare_stopped()) {
         logf("vk: the window was closed while the shaders were prepared: stopping, what is done is kept");
         prepare_stop();
@@ -2811,6 +2825,11 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     }
 #if defined(__APPLE__)
     host->metal_cache_check();   // (RX_VK_METAL_CACHE_DIR, asked at the host's start: Metal has fixed its folder by now; did it take ours?)
+    // (before any pipeline: MoltenVK's are kept in binary archives, for the precompile's: they serve the compiles before the first
+    // frame, and in play are let go. Without it, opening them only delays the first frame: 316 archives, 17 GB, took 239 s on an
+    // M4 Max for 5 pipelines looked up, and each precompile added more)
+    if (precompile_wanted()) metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archive_gate);
+    else logf("vk: Metal binary archives: not opened (the precompile is off: RX_VK_PRECOMPILE=1 opens them)");
     logf("vk: the renderer's threads start with %zu MiB of stack (thread_stack.h; a macOS thread's own is 512 KiB)",
          thread_stack::kBytes >> 20);
 #endif
