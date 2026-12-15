@@ -651,7 +651,8 @@ function start(M) {
     const H = S.hot; if (!H) return setMode("overhead");
     const T = H.threads, sel = T[hthr] || T[hthr = 0], [tn, , , , , rows, ran, comp] = sel, name = t => t === null ? "All threads together" : esc(t);
     const cpuOf = Object.fromEntries(S.threads.map(t => [t.name, t.cpu])), pool = Object.fromEntries(S.threads.filter(t => t.pool).map(t => [t.name, t.n]));
-    const F = r => H.fns[r[0]], run = r => Math.max(64 * r[1], F(r).length > 5 ? F(r)[5] : F(r)[4]);   // (this thread's own: its lines, or the play profile's estimate)
+    const F = r => H.fns[r[0]], game = r => LAYER_ORDER.find(l => S.cats.some(x => x[0] === F(r)[1] && x[1] === l)) === "game";
+    const run = r => Math.max(64 * r[1], F(r).length > 5 ? F(r)[5] : F(r)[2] >= 0 || F(r)[0] === "game code" ? F(r)[4] : 0);   // (this thread's own: its lines, or the play profile's estimate; data made before the estimate was kept: a game function's (or a report's game row's) for all threads, any other's none)
     const part = r => F(r)[3] ? run(r) / F(r)[3] : 0;
     const col = {ran: run, size: r => F(r)[3] || 0, part, lines: r => r[1], cpu: r => r[2]};
     const sorted = [...rows].sort((a, b) => col[hsort](b) - col[hsort](a) || run(b) - run(a) || b[2] - a[2]), shown = hall ? sorted : sorted.slice(0, 100);
@@ -672,7 +673,7 @@ function start(M) {
       `<h3>Functions${tn === null ? "" : " on " + esc(tn)} <span class="muted" style="font-weight:normal">(${rows.length.toLocaleString()}: ${kB(ran)} runs, ${kB(comp)} compiled)</span></h3><table class="hot"><tr><th>function</th>` +
       th("ran", "runs (est.)", RAN) + th("size", "compiled", "Its whole compiled code in this build. Unknown for other modules' functions.") +
       th("part", "part that runs", "The code that runs of its compiled code.") + th("lines", "sampled", SAMPLED) + th("cpu", "CPU", "Its measured time, of one core.") + `</tr>` +
-      shown.map(r => { const [k, c, i, size] = F(r), ran = run(r), floor = LAYER_ORDER.find(l => S.cats.some(x => x[0] === c && x[1] === l)) !== "game";
+      shown.map(r => { const [k, c, i, size] = F(r), ran = run(r), floor = !game(r);
         return `<tr><td><i class="key" style="background:${LCOL[LAYER_ORDER.find(l => S.cats.some(x => x[0] === c && x[1] === l))] || LCOL.unclassified}"${dt(esc(c))}></i>` +
           (i >= 0 ? `<button type="button" data-i="${i}" title="Show it on the map">${esc(k)}</button>` : esc(k)) + `${i >= 0 && nameOf(i) ? ` <span class="muted">${esc(nameOf(i).slice(0, 50))}</span>` : ""}</td>` +
           `<td>${floor ? "over " : ""}${kB(ran)}</td><td>${size ? kB(size) : ""}</td><td>${size ? (floor ? "over " : "") + Math.min(100, 100 * ran / size).toFixed(0) + " %" : ""}</td><td>${kB(64 * r[1])}</td><td>${fmtCore(r[2])}</td></tr>`; }).join("") + `</table>` +
