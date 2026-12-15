@@ -643,7 +643,8 @@ fn the_hammer_only_rocks_need_the_hammer() {
     assert_eq!(state(&[(master, 1), (hammer, 1)]), State::Available, "the hammer");
 }
 
-/// The marsh grotto's Gold Skulltula is tied to the crate the Stone of Agony finds: without the Stone it stays locked.
+/// The marsh grotto's Gold Skulltula is tied to the crate the Stone of Agony (the game's Echo Gem) finds: without the
+/// Stone it stays locked.
 #[test]
 fn the_marsh_grottos_skulltula_needs_the_stone_of_agony() {
     let c = shipped();
@@ -702,6 +703,41 @@ fn the_lens_of_truth_quest_is_done_once_the_lens_is_got() {
     assert!(done(&[(lens, 1)], b"Step07"), "the lens got, the quest left at its last step");
     assert!(!done(&[], b"Step07"), "the last step without the lens");
     assert!(done(&[], b"Complete"));
+}
+
+#[test]
+fn each_step_of_biggorons_sword_waits_for_the_one_before_and_says_so() {
+    // (each step takes the item the step before gave: its needs said only "as an adult", so a player could not tell
+    // what each one waited for)
+    let c = shipped();
+    let steps = [
+        ("kakariko_village.trade_1_of_12_pocket_egg", "Item_PocketEgg"),
+        ("kakariko_village.trade_2_of_12_pocket_cucco", "Item_PocketCucco"),
+        ("kakariko_village.trade_3_of_12_cojiro", "Item_CojiroCucco"),
+        ("lost_wood.trade_4_of_12_odd_mushroom", "Item_OddMushroom"),
+        ("kakariko_village.trade_5_of_12_odd_poultice", "Item_OddPowder"),
+        ("lost_wood.trade_6_of_12_poachers_saw", "Item_PoacherSaw"),
+        ("gerudo_valley.trade_7_of_12_broken_goron_sword", "Item_BrokenSword"),
+        ("death_mountain_trail.trade_8_of_12_prescription", "Item_Prescription"),
+        ("zora_domain.trade_9_of_12_eyeball_frog", "Item_EyeballFrog"),
+        ("lake_hylia.trade_10_of_12_specialty_eye_drops", "Item_EyeDrop"),
+        ("death_mountain_trail.trade_11_of_12_biggoron_receipt", "Item_ClaimCheck"),
+        ("death_mountain_trail.trade_12_of_12_biggoron_sword", "Weapon_Sword_Biggoron"),
+    ];
+    let got = |item: &str| hash(format!("IsGet.{item}").as_bytes());
+    // (all else a step takes: the Master Sword, the Longshot for the broken bridge, Blue Fire)
+    let rest = [got("Weapon_Sword_Master"), got("Item_Longshot"), got("Item_Bottle_BlueFire")].map(|f| (f, 1));
+    for (n, pair) in steps.windows(2).enumerate() {
+        let [(before, item), (id, _)] = pair else { unreachable!() };
+        let (_, l) = c.line(&format!("trade.{id}")).unwrap();
+        let with = |more: &[(u32, u32)]| Save::read(&save(&[&rest[..], more].concat(), &[], &[])).unwrap();
+        assert!(!l.feasible(&with(&[])), "step {}: without the step before's item", n + 2);
+        assert!(l.feasible(&with(&[(got(item), 1)])), "step {}: with it", n + 2);
+        for lang in ["en", "fr"] {
+            let (name, needs) = (text(lang, &format!("trade.{before}")).unwrap(), text(lang, &format!("trade.{id}.needs")));
+            assert!(needs.is_some_and(|t| t.to_lowercase().contains(&name.to_lowercase())), "{lang}: step {} names {name}", n + 2);
+        }
+    }
 }
 
 #[test]
