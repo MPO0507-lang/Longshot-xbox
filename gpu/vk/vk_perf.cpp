@@ -54,7 +54,6 @@ std::unique_ptr<perf_lines::Timeline> tl;
 const char* cal_ext = nullptr;   // (the extension the device was made with)
 PFN_vkGetCalibratedTimestampsKHR get_calibrated = nullptr;
 bool domain_ok = false;
-std::atomic<int64_t> present_host{0};
 bool bench_running = false;
 int64_t last_game_barriers = 0, last_full_barriers = 0, last_asleep = -1;
 
@@ -355,14 +354,12 @@ void perf_span_prog(VkCommandBuffer cmd, uint64_t prog) {
     if (tl && !bench_running && cmd == cur_cmd.load(std::memory_order_relaxed)) tl->span_prog(prog);
 }
 
-void perf_present_called() {
-    if (tl) present_host.store(host_now(), std::memory_order_relaxed);
-}
+int64_t perf_present_called() { return tl ? host_now() : 0; }
 
-void perf_frame_end(int64_t game_barriers) {
+void perf_frame_end(int64_t game_barriers, int64_t present_host) {
     if (!tl || bench_running) return;
     perf_lines::Timeline::FrameCpu c;
-    c.present_host = present_host.exchange(0, std::memory_order_relaxed);
+    c.present_host = present_host;
     if (!c.present_host) c.present_host = host_now();
     const int64_t asleep = perf_poll_asleep();
     c.poll_slept = asleep && last_asleep >= 0 ? asleep - last_asleep : -1;

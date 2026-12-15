@@ -7072,6 +7072,7 @@ uint64_t present_value = 0;   // (the present job's value, handed out as it came
 // frame generation's timeline (framegen_record) and, through present_shown_at below, for the hold of DLSS Frame
 // Generation through Streamline (vk_dlssg.cpp dlssg_hold)
 int64_t present_game_at = 0;  // (the present job's game_at, frame generation's timeline; 0: not known)
+int64_t present_perf_host = 0;   // (PerfInstr T1: the present job's game present call on T1's CPU clock; 0: not known)
 int64_t present_game_wait = 0;  // (its game_wait: how long the game's thread was held in that present)
 // (longshot) The present do_present makes on this thread, for the hold in present_image_with_trial: its job's time and
 // wait as do_present took them; 0 outside do_present, so a present made anywhere else (present_image) is never held
@@ -7368,6 +7369,8 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         present_value = 0;
         const int64_t game_at = present_game_at;
         present_game_at = 0;
+        const int64_t perf_host = present_perf_host;
+        present_perf_host = 0;
         const int64_t game_wait = present_game_wait;
         present_game_wait = 0;
         present_shown_at = game_at;
@@ -7456,7 +7459,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;
-        perf_frame_end(st_barriers);   // (PerfInstr T1: the frame's CPU side; its present's own recording is its last part)
+        perf_frame_end(st_barriers, perf_host);   // (PerfInstr T1: the frame's CPU side; its present's own recording is its last part)
         rec::note_frame();   // (RX_VK_RECORDER_PARTS: the recorder's stats line, a frame)
         new_refuse_test(presents);
         if (ab_running()) st_mc_frames[std::clamp(mesh_conv_mode(), 0, 2)]++;   // (RX_VK_MESH_CONV's A/B: the frame's side)
@@ -9847,6 +9850,7 @@ struct Job {
     int64_t game_at = 0;        // (a present: when the game's thread presented it, bh_now: frame generation's timeline,
                                 // vk_dlssg.cpp dlssg_hold)
     int64_t game_wait = 0;      // (and how long it was held there, until the job was in the queue: below its cap, long)
+    int64_t perf_host = 0;      // (PerfInstr T1: a present's game call on T1's CPU clock, perf_present_called; 0: not known)
     std::vector<uint64_t> occ_list;   // (a submit's samples-passed reports, listed at the submit: occ_visible_ahead)
     bool occ_listed = false;          // (a complete list, which may be empty; otherwise replay walks)
 };
@@ -10803,6 +10807,7 @@ void replay_thread_main() {
         drain(0);
         present_value = held_present.value;
         present_game_at = held_present.game_at;
+        present_perf_host = held_present.perf_host;
         present_game_wait = held_present.game_wait;
         fo_present.store(held_present.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
         do_present(held_present.has_tex ? &held_present.tex : nullptr, held_present.has_crop ? held_present.crop : nullptr,
@@ -10877,6 +10882,7 @@ void replay_thread_main() {
             drain(0);
             present_value = j.value;
             present_game_at = j.game_at;
+            present_perf_host = j.perf_host;
             present_game_wait = j.game_wait;
             fo_present.store(j.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
             do_present(j.has_tex ? &j.tex : nullptr, j.has_crop ? j.crop : nullptr, j.output_generation);
@@ -11198,13 +11204,14 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     HT_SCOPE("rx present (game thread)");
 #endif
     gf_note_present();
-    perf_present_called();   // (PerfInstr T1: the game's present call, after its poll for the frame's GPU work)
+    const int64_t perf_host = perf_present_called();   // (PerfInstr T1: the game's present call, after its poll for the frame's GPU work)
     programs_presented();   // (the programs' life: whether the game is in a load)
     FpsRender fr;
     if (!async_on()) {
         std::lock_guard order(sync_order_mu);
         ReplayPin pin;   // (the frame's last replays and the present on the replay's core)
         present_game_at = game_at;
+        present_perf_host = perf_host;
         if (sync_waits_on()) {
             drain(0);   // (the frame's work whole before it is shown)
             update_blocked();
@@ -11243,6 +11250,7 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     if (t) j.tex = *t, j.has_tex = true;
     if (crop) std::memcpy(j.crop, crop, sizeof j.crop), j.has_crop = true;
     j.game_at = game_at;
+    j.perf_host = perf_host;   // (carried with its job: a held present's next present would otherwise overwrite it)
     enqueue(std::move(j));
 }
 void texture_released_of(const nvn_tex* t) {
