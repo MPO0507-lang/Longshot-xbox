@@ -162,7 +162,11 @@ pub fn shape(spec: &Json, model: &[u8]) -> R<Shape> {
 
 /// The collision of a map, from the game's [`TEMPLATE`], what the mod says of it and its model.
 pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
-    let shape = shape(spec, model)?;
+    build(template, spec, &shape(spec, model)?)
+}
+
+/// The collision of a map from its [`Shape`] (read once, for the compound and for whatever else looks at it).
+pub fn build(template: &[u8], spec: &Json, shape: &Shape) -> R<Vec<u8>> {
     let materials: Vec<Material> = shape.grounds.iter().map(|g| GROUNDS[*g].1).collect();
     let mut p = compound::open(template)?;
     let speck = Mesh {

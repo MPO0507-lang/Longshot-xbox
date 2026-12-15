@@ -25,6 +25,8 @@ const SAME: f32 = 0.05;
 /// Cells a ground has, at most, its triangles' and its water's: a larger one is not walked. It bounds the walk too: each
 /// floor is taken once, eight ways.
 const CELLS: usize = 6 << 20;
+/// Steps of a walk, at most (floors and walls compared): a ground that takes more is not checked.
+const WORK: usize = 64 << 20;
 
 type Cell = (i32, i32);
 /// A floor of a cell: the cell, and its place in the cell's list.
@@ -115,8 +117,9 @@ impl Ground {
                 }
             }
         }
-        // (water is swum on: a floor at its top; its cells counted as a triangle's are)
-        for w in &shape.water {
+        // (water is swum on: a floor at its top; its cells counted as a triangle's are. Lava and bog are not swum)
+        let swum = super::water_of("water");
+        for w in shape.water.iter().filter(|w| Some(w.material) == swum) {
             let reach = (w.size[0].hypot(w.size[2]) / 2.0 / cell).min(SIDE) as i32 + 1;
             let side = 2 * reach as usize + 1;
             cells = cells.saturating_add(side * side);
@@ -189,37 +192,57 @@ impl Ground {
         [a, b].iter().filter_map(|c| self.walls.get(c)).flatten().any(|&w| meets(&self.steep[w as usize], from, to))
     }
 
-    /// Where he can go from these floors: every floor reached, and the places he walks off with no floor below.
+    /// How many triangles are over a cell, for the cost of testing a wall there.
+    fn steeps(&self, c: Cell) -> usize {
+        self.walls.get(&c).map_or(0, Vec::len)
+    }
+
+    /// Where he can go from these floors: every floor reached, and the places he walks off with no floor below. `None` when
+    /// it takes more than [`WORK`] steps (floors compared and walls tested), so the checks say nothing of it.
     #[must_use]
-    pub fn walked(&self, from: &[At]) -> (HashSet<At>, Vec<V3>) {
+    pub fn walked(&self, from: &[At]) -> Option<(HashSet<At>, Vec<V3>)> {
         let mut seen: HashSet<At> = from.iter().copied().collect();
         let mut todo: VecDeque<At> = from.iter().copied().collect();
         let mut off = BTreeMap::new();
+        let mut work = 0usize;
         while let Some(at) = todo.pop_front() {
             let (cell, _) = at;
             let h = self.place(at)[1];
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
                 let to = (cell.0 + dx, cell.1 + dz);
                 let floors = self.floors.get(&to).map_or(&[][..], Vec::as_slice);
+                let cost = 1 + self.steeps(cell) + self.steeps(to);
+                work = work.saturating_add(cost);
                 let wall = self.wall(cell, to, h + CHEST);
                 let reach = h + CLIMB;
-                let below = floors.iter().rposition(|g| *g <= h + STEP);
-                for (k, g) in floors.iter().enumerate() {
-                    let climbed = *g > h + STEP && *g <= reach;
-                    let walked = Some(k) == below && !wall;
-                    if (climbed || walked) && seen.insert((to, k)) {
+                // (the floors are sorted: the one he walks on is the highest within a step, the ones he climbs to are those
+                // above a step and within a ledge)
+                let (walk, top) = (floors.partition_point(|g| *g <= h + STEP), floors.partition_point(|g| *g <= reach));
+                if let Some(k) = walk.checked_sub(1)
+                    && !wall
+                    && seen.insert((to, k))
+                {
+                    todo.push_back((to, k));
+                }
+                for k in walk..top {
+                    // (a ledge is climbed over its low face, not through a wall at the height he lands at)
+                    work = work.saturating_add(cost);
+                    if !self.wall(cell, to, floors[k] + CHEST) && seen.insert((to, k)) {
                         todo.push_back((to, k));
                     }
                 }
                 let side = dx == 0 || dz == 0;
-                if side && below.is_none() && !wall && !floors.iter().any(|g| *g <= reach) {
+                if side && walk == 0 && !wall && top == 0 {
                     // (one for each 4 m: an edge is many)
                     let p = self.place(at);
                     off.entry(((p[0] / 4.0).floor() as i32, (p[2] / 4.0).floor() as i32)).or_insert(p);
                 }
             }
+            if work > WORK {
+                return None;
+            }
         }
-        (seen, off.into_values().collect())
+        Some((seen, off.into_values().collect()))
     }
 }
 
@@ -251,7 +274,7 @@ mod tests {
 
     fn reaches(g: &Ground, from: V3, to: V3) -> bool {
         let start = g.under(from).unwrap().0;
-        g.walked(&[start]).0.contains(&g.under(to).unwrap().0)
+        g.walked(&[start]).unwrap().0.contains(&g.under(to).unwrap().0)
     }
 
     #[test]
@@ -292,12 +315,12 @@ mod tests {
         assert!((g.under([5.0, 3.0, 5.0]).unwrap().1 - 2.0).abs() < 1e-3);
         assert!(g.under([5.0, 0.0, 5.0]).is_none(), "the floor is over it");
         assert!(g.under([40.0, 3.0, 5.0]).is_none());
-        let off = g.walked(&[g.under([5.0, 1.0, 5.0]).unwrap().0]).1;
+        let off = g.walked(&[g.under([5.0, 1.0, 5.0]).unwrap().0]).unwrap().1;
         assert!(off.len() >= 8 && off.len() <= 16, "its four edges: {}", off.len());
         // water about it
         s.water.push(WaterBox { top: [5.0, 0.0, 5.0], size: [200.0, 5.0, 200.0], turn: 0.0, material: 28 });
         let g = Ground::new(&s).unwrap();
-        let (seen, off) = g.walked(&[g.under([5.0, 1.0, 5.0]).unwrap().0]);
+        let (seen, off) = g.walked(&[g.under([5.0, 1.0, 5.0]).unwrap().0]).unwrap();
         assert!(seen.len() > 100_000, "it is swum in");
         assert!(off.iter().all(|p| p[0].abs() > 90.0 || p[2].abs() > 90.0), "only its own edges are walked off");
     }
@@ -318,5 +341,47 @@ mod tests {
         }
         assert!(Ground::new(&shape(m)).is_none(), "triangles count");
         assert!(Ground::new(&s).is_some());
+    }
+
+    #[test]
+    fn a_wall_stops_a_climb_and_lava_is_not_swum() {
+        // (a platform 1 m up beside a floor, a wall the height of a room between them)
+        let mut m = Mesh::default();
+        floor(&mut m, [0.0, 0.0], [10.0, 10.0], 0.0);
+        floor(&mut m, [10.0, 0.0], [20.0, 10.0], 1.0);
+        wall(&mut m, 10.0, [0.0, 10.0], [0.0, 4.0], 0);
+        let g = Ground::new(&shape(m.clone())).unwrap();
+        assert!(!reaches(&g, [5.0, 0.0, 5.0], [15.0, 1.0, 5.0]), "a wall is no ledge");
+        // (a ledge's own low face is none)
+        let mut low = Mesh::default();
+        floor(&mut low, [0.0, 0.0], [10.0, 10.0], 0.0);
+        floor(&mut low, [10.0, 0.0], [20.0, 10.0], 1.0);
+        wall(&mut low, 10.0, [0.0, 10.0], [0.0, 1.0], 0);
+        let g = Ground::new(&shape(low)).unwrap();
+        assert!(reaches(&g, [5.0, 0.0, 5.0], [15.0, 1.0, 5.0]));
+        // (a pool of lava between two floors is not crossed, one of water is)
+        let mut two = Mesh::default();
+        floor(&mut two, [0.0, 0.0], [10.0, 10.0], 0.0);
+        floor(&mut two, [30.0, 0.0], [40.0, 10.0], 0.0);
+        let mut s = shape(two);
+        let pool = |material| WaterBox { top: [20.0, 0.0, 5.0], size: [20.0, 3.0, 10.0], turn: 0.0, material };
+        s.water = vec![pool(super::super::water_of("lava").unwrap())];
+        let g = Ground::new(&s).unwrap();
+        assert!(!reaches(&g, [5.0, 0.0, 5.0], [35.0, 0.0, 5.0]), "lava");
+        s.water = vec![pool(super::super::water_of("water").unwrap())];
+        let g = Ground::new(&s).unwrap();
+        assert!(reaches(&g, [5.0, 0.0, 5.0], [35.0, 0.0, 5.0]), "water");
+    }
+
+    #[test]
+    fn a_tall_stack_of_floors_is_walked_in_its_range() {
+        // (2,000 floors a metre apart over 2 m: each takes the floors within its reach, not all)
+        let mut m = Mesh::default();
+        for k in 0..2000 {
+            floor(&mut m, [0.0, 0.0], [2.0, 2.0], k as f32);
+        }
+        let g = Ground::new(&shape(m)).unwrap();
+        let start = g.under([1.0, 0.0, 1.0]).unwrap().0;
+        assert!(g.walked(&[start]).is_some());
     }
 }

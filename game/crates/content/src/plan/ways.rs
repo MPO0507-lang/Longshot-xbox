@@ -1,6 +1,8 @@
 //! What a mod's exits and entrances would do wrong in the game, said as its outputs are made (the log's `content:` lines):
 //! nothing here stops them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::outputs::numbers;
 use super::{Content, Decl, Kind};
 use crate::json::Json;
@@ -30,7 +32,7 @@ impl Content {
                 let there = self
                     .arrival(&x.id)
                     .is_some_and(|a| exit.maps.iter().flatten().any(|m| a.maps.iter().flatten().any(|n| n == m)));
-                if there && exit.holds(at(x)) {
+                if there && exit.holds_link(at(x)) {
                     out.push(format!(
                         "content.exit {}: the entrance {} is inside its box: Link arrives in it, and it takes him only once \
                          he has stepped out of it and in again",
@@ -39,20 +41,24 @@ impl Content {
                 }
             }
         }
-        let always: Vec<&&Decl> =
-            entrances.iter().filter(|e| e.json.get("always") == Some(&Json::Bool(true))).collect();
-        // (in one map of the game's: a child's and an adult's entrance of one map are never there together)
-        let maps = |e: &Decl| self.arrival(&e.id).map(|a| a.maps).unwrap_or_default();
-        let shared = |a: &Decl, b: &Decl| maps(a).iter().flatten().any(|m| maps(b).iter().flatten().any(|n| n == m));
+        let always: Vec<&Decl> =
+            entrances.iter().copied().filter(|e| e.json.get("always") == Some(&Json::Bool(true))).collect();
+        // (each map of the game's apart: an entrance of both ages is in two, a child's and an adult's of one are never there
+        // together)
+        let mut by_map: BTreeMap<String, Vec<&Decl>> = BTreeMap::new();
         for e in &always {
-            let near = always.iter().filter(|x| shared(x, e) && far(at(x), at(e)) <= NEAR).count();
-            if near > ALWAYS {
+            let maps = self.arrival(&e.id).map(|a| a.maps).unwrap_or_default();
+            for m in maps.into_iter().flatten().collect::<BTreeSet<_>>() {
+                by_map.entry(m).or_default().push(e);
+            }
+        }
+        for (map, list) in &by_map {
+            let counts = list.iter().map(|e| (e, list.iter().filter(|x| far(at(x), at(e)) <= NEAR).count()));
+            if let Some((e, near)) = counts.filter(|(_, n)| *n > ALWAYS).max_by_key(|(_, n)| *n) {
                 out.push(format!(
-                    "content.entrance {}: {near} entrances that are always there are within {NEAR:.0} of it: the game \
-                     holds about five, its own counted, and an arrival at a later one never starts",
+                    "content.entrance {}: {near} entrances that are always there are within {NEAR:.0} of it in {map}: the                      game holds about five, its own counted, and an arrival at a later one never starts",
                     e.id
                 ));
-                break;
             }
         }
         out
@@ -91,5 +97,18 @@ mod tests {
         assert_eq!(said.len(), 2, "{said:#?}");
         assert!(said[0].contains("the entrance Gate is inside its box"), "{}", said[0]);
         assert!(said[1].contains("5 entrances that are always there"), "{}", said[1]);
+        assert!(said[1].contains("in M_Adult"), "{}", said[1]);
+    }
+
+    #[test]
+    fn an_entrance_of_both_ages_is_counted_in_each_map_apart() {
+        let mut c = Content::new("a/b", "");
+        let mut add = |def: String| c.declare("entrance", def.as_bytes()).unwrap();
+        add(r#"{"id": "All", "map": "M", "age": "both", "position": [0, 0, 0], "always": true}"#.to_owned());
+        for (n, age) in ["child", "child", "adult", "adult"].into_iter().enumerate() {
+            add(format!(r#"{{"id": "E{n}", "map": "M", "age": "{age}", "position": [{n}, 0, 0], "always": true}}"#));
+        }
+        // (three in each map, though five are near: no line)
+        assert!(c.way_notes().is_empty(), "{:#?}", c.way_notes());
     }
 }

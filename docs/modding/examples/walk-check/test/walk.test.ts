@@ -28,6 +28,8 @@ export default {
     run: async (game, assert) => {
       await press(game);
       assert.equal(game.gfx.world.shapes.length, 0);
+      // (the build's own refusal is for a Link who is there: without him nothing is said, so the guard is what stopped it)
+      assert.deepEqual(game.logs.map((l) => l.text), []);
     },
   },
 } satisfies Tests;

@@ -54,10 +54,13 @@ impl Content {
         if starts.is_empty() {
             return out;
         }
-        let (walked, off) = g.walked(&starts);
+        let Some((walked, off)) = g.walked(&starts) else {
+            out.push(format!("{what}: its ground takes too long to walk for the checks of it"));
+            return out;
+        };
         let places: Vec<V3> = walked.iter().map(|f| g.place(*f)).collect();
         for (exit, e) in self.exits().zip(self.decls.iter().filter(|e| e.kind == Kind::Exit)) {
-            let inside = |p: &V3| [0.1, 0.9].iter().any(|up| exit.holds([p[0], p[1] + up, p[2]].map(f64::from)));
+            let inside = |p: &V3| exit.holds_link(p.map(f64::from));
             if here(&e) && !places.iter().any(inside) {
                 out.push(format!("{what}: the exit {} cannot be walked to from its entrances", e.id));
             }

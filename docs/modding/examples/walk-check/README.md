@@ -16,7 +16,8 @@ What it shows:
 Its permissions: `state.read` for Link and the casts, `input.read` for the key, `gfx.world` for the lines.
 
 Its tests ([test/walk.test.ts](test/walk.test.ts)) run over the fake game, which has no collision: what is drawn over a real
-ground is a game run's to show, which is yet to be made.
+ground is a game run's to show, which is yet to be made: on one PC, press G on a map with a floor, a wall and an open edge
+(green, yellow and red), then G again, and change maps, each clearing it.
 
 ```sh
 Longshot.exe mod test docs/modding/examples/walk-check

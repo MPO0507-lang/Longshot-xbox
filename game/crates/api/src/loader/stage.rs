@@ -622,8 +622,9 @@ impl Loader {
         if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {
             return Some((dir, None));
         }
-        // (what a map of the mod's has wrong where Link walks, and its exits and entrances: said once, as it is made)
-        for line in self.ground_notes(root, c, &outputs).into_iter().chain(c.way_notes()) {
+        // (its exits and entrances, and what a map of the mod's has wrong where Link walks, as the map's collision is made:
+        // said once)
+        for line in c.way_notes() {
             warn(&format!("mods: {id}: content: {line}"));
         }
         let mut written = 0;
@@ -647,7 +648,7 @@ impl Loader {
                     path.parent().is_some_and(|p| disk.make_dirs(p)) && rom.write(&path, b, true)
                 }
                 OutputFile::Bytes(b) => path.parent().is_some_and(|p| disk.make_dirs(p)) && disk.write_atomic(&path, b),
-                OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder) {
+                OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder, c, id) {
                     Ok(()) => true,
                     Err(why) => {
                         // (the rest is still made: a missing model leaves the actor with its own)
@@ -670,29 +671,12 @@ impl Loader {
         Some((dir, Some(written)))
     }
 
-    /// What is wrong on the grounds of the mod's maps that are made of its models. (A model that cannot be read is said where
-    /// its collision is made.)
-    fn ground_notes(&self, root: &Path, c: &Content, outputs: &[content::plan::Output]) -> Vec<String> {
-        use content::assets::recipe::{Recipe, collision_spec};
-        let mut out = Vec::new();
-        for o in outputs {
-            let OutputFile::Copy { from } = &o.file else { continue };
-            let Some(Recipe::Collision { spec, file }) = Recipe::parse(from) else { continue };
-            let model = self.cfg.disk.read_inside(root, file, ASSET_MAX).ok();
-            if let (Some(spec), Some(model)) = (collision_spec(spec), model)
-                && let Ok(shape) = content::collision::shape(&spec, &model)
-            {
-                out.extend(c.ground_notes(content::plan::ground::map_of(&spec), &shape));
-            }
-        }
-        out
-    }
-
     /// One copied or made output: one of the player's own game files (`game:<RomFS path>`, an alias), a file of the
     /// mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), a PNG or KTX2
     /// made a BNTX texture (`bntx:<bc7|rgba8>-<srgb|unorm>:<file>`), or a WAV or Ogg Vorbis sound made the game's
     /// stream at `rel` (`bwav:<game|none|sample>:<file>`: its channels, and its loop as asked), or a model made a map's
     /// collision (`collision:<spec>:<file>`).
+    #[allow(clippy::too_many_arguments)]
     fn make_copy(
         &self,
         root: &Path,
@@ -701,6 +685,8 @@ impl Loader {
         path: &Path,
         rom: &dyn Rom,
         decoder: Option<&dyn AudioDecode>,
+        c: &Content,
+        id: &str,
     ) -> Result<(), String> {
         let disk = self.cfg.disk.as_ref();
         let read =
@@ -744,7 +730,14 @@ impl Loader {
             Some(content::assets::recipe::Recipe::Collision { spec, file }) => {
                 let like = content::collision::TEMPLATE;
                 let template = rom.game(like).ok_or_else(|| format!("the game has no {like} for it to be made of"))?;
-                let made = content::assets::recipe::make_collision(spec, file, &template, &read(file)?)?;
+                // (the model is read once: what is wrong on the map's ground is said from the same shape the collision is
+                // made of)
+                let mut looked = |spec: &content::json::Json, shape: &content::collision::Shape| {
+                    for line in c.ground_notes(content::plan::ground::map_of(spec), shape) {
+                        warn(&format!("mods: {id}: content: {line}"));
+                    }
+                };
+                let made = content::assets::recipe::make_collision(spec, file, &template, &read(file)?, &mut looked)?;
                 return if rom.write(path, &made, true) { Ok(()) } else { Err("it cannot be written".into()) };
             }
             _ => {}

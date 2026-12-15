@@ -125,10 +125,19 @@ pub fn collision_spec(spec: &str) -> Option<crate::json::Json> {
     crate::json::parse(&text?).ok()
 }
 
-/// A map's collision (`collision:` recipe), of the game's compound and the mod's model. Or why not, naming the file.
-pub fn make_collision(spec: &str, file: &str, template: &[u8], model: &[u8]) -> Result<Vec<u8>, String> {
+/// A map's collision (`collision:` recipe), of the game's compound and the mod's model. Or why not, naming the file. The
+/// model is read once: `looked` is given what it is (the spec and the shape) before the compound is made of it.
+pub fn make_collision(
+    spec: &str,
+    file: &str,
+    template: &[u8],
+    model: &[u8],
+    looked: &mut dyn FnMut(&crate::json::Json, &crate::collision::Shape),
+) -> Result<Vec<u8>, String> {
     let spec = collision_spec(spec).ok_or_else(|| format!("{file}: not a collision's"))?;
-    crate::collision::make(template, &spec, model).map_err(|e| format!("{file}: {e}"))
+    let shape = crate::collision::shape(&spec, model).map_err(|e| format!("{file}: {e}"))?;
+    looked(&spec, &shape);
+    crate::collision::build(template, &spec, &shape).map_err(|e| format!("{file}: {e}"))
 }
 
 #[cfg(test)]
@@ -140,8 +149,8 @@ mod tests {
         let from = collision(r#"{"map": "M:1"}"#, "maps/a:b.glb");
         let Some(Recipe::Collision { spec, file }) = Recipe::parse(&from) else { panic!("{from}") };
         assert_eq!(file, "maps/a:b.glb");
-        assert!(make_collision(spec, file, b"", b"nope").unwrap_err().starts_with("maps/a:b.glb: "));
-        assert_eq!(make_collision("zz", "a.glb", b"", b"").unwrap_err(), "a.glb: not a collision's");
+        assert!(make_collision(spec, file, b"", b"nope", &mut |_, _| {}).unwrap_err().starts_with("maps/a:b.glb: "));
+        assert_eq!(make_collision("zz", "a.glb", b"", b"", &mut |_, _| {}).unwrap_err(), "a.glb: not a collision's");
     }
 
     #[test]

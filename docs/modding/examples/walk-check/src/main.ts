@@ -66,7 +66,10 @@ async function check() {
   clear();
   shown = true;
   const mine = run;
-  const seen = new Set(["0,0"]);
+  // (the heights of the places reached at each x, z: a mezzanine over a floor is another place, not the same one again)
+  const placed = new Map<string, number[]>([["0,0", [start.y]]]);
+  const known = (key: string, y: number) => placed.get(key)?.some((h) => Math.abs(h - y) <= STEP) ?? false;
+  let reached = 1;
   let todo: Place[] = [{ x: 0, z: 0, at: start }];
   let walls = 0, ends = 0;
   while (todo.length) {
@@ -74,14 +77,24 @@ async function check() {
     for (const from of todo)
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
         const x = from.x + dx, z = from.z + dz;
-        if (Math.abs(x) > REACH || Math.abs(z) > REACH || seen.has(`${x},${z}`))
+        if (Math.abs(x) > REACH || Math.abs(z) > REACH || known(`${x},${z}`, from.at.y))
           continue;
         ways.push({ from, x, z, to: { x: from.at.x + dx * APART, y: from.at.y, z: from.at.z + dz * APART } });
       }
     todo = [];
     for (let k = 0; k < ways.length; k += AT_ONCE) {
       const some = ways.slice(k, k + AT_ONCE);
-      const came = await Promise.all(some.map(walk));
+      let came: Awaited<ReturnType<typeof walk>>[];
+      try {
+        came = await Promise.all(some.map(walk));
+      } catch (e) {
+        // (the game's casts are shared among the mods: a full queue fails one here though this mod is within its own)
+        if (run === mine) {
+          clear();
+          log.warn(`walk check stopped: ${e instanceof Error ? e.message : e}`);
+        }
+        return;
+      }
       if (run !== mine)
         return;
       for (const [i, way] of some.entries()) {
@@ -95,24 +108,27 @@ async function check() {
         } else if ("wall" in c) {
           walls++;
           draw(over(c.wall.position, -0.4), over(c.wall.position, 0.4), "#ffd030");
-        } else if (!seen.has(key)) {
+        } else if (!known(key, c.place.y)) {
           // (one green line to each place, the first way there: the shapes go further)
           draw(from, over(c.place, 0.1), "#40e060");
-          seen.add(key);
+          placed.set(key, [...(placed.get(key) ?? []), c.place.y]);
+          reached++;
           todo.push({ x: way.x, z: way.z, at: c.place });
         }
       }
     }
   }
-  log.info(`walk check: ${seen.size} places walked, ${walls} ways blocked, ${ends} where the ground ends`);
+  log.info(`walk check: ${reached} places walked, ${walls} ways blocked, ${ends} where the ground ends`);
 }
 
 action("walk").pressed.on(() => {
+  if (shown)
+    return clear();
+  // (Link first: with none there is nothing to walk from, whatever the build can ask)
+  if (!player.state()?.position)
+    return;
   if (!has("world.capsuleCast"))
     return log.info("walk check: this build asks the game's collision nothing");
-  if (shown)
-    clear();
-  else
-    void check();
+  void check();
 });
 mapLoading.on(clear);
