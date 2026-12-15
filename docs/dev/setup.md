@@ -171,7 +171,9 @@ build: CI makes each archive from its pins and uploads it, and `tools.lock` name
 `headers`, `ffmpeg`, `sdl` and `openxr` in a folder of their own (both systems' have the same names, so never in the checkout):
 `cargo run --release -p build-tools -- install <folder> --system windows-x64 --only headers ffmpeg sdl openxr`, then
 `LONGSHOT_OWN_TOOLS=1` with `LONGSHOT_HEADERS`, `LONGSHOT_FFMPEG`, `LONGSHOT_SDL_DIR` and `LONGSHOT_OPENXR` naming `<folder>/tools/`'s. Its
-game's Rust still builds shaderc with CMake and Ninja.
+game's Rust still builds shaderc with CMake and Ninja. `dev.py` takes `RX_TARGET` from your environment, else from
+dev_build.json's `"env"`, and for a Windows build sets neither `LONGSHOT_FFMPEG` nor `LONGSHOT_OPENXR` from Linux's
+tools, so it uses the ones you name and never Linux's.
 
 ### Upscaler SDKs (optional)
 

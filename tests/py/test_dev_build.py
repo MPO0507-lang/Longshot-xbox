@@ -5,6 +5,7 @@ from tests.py.support import ROOT, tmpdir
 import contextlib
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -123,6 +124,54 @@ class Linux(OnSystem):
         self.assertNotIn("openxr", cmd[cmd.index("--only") + 1:])
         self.assertNotIn("LONGSHOT_OPENXR", env)
         self.assertEqual(env["LONGSHOT_SDL2"], db.tool_dirs(old)["sdl"])
+
+    def test_rx_target_from_dev_build_json_is_the_build_s(self):
+        # (RX_TARGET=windows set in dev_build.json's "env", not in this environment: the build's target all the same,
+        # so no Linux loader folder; a LONGSHOT_OPENXR named here or there is kept)
+        for d in db.tool_dirs().values():
+            os.makedirs(d)
+        conf = common.config_file(db.CONFIG)
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+
+        def build_env(config, here=None):
+            with open(conf, "w", encoding="utf-8") as f:
+                json.dump({"env": config}, f)
+            ok = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.dict(os.environ, here or {}), mock.patch.object(packs, "cargo", return_value="game-cargo"), \
+                    mock.patch.object(packs, "dev_cargo", return_value="cargo"), \
+                    mock.patch.object(packs.subprocess, "run", lambda *a, **k: ok), \
+                    mock.patch.object(db, "not_on_ram", lambda *a: None):
+                for k in ("RX_TARGET", "LONGSHOT_OPENXR"):
+                    if k not in (here or {}):
+                        os.environ.pop(k, None)
+                return db.environment(quiet=True), db.cross(), db.renderer_name(), common.work_dir(db.ROOT)
+
+        env, cross, vk, work = build_env({"RX_TARGET": "windows"})
+        self.assertTrue(cross)
+        self.assertEqual(vk, "longshot_vk.dll")
+        self.assertEqual(os.path.basename(os.path.dirname(work)), "work-windows", "the Windows build's work folder")
+        self.assertEqual(env["RX_TARGET"], "windows")
+        self.assertNotIn("LONGSHOT_OPENXR", env)
+        self.assertNotIn("LONGSHOT_FFMPEG", env, "Linux's FFmpeg is no Windows game's")
+        self.assertEqual(env["LONGSHOT_SDL2"], db.tool_dirs()["sdl"])
+        env, _, _, _ = build_env({"RX_TARGET": "windows", "LONGSHOT_OPENXR": "/own/openxr"})
+        self.assertEqual(env["LONGSHOT_OPENXR"], "/own/openxr")
+        env, _, _, _ = build_env({"RX_TARGET": "windows"}, {"LONGSHOT_OPENXR": "/mine/openxr"})
+        self.assertEqual(env["LONGSHOT_OPENXR"], "/mine/openxr")
+        env, cross, vk, work = build_env({"RX_TARGET": "windows"}, {"RX_TARGET": "linux"})
+        self.assertFalse(cross, "this environment's RX_TARGET wins, as environment() applies them")
+        self.assertEqual(vk, "longshot_vk.so")
+        self.assertEqual(os.path.basename(os.path.dirname(work)), "work")
+        self.assertEqual(env["LONGSHOT_OPENXR"], db.tool_dirs()["openxr"])
+        self.assertEqual(env["LONGSHOT_FFMPEG"], db.tool_dirs()["ffmpeg"])
+        env, cross, _, _ = build_env({"LONGSHOT_OPENXR": "/own/openxr", "X": None})
+        self.assertFalse(cross)
+        self.assertEqual(env["LONGSHOT_OPENXR"], "/own/openxr", "dev_build.json's over the tool's default")
+        self.assertNotIn("X", env, "a null in dev_build.json sets nothing")
+        _, cross, _, _ = build_env({"RX_TARGET": "Windows"})
+        self.assertTrue(cross, "any case, as longshot-builder reads it")
+        _, cross, _, _ = build_env({"RX_TARGET": "windows "})
+        self.assertFalse(cross, "nothing trimmed, as longshot-builder reads it")
 
     def test_a_windows_build_on_linux_takes_no_linux_openxr_loader(self):
         # (RX_TARGET=windows: Linux's libopenxr_loader.so.1 is no Windows game's; Windows' comes with its own tools)
