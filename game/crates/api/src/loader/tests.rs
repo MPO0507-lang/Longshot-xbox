@@ -6511,7 +6511,7 @@ fn a_made_file_serves_the_next_version_and_the_sweep_keeps_what_is_used() {
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, &[]));
     l.scan();
-    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
     let layers = content::layers::Layers::new();
     l.publish_layers(&layers, Some(&rom), None);
     let i = l.row("mooki/alias").unwrap();
