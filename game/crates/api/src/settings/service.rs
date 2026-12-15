@@ -2128,6 +2128,9 @@ mod tests {
         s.script_set_locked("mooki/turf", &m, "turf_mult", Some("Visit an area.")).unwrap();
         assert!(s.script_set_locked("mooki/turf", &m, "turf_mult", Some("")).is_err(), "a reason says why");
         assert!(s.script_set_locked("mooki/turf", &m, "turf_mult", Some("a\u{7}b")).is_err());
+        s.script_set_locked("mooki/turf", &m, "turf_mult", Some("Visit\r\nan area.")).unwrap();
+        assert_eq!(s.locked("mooki/turf", "turf_mult"), Some("Visit\nan area."), "its line breaks kept, a \\r\\n one");
+        s.script_set_locked("mooki/turf", &m, "turf_mult", Some("Visit an area.")).unwrap();
         assert_eq!(s.script_set_locked("mooki/turf", &m, "nope", None).unwrap_err().class, ErrorClass::UnknownName);
         s.fire(&main, &mut st, &running);
         assert_eq!(s.menu().rows()[0].locked, "Visit an area.");

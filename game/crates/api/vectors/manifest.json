@@ -1268,7 +1268,24 @@
    }
   },
   {
-   "name": "a setting's help with a line break",
+   "name": "a setting's help with a line break (shown as paragraphs)",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "help": "one\ntwo"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's help with a tab",
    "valid": false,
    "field": "settings",
    "manifest": {
@@ -1280,7 +1297,24 @@
       "id": "a",
       "type": "toggle",
       "label": "A",
-      "help": "one\ntwo"
+      "help": "one\ttwo"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's label with a line break (one line)",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A\nB"
      }
     ]
    }

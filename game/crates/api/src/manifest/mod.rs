@@ -1071,6 +1071,74 @@ fn read_save_flags(v: &J, storage: bool) -> Result<Vec<SaveFlag>, ManifestError>
 mod tests {
     use super::*;
 
+    /// A `mod.toml` of the mod `a/b` with `top` among its top-level keys (its name `B` unless `top` names it) and
+    /// `settings` after them.
+    fn toml(top: &str, settings: &str) -> Result<ModManifest, ManifestError> {
+        let name = if top.starts_with("name ") { "" } else { "name = \"B\"\n" };
+        let t = format!("id = \"a/b\"\n{name}version = \"1.0.0\"\n{top}\n{settings}");
+        parse_toml(t.as_bytes(), Reader::Player)
+    }
+
+    /// A choice `speed` locked by the toggle `other`, `fields` its own beside them.
+    fn speed(fields: &str) -> String {
+        format!(
+            "[[settings]]\nid = \"other\"\ntype = \"toggle\"\nlabel = \"Other\"\n\n\
+             [[settings]]\nid = \"speed\"\ntype = \"choice\"\n{fields}"
+        )
+    }
+
+    /// Text shown as paragraphs (a description, a help, a choice's hints, a lock's reason) keeps the line breaks
+    /// `mod.toml` writes (`\n`, a `"""` or a `'''` string), a `\r\n` read as one; one line of text (a name, a label,
+    /// an option) is refused one, saying so; any other control character stays refused everywhere.
+    #[test]
+    fn line_breaks_in_paragraphs_and_not_in_one_line_text() {
+        let man = toml(
+            "description = \"\"\"\nOne.\nTwo.\"\"\"",
+            &speed(
+                "label = \"Speed\"\nhelp = \"Faster.\\n\\nOr slower.\"\noptions = [\"Slow\", \"Fast\"]\n\
+                 hints = ['''\nSlow.\nCalm.''', \"\"]\nlockedBy = { setting = \"other\", why = \"Turn off\\nOther.\" }",
+            ),
+        )
+        .unwrap();
+        assert_eq!(man.description.as_deref(), Some("One.\nTwo."));
+        let s = &man.settings[1];
+        assert_eq!(s.help.as_deref(), Some("Faster.\n\nOr slower."));
+        assert_eq!(s.hints, ["Slow.\nCalm.", ""]);
+        assert_eq!(s.locked_by.as_ref().map(|l| l.why.as_str()), Some("Turn off\nOther."));
+        let crlf = toml("description = \"One.\\r\\nTwo.\"", "").unwrap();
+        assert_eq!(crlf.description.as_deref(), Some("One.\nTwo."), "a \\r\\n is one line break");
+        let tables = toml(
+            "",
+            &speed("label = \"Speed\"\noptions = [{ label = \"Slow\", hint = \"One.\\nTwo.\" }, { label = \"Fast\" }]"),
+        )
+        .unwrap();
+        assert_eq!(tables.settings[1].hints, ["One.\nTwo.", ""], "an option table's hint");
+
+        let refused = |top: &str, fields: &str, field: &str| {
+            let e = toml(top, &speed(fields)).unwrap_err();
+            assert_eq!(e.field, field, "{top} {fields}: {e}");
+            e.message
+        };
+        let ok = "label = \"Speed\"\noptions = [\"Slow\", \"Fast\"]";
+        for (top, fields, field) in [
+            ("name = \"B\\nC\"", ok, "name"),
+            ("author = \"\"\"\nA\nB\"\"\"", ok, "author"),
+            ("", "label = \"Spe\\ned\"\noptions = [\"Slow\", \"Fast\"]", "settings"),
+            ("", "label = \"Speed\"\noptions = [\"Slow\", \"Fa\\nst\"]", "settings"),
+        ] {
+            let m = refused(top, fields, field);
+            assert!(m.contains("one line"), "{top} {fields}: {m}");
+        }
+        for (top, fields, field) in [
+            ("description = \"One.\\tTwo.\"", ok, "description"),
+            ("description = \"One.\\rTwo.\"", ok, "description"),
+            ("", "label = \"Speed\"\nhelp = \"Fast\\u001b[2Jer\"\noptions = [\"Slow\", \"Fast\"]", "settings"),
+        ] {
+            let m = refused(top, fields, field);
+            assert!(m.contains("control character"), "{top} {fields}: {m}");
+        }
+    }
+
     /// The listing's keys: paths inside the mod, at most `IMAGES_MAX` pictures; their files are `mod check`'s.
     #[test]
     fn the_listing_is_paths_inside_the_mod() {

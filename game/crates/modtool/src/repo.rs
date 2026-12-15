@@ -501,6 +501,10 @@ pub(crate) mod tests {
         assert!(parse(with(r#""source_code": "http://git.example/a/hud""#).as_bytes()).is_err());
         assert!(parse(with(r#""source_code": "https://git.example/a b""#).as_bytes()).is_err());
         assert!(parse(with(r#""description": """#).as_bytes()).is_err());
+        // (a description's line breaks are the manifest's: any other control character is refused)
+        let lines = parse(with(r#""description": "One.\nTwo.""#).as_bytes()).unwrap();
+        assert_eq!(lines.mods[0].description.as_deref(), Some("One.\nTwo."));
+        assert!(parse(with(r#""description": "One.\u0007Two.""#).as_bytes()).is_err());
     }
 
     #[test]

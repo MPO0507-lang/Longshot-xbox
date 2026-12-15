@@ -393,6 +393,19 @@ mod tests {
         f(s, &mut cx)
     }
 
+    /// `setHints` takes the hints `mod.toml` takes: a line break kept (the help box shows it), any other control
+    /// character refused.
+    #[test]
+    fn set_hints_takes_line_breaks_and_no_other_control_character() {
+        let s = services(&Arc::new(MemDisk::new()), &[("a/hints", "shared", "")]);
+        let hints = |t: &str| Json::parse(&serde_json::to_string(&[t]).unwrap()).unwrap();
+        let e = call(&s, "a/hints", |s, cx| SettingsApi::set_hints(s, cx, "speed", &hints("a\u{7}b"))).unwrap_err();
+        assert_eq!(e.class, ErrorClass::Argument, "{e:?}");
+        // (a line break passes the text's check: what refuses it here is the setting, which this mod does not declare)
+        let e = call(&s, "a/hints", |s, cx| SettingsApi::set_hints(s, cx, "speed", &hints("a\nb"))).unwrap_err();
+        assert_eq!(e.class, ErrorClass::UnknownName, "{e:?}");
+    }
+
     #[test]
     fn a_separate_mod_names_its_profile_for_the_next_start() {
         let disk = Arc::new(MemDisk::new());
