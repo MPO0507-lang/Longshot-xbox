@@ -2618,6 +2618,21 @@ mod tests {
         let custom_at = |ultrawide: i64| output_closed_text(&r, 3, ultrawide, &caps);
         assert_eq!(custom_at(1), Some(json!({ "key": "%ux%u (%s)", "vars": [2160, 904, "21:9"] })), "Custom, widened");
         assert_eq!(custom_at(0), None, "Custom at the game's 16:9: the list's Custom");
+        // (a headset following a 1296x1440 display: 2560x1440 with the monitor's shape the eye's 1296x1440, with the
+        //  game's 16:9 picked while running the size itself, the picture the next start draws (BeanBot F19))
+        let eye = Some((1296, 1440));
+        let start =
+            crate::services::output::Start { headset: true, ultrawide: true, size: (2560, 1440), ..Default::default() };
+        let screens = crate::services::output::Screens { modes: vec![(2560, 1440)], window: eye, main: eye };
+        let o = crate::services::output::Output::new(start, screens);
+        let mut caps = LsCapabilities::default();
+        o.capabilities(&mut caps);
+        let at = caps.sizes().iter().position(|z| (z.w, z.h) == (2560, 1440)).expect("2560x1440 listed");
+        crate::services::devices::set_output_for_tests(Some(o));
+        let value = 1 + i64::try_from(at).unwrap();
+        let eye_at = |ultrawide: i64| output_closed_text(&r, value, ultrawide, &caps);
+        assert_eq!(eye_at(1), Some(json!({ "key": "%ux%u (%s)", "vars": [1296, 1440, "9:10"] })), "the eye");
+        assert_eq!(eye_at(0), Some(json!({ "key": "%ux%u (Game's)", "vars": [2560, 1440] })), "the game's 16:9");
         crate::services::devices::set_output_for_tests(None);
     }
 

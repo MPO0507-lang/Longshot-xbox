@@ -273,9 +273,10 @@ enum Pick {
 /// `None` for the rest: a 16:9 size with the monitor's shape follows the monitor the run starts on (the host widens it
 /// there: 1920x1080 draws 2584x1080 on a 21:9 monitor and 1920x1080 on a 16:9 one), so the file keeps it; one picture
 /// already, a 16:9 monitor, a size of a third shape (its own picture, which the Aspect ratio shows:
-/// [`Output::aspect_value`]).
+/// [`Output::aspect_value`]); for a `headset` (the VR Headset row as the run starts) at an eye's shape
+/// ([`only_a_headsets`]), a 16:9 size with the monitor's shape, the game's own too: it draws the eye's picture.
 #[must_use]
-pub fn pair_move(saved: Size, r: Ratio, ultrawide: bool, max_px: u64, max_set: bool) -> Option<bool> {
+pub fn pair_move(saved: Size, r: Ratio, ultrawide: bool, headset: bool, max_px: u64, max_set: bool) -> Option<bool> {
     let size = if valid(rounded(saved)) { rounded(saved) } else { GAME };
     if !r.shaped() {
         return None;
@@ -283,13 +284,21 @@ pub fn pair_move(saved: Size, r: Ratio, ultrawide: bool, max_px: u64, max_set: b
     if own_shape(size) {
         return (!ultrawide && same_shape(size, r)).then_some(true);
     }
-    if !ultrawide {
+    if !ultrawide || (headset && only_a_headsets(r)) {
         return None;
     }
     match monitor_size(size, r, max_px, max_set) {
         Some(_) if size != GAME => None,
         _ => Some(false),
     }
+}
+
+/// Whether a monitor's shape `r` is one only a headset's picture takes: narrower than 5:4 (square or taller too, an
+/// eye's; 1.1 is its own for a headset, where a screen's is 5:4: `Ratio::clamp_for`). host/hos_wide_size.h
+/// `hos_wide_eye` is its twin.
+#[must_use]
+pub fn only_a_headsets(r: Ratio) -> bool {
+    r.shaped_for(true) && r.clamp_for(true) != r.clamp()
 }
 
 /// The Aspect ratio's value an Output resolution of `size` shows by the capabilities' lists alone, where the run's
@@ -457,19 +466,13 @@ impl Output {
         self.widened.or_else(|| self.main())
     }
 
-    /// For a headset (the VR Headset row on as the run started) whose Aspect ratio follows the monitor and is not
-    /// `HOS_ASPECT`'s, the monitor's shape where only a headset's picture takes it: narrower than 5:4 (square or taller
-    /// too, an eye's; 1.1 is its own, where a screen's is 5:4). A 16:9 size draws that shape there
-    /// (`wide_size::picture`'s headset). `None` otherwise.
+    /// For a headset (the VR Headset row on as the run started) whose picture is not `HOS_ASPECT`'s, the monitor's shape
+    /// where only a headset's picture takes it ([`only_a_headsets`]). A 16:9 size draws that shape there with the
+    /// Aspect ratio at the monitor's shape (`wide_size::picture`'s headset), the game's 16:9 with it at the game's
+    /// 16:9, as for a screen: the closed row asks [`Output::widened_picture`] with the row's value now. `None` otherwise.
     fn eye(&self) -> Option<Ratio> {
         let eye = self.widened_ratio();
-        let only_a_headsets = eye.shaped_for(true) && eye.clamp_for(true) != eye.clamp();
-        (self.start.headset
-            && self.start.ultrawide
-            && !self.start.aspect_set
-            && !self.start.handheld
-            && only_a_headsets)
-            .then_some(eye)
+        (self.start.headset && !self.start.aspect_set && !self.start.handheld && only_a_headsets(eye)).then_some(eye)
     }
 
     /// The picture `size` draws at a headset's `eye` ([`Output::eye`]), as the start makes it (host/hos_main.c): the
@@ -734,8 +737,9 @@ impl Output {
         let (r, (max, set)) = (self.widened_ratio(), self.budget());
         let to = match want {
             Pick::Game => Some(twin),
-            // (a headset's eye shape, narrower than 5:4: its 16:9 sizes draw it, none moved: [`Output::eye`])
-            Pick::Monitor if self.eye().is_some() => None,
+            // (a headset's eye shape, narrower than 5:4: its 16:9 sizes draw it ([`Output::eye`]), so a 16:9 size stays
+            // and a size of another shape moves to its 16:9 twin)
+            Pick::Monitor if self.eye().is_some() => Some(twin),
             Pick::Monitor => monitor_size(twin, r, max, set),
             Pick::Shape(name) => self.shape_size(twin.1, &name),
         }?;
@@ -749,6 +753,11 @@ impl Output {
     #[must_use]
     pub fn aspect_kept(&self, size: Size, value: i64) -> Option<i64> {
         let want = self.pick_value(value)?;
+        // (a headset's eye: a 16:9 size draws the monitor's shape, none moved ([`Output::aspect_output`]), so the
+        //  Aspect ratio stays as picked)
+        if want == Pick::Monitor && self.eye().is_some() && !own_shape(size) {
+            return None;
+        }
         match self.pick_of(size) {
             has if has == want => None,
             Pick::Game => Some(0),
@@ -819,14 +828,11 @@ impl Output {
     fn picture(&self, size: Size) -> (Size, bool) {
         let mut out = size;
         if !self.start.handheld {
-            // (a size of a shape of its own draws that shape: `wide_size::picture`, the host's start's; for a headset
-            // a 16:9 size the eye's shape, where the Aspect ratio follows it: [`Output::eye`])
+            // (a size of a shape of its own draws that shape: `wide_size::picture`, the host's start's. A 16:9 size
+            // names itself, for a headset at an eye's shape too: what it draws follows the Aspect ratio, which the
+            // closed row shows ([`Output::widened_picture`]), as for a screen's widening)
             let chosen = self.start.max_pixels.is_some();
-            out = match self.eye() {
-                Some(eye) => self.eye_picture(eye, out),
-                None => wide_size::picture(Ratio::NONE, out, self.max_pixels(), chosen, self.start.headset),
-            }
-            .unwrap_or(out);
+            out = wide_size::picture(Ratio::NONE, out, self.max_pixels(), chosen, self.start.headset).unwrap_or(out);
         }
         let native =
             !self.start.handheld && self.screens.window.or(self.screens.main).is_some_and(|s| out == rounded(s));

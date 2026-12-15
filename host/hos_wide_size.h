@@ -62,6 +62,26 @@ static inline int hos_wide_eye(int headset, unsigned w, unsigned h) {
     return headset && w && h && (uint64_t)w * 4 < (uint64_t)h * 5;
 }
 
+/* The shape the start's picture takes (host/hos_main.c): HOS_ASPECT's (aspect_set, its shape an x ad: 0 x 0 none, "0")
+   whatever the Aspect ratio says; else the screen's (sw x sh) where the Aspect ratio follows it (ultrawide). *w x *h,
+   each within an int (hos_wide_shown's screen): 1 when there is one, else 0 (both 0). */
+static inline int hos_wide_start_shape_of(int aspect_set, uint32_t an, uint32_t ad, int ultrawide, int sw, int sh,
+                                          unsigned *w, unsigned *h) {
+    uint32_t n = 0, d = 0;
+    if (aspect_set) n = an, d = ad;
+    else if (ultrawide && sw > 0 && sh > 0) n = (uint32_t)sw, d = (uint32_t)sh;
+    while (n > 0x7fffffffu || d > 0x7fffffffu) n >>= 1, d >>= 1;   /* (a number's digits over 2^31: its shape kept) */
+    *w = n, *h = d;
+    return n && d;
+}
+
+/* The same from HOS_ASPECT's text (aspect; null not set). */
+static inline int hos_wide_start_shape(const char *aspect, int ultrawide, int sw, int sh, unsigned *w, unsigned *h) {
+    uint32_t n = 0, d = 0;
+    if (aspect) hos_wide_ratio_parse(aspect, &n, &d);
+    return hos_wide_start_shape_of(aspect != 0, n, d, ultrawide, sw, sh, w, h);
+}
+
 #ifdef __cplusplus
 }
 #endif
@@ -83,6 +103,26 @@ static inline double hos_wide_max_env(void) {
         __atomic_store(&v, &got, __ATOMIC_RELAXED);
     }
     return got;
+}
+
+/* HOS_ASPECT's shape (*num x *den, hos_wide_ratio_parse's), read once as hos_wide_max_env reads its own and kept as
+   numbers, not the environment's text: the start's shape (hos_wide_start_shape_of), for the renderer's picture. 1 where
+   HOS_ASPECT is set, else 0. A thread that still sees it unread reads it again and stores the same. */
+static inline int hos_wide_aspect_env(uint32_t *num, uint32_t *den) {
+    static uint64_t shape;
+    static int state;   /* (0 not read yet, 1 not set, 2 set) */
+    int s = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+    if (s == 0) {
+        const char *e = getenv("HOS_ASPECT");
+        uint32_t n = 0, d = 0;
+        if (e) hos_wide_ratio_parse(e, &n, &d);
+        __atomic_store_n(&shape, (uint64_t)d << 32 | n, __ATOMIC_RELAXED);
+        s = e ? 2 : 1;
+        __atomic_store_n(&state, s, __ATOMIC_RELEASE);
+    }
+    const uint64_t v = __atomic_load_n(&shape, __ATOMIC_RELAXED);
+    *num = (uint32_t)v, *den = (uint32_t)(v >> 32);
+    return s == 2;
 }
 
 #endif

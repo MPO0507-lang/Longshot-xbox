@@ -280,7 +280,8 @@ impl DocOptions {
     /// takes the monitor's shape, the game's own 2048x1152 the game's 16:9. Where the host drew that picture already
     /// (a size of the monitor's shape, the game's own never widened) it is the run's start, no restart asked
     /// ([`PAIR_HANDED`]); else the change applies after a restart, as the player's would. A 16:9 size with the
-    /// monitor's shape is left as it is: it follows the monitor each run starts on. Not under the Handheld profile or
+    /// monitor's shape is left as it is: it follows the monitor each run starts on, and so is any 16:9 size, the game's
+    /// own too, for a headset at an eye's shape (it draws the eye's picture). Not under the Handheld profile or
     /// `HOS_ASPECT`, nor for a line the run sets. True when a line changed.
     fn pair_aspect_output(&self, r: api::services::output::Ratio) -> bool {
         let handheld = self.line("handheld_profile").is_some_and(|t| options_store::atoi(&t) != 0);
@@ -297,7 +298,9 @@ impl DocOptions {
         // (the widening budget as the start read it: game_wide_picture's)
         let max = wide_size::max_switch(host_sys::paths::switch("HOS_WIDE_MAX_PX").as_deref());
         let max_px = max.unwrap_or(wide_size::WIDE_MAX_PX);
-        let Some(on) = api::services::output::pair_move((w, h), r, ultrawide, max_px, max.is_some()) else {
+        // (the VR Headset row as the run starts: a 16:9 size draws an eye's shape with the monitor's)
+        let headset = self.line("headset").is_some_and(|t| options_store::atoi(&t) != 0);
+        let Some(on) = api::services::output::pair_move((w, h), r, ultrawide, headset, max_px, max.is_some()) else {
             return false;
         };
         if !self.put("ultrawide", if on { "1" } else { "0" }) {

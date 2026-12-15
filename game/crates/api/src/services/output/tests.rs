@@ -409,20 +409,31 @@ fn the_aspect_ratio_moves_the_output_resolution_to_its_shape_and_back() {
 fn a_files_pair_takes_the_aspect_ratio_its_size_draws() {
     const M: u64 = wide_size::WIDE_MAX_PX;
     let uw = Ratio::of((3440, 1440));
-    assert_eq!(pair_move((1920, 1080), uw, true, M, false), None, "follows the monitor: 2584x1080 here");
-    assert_eq!(pair_move((3840, 2160), uw, true, M, false), None, "past the budget too: 5120x2144 here");
-    assert_eq!(pair_move((1920, 1080), uw, false, M, false), None);
+    assert_eq!(pair_move((1920, 1080), uw, true, false, M, false), None, "follows the monitor: 2584x1080 here");
+    assert_eq!(pair_move((3840, 2160), uw, true, false, M, false), None, "past the budget too: 5120x2144 here");
+    assert_eq!(pair_move((1920, 1080), uw, false, false, M, false), None);
     // (what the host draws for those, the menu's move: the smallest output on a 5:4 monitor 640 wide, taller)
     assert_eq!(monitor_size((1920, 1080), uw, M, false), Some((2584, 1080)));
     assert_eq!(monitor_size((640, 360), Ratio::new(5, 4), M, false), Some((640, 512)));
-    let big = pair_move((5120, 2880), uw, true, 20_000_000, true);
+    let big = pair_move((5120, 2880), uw, true, false, 20_000_000, true);
     assert_eq!(big, Some(false), "past what the game draws (a budget past the switch's range)");
-    assert_eq!(pair_move(GAME, uw, true, M, false), Some(false), "the game's own: never widened");
-    assert_eq!(pair_move((0, 0), uw, true, M, false), Some(false), "0x0: the game's own");
-    assert_eq!(pair_move((2560, 1080), uw, false, M, false), Some(true), "the monitor's shape");
-    assert_eq!(pair_move((2560, 1080), uw, true, M, false), None);
-    assert_eq!(pair_move((1024, 768), uw, true, M, false), None, "a third shape: its own picture, the row shows it");
-    assert_eq!(pair_move((1920, 1080), Ratio::GAME, true, M, false), None, "a 16:9 monitor");
+    assert_eq!(pair_move(GAME, uw, true, false, M, false), Some(false), "the game's own: never widened");
+    assert_eq!(pair_move((0, 0), uw, true, false, M, false), Some(false), "0x0: the game's own");
+    assert_eq!(pair_move((2560, 1080), uw, false, false, M, false), Some(true), "the monitor's shape");
+    assert_eq!(pair_move((2560, 1080), uw, true, false, M, false), None);
+    assert_eq!(
+        pair_move((1024, 768), uw, true, false, M, false),
+        None,
+        "a third shape: its own picture, the row shows it"
+    );
+    assert_eq!(pair_move((1920, 1080), Ratio::GAME, true, false, M, false), None, "a 16:9 monitor");
+    // (a headset at an eye's shape: a 16:9 size with the monitor's shape, the game's own too, draws the eye; a
+    //  screen's 1.1 takes the game's own to 16:9 as before)
+    let eye = Ratio::of((1584, 1440));
+    assert_eq!(pair_move(GAME, eye, true, true, M, false), None, "the game's own: the eye's 1584x1440");
+    assert_eq!(pair_move((2560, 1440), eye, true, true, M, false), None);
+    assert_eq!(pair_move(GAME, eye, true, false, M, false), Some(false), "a screen's");
+    assert_eq!(pair_move(GAME, Ratio::of((1296, 1440)), true, true, M, false), None, "0.9: one picture to the rows");
 }
 
 /// The Aspect ratio's shapes past its own two, and the two rows moving each other through them: a shape chosen moves
@@ -752,7 +763,15 @@ fn pictures(o: &Output) -> Vec<Listed> {
 #[test]
 fn a_headsets_pictures_take_an_eyes_shape_and_its_sizes_stay() {
     // (a 0.9 display, Monitor's shape: with the VR Headset row on, 2560 x 1440 makes the 1296 x 1440 picture the run
-    // makes; a screen's stays 2560 x 1440, none narrower than 5:4. The sizes offered are the same)
+    // makes, which the closed row names with the Aspect ratio at the monitor's shape (`widened_picture`); the list
+    // names each 16:9 size itself, as for a screen's widening, since the Aspect ratio says which it draws. A screen's
+    // stays 2560 x 1440, none narrower than 5:4. The sizes offered are the same)
+    let at = |headset: bool| {
+        let start = Start { headset, ultrawide: true, size: (2560, 1440), ..Start::default() };
+        Output::new(start, Screens { modes: Vec::new(), window: Some((1296, 1440)), main: Some((1296, 1440)) })
+    };
+    assert_eq!(at(true).widened_picture((2560, 1440)), Some((1296, 1440)));
+    assert_eq!(at(false).widened_picture((2560, 1440)), None);
     let list = |headset: bool| {
         let start = Start { headset, ultrawide: true, size: (2560, 1440), ..Start::default() };
         pictures(&Output::new(
@@ -764,8 +783,38 @@ fn a_headsets_pictures_take_an_eyes_shape_and_its_sizes_stay() {
     let sizes = |l: &[Listed]| l.iter().map(|z| z.0).collect::<Vec<_>>();
     assert_eq!(sizes(&eye), sizes(&screen));
     let at = |l: &[Listed]| l.iter().find(|z| z.0 == (2560, 1440)).map(|z| z.1);
-    assert_eq!(at(&eye), Some((1296, 1440)));
+    assert_eq!(at(&eye), Some((2560, 1440)));
     assert_eq!(at(&screen), Some((2560, 1440)));
+    assert_eq!(eye, screen);
+}
+
+/// A headset at an eye's shape picks between its two pictures with the Aspect ratio, as a screen does: the game's
+/// 16:9 and back to the monitor's shape keep the 16:9 size, which draws either, and the Aspect ratio stays as picked
+/// (1.1 and 0.9); a start at the game's 16:9 has the eye too. A screen at 1.1 moves the size to 5:4.
+#[test]
+fn a_headset_picks_the_eye_and_back_with_the_aspect_ratio() {
+    let at = |screen: Size, headset: bool, ultrawide: bool| {
+        let start = Start { headset, ultrawide, size: (2560, 1440), ..Start::default() };
+        Output::new(start, Screens { modes: Vec::new(), window: Some(screen), main: Some(screen) })
+    };
+    for screen in [(1584, 1440), (1296, 1440)] {
+        for started in [true, false] {
+            let o = at(screen, true, started);
+            for value in [0, 1] {
+                assert_eq!(o.aspect_output((2560, 1440), value), None, "{screen:?} {started} {value}");
+                assert_eq!(o.aspect_kept((2560, 1440), value), None, "{screen:?} {started} {value}: as picked");
+            }
+            assert!(o.widened_picture((2560, 1440)).is_some(), "{screen:?} {started}: the eye at the monitor's shape");
+        }
+    }
+    let screen = at((1584, 1440), false, true);
+    assert_eq!(screen.aspect_output((2560, 1440), 1), Some((1800, 1440)));
+    // (from a size of a shape of its own, the monitor's shape at an eye: its 16:9 twin, which draws the eye)
+    for screen in [(1584, 1440), (1296, 1440)] {
+        let o = at(screen, true, true);
+        assert_eq!(o.aspect_output((2560, 1080), 1), Some((1920, 1080)), "{screen:?}: 21:9");
+        assert_eq!(o.aspect_output((1440, 1080), 1), Some((1920, 1080)), "{screen:?}: 4:3");
+    }
 }
 
 /// The closed row's picture for a headset is the one the start makes (host/hos_main.c): the eye's shape at the size's

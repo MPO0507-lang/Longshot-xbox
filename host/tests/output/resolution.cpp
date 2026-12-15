@@ -223,6 +223,47 @@ TEST_CASE("the renderer is told the picture made where an output is chosen, and 
     CHECK(!hos_wide_eye(1, 3440, 1440));
     CHECK(!hos_wide_eye(0, 1296, 1440));
     CHECK(!hos_wide_eye(1, 0, 0));
+    // (hos_wide_start_shape: the renderer's shape is the start's. HOS_ASPECT's whatever the Aspect ratio says, so a
+    // headset at a 1296 x 1440 display with HOS_ASPECT=21:9 keeps the game's own 16:9, as the start does; else the
+    // screen's where the Aspect ratio follows it)
+    {
+        unsigned w = 9, h = 9;
+        CHECK(hos_wide_start_shape("21:9", 1, 1296, 1440, &w, &h) == 1);
+        CHECK(w == 7u);
+        CHECK(h == 3u);
+        CHECK(!hos_wide_eye(1, w, h));
+        CHECK(hos_wide_start_shape("0.9", 0, 3440, 1440, &w, &h) == 1);
+        CHECK(w == 9u);
+        CHECK(h == 10u);
+        CHECK(hos_wide_eye(1, w, h));
+        CHECK(hos_wide_start_shape("0", 1, 3440, 1440, &w, &h) == 0);
+        CHECK(w == 0u);
+        CHECK(h == 0u);
+        CHECK(hos_wide_start_shape(nullptr, 1, 1296, 1440, &w, &h) == 1);
+        CHECK(w == 1296u);
+        CHECK(h == 1440u);
+        CHECK(hos_wide_start_shape(nullptr, 0, 1296, 1440, &w, &h) == 0);
+        CHECK(w == 0u);
+        CHECK(hos_wide_start_shape(nullptr, 1, 0, 0, &w, &h) == 0);
+        // (a number's digits past an int: its shape kept within hos_wide_shown's screen)
+        // (2.147483649: 2147483649 / 10^9 in lowest terms, its numerator past 2^31 - 1)
+        CHECK(hos_wide_start_shape("2.147483649", 1, 0, 0, &w, &h) == 1);
+        CHECK(w <= 0x7fffffffu);
+        CHECK(h <= 0x7fffffffu);
+        CHECK(h > 0u);
+        CHECK((double)w / h > 2.14748);
+        CHECK((double)w / h < 2.14749);
+        CHECK(hos_wide_start_shape_of(1, 4294967295u, 2u, 0, 0, 0, &w, &h) == 1);
+        CHECK(w == 2147483647u);
+        CHECK(h == 1u);
+        CHECK(hos_wide_start_shape_of(1, 0, 0, 1, 3440, 1440, &w, &h) == 0);
+        // (HOS_ASPECT=16:9 with the Aspect ratio at a 21:9 monitor's shape: the start's 16:9, not the monitor's)
+        unsigned pw = 0, ph = 0;
+        CHECK(hos_wide_start_shape("16:9", 1, 3440, 1440, &w, &h) == 1);
+        hos_wide_shown(1920, 1080, 1, 0, (int)w, (int)h, 0.0, &pw, &ph);
+        CHECK(pw == 1920u);
+        CHECK(ph == 1080u);
+    }
 }
 
 LS_SELF_MAIN(run_case)
