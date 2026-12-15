@@ -150,8 +150,9 @@ pub struct Grant {
     given_at: i64,
     /// Ordered with storage notes, including several deliveries and saves in the same frame.
     delivered: u64,
-    // Only while playing continuously, the old slot waits for a reward this play already has.
-    rollback: bool,
+    // A queued fallback belongs to an older save. Each bit names a slot that
+    // already contains the reward and can safely replace that older save.
+    rollback: u128,
     told_full: bool,
     /// Made by a mod's tests: kept for this session only, not written to the file.
     from_tests: bool,
@@ -181,7 +182,7 @@ impl Grant {
             retry: 0,
             given_at: 0,
             delivered: 0,
-            rollback: false,
+            rollback: 0,
             told_full: false,
             from_tests: false,
             setup_run: None,
@@ -290,14 +291,56 @@ pub fn format(grants: &[Grant]) -> String {
             Some(EVERY_SLOT) => "*".to_owned(),
             Some(s) => s.to_string(),
         };
+        // Older readers skip comment lines and still see the ordinary queued row.
+        if g.rollback != 0 {
+            out.push_str(&format!("# copied-to {:x}\n", g.rollback));
+        }
         out.push_str(&format!("{} {slot} {} {} {} {}\n", g.state.char(), g.count, g.owner, g.item, key_escape(&g.key)));
     }
     out
 }
 
+/// The last journal handed to disk, without any script handles. A file can
+/// commit after the final frame; the shutdown thread must still see which
+/// grants were given, including their delivery order (lost on normal load).
+#[derive(Clone, Default)]
+pub(crate) struct GrantCheckpoint(std::sync::Arc<std::sync::Mutex<Option<ItemsService>>>);
+
+impl GrantCheckpoint {
+    fn remember(&self, items: &ItemsService) {
+        let mut saved = ItemsService::with_path(items.path.clone());
+        saved.read = true;
+        saved.frozen = items.frozen;
+        for g in items.grants.iter().filter(|g| !g.from_tests) {
+            let mut row = Grant::new(&g.owner, &g.item, g.count, &g.key, g.state);
+            row.slot = g.slot;
+            row.delivered = g.delivered;
+            row.rollback = g.rollback;
+            saved.grants.push(row);
+        }
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(saved);
+    }
+
+    pub(crate) fn flush(&self, disk: &dyn crate::disk::Disk, changes: &std::collections::VecDeque<crate::storage::SlotChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(mut items) = guard.take() {
+            for &c in changes {
+                items.slot_changed(c);
+            }
+            if items.dirty {
+                items.write(disk);
+            }
+        }
+    }
+}
+
 /// The items service's state.
 #[derive(Default)]
 pub(crate) struct ItemsService {
+    checkpoint: Option<GrantCheckpoint>,
     grants: Vec<Grant>,
     read: bool,
     frozen: bool,
@@ -455,12 +498,21 @@ impl ItemsService {
         }
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(JOURNAL_MAX)]).into_owned();
         let (mut n, mut bad) = (0, 0);
+        let mut copied = 0;
         for line in text.lines() {
+            let rollback = std::mem::take(&mut copied);
+            if let Some(bits) = line.strip_prefix("# copied-to ") {
+                copied = u128::from_str_radix(bits, 16).unwrap_or_default();
+                continue;
+            }
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             match parse_line(line) {
-                Some(g) if self.grants.len() < GRANTS_MAX => {
+                Some(mut g) if self.grants.len() < GRANTS_MAX => {
+                    if g.state == GrantState::Queued && g.slot.is_some() {
+                        g.rollback = rollback;
+                    }
                     self.grants.push(g);
                     n += 1;
                 }
@@ -479,6 +531,9 @@ impl ItemsService {
         let Some(path) = &self.path else { return };
         if self.frozen {
             return;
+        }
+        if let Some(c) = &self.checkpoint {
+            c.remember(self);
         }
         let text = format(&self.grants);
         // (a save tree's folder made when it is not there yet: a mod's save profile's in the per-save store; then one
@@ -577,7 +632,7 @@ impl ItemsService {
             let mut moved = 0;
             for g in it.grants.iter_mut().filter(|g| g.slot == Some(s)) {
                 g.slot = None;
-                g.rollback = false;
+                g.rollback = 0;
                 moved += 1;
             }
             if before != it.grants.len() || moved > 0 {
@@ -587,9 +642,6 @@ impl ItemsService {
         match c {
             C::Loaded => {
                 self.dirty |= self.given_back(true).0 > 0;
-                for g in &mut self.grants {
-                    g.rollback = false;
-                }
             }
             C::Committed { slot, through } => {
                 if self.grants.iter().any(|g| g.slot.is_none()) {
@@ -597,12 +649,29 @@ impl ItemsService {
                 }
                 self.commit_grants(slot, through);
             }
-            C::Gone(s) | C::New(s) => fresh(self, s),
+            C::Gone(s) | C::New(s) => {
+                for g in &mut self.grants {
+                    if g.rollback & (1 << s) != 0 {
+                        g.rollback &= !(1 << s);
+                        self.dirty = true;
+                    }
+                }
+                fresh(self, s);
+            }
             C::Copied { from, to } => {
                 // Saving back over the original file removes its fallback. Ordinary
                 // waiting grants still follow the usual rules for an overwritten slot.
                 let before = self.grants.len();
-                self.grants.retain(|g| !(g.slot == Some(to) && g.rollback));
+                self.grants.retain(|g| !(g.slot == Some(to) && g.rollback & (1 << from) != 0));
+                for g in &mut self.grants {
+                    if g.rollback & (1 << from) != 0 {
+                        g.rollback |= 1 << to;
+                        self.dirty = true;
+                    } else if g.rollback & (1 << to) != 0 {
+                        g.rollback &= !(1 << to);
+                        self.dirty = true;
+                    }
+                }
                 self.dirty |= before != self.grants.len();
                 fresh(self, to);
                 let mut copies = Vec::new();
@@ -621,7 +690,7 @@ impl ItemsService {
                         // (the playthrough saved as `to` has it; `from`'s file does not)
                         (n.tag, n.given_at, n.reported, n.promise) = (g.tag, g.given_at, g.reported, g.promise.take());
                         n.delivered = g.delivered;
-                        g.rollback = true;
+                        g.rollback = 1 << to;
                         n.promise_of.clone_from(&g.promise_of);
                         (g.state, g.tag) = (GrantState::Queued, 0);
                     }
@@ -671,7 +740,7 @@ impl ItemsService {
     /// loaded, a playthrough saved into another slot, no room in the queue) never shows a second window.
     fn taken(&mut self, i: usize, frames: i64, window: bool) {
         let g = &mut self.grants[i];
-        g.rollback = false;
+        g.rollback = 0;
         g.delivered = game_core::items::observation();
         (g.state, g.given_at, g.reported) = (GrantState::Given, frames, false);
         if !std::mem::take(&mut g.show) || !window {
@@ -847,6 +916,11 @@ impl Services {
         if !changes.is_empty() {
             let it = self.items.get_mut();
             it.load(disk.as_ref());
+            let checkpoint = self.storage.get_mut().grant_checkpoint();
+            if it.checkpoint.is_none() {
+                checkpoint.remember(it);
+                it.checkpoint = Some(checkpoint);
+            }
             for c in changes {
                 it.slot_changed(c);
             }
@@ -1941,6 +2015,51 @@ mod tests {
         s.items_apply(seen, &main, &mut Told::default());
         s.items_step(&main, &mut Told::default());
         assert_eq!(rows(&reopen_grants(&disk)), [("once", 'q', Some(2))]);
+    }
+
+    #[test]
+    fn manual_save_as_a_discard_before_close_releases_the_request() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "first");
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Request);
+        notes.note(Note::Unstaged(2));
+        let it = s.items.get_mut();
+        it.grants.push(keyed("second", GrantState::Queued, Some(2)));
+        it.taken(1, 1, false);
+        notes.note(Note::Staged(2));
+        notes.note(Note::Written(2));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(rows(&reopen_grants(&disk)), [("first", 's', Some(2)), ("second", 's', Some(2))]);
+    }
+
+    #[test]
+    fn manual_save_as_a_late_commit_does_not_switch_the_loaded_slot() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        for title in [false, true] {
+            let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+            let mut s = playing_with_one_grant(&main, &disk, "first");
+            let notes = s.storage.get_mut().notes();
+            notes.note(Note::Request);
+            if !title {
+                notes.note(Note::Staged(2));
+                notes.note(Note::Read(1));
+            }
+            s.storage.get_mut().frame(&main, 0, Some(title), s.journal.get_mut());
+            s.items_step(&main, &mut Told::default());
+            if title {
+                notes.note(Note::Staged(2));
+            }
+            notes.note(Note::Written(2));
+            s.storage.get_mut().frame(&main, 0, Some(title), s.journal.get_mut());
+            s.items_step(&main, &mut Told::default());
+            assert_eq!(s.storage.get_mut().slot(&main), (!title).then_some(1));
+            assert_eq!(rows(&reopen_grants(&disk)), [("first", 's', Some(2))]);
+        }
     }
 
     #[test]
