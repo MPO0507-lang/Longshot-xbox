@@ -1737,6 +1737,22 @@ mod tests {
         assert!(text.contains(", \"Bakeable\": true}"), "{text}");
     }
 
+    /// `bakeable: false` and no `bakeable` leave the key out of the patch, as the game's own placements have it.
+    #[test]
+    fn a_placement_that_is_not_bakeable_leaves_the_key_out() {
+        for def in [
+            &br#"{"id": "Wall", "map": "M", "actor": "Land_Wall", "position": [0, 0, 0], "bakeable": false}"#[..],
+            &br#"{"id": "Wall", "map": "M", "actor": "Land_Wall", "position": [0, 0, 0]}"#[..],
+        ] {
+            let mut c = Content::new("a/b", "");
+            c.declare("place", def).unwrap();
+            let out = c.outputs(&Game::default()).unwrap();
+            let place = out.iter().find(|o| o.path == "patches/place-0.json").unwrap();
+            let OutputFile::Bytes(b) = &place.file else { panic!("a file") };
+            assert!(!String::from_utf8_lossy(b).contains("Bakeable"));
+        }
+    }
+
     /// A game of one map file with a villager placed in it, and the villager's schedule file.
     struct Village {
         map: Vec<u8>,

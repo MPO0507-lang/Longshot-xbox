@@ -386,6 +386,11 @@ pieces): their light maps are kept by placement id in the map's `Bake/Scene` fil
 itself, its own `romfs/Bake` and `romfs/Tex` with light for its placements' ids (made by a tool of its own, outside the
 game); without it a `Land_` piece is drawn with no baked light, near black indoors.
 
+A placement for both ages (the default) is two placements, one in each age's map file, and each has **its own placement
+id** (made of the map's file): `place()` returns the child's. A bake entry is keyed by one of them, so a mod that bakes
+for both ages declares two placements, `age: "child"` and `age: "adult"`, each with an `id` of its own, and gives each
+the id its own `place()` returns; the one declared for `"both"` is baked only for the child.
+
 ## Changing the game's placements
 
 ```ts
