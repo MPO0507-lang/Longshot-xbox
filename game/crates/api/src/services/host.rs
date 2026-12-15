@@ -718,9 +718,9 @@ pub trait ContentReader: Send + Sync {
         None
     }
 
-    /// The revision of what it serves beyond the mods' layers (`content::layers::LAYERS`, whose fingerprint tells of
-    /// theirs): a fake game's data that a test replaced. An answer kept of an earlier revision (the item service's of
-    /// [`ContentReader::has_row`]) is asked again. 0: it serves nothing of its own.
+    /// The revision of what it serves beyond the mods' layers (`content::layers::LAYERS`, whose publish count tells
+    /// of theirs): a fake game's data that a test replaced. It only grows. An answer kept of an earlier revision (the
+    /// item service's of [`ContentReader::has_row`]) is asked again. 0: it serves nothing of its own.
     fn revision(&self) -> u64 {
         0
     }

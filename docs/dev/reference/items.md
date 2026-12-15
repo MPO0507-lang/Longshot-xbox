@@ -126,8 +126,11 @@ a running mod's content item, or a row of `PouchActorInfo` as the mods' layers s
 on a thread of its own, `lsmod-pouch`, at most `POUCH_READS_MAX` names at once), is a full pouch, and the grant is tried
 again after `FULL_RETRY_FRAMES`; a name with no row is dropped (`dropped`, a warning in the log). While the row is read
 the grant waits `POUCH_ASK_FRAMES`. An answer is used only while the reader serves what it served when the name was
-asked (the layers' fingerprint and `ContentReader::revision`, which a fake game's test data counts): after a dev mode's
-reload, or new test data, the name is asked again, and a drop is decided only on the answer of what is served still.
+asked (the tables the layers made live, `Layers::published`, and `ContentReader::revision`, which a fake game's test
+data counts): an answer is kept only when both were the same before and after its read. The reader keeps the files it
+read by the same count, and keeps none read while another table was made live, so a table that came and went (the
+same files again, the same fingerprint) is never taken for the one before. After a dev mode's reload, the Mods tab's
+move or new test data, the name is asked again, and a drop is decided only on the answer of what is served still.
 Past `POUCH_ASKED_MAX` answers the answers read are let go. A name that cannot be told (no reader, the table not read,
 no thread) waits as for a full pouch.
 

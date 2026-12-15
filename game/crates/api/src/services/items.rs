@@ -342,13 +342,19 @@ pub(crate) struct ItemsService {
 /// One name's ask of whether the game has pouch content of it ([`Services::pouch_content`]).
 #[derive(Debug)]
 struct PouchAsk {
-    /// What the reader served when it was asked: the mods' layers' fingerprint and the reader's own revision
-    /// (`ContentReader::revision`). An answer of another is not used: the name is asked again.
+    /// What the reader served when it was asked: the tables the mods' layers made live (`Layers::published`) and the
+    /// reader's own revision (`ContentReader::revision`). An answer is kept only when both were the same before and
+    /// after its read, and used only while they still are: otherwise the name is asked again.
     rev: (u64, u64),
     /// Which ask it is: a read that finishes after its name was asked again leaves the newer ask's entry be.
     id: u64,
     /// `None` while its row is read, then whether `PouchActorInfo`, as served, has one.
     has: Option<bool>,
+}
+
+/// What a reader serves now, as [`PouchAsk::rev`] keeps it.
+fn served_now(reader: &dyn crate::services::host::ContentReader) -> (u64, u64) {
+    (content::layers::LAYERS.published(), reader.revision())
 }
 
 /// Whether the game has pouch content of a name, as far as is known ([`Services::pouch_content`]).
@@ -1127,15 +1133,16 @@ impl Services {
     /// has; any other name has when `PouchActorInfo`, as the mods' layers serve it, has its row (`content.read`'s
     /// reader, `ContentReader::has_row`). The row is read on a thread of its own (counted with the reads waiting, so
     /// the fake game's frame waits for it), at most [`POUCH_READS_MAX`] names at once: `Asking` until it is read. Its
-    /// answer is used only while the reader serves what it served when asked (the layers' fingerprint and the reader's
-    /// revision): after a dev mode's reload of a mod's files, or a test's new data, the name is asked again. `Has` when
+    /// answer is kept only when the reader served the same before and after its read, as when asked (the tables the
+    /// layers made live, `Layers::published`, and the reader's revision), and used only while it still does: after a
+    /// dev mode's reload of a mod's files, the Mods tab's move, or a test's new data, the name is asked again. `Has` when
     /// it cannot be told (no reader, the table not read, no thread), so such a grant waits as one for a full pouch.
     fn pouch_content(&self, name: &str) -> Pouch {
         if self.content_item(name) {
             return Pouch::Has;
         }
         let Some(reader) = self.hosts().reader else { return Pouch::Has };
-        let served = || (content::layers::LAYERS.fingerprint(), reader.revision());
+        let served = || served_now(&*reader);
         let mut rev = served();
         let (rows, id) = {
             let mut it = self.items.borrow_mut();
@@ -1173,11 +1180,19 @@ impl Services {
         let made = std::thread::Builder::new().name("lsmod-pouch".into()).stack_size(1 << 20).spawn(move || {
             // (no row in the table read: none; a row, or not known: has)
             // (a read that panicked: not told, so it waits as for a full pouch, and its slot is free again)
+            let before = served_now(&*reader);
             let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.has_row(POUCH_TABLE, &key)));
             let has = row.map_or(true, |row| row != Some(false));
+            // (what was served the same before and after the read, and the ask's: the answer is of it. Else a table
+            // came, maybe went, while it read: asked again)
+            let one = before == rev && served_now(&*reader) == rev;
             let mut asked = theirs.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(a) = asked.get_mut(&key).filter(|a| a.id == id) {
-                a.has = Some(has);
+            if asked.get(&key).is_some_and(|a| a.id == id) {
+                if one {
+                    asked.entry(key).and_modify(|a| a.has = Some(has));
+                } else {
+                    asked.remove(&key);
+                }
             }
             drop(asked);
             drop(hold);

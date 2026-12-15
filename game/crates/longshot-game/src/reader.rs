@@ -74,20 +74,23 @@ struct Cache {
     /// `RSDB/` as served and `Mals/` of the RomFS, listed the first time.
     tables: Option<Vec<String>>,
     archives: Option<Vec<String>>,
-    /// The mods' layers' fingerprint the files were read under (`content::layers::Layers::fingerprint`).
+    /// The count of tables the mods' layers had made live when the files were read (`Layers::published`: never
+    /// back to an earlier value, as their fingerprint comes back when a table comes and goes).
     layers: Option<u64>,
 }
 
 impl Cache {
-    /// What is kept, read under the layers `now` serve: all of it let go when they changed (a dev mode's reload
-    /// replaced a mod's file), the files and the reads that failed alike, so a read answers what is served now, as
-    /// `content.read.version` says.
+    /// What is kept, read under the table the layers made live `now`: all of it let go when another is live (a dev
+    /// mode's reload replaced a mod's file, the Mods tab moved a mod), the files and the reads that failed alike, so a
+    /// read answers what is served now, as `content.read.version` says.
     fn follow(&mut self, now: u64) {
         if self.layers == Some(now) {
             return;
         }
         if self.layers.is_some() && !self.files.is_empty() {
-            host_sys::log::info("mods: content.read: the mods' files changed: the files read are read again");
+            host_sys::log::info(
+                "mods: content.read: the mods' files were made live again: the files read are read again",
+            );
         }
         self.files.clear();
         self.tables = None;
@@ -205,7 +208,7 @@ fn json_text(text: Option<String>) -> Option<String> {
 impl RomfsReader {
     /// The cache, as the layers serve now ([`Cache::follow`]).
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
-        let now = content::layers::LAYERS.fingerprint();
+        let now = content::layers::LAYERS.published();
         let mut c = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.follow(now);
         c
@@ -261,6 +264,12 @@ impl RomfsReader {
                     (Kept::Failed, 0)
                 }
             };
+            // (a table made live while it read: what it read may be of either, so it answers this read and is not
+            // kept, never served later as the table's it began under)
+            if c.layers != Some(content::layers::LAYERS.published()) {
+                let mut kept = kept;
+                return (!matches!(kept, Kept::Failed)).then(|| f(&mut kept));
+            }
             c.files.insert(rel.to_owned(), Entry { kept, bytes, used: tick });
             // (past the cache's bytes: the least recently used let go, read again when asked)
             loop {

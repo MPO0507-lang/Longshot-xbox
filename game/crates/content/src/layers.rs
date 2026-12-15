@@ -632,7 +632,9 @@ impl Builder<'_> {
     /// The new table live in the old one's place. The old one is freed once the last open holding it is done.
     pub fn publish(mut self) {
         let table = Arc::new(std::mem::take(&mut self.table));
-        *self.layers.live.write().unwrap_or_else(PoisonError::into_inner) = Some(table);
+        let mut live = self.layers.live.write().unwrap_or_else(PoisonError::into_inner);
+        *live = Some(table);
+        self.layers.published.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -714,6 +716,8 @@ impl Opens {
 pub struct Layers {
     /// The live table (`None`: no mod has any file yet, every open the game's own).
     live: RwLock<Option<Arc<Table>>>,
+    /// Tables made live so far ([`Layers::published`]): changed with `live` under its write lock.
+    published: AtomicU64,
     /// Rebuilds are allowed (dev mode), and opens are noted for the restart note.
     rebuilds: AtomicBool,
     /// A rebuild's [`Builder`] is out.
@@ -769,6 +773,7 @@ impl Layers {
     pub const fn new() -> Layers {
         Layers {
             live: RwLock::new(None),
+            published: AtomicU64::new(0),
             rebuilds: AtomicBool::new(false),
             rebuilding: AtomicBool::new(false),
             logged: AtomicU32::new(0),
@@ -794,6 +799,15 @@ impl Layers {
         let print = table_print(&table);
         *g = Some((Arc::downgrade(&table), print));
         print
+    }
+
+    /// How many tables were made live so far (a publish, a swap of layers): read under the live table's lock, so it
+    /// changes with the table, never before or after it. Unlike [`Layers::fingerprint`] it never comes back to an
+    /// earlier value: a reader that finds it the same before and after a read read one table.
+    #[must_use]
+    pub fn published(&self) -> u64 {
+        let _live = self.live.read().unwrap_or_else(PoisonError::into_inner);
+        self.published.load(Ordering::Relaxed)
     }
 
     /// The start's builder: an empty table, published with [`Builder::publish`] before the game's first open.
@@ -850,7 +864,9 @@ impl Layers {
     pub fn swap_layers(&self, a: usize, b: usize) {
         let mut table = (*self.live()).clone();
         table.swap_layers(a, b);
-        *self.live.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(table));
+        let mut live = self.live.write().unwrap_or_else(PoisonError::into_inner);
+        *live = Some(Arc::new(table));
+        self.published.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The texts reworded for the PC, read from the host once.
