@@ -69,6 +69,13 @@
 #ifndef _WIN32
 extern char** environ;
 #endif
+#if defined(__APPLE__)
+#include "precompile_handoff.h"   // (the compile board: the giant compiles in flight, which the archives' saver waits for)
+namespace mkwvk {
+precompile_handoff::Board& compile_board();   // (vk_draw.cpp)
+extern int64_t presents_now;                  // (vk_replay.cpp: the game's presents so far)
+}
+#endif
 
 namespace vkx {
 #define VKX_DEFINE(f) PFN_##f f;
