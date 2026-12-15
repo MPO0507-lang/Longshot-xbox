@@ -79,7 +79,7 @@ fn notes_of(kind: i32, rel: &str, staged: &mut Vec<i32>) -> Vec<Note> {
             .filter(|slot| kind == DISCARDED || staged.contains(slot))
             .map(|slot| {
                 staged.retain(|&s| s != slot);
-                Note::Unstaged(slot)
+                if kind == DISCARDED { Note::Unstaged(slot) } else { Note::Removed(slot) }
             })
             .into_iter()
             .collect(),
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(notes_of(WRITTEN, file, &mut st), [Note::Staged(2)]);
         assert_eq!(notes_of(COMMITTED, "", &mut st), [Note::Written(2)]);
         assert_eq!(notes_of(WRITTEN, file, &mut st), [Note::Staged(2)]);
-        assert_eq!(notes_of(8, file, &mut st), [Note::Unstaged(2)]);
+        assert_eq!(notes_of(8, file, &mut st), [Note::Removed(2)]);
         assert!(notes_of(COMMITTED, "", &mut st).is_empty());
     }
 

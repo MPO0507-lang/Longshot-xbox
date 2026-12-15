@@ -569,10 +569,14 @@ impl ItemsService {
     /// key there is dropped instead, unless the one bound is a test's and that row the mod's own: the mod's row stays
     /// (it alone goes in the file) beside the test's until the test run ends.
     fn bind(&mut self, slot: i32) {
+        self.bind_matching(slot, |_| true);
+    }
+
+    fn bind_matching(&mut self, slot: i32, include: impl Fn(&Grant) -> bool) {
         let mut i = self.grants.len();
         while i > 0 {
             i -= 1;
-            if i >= self.grants.len() || self.grants[i].slot.is_some() {
+            if i >= self.grants.len() || self.grants[i].slot.is_some() || !include(&self.grants[i]) {
                 continue;
             }
             self.dirty = true;
@@ -658,10 +662,16 @@ impl ItemsService {
 
     /// What became of a slot's playthrough (storage's notes) followed by its grants.
     fn slot_changed(&mut self, c: crate::storage::SlotChange) {
+        self.apply_change(c, None);
+    }
+
+    fn apply_change(&mut self, c: crate::storage::SlotChange, cut: Option<(u64, u64)>) {
+        // A late copy may see new deliveries in the same source slot.
+        let included = |g: &Grant| cut.is_none_or(|(start, end)| start < g.delivered && g.delivered <= end);
         use crate::storage::SlotChange as C;
         let fresh = |it: &mut Self, s: i32| {
             let before = it.grants.len();
-            it.grants.retain(|g| !(g.slot == Some(s) && g.state == GrantState::Saved));
+            it.grants.retain(|g| !(g.slot == Some(s) && (g.state == GrantState::Saved || g.rollback != 0)));
             let mut moved = 0;
             for g in it.grants.iter_mut().filter(|g| g.slot == Some(s)) {
                 g.slot = None;
@@ -687,10 +697,11 @@ impl ItemsService {
                 }
                 if let Some(source) = from {
                     if source != slot {
-                        self.slot_changed(C::Copied { from: source, to: slot });
+                        self.apply_change(C::Copied { from: source, to: slot }, Some((start, through)));
                     }
                 } else {
-                    self.bind(slot);
+                    self.slot_changed(C::New(slot));
+                    self.bind_matching(slot, |g| start < g.delivered && g.delivered <= through);
                 }
                 self.commit_grants(slot, through);
             }
@@ -717,7 +728,7 @@ impl ItemsService {
                 let replayed: std::collections::HashSet<_> = self
                     .grants
                     .iter()
-                    .filter(|g| g.slot == Some(from) && g.pair != 0 && g.state == GrantState::Given)
+                    .filter(|g| g.slot == Some(from) && g.pair != 0 && g.state == GrantState::Given && included(g))
                     .map(|g| g.pair)
                     .collect();
                 self.grants
@@ -737,7 +748,7 @@ impl ItemsService {
                 for g in self.grants.iter_mut().filter(|g| g.slot == Some(from)) {
                     let keep = match g.state {
                         GrantState::Saved => !g.key.is_empty(),
-                        GrantState::Given => true,
+                        GrantState::Given => included(g),
                         GrantState::Queued => false,
                     };
                     if !keep {
@@ -754,7 +765,8 @@ impl ItemsService {
                             g.pair = next;
                         }
                         n.pair = g.pair;
-                        g.rollback = 1 << to;
+                        n.rollback = g.rollback;
+                        g.rollback |= 1 << to;
                         n.promise_of.clone_from(&g.promise_of);
                         (g.state, g.tag) = (GrantState::Queued, 0);
                     }
@@ -804,7 +816,7 @@ impl ItemsService {
     /// loaded, a playthrough saved into another slot, no room in the queue) never shows a second window.
     fn taken(&mut self, i: usize, frames: i64, window: bool) {
         let g = &mut self.grants[i];
-        g.rollback = 0;
+        // Replaying an older file does not invalidate rewards saved in other slots.
         g.delivered = game_core::items::observation();
         (g.state, g.given_at, g.reported) = (GrantState::Given, frames, false);
         if !std::mem::take(&mut g.show) || !window {
@@ -977,14 +989,17 @@ impl Services {
         self.items.get_mut().frames += 1;
         // (what became of the slots: followed whether or not a mod grants now, as the file holds their grants)
         let changes = self.storage.get_mut().take_slot_changes(main);
-        if !changes.is_empty() {
-            let it = self.items.get_mut();
-            it.load(disk.as_ref());
+        let it = self.items.get_mut();
+        // A first save can arrive during shutdown, before any slot event.
+        if it.checkpoint.is_none() {
             let checkpoint = self.storage.get_mut().grant_checkpoint();
-            if it.checkpoint.is_none() {
+            if it.read {
                 checkpoint.remember(it);
-                it.checkpoint = Some(checkpoint);
             }
+            it.checkpoint = Some(checkpoint);
+        }
+        if !changes.is_empty() {
+            it.load(disk.as_ref());
             for c in changes {
                 it.slot_changed(c);
             }
@@ -2015,6 +2030,7 @@ mod tests {
         let main = MainThread::for_tests();
         let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
         let mut s = playing_with_one_grant(&main, &disk, "once");
+        s.storage.get_mut().screens_seen(&main, 1, 2);
         let notes = s.storage.get_mut().notes();
         notes.note(Note::Created(1));
         notes.note(Note::Staged(1));
@@ -2094,21 +2110,26 @@ mod tests {
 
     #[test]
     fn manual_save_as_a_discard_before_close_releases_the_request() {
-        use crate::storage::Note;
-        let main = MainThread::for_tests();
-        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
-        let mut s = playing_with_one_grant(&main, &disk, "first");
-        let notes = s.storage.get_mut().notes();
-        notes.note(Note::Request);
-        notes.note(Note::Unstaged(2));
-        let it = s.items.get_mut();
-        it.grants.push(keyed("second", GrantState::Queued, Some(2)));
-        it.taken(1, 1, false);
-        notes.note(Note::Staged(2));
-        notes.note(Note::Written(2));
-        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
-        s.items_step(&main, &mut Told::default());
-        assert_eq!(rows(&reopen_grants(&disk)), [("first", 's', Some(2)), ("second", 's', Some(2))]);
+        for staged in [false, true] {
+            use crate::storage::Note;
+            let main = MainThread::for_tests();
+            let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+            let mut s = playing_with_one_grant(&main, &disk, "first");
+            let notes = s.storage.get_mut().notes();
+            if staged {
+                notes.note(Note::Staged(2));
+            }
+            notes.note(Note::Request);
+            notes.note(Note::Unstaged(2));
+            let it = s.items.get_mut();
+            it.grants.push(keyed("second", GrantState::Queued, Some(2)));
+            it.taken(1, 1, false);
+            notes.note(Note::Staged(2));
+            notes.note(Note::Written(2));
+            s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+            s.items_step(&main, &mut Told::default());
+            assert_eq!(rows(&reopen_grants(&disk)), [("first", 's', Some(2)), ("second", 's', Some(2))]);
+        }
     }
 
     #[test]
@@ -2134,6 +2155,197 @@ mod tests {
             s.items_step(&main, &mut Told::default());
             assert_eq!(s.storage.get_mut().slot(&main), (!title).then_some(1));
             assert_eq!(rows(&reopen_grants(&disk)), [("first", 's', Some(2))]);
+        }
+    }
+
+    #[test]
+    fn save_history_late_first_save_discards_obsolete_keys() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = Services::for_tests(disk.clone());
+        *s.items.get_mut() = reopen_grants(&disk);
+        s.storage.get_mut().watch(&main);
+        s.storage.get_mut().frame(&main, 0, Some(true), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        let it = s.items.get_mut();
+        it.grants.push(keyed("obsolete", GrantState::Saved, Some(1)));
+        it.grants.push(keyed("fresh", GrantState::Queued, None));
+        it.taken(1, 1, false);
+        it.write(disk.as_ref());
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Staged(1));
+        s.storage.get_mut().frame(&main, 0, Some(true), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        notes.note(Note::Written(1));
+        s.storage.get_mut().frame(&main, 0, Some(true), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(
+            rows(&reopen_grants(&disk)),
+            [("fresh", 's', Some(1))],
+            "overwritten playthrough's keys survived the new game"
+        );
+    }
+
+    #[test]
+    fn save_history_late_first_save_leaves_new_deliveries_unbound() {
+        use crate::storage::SlotChange::{Late, Loaded};
+        let mut it = ItemsService::with_path(None);
+        it.grants.push(keyed("first", GrantState::Queued, None));
+        it.taken(0, 1, false);
+        let through = game_core::items::observation();
+        it.slot_changed(Loaded);
+        it.grants.push(keyed("later", GrantState::Queued, None));
+        it.taken(1, 2, false);
+        it.slot_changed(Late { from: None, slot: 1, start: 0, through });
+        assert_eq!(rows(&it), [("first", 's', Some(1)), ("later", 'g', None)]);
+    }
+
+    #[test]
+    fn save_history_shutdown_before_any_slot_change() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = Services::for_tests(disk.clone());
+        *s.items.get_mut() = reopen_grants(&disk);
+        s.storage.get_mut().watch(&main);
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        let it = s.items.get_mut();
+        it.grants.push(keyed("fresh", GrantState::Queued, None));
+        it.taken(0, 1, false);
+        it.write(disk.as_ref());
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.storage.get_mut().flush_handle().flush(1_000_000_000, None);
+        assert_eq!(
+            rows(&reopen_grants(&disk)),
+            [("fresh", 's', Some(1))],
+            "the first save before shutdown did not have a checkpoint"
+        );
+    }
+
+    #[test]
+    fn save_history_cancel_older_stage_preserves_newer_snapshot() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "first");
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Request);
+        notes.note(Note::Staged(1));
+        notes.note(Note::Request);
+        let it = s.items.get_mut();
+        it.grants.push(keyed("later", GrantState::Queued, Some(2)));
+        it.taken(1, 2, false);
+        notes.note(Note::Removed(1)); // Old staged file deleted before its commit
+        notes.note(Note::Staged(2));
+        notes.note(Note::Written(2));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(
+            rows(&reopen_grants(&disk)),
+            [("first", 's', Some(2)), ("later", 'q', Some(2))],
+            "the later reward was not in the second request"
+        );
+    }
+
+    #[test]
+    fn save_history_late_save_does_not_move_new_playthrough_rewards() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = playing_with_one_grant(&main, &disk, "first");
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Staged(1));
+        notes.note(Note::Read(2));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        let it = s.items.get_mut();
+        it.grants.push(keyed("new", GrantState::Queued, Some(2)));
+        it.taken(1, 2, false);
+        it.write(disk.as_ref());
+        notes.note(Note::Written(1));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(s.storage.get_mut().slot(&main), Some(2));
+        let state = rows(s.items.get_mut());
+        assert_eq!(
+            state.iter().filter(|r| r.0 == "new").cloned().collect::<Vec<_>>(),
+            [("new", 'g', Some(2))],
+            "a later grant moved to the earlier playthrough"
+        );
+    }
+
+    #[test]
+    fn save_history_delete_old_slot_never_requeues_its_saved_copy() {
+        use crate::storage::SlotChange::{Committed, Copied, Gone};
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut it = reopen_grants(&disk);
+        it.grants.push(keyed("", GrantState::Queued, Some(2)));
+        it.taken(0, 1, false);
+        it.slot_changed(Copied { from: 2, to: 1 });
+        it.slot_changed(Committed { slot: 1, through: u64::MAX });
+        it.write(disk.as_ref());
+        let mut old = reopen_grants(&disk);
+        old.slot_changed(Gone(2));
+        old.bind(1);
+        assert!(rows(&old).is_empty(), "the only remaining slot already contains the reward: {:?}", rows(&old));
+    }
+
+    #[test]
+    fn save_history_after_snapshot_earlier_pair_saved_to_third() {
+        use crate::storage::SlotChange::{Committed, Copied};
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut it = reopen_grants(&disk);
+        it.grants.push(keyed("", GrantState::Queued, Some(2)));
+        let cut = game_core::items::observation();
+        it.taken(0, 1, false);
+        it.slot_changed(Copied { from: 2, to: 1 });
+        it.slot_changed(Committed { slot: 1, through: cut });
+        it.write(disk.as_ref());
+        let mut again = reopen_grants(&disk);
+        again.taken(1, 2, false);
+        again.slot_changed(Copied { from: 1, to: 3 });
+        again.slot_changed(Committed { slot: 3, through: u64::MAX });
+        again.write(disk.as_ref());
+        let mut last = reopen_grants(&disk);
+        last.slot_changed(Copied { from: 3, to: 2 });
+        last.slot_changed(Committed { slot: 2, through: u64::MAX });
+        assert_eq!(rows(&last), [("", 'q', Some(1))], "slot 2 already contains the replay after saving back");
+    }
+
+    #[test]
+    fn replaying_an_older_save_does_not_forget_the_other_saved_copy() {
+        use crate::storage::SlotChange::{Committed, Copied, Loaded};
+        for save_third in [false, true] {
+            let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+            let main = MainThread::for_tests();
+            let mut s = playing_with_one_grant(&main, &disk, "");
+            let it = s.items.get_mut();
+            it.slot_changed(Copied { from: 2, to: 1 });
+            it.slot_changed(Committed { slot: 1, through: u64::MAX });
+            it.write(disk.as_ref());
+
+            // Replay slot 2. Leave it without saving, or save into slot 3.
+            let mut older = reopen_grants(&disk);
+            older.slot_changed(Loaded);
+            older.taken(0, 2, false);
+            if save_third {
+                older.slot_changed(Copied { from: 2, to: 3 });
+                older.slot_changed(Committed { slot: 3, through: u64::MAX });
+            }
+            older.write(disk.as_ref());
+
+            // Slot 1 already has that reward in both cases.
+            let mut newer = reopen_grants(&disk);
+            newer.slot_changed(Loaded);
+            newer.slot_changed(Copied { from: 1, to: 2 });
+            newer.slot_changed(Committed { slot: 2, through: u64::MAX });
+            newer.write(disk.as_ref());
+            assert!(rows(&reopen_grants(&disk)).is_empty(), "repeated reward, third slot={save_third}");
         }
     }
 

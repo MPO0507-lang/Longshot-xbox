@@ -103,6 +103,12 @@ static TITLE_NS: AtomicI64 = AtomicI64::new(0);
 /// so the rate does not flip with them.
 const TITLE_UP_NS: i64 = 500_000_000;
 
+/// Last title or file-select update on the host clock, or zero before the first one.
+#[must_use]
+pub fn title_seen_ns() -> i64 {
+    TITLE_NS.load(Ordering::Relaxed)
+}
+
 /// Whether the title screen or the file select is up now: its screen updated within [`TITLE_UP_NS`]. Any thread.
 #[must_use]
 pub fn title_up() -> bool {

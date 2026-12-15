@@ -131,6 +131,8 @@ pub enum Note {
     Staged(i32),
     /// That staged save is no save any more: what was kept for the slot is dropped.
     Unstaged(i32),
+    /// An older staged file was removed, possibly to prepare a new write.
+    Removed(i32),
 }
 
 /// What became of a save slot's playthrough, for the items' grant queue (`services::items`), in the notes' order.
@@ -243,6 +245,7 @@ impl StorageNotes {
         | Note::Created(s)
         | Note::Deleted(s)
         | Note::Staged(s)
+        | Note::Removed(s)
         | Note::Unstaged(s) = n
             && !(0..SLOTS).contains(&s)
         {
@@ -750,6 +753,10 @@ struct Inner {
     closed_saves: Vec<(i32, u32)>,
     title_was: bool,
     title_seen: bool,
+    // Compare actual screen updates. The inferred title mode can lag file select.
+    title_screen_at: i64,
+    player_at: i64,
+    asked_title: Option<i64>,
     loaded_pending: bool,
     loaded_slot: Option<i32>,
     save_serial: u32,
@@ -1050,6 +1057,7 @@ impl Inner {
         match n {
             Note::Request => {
                 self.saving = true;
+                self.asked_title = Some(self.title_screen_at);
                 self.asked_ns = Some(at_ns);
                 self.grant_request = Some(cut);
                 let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
@@ -1133,10 +1141,12 @@ impl Inner {
                     self.stage(k, slot);
                 }
             }
-            Note::Unstaged(slot) => {
+            Note::Unstaged(slot) | Note::Removed(slot) => {
                 self.staged_grants.retain(|&(s, _)| s != slot);
                 self.closed_saves.retain(|&(s, _)| s != slot);
-                if self.grant_request.take().is_some() || self.staged_grants.is_empty() {
+                // Removing an older staged file must leave the next request intact.
+                if matches!(n, Note::Unstaged(_)) || self.grant_request.is_none() {
+                    self.grant_request = None;
                     self.saving = false;
                     self.asked_ns = None;
                     self.asked_save = None;
@@ -1155,10 +1165,13 @@ impl Inner {
                 // keeps the data)
                 // A manual save during play can create a folder without a request.
                 // A newer file-select update still means a new game.
-                let playing = !self.title_was
-                    && !game_core::menus::title_up()
-                    && (self.title_seen || game_core::player::seen_ns().is_some());
-                if self.saving || playing || self.cur_slot.is_none_or(|c| c == slot) {
+                let playing = if self.title_screen_at == 0 {
+                    self.saving
+                } else {
+                    self.player_at > self.title_screen_at
+                        || (self.saving && self.asked_title == Some(self.title_screen_at))
+                };
+                if playing || self.cur_slot.is_none_or(|c| c == slot) {
                     return;
                 }
                 if let Some(j) = journal {
@@ -1320,6 +1333,9 @@ impl Storage {
             closed_saves: Vec::new(),
             title_was: false,
             title_seen: false,
+            title_screen_at: 0,
+            player_at: 0,
+            asked_title: None,
             loaded_pending: false,
             loaded_slot: None,
             save_serial: 0,
@@ -1412,6 +1428,12 @@ impl Storage {
             return None;
         }
         Some(inner.loaded_slot)
+    }
+
+    pub(crate) fn screens_seen(&mut self, _main: &MainThread, title_ns: i64, player_ns: i64) {
+        let mut inner = self.lock();
+        inner.title_screen_at = inner.title_screen_at.max(title_ns);
+        inner.player_at = inner.player_at.max(player_ns);
     }
 
     pub(crate) fn grant_checkpoint(&self) -> crate::services::items::GrantCheckpoint {
@@ -1893,6 +1915,49 @@ mod tests {
         s.frame(&main, 0, None, &mut j);
         assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap(), None, "a new game's data starts empty");
         assert_eq!(s.take_loaded(&main), Some(None));
+    }
+
+    #[test]
+    fn an_old_title_sighting_alone_does_not_turn_a_new_game_into_a_copy() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        s.frame(&main, 0, Some(true), &mut j);
+        notes.note(Note::Read(2));
+        s.frame(&main, SECOND, Some(false), &mut j);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        // No save request and no player update to establish a menu save.
+        notes.note(Note::Created(1));
+        s.frame(&main, 2 * SECOND, None, &mut j);
+        assert_eq!(s.slot(&main), None, "old slot carried into new game");
+        assert!(s.get(&main, "a/b", Scope::Save, "k").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_new_file_select_overrides_an_earlier_request_even_before_title_mode() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        s.screens_seen(&main, 1, 2);
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, Some(false), &mut j);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Request);
+        s.frame(&main, SECOND, None, &mut j);
+        s.screens_seen(&main, 3, 2);
+        notes.note(Note::Created(1));
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.frame(&main, 2 * SECOND, Some(false), &mut j);
+        assert!(s.get(&main, "a/b", Scope::Save, "k").unwrap().is_none());
     }
 
     #[test]

@@ -45,6 +45,11 @@ impl Services {
         game_sites::cost_step!("services.writes_frame", self.writes_frame_step(main));
         // (the save's moments: the stores and the journal follow them)
         let on_title = game_core::state::read().map(|s| s.mode == game_core::state::Mode::Title);
+        self.storage.get_mut().screens_seen(
+            main,
+            game_core::menus::title_seen_ns(),
+            game_core::player::seen_ns().unwrap_or(0),
+        );
         game_sites::cost_step!("services.save_frame", self.save_frame(main, host_sys::time::now_ns(), on_title));
         // (the answers settled since the last frame handed to their scripts)
         game_sites::cost_step!("services.settle", scripts.settle(main, self));
