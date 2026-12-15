@@ -296,6 +296,10 @@ struct Shared {
     mods_watching: AtomicBool,
     /// A net channel is served (one at a time).
     net_serving: Arc<AtomicBool>,
+    /// (longshot, macOS) The served net channel's own end (-1 none), shut down when the game's channel ends: a
+    /// datagram pair's reader is not woken when its peer goes. Held locked while the net thread closes it.
+    #[cfg(unix)]
+    net_fd: Arc<Mutex<i32>>,
     /// The net grants' bounds, made at the first net channel and read again after `mods_changed`.
     net_bounds: std::sync::OnceLock<Arc<crate::net::Bounds>>,
     /// The builder's own copy of the profile's `profile.json`: taken when the game started, changed only by the
@@ -521,6 +525,8 @@ pub fn serve_with(
         mods_watching: AtomicBool::new(false),
         message_boxes: std::sync::atomic::AtomicU32::new(0),
         net_serving: Arc::new(AtomicBool::new(false)),
+        #[cfg(unix)]
+        net_fd: Arc::new(Mutex::new(-1)),
         net_bounds: std::sync::OnceLock::new(),
         mods_list: Arc::new(Mutex::new(std::fs::read(cfg.profile.join(launcher_profile::FILE)).ok())),
         net_ask: std::sync::OnceLock::new(),
@@ -807,6 +813,17 @@ pub fn serve_with(
         }
     }
     shared.closed.store(true, Ordering::SeqCst);
+    #[cfg(unix)]
+    {
+        let fd = shared.net_fd.lock().unwrap_or_else(|p| p.into_inner());
+        if *fd >= 0 {
+            // SAFETY: a descriptor the net thread owns and closes only under this lock.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::shutdown(*fd, libc::SHUT_RDWR);
+            }
+        }
+    }
     // (a clip the builder held for the game let go: the game is gone, crashed or not)
     build_core::cursor_clip::release();
     shared.settings.flush();
@@ -934,8 +951,7 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         let mut sv = [-1i32; 2];
         // SAFETY: socketpair writes two new descriptors, owned below.
         #[allow(unsafe_code)]
-        let r =
-            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) };
+        let r = build_core::channel::message_socketpair(&mut sv);
         if r != 0 {
             return Err(failed(std::io::Error::last_os_error().to_string()));
         }
@@ -960,6 +976,12 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         r.is_ok()
     });
     let serving = shared.net_serving.clone();
+    #[cfg(unix)]
+    let net_fd = {
+        use std::os::fd::AsRawFd;
+        *shared.net_fd.lock().unwrap_or_else(|p| p.into_inner()) = ours.as_raw_fd();
+        shared.net_fd.clone()
+    };
     #[cfg_attr(windows, allow(unused_mut))]
     let mut reader = ours;
     std::thread::Builder::new()
@@ -970,6 +992,12 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
             #[cfg(windows)]
             let read = |b: &mut [u8]| reader.read(b);
             crate::net::serve(cfg, read, put);
+            #[cfg(unix)]
+            {
+                let mut fd = net_fd.lock().unwrap_or_else(|p| p.into_inner());
+                *fd = -1;
+                drop(reader);
+            }
             serving.store(false, Ordering::SeqCst);
         })
         .map_err(|e| failed(e.to_string()))?;

@@ -50,6 +50,71 @@ pub struct ChildEnd {
     write: std::os::windows::io::OwnedHandle,
 }
 
+/// (longshot, macOS) A message-preserving socket pair into `sv`, close-on-exec: SOCK_SEQPACKET with SOCK_CLOEXEC where
+/// the system has them; on macOS, which has neither for AF_UNIX, a datagram pair with its buffers raised so a frame of
+/// RECV_CAP fits, close-on-exec set after. 0 or -1 as socketpair.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn message_socketpair(sv: &mut [libc::c_int; 2]) -> libc::c_int {
+    #[cfg(not(target_os = "macos"))]
+    // SAFETY: a plain call writing two descriptors into `sv`.
+    return unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: plain calls on the two descriptors just made.
+    unsafe {
+        if libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) != 0 {
+            return -1;
+        }
+        let size: libc::c_int = 4 << 20;
+        // (a frame and its control message must fit one datagram: the sizes the system kept are checked, and a pair
+        // too small for one is refused)
+        let need = (crate::frame::RECV_CAP + 1024) as libc::c_int;
+        let mut fits = true;
+        for &fd in sv.iter() {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+                libc::setsockopt(fd, libc::SOL_SOCKET, opt, (&raw const size).cast(), std::mem::size_of_val(&size) as _);
+                let (mut got, mut len): (libc::c_int, libc::socklen_t) = (0, std::mem::size_of::<libc::c_int>() as _);
+                if libc::getsockopt(fd, libc::SOL_SOCKET, opt, (&raw mut got).cast(), &raw mut len) != 0 || got < need {
+                    fits = false;
+                }
+            }
+        }
+        if !fits {
+            libc::close(sv[0]);
+            libc::close(sv[1]);
+            sv[0] = -1;
+            sv[1] = -1;
+            *libc::__error() = libc::ENOBUFS;
+            return -1;
+        }
+        0
+    }
+}
+
+/// (longshot, macOS) The game channel's socket pair into `sv`, close-on-exec: Linux, [`message_socketpair`]'s; macOS,
+/// a SOCK_STREAM pair read with [`frame::STREAM`]'s framing (a datagram pair has no end when the peer goes, and a
+/// frame is bounded by its buffers), SO_NOSIGPIPE set. 0 or -1 as socketpair.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn channel_socketpair(sv: &mut [libc::c_int; 2]) -> libc::c_int {
+    #[cfg(not(target_os = "macos"))]
+    return message_socketpair(sv);
+    #[cfg(target_os = "macos")]
+    // SAFETY: plain calls on the two descriptors just made.
+    unsafe {
+        if libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) != 0 {
+            return -1;
+        }
+        let on: libc::c_int = 1;
+        for &fd in sv.iter() {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE, (&raw const on).cast(), std::mem::size_of_val(&on) as _);
+        }
+        0
+    }
+}
+
 /// A new pair.
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -57,7 +122,7 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
     use std::os::fd::{FromRawFd, OwnedFd};
     let mut sv = [-1; 2];
     // SAFETY: a plain call writing two descriptors into `sv`, each owned below once it succeeded.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) } != 0 {
+    if channel_socketpair(&mut sv) != 0 {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: both descriptors are new and owned by nothing else.
@@ -318,7 +383,31 @@ pub fn send_with_fd(
             }
             return Err(e);
         }
-        return if w as usize == frame.len() { Ok(()) } else { Err(std::io::ErrorKind::WriteZero.into()) };
+        let w = w as usize;
+        if w == frame.len() {
+            return Ok(());
+        }
+        // (a stream may take part of it: the rest written after, the fd gone with the first part)
+        if !frame::STREAM || w == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        let mut rest = &frame[w..];
+        while !rest.is_empty() {
+            // SAFETY: a plain send of bytes that outlive the call.
+            let k = unsafe { libc::send(sock.as_raw_fd(), rest.as_ptr().cast(), rest.len(), libc::MSG_NOSIGNAL) };
+            if k < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if k == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            rest = &rest[k as usize..];
+        }
+        return Ok(());
     }
 }
 
@@ -350,7 +439,10 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
     m.msg_controllen = std::mem::size_of_val(&ctl) as _;
     let n = loop {
         // SAFETY: as above.
+        #[cfg(not(target_os = "macos"))]
         let n = unsafe { libc::recvmsg(sock.as_raw_fd(), &raw mut m, libc::MSG_CMSG_CLOEXEC) };
+        #[cfg(target_os = "macos")]   // (no MSG_CMSG_CLOEXEC: close-on-exec set on each fd received, below)
+        let n = unsafe { libc::recvmsg(sock.as_raw_fd(), &raw mut m, 0) };
         if n >= 0 {
             break n as usize;
         }
@@ -370,7 +462,10 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
                 let bytes = (*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
                 let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
                 for i in 0..bytes / std::mem::size_of::<libc::c_int>() {
-                    fds.push(OwnedFd::from_raw_fd(std::ptr::read_unaligned(data.add(i))));
+                    let fd = std::ptr::read_unaligned(data.add(i));
+                    #[cfg(target_os = "macos")]
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    fds.push(OwnedFd::from_raw_fd(fd));
                 }
             } else {
                 other = true;
@@ -378,7 +473,7 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
             c = libc::CMSG_NXTHDR(&raw const m, c);
         }
     }
-    let cut = m.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 || n >= buf.len();
+    let cut = m.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 || (!frame::STREAM && n >= buf.len());
     let truncated = cut || other || fds.len() > 1;
     // (anything but one alone: all closed, as they drop)
     let fd = if fds.len() == 1 && !truncated { fds.pop() } else { None };
@@ -682,9 +777,11 @@ mod tests {
         let got = recv_with_fd(child.sock.as_fd(), &mut buf).unwrap();
         assert!(got.truncated && got.fd.is_none());
         assert!(frame::parse_builder(&buf[..got.n], got.truncated, true).is_err());
-        // (a datagram longer than any frame: cut)
-        std::io::Write::write_all(&mut &server.writer, &vec![0u8; frame::RECV_CAP + 100]).unwrap();
-        assert!(recv_with_fd(child.sock.as_fd(), &mut buf).unwrap().truncated);
+        // (a datagram longer than any frame: cut; a stream has no datagrams)
+        if !frame::STREAM {
+            std::io::Write::write_all(&mut &server.writer, &vec![0u8; frame::RECV_CAP + 100]).unwrap();
+            assert!(recv_with_fd(child.sock.as_fd(), &mut buf).unwrap().truncated);
+        }
         drop(server);
         assert_eq!(recv_with_fd(child.sock.as_fd(), &mut buf).unwrap().n, 0, "the end");
     }
