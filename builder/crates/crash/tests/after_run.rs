@@ -196,6 +196,11 @@ fn a_linked_local_only_folder_gets_no_host_file() {
     log(&game, &[]);
     let reports = game.join("bug-reports");
     std::fs::create_dir_all(reports.join("pending")).unwrap();
+    // (20 old records, so the oldest go; and in the link's target a file named as the oldest one's host file)
+    for k in 0..20 {
+        std::fs::write(reports.join(format!("pending/unclean-2000010{}T0000{k:02}Z.txt", k % 9 + 1)), "old\n").unwrap();
+    }
+    std::fs::write(reports.join("pending").join(PLANTED), "the target's own\n").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("pending", reports.join("local-only")).unwrap();
     #[cfg(windows)]
@@ -225,7 +230,34 @@ fn a_linked_local_only_folder_gets_no_host_file() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert!(!pending.iter().any(|n| n.ends_with(".host.txt")), "{pending:?}");
+    assert!(!pending.iter().any(|n| n.ends_with(".host.txt") && n != PLANTED), "{pending:?}");
+    // (pruning goes through no link either: the oldest record goes, the link's target keeps its file of that name)
+    assert!(!pending.iter().any(|n| n == "unclean-20000101T000000Z.txt"), "the oldest record pruned: {pending:?}");
+    assert!(pending.iter().any(|n| n == PLANTED), "the target's own file kept: {pending:?}");
+}
+
+/// A file in a linked `local-only`'s target named as the oldest record's host file would be.
+const PLANTED: &str = "unclean-20000101T000000Z.host.txt";
+
+/// A `Local-Only` folder (Windows: the same folder as `local-only` to the file system, another to `update.py --logs`,
+/// which leaves out only `local-only`) gets no host file.
+#[test]
+fn a_local_only_folder_of_another_case_gets_no_host_file() {
+    let game = folder("crash-host-side-case");
+    log(&game, &[]);
+    let other = game.join("bug-reports/Local-Only");
+    std::fs::create_dir_all(&other).unwrap();
+    let paths = Paths::of_game(&game);
+    let started = store::now() - 60;
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 4255, started, exit: Exit { code: Some(139) }, oom: false, end: crashed_with_host(started) },
+    )
+    .expect("a crash");
+    assert!(s.record_name.is_some(), "the record is still written");
+    let there: Vec<String> =
+        std::fs::read_dir(&other).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(!there.iter().any(|n| n.ends_with(".host.txt")), "{there:?}");
 }
 
 #[test]
