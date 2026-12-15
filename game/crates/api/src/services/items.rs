@@ -1135,7 +1135,7 @@ impl Services {
     /// the fake game's frame waits for it), at most [`POUCH_READS_MAX`] names at once: `Asking` until it is read. Its
     /// answer is kept only when the reader served the same before and after its read, as when asked (the tables the
     /// layers made live, `Layers::published`, and the reader's revision), and used only while it still does: after a
-    /// dev mode's reload of a mod's files, the Mods tab's move, or a test's new data, the name is asked again. `Has` when
+    /// dev mode's reload of a mod's files, or a test's new data, the name is asked again. `Has` when
     /// it cannot be told (no reader, the table not read, no thread), so such a grant waits as one for a full pouch.
     fn pouch_content(&self, name: &str) -> Pouch {
         if self.content_item(name) {
