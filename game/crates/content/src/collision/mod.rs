@@ -118,7 +118,7 @@ pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
     let model = gltf::read(model, &mut none, &limits).map_err(|e| CollisionError(e.to_string()))?;
     if model.skipped > 0 {
         return bad(format!(
-            "the model has {} primitives that are no triangles (strips, fans, lines or points): triangulate it before it              is exported",
+            "the model has {} primitives that are no triangles (strips, fans, lines or points): triangulate it before it is exported",
             model.skipped
         ));
     }
