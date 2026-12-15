@@ -303,7 +303,8 @@ thread_local! {
     static PICKUP: std::cell::RefCell<PickUp> = std::cell::RefCell::new(PickUp::default());
     /// Rupees added since the last frame, put into the wallet at the next (the pouch's add has no world at hand).
     static WALLET_ADDS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
-    /// The most Link holds of an item (`game.setMost`): an add past it is taken and adds what fits.
+    /// The most Link holds of an item (`game.setMost`): an add past it is taken and adds what fits, and the pouch's
+    /// most (items.pouchMax) answers it.
     static MOST: std::cell::RefCell<HashMap<String, i32>> = std::cell::RefCell::new(HashMap::new());
 }
 
@@ -1020,6 +1021,15 @@ impl World {
             host_sys::call::CallResult { x0: u64::from(held(&name) as u32), ..Default::default() }
         });
         locations::set(Location::items_pouchCount, count);
+        // (the most of an item: `game.setMost`'s, else a count no add reaches. In the count's page: a page of its own
+        // would move every later fake address)
+        let most = count + 8;
+        host_sys::fake::add_function(most, |a| {
+            let name = mem_text(read_u64(a[1]));
+            let most = MOST.with_borrow(|m| m.get(&name).copied()).unwrap_or(game_core::layout::items::COUNT_MAX);
+            host_sys::call::CallResult { x0: u64::from(most as u32), ..Default::default() }
+        });
+        locations::set(Location::items_pouchMax, most);
         let change = self.alloc(8);
         host_sys::fake::add_function(change, move |a| {
             use game_core::layout::items as li;

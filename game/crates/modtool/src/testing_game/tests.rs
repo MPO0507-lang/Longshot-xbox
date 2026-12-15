@@ -4116,6 +4116,47 @@ export default {
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
+/// A grant of ammunition at its most that a gift (`rules.rewards`) names is still given to the game's action: the gift
+/// may give another item in its place, with room.
+#[test]
+fn full_ammunition_a_gift_names_is_still_given() {
+    let s = Scratch::new("grant-full-gift");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/f", "name": "F", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["items.grant", "items.read", "state.write"], "multiplayer": "all",
+  "claims": ["items.rewards"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { rewards } from "longshot/rules";
+rewards.add({ where: { gives: "Item_Bomb" }, give: { item: "Item_Arrow_Normal", count: 5 } });"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"import items from "longshot/items";
+export default {
+  "arrows for a bomb": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    game.setHeld("Item_Bomb", 20).setMost("Item_Bomb", 20);
+    let got;
+    void items.grant("Item_Bomb").then((r) => { got = r; });
+    await game.frames(5);
+    const all = JSON.stringify({ got, grants: game.grants, logs: game.hostLogs.map((l) => l.text) });
+    assert.equal(got, "given", all);
+    assert.equal(items.held("Item_Arrow_Normal"), 5, all);
+    assert.equal(items.held("Item_Bomb"), 20, all);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "arrows for a bomb");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 /// The setup API's `game.give` gives its item though the mod lacks `items.grant`: the runner's setup holds it, and its
 /// grant is given while the mod's tests run. (Its setup held `items.grant` only for the call that queued the grant, so
 /// the frame's give never counted the mod: the grant waited for ever, never given, its Promise never settled.)

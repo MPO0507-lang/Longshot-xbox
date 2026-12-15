@@ -94,7 +94,7 @@ void grant("Obj_Rupee_Red", { show: true });                                // t
 
 `grant(item, options)` answers with a **Promise** that settles when the grant is done: `"given"` once the item has
 reached Link (at the frame after its `granted`), `"known"` at once when a grant with this key was made before, and
-`"dropped"` when the game takes nothing of that name. A pouch with no room keeps it waiting, the Promise too. It takes
+`"dropped"` when the game takes nothing of that name. Ammunition with no room in its bag keeps it waiting, the Promise too. It takes
 an options record, `{ count, key, show }` ([GrantOptions](reference.md#grantoptions-record)):
 each may be left out (one, no key, no window), and so may the record. `count` is 1 to 999; a `key` is 1 to 200 bytes. A name that
 is not an item's name is `UnknownNameError`; a count or key out of range `ArgumentError`; a full queue (65,536 grants)
@@ -145,9 +145,14 @@ granted.on((e) => {
 - `remove(item, { count })` takes items from Link at the call (count 1 to 999, one when left out; a song by unlearning
   it), in play only: elsewhere it takes nothing and returns `false`. Nothing is queued, a load does not give it back,
   and `granted` does not report it.
-- A name the game does not have is dropped when its turn comes, with a line in the log. A pouch with no room takes
-  nothing: the grant then waits in the queue and is tried again some seconds later (the log says so once), and
-  `granted` fires when it is taken.
+- A name the game does not have is dropped when its turn comes, with a line in the log.
+- **No room.** The game holds as much ammunition (Deku Sticks, Deku Nuts, Deku Seeds, bombs, Bombchus, arrows) as the
+  largest of its bags held holds, and none with no bag. A grant of ammunition the bag has no room for adds none: the
+  grant then waits in the queue and is tried again some seconds later (the log says so once), and `granted` fires
+  when there is room and it is given. With room for fewer than it asks, it adds what fits and is given, as the game's
+  own pickups. Anything else the game takes as it is, as its own pickups: a second Boomerang adds nothing and is given.
+  So is ammunition a gift (`rules.rewards`'s `gift`, with no giver) may give another item in place of: given as the
+  game takes it.
 - A mod keeps at most 16,384 distinct grant keys across its save slots. A key known in several slots counts once.
   A grant that would add a new key past the limit is `LimitError`, and the log says so.
 
@@ -182,6 +187,7 @@ checked in the game).
 | `game.checkPlace(id, { map, resets })` | Link checks a place (`id`: 16 hex digits; the map is the current one unless given) |
 | `game.takeItem(item, count, reason)` | An item reaches the inventory by the game's doing (`reason` default `pickedUp`) |
 | `game.setHeld(item, count)` | What `held` reads, with no event |
+| `game.setMost(item, most)` | The most Link holds of the item, as a bag holds its ammunition (`null` or left out: no most): an add past it adds what fits, none when he holds that many, as the game's |
 | `game.saveGame(slot)`, `game.loadSlot(slot)`, `game.reload()` | The game saves (the grants given so far are in the save); a save is loaded (grants given since the last save wait again) |
 | `game.grants` | The mod's grants as the game's queue keeps them: `{ item, count, key, state }`, `state` `"queued"`, `"given"` or `"saved"` |
 
