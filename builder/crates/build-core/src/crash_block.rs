@@ -841,17 +841,13 @@ mod tests {
     fn the_fallback_read_stays_inside_the_window_and_rips_page() {
         let maps = parse_maps("10000-14000 r-xp 00000000 08:01 1 /opt/longshot/longshot-game\n");
         let every = |at: u64, n: usize| (at..at + n as u64).map(|a| a as u8).collect::<Vec<u8>>();
-        // (the first read refused where it starts, rip 2.5 KB into its page, and rip 16 bytes before its page's end:
-        // a fallback reads no more than the window, and nothing past rip's page)
-        for rip in [0x12a00u64, 0x12ff0, 0x12010] {
-            let first = rip - CODE_BEFORE;
-            let got = read_code(&maps, rip, |at, n| if at == first { Vec::new() } else { every(at, n) });
-            if let Some((from, b)) = got {
-                let page = rip & !4095;
-                assert!(from >= first.max(page), "{rip:#x}: from {from:#x}");
-                assert!(from + b.len() as u64 <= (rip + CODE_AFTER).min(page + 4096), "{rip:#x}: {} bytes", b.len());
-            }
-        }
+        // (rip 2.5 KB into its page, the window refused where it starts: cut to the page it is the same window, so
+        // nothing; never a read from the page's start, past the 1 KB before rip)
+        assert_eq!(read_code(&maps, 0x12a00, |at, n| if at == 0x12600 { Vec::new() } else { every(at, n) }), None);
+        // (rip 16 bytes before its page's end, a read crossing that end refused whole, as process_vm_readv may: the
+        // fallback is the window cut at the page's end)
+        let to_page_end = |at: u64, n: usize| if at + n as u64 > 0x13000 { Vec::new() } else { every(at, n) };
+        assert_eq!(read_code(&maps, 0x12ff0, to_page_end).map(|(f, b)| (f, b.len())), Some((0x12bf0, 0x410)));
         assert_eq!(
             read_code(&maps, 0x12010, |at, n| if at < 0x12000 { Vec::new() } else { every(at, n) })
                 .map(|(f, b)| (f, b.len())),
