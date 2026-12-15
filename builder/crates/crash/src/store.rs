@@ -262,15 +262,18 @@ pub fn prune_pending(paths: &Paths) {
     }
 }
 
-/// Whether `p` is a folder itself: not a link to one, nor (Windows) a junction or another reparse point.
-fn plain_dir(p: &Path) -> bool {
-    fs::symlink_metadata(p).is_ok_and(|m| {
-        #[cfg(windows)]
-        let reparse = std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0; // (FILE_ATTRIBUTE_REPARSE_POINT)
-        #[cfg(not(windows))]
-        let reparse = false;
-        m.is_dir() && !m.file_type().is_symlink() && !reparse
-    })
+/// Whether `parent`'s folder `name` is its own: once links and junctions are resolved, still `name` in `parent` (its
+/// name's case aside on Windows). The same idea as the minidump writer's check (build_core::sandbox_windows), looser:
+/// a folder that only carries a reparse point and leads nowhere else (OneDrive's, say) and a linked `parent` (whose
+/// `pending` goes with it) pass; a link or a junction to another folder does not.
+fn own_dir(parent: &Path, name: &str) -> bool {
+    match (fs::canonicalize(parent), fs::canonicalize(parent.join(name))) {
+        (Ok(p), Ok(d)) => {
+            d.parent() == Some(p.as_path())
+                && d.file_name().is_some_and(|f| if cfg!(windows) { f.eq_ignore_ascii_case(name) } else { f == name })
+        }
+        _ => false,
+    }
 }
 
 /// A local-only file of record `record` (`local-only/<record stem>.<ending>`: the host's side of its crash,
@@ -280,7 +283,7 @@ pub fn write_local(paths: &Paths, record: &str, ending: &str, text: &str) -> boo
     let dir = paths.reports.join("local-only");
     let stem = record.strip_suffix(".txt").unwrap_or(record);
     fs::create_dir_all(&dir).is_ok()
-        && plain_dir(&dir)
+        && own_dir(&paths.reports, "local-only")
         && fs::OpenOptions::new()
             .write(true)
             .create_new(true)
