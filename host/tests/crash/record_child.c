@@ -39,6 +39,10 @@ static void on_segv(int sig, siginfo_t *si, void *uctx) {
     HosCrashContext c;
     authored(&c, HOS_CRASH_REASON_SIGNAL);
     c.native_context = &host_context;   /* (as mkw_glue.c record_exception passes the bridge's on Linux) */
+    /* (the values handed over, for record.cpp to find in the host file) */
+    fprintf(stderr, "[child] handed rip %016llx eflags %08x r12 %016llx rcx %016llx\n",
+            (unsigned long long)host_context.rip, host_context.eflags, (unsigned long long)host_context.gpr[12],
+            (unsigned long long)host_context.gpr[1]);
     c.signal_number = sig, c.signal_code = si->si_code;
     c.fault_address = (uintptr_t)si->si_addr;
     c.pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
@@ -51,6 +55,10 @@ static void on_segv(int sig, siginfo_t *si, void *uctx) {
 static __attribute__((noinline)) int fatal_here(void) {
     HosCrashContext c;
     authored(&c, HOS_CRASH_REASON_FATAL);
+    /* (a context captured where the error was raised, as mkw_glue.c hos_crash_record_fatal passes on Windows: no
+       fault's registers, so no host file) */
+    host_context.rip = (uint64_t)(uintptr_t)fatal_here;
+    c.native_context = &host_context;
     c.pc = (uintptr_t)fatal_here;
     c.sp = (uintptr_t)&c;
     c.fp = (uintptr_t)__builtin_frame_address(0);

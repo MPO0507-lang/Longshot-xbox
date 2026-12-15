@@ -214,6 +214,12 @@ TEST_CASE("the builder reads the game's crash record") {
                 CHECK(std::regex_search(host, std::regex("\nrax [0-9a-f]{16}  rcx [0-9a-f]{16}  rdx [0-9a-f]{16}  rbx [0-9a-f]{16}\n")));
                 CHECK(std::regex_search(host, std::regex("\nrip [0-9a-f]{16}  eflags [0-9a-f]{8}\n")));
                 CHECK(src_has(host, "guest registers at "));
+                // (the very values the handler handed over, each in its place)
+                std::smatch h;
+                REQUIRE(std::regex_search(r.err, h, std::regex("handed rip ([0-9a-f]{16}) eflags ([0-9a-f]{8}) r12 ([0-9a-f]{16}) rcx ([0-9a-f]{16})")));
+                CHECK(src_has(host, "\nrip " + h[1].str() + "  eflags " + h[2].str() + "\n"));
+                CHECK(src_has(host, "\nr12 " + h[3].str() + "  "));
+                CHECK(src_has(host, "  rcx " + h[4].str() + "  "));
                 if (*copy) CHECK((src_has(host, "code: not read") && !src_has(host, "code from rip")));
                 else CHECK(std::regex_search(host, std::regex("code from rip \\(\\d+ bytes at [0-9a-f]{16}\\):\n[0-9a-f]{2} ")));
                 CHECK(!src_has(r.record, "\nrax "));   // (the record, which a report quotes, holds none of it)
