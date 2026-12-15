@@ -205,7 +205,7 @@ static SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { return {}; }
 static void dump_pieces(VkCommandBuffer, const SpanRef&, const char*) {}
 template <class T, class R> static bool mesh_batch_open(VkCommandBuffer, const T&, const R&) { return false; }
 static bool perf_timeline_on() { return false; }
-template <class T> static void perf_pass_begins(VkCommandBuffer, const T&) {}
+template <class T> static void perf_pass_begins(VkCommandBuffer, const T&, const VkRenderingAttachmentInfo*, VkImageAspectFlags) {}
 static void gprof_end(VkCommandBuffer, const char*, int) {}
 static bool gprof_on() { return false; }
 static bool dump_on() { return false; }

@@ -138,8 +138,8 @@ def check_source():
     if "perf_present_called();" not in function(replay, "void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {"):
         raise SystemExit("present: the game's present call is not noted")
     dp = function(replay, "void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {")
-    before(dp, "Recording& r = begin_recording(value);", "perf_frame_end(st_barriers, perf_host);", "do_present: the present's part is not its frame's")
-    before(dp, "presents++;", "perf_frame_end(st_barriers, perf_host);", "do_present")
+    before(dp, "Recording& r = begin_recording(value);", "perf_frame_end(st_barriers, std::exchange(present_perf_host, 0));", "do_present: the present's part is not its frame's")
+    before(dp, "presents++;", "perf_frame_end(st_barriers, std::exchange(present_perf_host, 0));", "do_present")
     if "if (const char* calibrated = perf_timeline_extension(exts)) want.push_back(calibrated);" not in main:
         raise SystemExit("vk_main.cpp: the calibrated-timestamp extension is not asked for through perf_timeline_extension")
     before(main, "load_device(dev.device);", "perf_device_made();", "vk_main.cpp: T1 set up before the device's functions")

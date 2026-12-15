@@ -232,7 +232,7 @@ template <class... A> void perf_cleared(A&&...) {}
 MeshBp& mesh_bp() { static MeshBp b; return b; }
 template <class T, class R> bool mesh_batch_open(VkCommandBuffer, const T&, const R&) { return false; }
 bool perf_timeline_on() { return false; }
-template <class T> void perf_pass_begins(VkCommandBuffer, const T&) {}
+template <class T> void perf_pass_begins(VkCommandBuffer, const T&, const VkRenderingAttachmentInfo*, VkImageAspectFlags) {}
 int64_t st_passes = 0, st_clears = 0, st_load_op_clears = 0;
 struct Trans { Texture* tex; VkImageLayout from, to; bool discard; };
 struct Begin {

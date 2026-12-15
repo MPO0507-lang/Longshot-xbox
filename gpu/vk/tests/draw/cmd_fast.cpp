@@ -142,7 +142,7 @@ struct MeshBp { std::vector<VkCommandBuffer> segs; };
 static MeshBp& mesh_bp() { static MeshBp b; return b; }
 template <class T, class R> static bool mesh_batch_open(VkCommandBuffer, const T&, const R&) { return false; }
 static bool perf_timeline_on() { return false; }
-template <class T> static void perf_pass_begins(VkCommandBuffer, const T&) {}
+template <class T> static void perf_pass_begins(VkCommandBuffer, const T&, const VkRenderingAttachmentInfo*, VkImageAspectFlags) {}
 static bool depth_aspect(VkFormat f) { return f == VK_FORMAT_D32_SFLOAT; }
 static bool has_stencil(VkFormat) { return false; }
 static int64_t st_passes = 0;

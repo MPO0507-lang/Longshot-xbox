@@ -7390,8 +7390,6 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         present_value = 0;
         const int64_t game_at = present_game_at;
         present_game_at = 0;
-        const int64_t perf_host = present_perf_host;
-        present_perf_host = 0;
         const int64_t game_wait = present_game_wait;
         present_game_wait = 0;
         present_shown_at = game_at;
@@ -7480,7 +7478,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;
-        perf_frame_end(st_barriers, perf_host);   // (PerfInstr T1: the frame's CPU side; its present's own recording is its last part)
+        perf_frame_end(st_barriers, std::exchange(present_perf_host, 0));   // (PerfInstr T1: the frame's CPU side; its present's own recording is its last part)
         rec::note_frame();   // (RX_VK_RECORDER_PARTS: the recorder's stats line, a frame)
         new_refuse_test(presents);
         if (ab_running()) st_mc_frames[std::clamp(mesh_conv_mode(), 0, 2)]++;   // (RX_VK_MESH_CONV's A/B: the frame's side)
