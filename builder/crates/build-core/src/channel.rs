@@ -616,40 +616,45 @@ impl ChildEnd {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::fd::{AsFd, AsRawFd};
     use std::process::Command;
 
-    /// What a shell started with `cmd` lists of its open descriptors (`ls -l /proc/self/fd`: the socket by its inode,
-    /// `socket:[1234]`, so another descriptor with the same number is not taken for it).
-    fn fds_seen_by(cmd: &mut Command) -> String {
-        let out = cmd.args(["-c", "ls -l /proc/self/fd"]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
+    /// What descriptor `fd` of this process is: its device and inode (a socket's own), so another descriptor with the
+    /// same number is not taken for it.
+    #[allow(unsafe_code, clippy::unnecessary_cast)]   // (st_dev and st_ino differ in width by system)
+    fn ident(fd: std::os::fd::BorrowedFd<'_>) -> (u64, u64) {
+        // SAFETY: a zeroed stat is valid for fstat to fill; `fd` is open.
+        let (r, st) = unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            (libc::fstat(fd.as_raw_fd(), &raw mut st), st)
+        };
+        assert_eq!(r, 0);
+        (st.st_dev as u64, st.st_ino as u64)
     }
 
-    /// What descriptor `fd` of this process is (`socket:[1234]`).
-    fn link_of(fd: &str) -> String {
-        std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap().to_string_lossy().into_owned()
+    /// The inode of descriptor `fd` in a shell started with `cmd` (`ls -Lid /dev/fd/N`, the same on Linux and macOS),
+    /// `None` where it has no such descriptor.
+    fn inode_seen_by(cmd: &mut Command, fd: &str) -> Option<u64> {
+        let out = cmd.args(["-c", &format!("ls -Lid /dev/fd/{fd} 2>/dev/null")]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).split_whitespace().next().and_then(|w| w.parse().ok())
     }
 
     #[test]
     fn only_the_prepared_command_has_the_games_end() {
         let (_server, child) = open().unwrap();
-        let link = link_of(&child.env_value());
-        assert!(link.starts_with("socket:"), "{link}");
+        let fd = child.env_value();
+        let ino = Some(ident(child.sock.as_fd()).1);
         // (a command nobody prepared: not it)
-        let other = fds_seen_by(&mut Command::new("sh"));
-        assert!(!other.contains(&link), "{other}");
+        assert_ne!(inode_seen_by(&mut Command::new("sh"), &fd), ino);
         // (the prepared one: it)
         let mut mine = Command::new("sh");
         child.prepare(&mut mine);
-        let seen = fds_seen_by(&mut mine);
-        assert!(seen.contains(&link), "{seen} lacks {link}");
+        assert_eq!(inode_seen_by(&mut mine, &fd), ino);
         // (and after it: another command still has not)
-        let other = fds_seen_by(&mut Command::new("sh"));
-        assert!(!other.contains(&link));
+        assert_ne!(inode_seen_by(&mut Command::new("sh"), &fd), ino);
     }
 
     #[test]
@@ -759,30 +764,70 @@ mod tests {
         let (server, child) = open().unwrap();
         let file = File::open("/dev/null").unwrap();
         let f = frame::put(frame::BUILDER_JSON | frame::REPLY, 0, b"{\"event\":\"file\"}").unwrap();
-        send_with_fd(server.writer.as_fd(), &f, Some(file.as_fd())).unwrap();
-        send_with_fd(server.writer.as_fd(), &f, None).unwrap();
         let mut buf = vec![0; frame::RECV_CAP];
-        let got = recv_with_fd(child.sock.as_fd(), &mut buf).unwrap();
-        assert!(!got.truncated);
-        let parsed = frame::parse_builder(&buf[..got.n], got.truncated, true).unwrap();
-        assert_eq!(parsed.payload, b"{\"event\":\"file\"}");
-        let fd = got.fd.expect("the fd beside it");
-        assert_ne!(fd.as_raw_fd(), file.as_raw_fd());
-        assert_eq!(link_of(&fd.as_raw_fd().to_string()), "/dev/null");
-        assert!(cloexec(fd.as_fd()), "close-on-exec");
-        let plain = recv_with_fd(child.sock.as_fd(), &mut buf).unwrap();
-        assert!(plain.fd.is_none() && plain.n == f.len());
-        // (two beside one frame: neither kept, the frame refused)
-        assert_eq!(send_two(server.writer.as_fd(), &f, file.as_fd()), f.len() as isize);
-        let got = recv_with_fd(child.sock.as_fd(), &mut buf).unwrap();
-        assert!(got.truncated && got.fd.is_none());
-        assert!(frame::parse_builder(&buf[..got.n], got.truncated, true).is_err());
-        // (a datagram longer than any frame: cut; a stream has no datagrams)
         if !frame::STREAM {
+            // (a datagram socket: one read, one frame, its fd beside it)
+            send_with_fd(server.writer.as_fd(), &f, Some(file.as_fd())).unwrap();
+            send_with_fd(server.writer.as_fd(), &f, None).unwrap();
+            let got = recv_with_fd(child.sock.as_fd(), &mut buf).unwrap();
+            assert!(!got.truncated);
+            let parsed = frame::parse_builder(&buf[..got.n], got.truncated, true).unwrap();
+            assert_eq!(parsed.payload, b"{\"event\":\"file\"}");
+            let fd = got.fd.expect("the fd beside it");
+            assert_ne!(fd.as_raw_fd(), file.as_raw_fd());
+            assert_eq!(ident(fd.as_fd()), ident(file.as_fd()));
+            assert!(cloexec(fd.as_fd()), "close-on-exec");
+            let plain = recv_with_fd(child.sock.as_fd(), &mut buf).unwrap();
+            assert!(plain.fd.is_none() && plain.n == f.len());
+            // (a datagram longer than any frame: cut)
             std::io::Write::write_all(&mut &server.writer, &vec![0u8; frame::RECV_CAP + 100]).unwrap();
             assert!(recv_with_fd(child.sock.as_fd(), &mut buf).unwrap().truncated);
         }
+        // (two beside one frame, either kind: neither kept, the read refused)
+        assert_eq!(send_two(server.writer.as_fd(), &f, file.as_fd()), f.len() as isize);
+        let got = recv_with_fd(child.sock.as_fd(), &mut buf).unwrap();
+        assert!(got.truncated && got.fd.is_none());
+        if !frame::STREAM {
+            assert!(frame::parse_builder(&buf[..got.n], got.truncated, true).is_err());
+        }
         drop(server);
         assert_eq!(recv_with_fd(child.sock.as_fd(), &mut buf).unwrap().n, 0, "the end");
+    }
+
+    /// The framed reader over [`PassReader`] on this system's channel (a stream on macOS: a read may hold part of a
+    /// frame or two of them): split and adjoining frames, an fd beside one of them only, and it is the one kept.
+    #[test]
+    fn an_fd_beside_one_of_split_and_adjoining_frames_is_kept() {
+        let payload = |i: u8| format!("{{\"n\":{i}}}").into_bytes();
+        let frame_of = |i: u8| frame::put(frame::BUILDER_JSON | frame::REPLY, 0, &payload(i)).unwrap();
+        let file = File::open("/dev/null").unwrap();
+        // (which of three frames carries the fd, and whether the first is split across two writes)
+        for (with, split) in [(0usize, false), (1, false), (2, false), (0, true), (1, true)] {
+            let (server, child) = open().unwrap();
+            let frames: Vec<Vec<u8>> = (0..3).map(frame_of).collect();
+            let writer = server.writer.as_fd();
+            for (i, f) in frames.iter().enumerate() {
+                let fd = (i == with).then(|| file.as_fd());
+                if split && i == 0 && frame::STREAM {
+                    // (its header's first bytes, with the fd if it is this one's; then the rest, alone)
+                    send_with_fd(writer, &f[..3], fd).unwrap();
+                    send_with_fd(writer, &f[3..], None).unwrap();
+                } else {
+                    send_with_fd(writer, f, fd).unwrap();
+                }
+            }
+            drop(server);
+            let passed = Passed::default();
+            let (game, _) = child.into_files().unwrap();
+            let mut reader = frame::MessageReader::new(PassReader::new(game, passed.clone()), true);
+            for i in 0..3u8 {
+                assert_eq!(reader.next_message().unwrap(), Some(payload(i)), "frame {i} (fd beside {with}, split {split})");
+            }
+            assert_eq!(reader.next_message().unwrap(), None, "the end");
+            let fd = passed.take_fd().expect("the fd beside one frame");
+            assert_eq!(ident(fd.as_fd()), ident(file.as_fd()));
+            assert!(cloexec(fd.as_fd()), "close-on-exec");
+            assert!(passed.take_fd().is_none(), "one fd, kept once");
+        }
     }
 }
