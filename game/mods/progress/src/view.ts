@@ -5,7 +5,7 @@
 // The list is the launcher's Progress page's: the story's next steps first, then area by area (the area Link is in
 // first, then those with something feasible, then the story's order), each area's lines by kind, what is done or
 // feasible first. What it shows is one choice of three (Show: what is feasible now, what is left, or all of the game
-// with what is done); the first two stop at the current chapter. Each line's value cell says the one thing to know
+// with what is done), whatever the line's chapter. Each line's value cell says the one thing to know
 // about it, by what it is (cell()).
 
 import type { IconName } from "longshot/ui";
@@ -620,9 +620,8 @@ export interface Group {
 }
 
 /** An area's lines (STORY: the story's) as shown, kind by kind: what is feasible first, then what is not yet, then what
- *  is done; the rewards switched off left out. "feasible" and "left" stop at the current chapter */
+ *  is done; the rewards switched off left out. "left" is every line not done, from any chapter */
 export function groups(c: Catalogue, states: State[], zone: string, show: Show, rewardsOff: ReadonlySet<string>): Group[] {
-  const cur = current(c, states);
   const by = new Map<string, Group>();
   c.lines.forEach((l, i) => {
     if ((zone === STORY) !== (l.place === STORY) || (zone !== STORY && l.area !== zone))
@@ -633,9 +632,9 @@ export function groups(c: Catalogue, states: State[], zone: string, show: Show, 
     const s = states[i];
     g.total++;
     g.done += s === "done" ? 1 : 0;
-    // (what is feasible now is, whatever its chapter, so the area's count and its list agree; what is left stops at the
-    // current chapter)
-    const shown = show === "all" || (show === "left" ? s !== "done" && l.chapter <= cur : s === "available");
+    // (whatever its chapter: what is feasible now is, so the area's count and its list agree, and what is left is all
+    // that is not done, so it holds what is feasible)
+    const shown = show === "all" || (show === "left" ? s !== "done" : s === "available");
     // (a line a bean must be planted for shows once it is: the bean's own line shows until then)
     if (shown && !rewardsOff.has(l.reward) && !waitsForBean(c, states, i))
       g.lines.push(i);
