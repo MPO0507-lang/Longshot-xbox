@@ -195,7 +195,7 @@ static void placement() {
     PCHECK(plan.n == 3, "%d cuts planned, not 3", (int)plan.n);
     if (plan.n >= 3) {
         PCHECK(plan.cuts[0].at == st.at(c1), "the first part does not end after the dispatch past 32 draws");
-        PCHECK(plan.cuts[1].at == st.at(c2), "the second part does not end after the dispatch past 120 draws");
+        PCHECK(plan.cuts[1].at == st.at(c2), "the second part does not end after the dispatch past 80 draws");
         PCHECK(plan.cuts[2].at == st.at(c3), "the third part does not end at 512 draws");
         PCHECK(!plan.cuts[0].pass_open && !plan.cuts[1].pass_open && plan.cuts[2].pass_open, "the passes at the cuts");
         PCHECK(plan.cuts[0].exact && plan.cuts[1].exact && plan.cuts[2].exact, "a cut not exact");
@@ -384,18 +384,18 @@ static void adaptive() {
     st.dispatch();
     const size_t c2 = st.tex(2, 3);
     st.draws(130);
-    st.dispatch();   // (131: a part of 120 would end here, one of 240 goes on)
-    st.draws(107);
-    st.dispatch();   // (239)
-    st.dispatch();   // (240: the part ends here, not one op before or after)
+    st.dispatch();   // (131: a part of 80 would end here, one of 160 goes on)
+    st.draws(27);
+    st.dispatch();   // (159)
+    st.dispatch();   // (160: the part ends here, not one op before or after)
     const size_t c3 = st.tex(3, 4);
     st.draws(10);
-    st.dispatch();   // (251)
+    st.dispatch();   // (171)
     st.end();
     plan_run(plan, s0, gens0, st.at(0), nullptr, false);
     the_rec.adaptive_mode = 0;
     PCHECK(plan.n == 3 && plan.cuts[0].at == st.at(c1) && plan.cuts[1].at == st.at(c2) && plan.cuts[2].at == st.at(c3),
-          "the parts are not 32, 120 and 240 long with RX_VK_PART_ADAPTIVE on (%d cuts)", (int)plan.n);
+          "the parts are not 32, 80 and 160 long with RX_VK_PART_ADAPTIVE on (%d cuts)", (int)plan.n);
     const int d = replay_model(st, 0, s0, gens0, plan);
     PCHECK(d == 0, "%d cuts differ from the replay", d);
 }

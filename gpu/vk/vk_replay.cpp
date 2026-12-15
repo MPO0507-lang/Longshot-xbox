@@ -3002,8 +3002,8 @@ bool part_ends_before_draw() {
 /// barriers, its submit and the next recording's start. A count alone cuts wherever it falls (a part every 120 draws was 5-7%
 /// slower moving than every 240, every 30 35-45%), and cutting whenever the GPU ran out of work fed itself (small parts
 /// done at once, the GPU out again: 18% slower). The game itself ends its passes ~150 times a frame (at its barriers,
-/// dispatches and copies), and a cut there breaks no pass. So a part ends at the first such place once it is kPartMin (120)
-/// draws or dispatches long, and wherever it is at kPartMax (512), for the rare run with none. In the Market this was faster
+/// dispatches and copies), and a cut there breaks no pass. So a part ends at the first such place once it is kPartMin (80)
+/// draws or dispatches long, and wherever it is at kPartMax (512), for the rare run with none. In the Market the original 120 minimum was faster
 /// than a part every 240 in all of 9 rounds paired (median standing +4%, walking +15%, turning +2.5%; walking's 99th
 /// percentile 26.8 ms against 36.7, frames over 50 ms 20 against 44), and no part ended inside a pass but at the ceiling.
 /// RX_VK_PART_MIN, RX_VK_PART_MAX, RX_VK_PART_FIRST
@@ -3038,7 +3038,7 @@ struct PartLimits {
 const PartLimits& part_limits() {
     static const PartLimits l = [] {
         // (part_min_draws, part_max_draws and part_first_draws: RX_VK_PART_MIN, _MAX and _FIRST; 0 Auto, part_first_draws n + 1)
-        const int64_t kPartMin = settings_start().part_min_draws > 0 ? settings_start().part_min_draws : 120,
+        const int64_t kPartMin = settings_start().part_min_draws > 0 ? settings_start().part_min_draws : 80,
                       kPartMax = std::max<int64_t>(kPartMin, settings_start().part_max_draws > 0 ? settings_start().part_max_draws : 512);
         // (a submission's first part is shorter: the GPU has nothing of this submission until it ends, and on an RX 9070 XT it sat
         // idle ~4.9 ms a frame before a frame's first recording with a draw, against 3 ms of work. Ended at the first pass end
@@ -3049,7 +3049,7 @@ const PartLimits& part_limits() {
     }();
     return l;
 }
-/// Whether the parts' lengths ramp (32, 120, 240, 512) in RX_VK_PART_ADAPTIVE's mode: maybe_split's and plan_run's both
+/// Whether the parts' lengths ramp (32, 80, 160, 512) in RX_VK_PART_ADAPTIVE's mode: maybe_split's and plan_run's both
 bool part_ramps(int mode) { return mode == 1 || mode == 5; }
 void maybe_split(VkCommandBuffer& cmd) {
     const PartLimits& lim = part_limits();

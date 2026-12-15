@@ -311,9 +311,9 @@ The log lines, in the order they come:
   waits for its presents to be shown: yes (VK_KHR_present_wait)` or `no`. Every 600 presents: `vk: presenter thread: the
   copy's fence X ms, the present Y ms`, with how long after it the frame was shown under FIFO.
 - `vk: a submission's parts ended: X where the game had ended its render pass, Y at 512 draws` every 20,000 parts: a
-  part ends at the first place the game has ended its render pass once it is `RX_VK_PART_MIN` (120) draws and dispatches
-  long (a submission's first part `RX_VK_PART_FIRST`, 32, so the GPU starts sooner), and inside a pass only at
-  `RX_VK_PART_MAX` (512).
+  part ends at the first pass boundary after reaching its threshold. The first part uses `RX_VK_PART_FIRST` (32), the
+  second uses `RX_VK_PART_MIN` (80), and feedback selects 80, 160 or 512 for later parts. A cut inside a pass waits
+  for `RX_VK_PART_MAX` (512).
 - `vk: a frame: X full barriers recorded, Y left out (nothing recorded since the one before), Z pass starts ordered in
   their fragment stages only (draw passes after draw passes)` every 120 presents: a draw pass that came after only draw
   passes since the last full barrier on its command buffer waits for them in its fragment stages and its geometry starts

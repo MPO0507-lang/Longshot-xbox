@@ -151,14 +151,14 @@ static int run_case(const char* m) {
         rec::threaded = mode != "direct";
         rec_seq_sent = rec::threaded ? 5 : 0;
         if (mode == "cap") {
-            replay_stream(std::string(32 + 120 * kMaxParts, 'd'));
+            replay_stream(std::string(32 + 80 * kMaxParts, 'd'));
             expect(parts.size() == kMaxParts && samples == kMaxParts - 3, "no sample on the last allowed part");
             return fails;
         }
-        replay_stream(std::string(32 + 120 + 240 + 1, 'd'));
+        replay_stream(std::string(32 + 80 + 160 + 1, 'd'));
         expect(drains == 0, "a progress read leaves deferred commands queued");
-        const size_t third = mode == "feedback" ? 120 : 240;
-        expect(parts.size() >= 4 && parts[0].size() == 32 && parts[1].size() == 120 && parts[2].size() == third,
+        const size_t third = mode == "feedback" ? 80 : 160;
+        expect(parts.size() >= 4 && parts[0].size() == 32 && parts[1].size() == 80 && parts[2].size() == third,
                "the third cut follows submitted work on the active path");
         expect(samples == (mode == "direct" ? 1 : mode == "feedback" ? 2 : 0), "one timeline read per eligible part");
     } else if (mode == "before-draw") {   // (Intel, or RX_VK_SPLIT_BEFORE_DRAW=1)

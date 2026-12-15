@@ -1,4 +1,4 @@
-// RX_VK_PART_ADAPTIVE (part_adaptive_fast.h): the switch's parse, the part ramp (32 -> 120 -> 240 -> 512), and the lazy upload
+// RX_VK_PART_ADAPTIVE (part_adaptive_fast.h): the switch's parse, the part ramp (32 -> 80 -> 160 -> 512), and the lazy upload
 // command buffer's state machine over a ring of slots (eager under gprof, frame overlap, the recorder thread or defer).
 #include "check.h"
 #include "cut/padapt_header.inc"
@@ -52,12 +52,13 @@ TEST_CASE("feedback samples once per part, grows and shrinks at different depths
 TEST_CASE("part_threshold: legacy and the adaptive ramp") {
     for (int p = 0; p <= 10; ++p) {
         CAPTURE(p);
-        CHECK(part_threshold(p, 32, 120, 512, false) == (p == 0 ? 32 : 120));
-        CHECK(part_threshold(p, 0, 120, 512, false) == 120);
+        CHECK(part_threshold(p, 32, 80, 512, false) == (p == 0 ? 32 : 80));
+        CHECK(part_threshold(p, 0, 80, 512, false) == 80);
+        CHECK(part_threshold(p, 32, 80, 512, true) == (p == 0 ? 32 : p == 1 ? 80 : p == 2 ? 160 : 512));
+        CHECK(part_threshold(p, 0, 80, 512, true) == (p <= 1 ? 80 : p == 2 ? 160 : 512));
+        CHECK(verify_part_thresholds(p, 32, 80, 512));
+        CHECK(verify_part_thresholds(p, 0, 80, 512));
         CHECK(part_threshold(p, 32, 120, 512, true) == (p == 0 ? 32 : p == 1 ? 120 : p == 2 ? 240 : 512));
-        CHECK(part_threshold(p, 0, 120, 512, true) == (p <= 1 ? 120 : p == 2 ? 240 : 512));
-        CHECK(verify_part_thresholds(p, 32, 120, 512));
-        CHECK(verify_part_thresholds(p, 0, 120, 512));
     }
     const int64_t custom[][2] = {{16, 300}, {32, 64}};   // (kPartFirst, kPartMin; kPartMax 512 and 64: clamped)
     const int64_t want[][4] = {{16, 300, 512, 512}, {32, 64, 64, 64}};

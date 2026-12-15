@@ -52,8 +52,8 @@ inline int parse_part_adaptive_mode(const char* s) noexcept {
 }
 
 /// Returns the draw/dispatch count threshold before maybe_split() cuts a submission part.
-/// Legacy (!enabled): kPartFirst (default 32) on part 0 when non-zero, then kPartMin (default 120).
-/// Adaptive (enabled): 32 (part 0) -> 120 (part 1) -> min(kPartMax, 240) (part 2) -> kPartMax (part >= 3).
+/// Legacy (!enabled): kPartFirst (default 32) on part 0 when non-zero, then kPartMin (default 80).
+/// Adaptive (enabled): 32 (part 0) -> 80 (part 1) -> min(kPartMax, 160) (part 2) -> kPartMax (part >= 3).
 inline int64_t part_threshold(int rec_parts, int64_t kPartFirst, int64_t kPartMin, int64_t kPartMax,
                               bool enabled) noexcept {
     if (!enabled) return (rec_parts <= 0 && kPartFirst) ? kPartFirst : kPartMin;
