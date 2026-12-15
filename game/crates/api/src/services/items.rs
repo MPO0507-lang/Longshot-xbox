@@ -2350,6 +2350,48 @@ mod tests {
     }
 
     #[test]
+    fn review_save_rebinding_two_pending_copies_after_deletion_keeps_only_one() {
+        use crate::storage::SlotChange::{Committed, Copied, Gone};
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut it = reopen_grants(&disk);
+        it.grants.push(keyed("", GrantState::Queued, Some(2)));
+        let cut = game_core::items::observation();
+        it.taken(0, 1, false);
+        it.slot_changed(Copied { from: 2, to: 1 });
+        it.slot_changed(Committed { slot: 1, through: cut });
+        it.write(disk.as_ref());
+        let mut again = reopen_grants(&disk);
+        again.slot_changed(Gone(2));
+        again.write(disk.as_ref());
+        let mut last = reopen_grants(&disk);
+        last.bind(1);
+        assert_eq!(rows(&last), [("", 'q', Some(1))]);
+    }
+
+    #[test]
+    fn review_save_staged_first_reward_cannot_bind_to_a_different_load() {
+        use crate::storage::Note;
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut s = Services::for_tests(disk.clone());
+        *s.items.get_mut() = reopen_grants(&disk);
+        s.storage.get_mut().watch(&main);
+        let it = s.items.get_mut();
+        it.grants.push(keyed("first", GrantState::Queued, None));
+        it.taken(0, 1, false);
+        let notes = s.storage.get_mut().notes();
+        notes.note(Note::Staged(1));
+        notes.note(Note::Read(2));
+        s.storage.get_mut().frame(&main, 0, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        s.items.get_mut().bind(2);
+        notes.note(Note::Written(1));
+        s.storage.get_mut().frame(&main, 1, Some(false), s.journal.get_mut());
+        s.items_step(&main, &mut Told::default());
+        assert_eq!(rows(s.items.get_mut()), [("first", 's', Some(1))]);
+    }
+
+    #[test]
     fn late_save_keyless_reward_after_restart_and_save_back() {
         use crate::storage::SlotChange::{Committed, Copied};
         for replay in [false, true] {

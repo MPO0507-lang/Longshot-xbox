@@ -1961,6 +1961,39 @@ mod tests {
     }
 
     #[test]
+    fn review_save_new_file_after_a_request_never_publishes_old_tracker_data() {
+        for title in [false, true] {
+            host_sys::fake::reset();
+            let main = MainThread::for_tests();
+            let disk = Arc::new(MemDisk::new());
+            let mut s = storage(&disk);
+            Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+            let mut j = Journal::new();
+            s.attach(&main, "a/b", Version::new(1, 0, 0));
+            let notes = s.notes();
+            notes.note(Note::Read(2));
+            s.frame(&main, 0, Some(false), &mut j);
+            s.set(&main, "a/b", Scope::Save, "old", "1").unwrap();
+            host_sys::fake::set_now(10);
+            notes.note(Note::Request);
+            if title {
+                s.frame(&main, 11, Some(true), &mut j);
+            }
+            s.screens_seen(&main, 12, 9);
+            host_sys::fake::set_now(13);
+            notes.note(Note::Created(1));
+            notes.note(Note::Staged(1));
+            notes.note(Note::Written(1));
+            s.frame(&main, 14, Some(false), &mut j);
+            let mut reopened = storage(&disk);
+            reopened.attach(&main, "a/b", Version::new(1, 0, 0));
+            reopened.notes().note(Note::Read(1));
+            reopened.frame(&main, 15, Some(false), &mut j);
+            assert!(reopened.get(&main, "a/b", Scope::Save, "old").unwrap().is_none(), "title sampled: {title}");
+        }
+    }
+
+    #[test]
     fn late_save_keeps_the_requested_data_after_title() {
         host_sys::fake::reset();
         let main = MainThread::for_tests();
