@@ -690,3 +690,16 @@ fn the_lab_roofs_scarecrow_way_takes_the_longshot() {
     assert_eq!(state(&[(master, 1), (long, 1)]), State::Locked, "the Longshot without the song");
     assert_eq!(state(&[(master, 1), (planted, 1)]), State::Available, "the bean planted");
 }
+
+#[test]
+fn the_lens_of_truth_quest_is_done_once_the_lens_is_got() {
+    // (the game sets the quest's Complete step from a trigger nothing drives: a player with the lens stays at Step07)
+    let c = shipped();
+    let (_, quest) = c.line("quest.bottom_of_the_well.getting_the_lenses_of_truth").unwrap();
+    let (step, lens) = (hash(b"Step_SubEvent_GetGlassTruth"), hash(b"IsGet.Armor_GlassTruth"));
+    let done =
+        |flags: &[(u32, u32)], at: &[u8]| quest.done(&Save::read(&save(flags, &[(step, hash(at))], &[])).unwrap());
+    assert!(done(&[(lens, 1)], b"Step07"), "the lens got, the quest left at its last step");
+    assert!(!done(&[], b"Step07"), "the last step without the lens");
+    assert!(done(&[], b"Complete"));
+}
