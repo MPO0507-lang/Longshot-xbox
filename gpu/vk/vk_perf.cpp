@@ -258,6 +258,11 @@ void perf_device_made() {
     perf_start();
     if (!perf_lines::g_timeline) return;
     tl = std::make_unique<perf_lines::Timeline>();
+    {   // (the GPU's tick in ns from the start: busy and idle times need it, calibrated or not. Calibration places them on the CPU's clock)
+        perf_lines::Calibration c;
+        c.period = dev.props.limits.timestampPeriod;
+        tl->calibrate(c);
+    }
     if (cal_ext) {
         const bool khr = !strcmp(cal_ext, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
         get_calibrated = (PFN_vkGetCalibratedTimestampsKHR)vkGetDeviceProcAddr(dev.device, khr ? "vkGetCalibratedTimestampsKHR"
