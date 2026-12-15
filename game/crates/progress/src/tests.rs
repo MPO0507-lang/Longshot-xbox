@@ -597,6 +597,72 @@ fn placed(map_actor: &str, rank: u64) -> u64 {
     (u64::from(hash(map_actor.as_bytes())) << 16) + rank * 4
 }
 
+/// The game keeps no flag of which Big Poe was caught (each one's `HyruleField_Defeat_BigPoe_NN` stays false in the
+/// save after it is sold), only the Poe Collector's points, 100 a Big Poe: the n-th line is done at n × 100 points,
+/// marked by raising them, and sits on a Big Poe of its own on the map. The Giant's Knife is no part of the total.
+#[test]
+fn each_big_poe_is_counted_by_the_poe_collectors_points_and_has_its_own_place() {
+    let c = shipped();
+    assert!(c.line("quest.goron_city.giants_knife_medigoron").is_none(), "the Giant's Knife is not counted");
+    let points = hash(b"GhostShop_CouponNum");
+    let at = |p: u32| Save::read(&save(&[(points, p)], &[], &[])).unwrap();
+    let mut places = HashSet::new();
+    for n in 1..=10u32 {
+        let id = format!("poe.hyrule_field.big_poe_{n}");
+        let (_, l) = c.line(&id).unwrap();
+        assert!(!l.done(&at(n * 100 - 100)), "{id}: one sale short");
+        assert!(l.done(&at(n * 100)), "{id}: its sale");
+        assert!(l.done(&at(1000)), "{id}: all sold");
+        assert_eq!(l.placements, [placed("HyruleField_Adult:Enemy_Poe_Big", u64::from(n))], "{id}: its Big Poe");
+        places.insert(l.placements[0]);
+        let ready = [
+            (points, 0),
+            (hash(b"IsGet.Weapon_Range_Bow"), 1),
+            (hash(b"Step_Get_Epona"), hash(b"Complete")),
+            (hash(b"IsGet.Item_Bottle"), 1),
+            (hash(b"IsGet.Weapon_Sword_Master"), 1),
+            (hash(b"IsVisitLocation.HyruleField"), 0),
+        ];
+        let marked = Save::read(&complete(&save(&ready, &[], &[]), l).unwrap()).unwrap();
+        assert!(l.done(&marked), "{id}: marked done");
+        for lang in ["en", "fr"] {
+            assert_eq!(text(lang, &format!("{id}.detail")), text(lang, "poe.hyrule_field.big_poe_1.detail"), "{id}");
+        }
+    }
+    assert_eq!(places.len(), 10, "ten Big Poes, one each");
+}
+
+/// A Piece of Heart the save tells by a flag alone (a man, a Business Scrub, a minigame) has its place on the map: the
+/// game's own `HeartPieceAnchor` of that flag (its `HeartPieceAnchor_GameDataPath`), and is done by the flag still.
+#[test]
+fn a_piece_of_heart_told_by_a_flag_alone_sits_on_the_games_anchor_of_it() {
+    let c = shipped();
+    for (id, flag, map, rank) in [
+        (
+            "heart.hyrule_field.field_business_scrub",
+            "HyruleField_Enemy_Scrub_Business_HeartPiece_01",
+            "HyruleField_Child",
+            5,
+        ),
+        ("heart.market.richard_the_lost_dog", "SubEvent_FindRichard_GetHeartPiece", "Market_Child", 2),
+        ("heart.kakariko_village.man_on_the_roof", "Npc_Hylia_001_IsGetHeartPiece", "KakarikoVillage_Adult", 2),
+        (
+            "heart.death_mountain_crater.crater_business_scrub",
+            "DeathMountain_Enemy_Scrub_Business_HeartPiece_01",
+            "DeathMountainCrater_Child",
+            1,
+        ),
+        ("heart.goron_city.spinning_pot", "GoronLargePot_IsGetHeartPiece", "GoronCity_Child", 1),
+        ("heart.lost_wood.skull_kids_ocarina_game", "Minigame_SkullKidSession_IsGetHeartPiece", "LostWood_Child", 2),
+        ("heart.lake_hylia.lab_diving_test", "Npc_Hylia_045_HasDived", "HyruleField_Adult", 1),
+    ] {
+        let (_, l) = c.line(id).unwrap();
+        assert_eq!(l.placements, [placed(&format!("{map}:HeartPieceAnchor"), rank)], "{id}: its place");
+        assert!(!l.done(&Save::read(&save(&[], &[], &[])).unwrap()), "{id}: not done");
+        assert!(l.done(&Save::read(&save(&[(hash(flag.as_bytes()), 1)], &[], &[])).unwrap()), "{id}: done by its flag");
+    }
+}
+
 /// Goron City's grotto brings out one chest of two, by the order its signs are cut (the event flow): one line, done
 /// whichever chest is open, and it takes the Hookshot or the Longshot.
 #[test]
@@ -734,8 +800,13 @@ fn each_step_of_biggorons_sword_waits_for_the_one_before_and_says_so() {
         assert!(!l.feasible(&with(&[])), "step {}: without the step before's item", n + 2);
         assert!(l.feasible(&with(&[(got(item), 1)])), "step {}: with it", n + 2);
         for lang in ["en", "fr"] {
-            let (name, needs) = (text(lang, &format!("trade.{before}")).unwrap(), text(lang, &format!("trade.{id}.needs")));
-            assert!(needs.is_some_and(|t| t.to_lowercase().contains(&name.to_lowercase())), "{lang}: step {} names {name}", n + 2);
+            let (name, needs) =
+                (text(lang, &format!("trade.{before}")).unwrap(), text(lang, &format!("trade.{id}.needs")));
+            assert!(
+                needs.is_some_and(|t| t.to_lowercase().contains(&name.to_lowercase())),
+                "{lang}: step {} names {name}",
+                n + 2
+            );
         }
     }
 }

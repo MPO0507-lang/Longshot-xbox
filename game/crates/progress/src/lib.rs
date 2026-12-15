@@ -404,7 +404,7 @@ fn reads(t: &Test, hashes: &mut HashSet<u32>, keys: &mut HashSet<u64>) {
     }
 }
 
-/// The placement ids a line's test (its text) reads, where a map has them: `key K`, `gs K` (K and K + 2), a chest's
+/// The placement ids a line's test (its text) reads, where a map has them: `key K`, `at K`, `gs K` (K and K + 2), a chest's
 /// `IsTreasureBoxOpen.<id>` and a bean soil's `IsPlantedMagicBean_SmallFarm.<id>`; a test under `not` is no place of
 /// the line's.
 fn placements_of(test: &str) -> Vec<u64> {
@@ -414,7 +414,7 @@ fn placements_of(test: &str) -> Vec<u64> {
         // (0: a reference the player's game did not have, [`resolve`])
         let id = |s: Option<&&str>| s.and_then(|s| s.parse::<u64>().ok()).filter(|&k| k != 0);
         match w[0] {
-            "key" => out.extend(id(w.get(1))),
+            "key" | "at" => out.extend(id(w.get(1))),
             "gs" => out.extend(id(w.get(1)).into_iter().flat_map(|k| [k, k + 2])),
             "bool" => out.extend(id(w
                 .get(1)
@@ -610,7 +610,7 @@ fn number<T: std::str::FromStr>(t: Option<&&str>) -> Result<T> {
 }
 
 /// "bool F D", "enum F D END", "min F D N", "oneof F D V…", "gs ID", "key ID", "not TEST", "TEST/TEST" (either);
-/// anything else is never done. F, D, END and V are names or numbers.
+/// anything else is never done ("at ID": a place on the map alone, for a thing the save does not tell apart). F, D, END and V are names or numbers.
 fn read_test(text: &str) -> Result<Test> {
     if let Some(rest) = text.strip_prefix("not ") {
         return Ok(Test::Not(Box::new(read_test(rest)?)));

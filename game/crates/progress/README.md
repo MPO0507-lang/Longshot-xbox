@@ -36,7 +36,8 @@ rank in the game only. The tests resolve against made-up ids
   - `kind`: `story`, `quest`, `minigame`, `trade`, `chest`, `heart`, `fairy`, `bean`, `poe` or `skulltula`;
     `reward`: `item`, `heart`, `skulltula`, `fairy`, `rupees`, `dungeon`, `upgrade` or `other`.
   - `test`: how a save tells the line is done. `bool F D`, `enum F D END`, `min F D N`, `oneof F D V…`, `gs ID` (a
-    Gold Skulltula: its key or the key + 2), `key ID`, `not TEST`, `TEST/TEST` (either). F, D, END, N and V are names,
+    Gold Skulltula: its key or the key + 2), `key ID`, `at ID` (never done: the line's place on the map, for one of
+    several the save does not tell apart, the Big Poes), `not TEST`, `TEST/TEST` (either). F, D, END, N and V are names,
     read as their MurmurHash3 (x86, 32 bits, seed 0, as the game hashes its names), or numbers (digits only); a flag
     the save lacks reads as its default D.
   - `needs`: what it takes: `path|path` (one is enough), a path `requirement;requirement` (all needed), a requirement
