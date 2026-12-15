@@ -118,12 +118,14 @@ preset.
 | | Ray tracing | Off, Low, Medium, High (experimental): sets the rows of the Ray tracing settings page (at once; Custom when they were set by hand). Shown only on a GPU with ray tracing (from NVIDIA, an RTX card) | Off |
 | | Ray tracing settings | A page of its own (shown only on a GPU with ray tracing, like the Ray tracing row): Ray-traced ambient occlusion (Off, Low, Medium, High, Ultra), Ray-traced sun shadows, lamp shadows, global illumination, lantern lights (needs global illumination) and reflections (each Off, On), Reflections: max roughness (Low, Medium, High, Max; Medium by default); all at once | Off |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
+| | Bloom resolution | 50%, 75%, Original | Original |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072 at 16:9, the game's own highest; on a picture wider than 16:9 larger, 4512 at 21:9 and 5120 at 32:9): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | Steady sun shadows | Off, With Highest, Always: keeps the nearest sun shadows from shimmering as you turn, by fitting them on whole texels independent of the camera; below Highest the steady square is coarser standing still, so the default keeps it to Highest | With Highest |
 | | Character shadow bias | A depth bias `<units>,<slope>` on the characters' own shadow maps, so characters and ferns do not shadow themselves black in the shade; units 0 or less: the game's own (for this run only) | `250000,0` |
 | | Sun shadow bias | A depth bias `<units>,<slope>` on the sun's shadow cascades; empty: 3,4 past 4096 texels, none below; `0,0`: the game's own (for this run only) | Empty |
-| | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
-| | Simulated turf | Game's uses the original simulated turf. Select Longshot to show its presets and live controls. Renderer changes apply live. | Game's |
+| | View Distance & Vegetation | Scenery, decorative grass, simulated grass and sun shadows | Auto |
+| | Turn off fluid simulation | Off, On. Stops the game's fluid simulation, including the fluid effects on the original simulated turf and ground mist. Can improve performance on lower-end systems. | Off |
+| | Hide ground mist | Off, On. Hides low ground mist while its fluid simulation and simulated turf keep running. | Off |
 | | Volumetric Fog | Opens volumetric-fog presets: Game's; Less close Fog; Clear Ground; Clear Sky; Fully clear; Custom. Custom reveals the Ground and Sky controls and can use one global profile or separate profiles for each area. | Game's |
 | | Tree shadow smoothing | 0 to 95%, in steps of 5: evens the tree and grass shadows out over frames, so thin streaks near leaves settle (for this run only; experimental: with it on, the GPU hung once) | 0% (off) |
 | | Tree shadow bound | 0 to 4: keeps the smoothed tree shadows within a (2r+1) x (2r+1) square of this frame's; 0 not bounded (for this run only) | 0 |
@@ -148,6 +150,7 @@ preset.
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, the fairy companion's hints and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Autosaves to keep | 1 to 40: how many autosaves are kept before the oldest is replaced; manual saves have no limit (after a restart; [Saves](saves.md)) | 6 |
+| | Disable low health warning | Off, On (stops the beep and Link's red flash at low health. The hearts still glow.) | Off |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and the fairy waking your character; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
@@ -175,11 +178,11 @@ preset.
 | | Microphone gain | 0% to 400%, in steps of 10: the game's own input level, without changing the system's volume | 100% |
 | | Test microphone | Start/stop capture; the Microphone level line under it shows the level while it runs | Stopped |
 | | Microphone level | A live bar, shown while Test microphone runs: the level after the gain | |
-| Controls | Controls | Opens the Controls page | |
+| Controls | Button mapping | Opens the Button mapping page | |
 | | Layout preset | Auto follows the first controller. Confirm is on the right on Switch controllers and on the bottom on Xbox, PlayStation, Steam and other PC controllers. Nintendo, Xbox / PC, Swap Face and Switch 2 Pro select a fixed layout. A face-button rebind also selects a fixed layout. | Auto |
-| | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
-| | Keyboard | Opens the Keyboard page (on the Controls page): each control's two keys (Confirm, then the key; Delete puts it back), its Reset, its Toggle where it has one, and Reset to defaults | |
-| | Controller | Opens the Controller page (on the Controls page): each control's two gamepad inputs, its Reset, its Toggle where it has one, and Reset to defaults | |
+| | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Button mapping page; changes at once where the game allows it, else after a restart) | Auto |
+| | Keyboard | Opens the Keyboard page (on the Button mapping page): each control's two keys (Confirm, then the key; Delete puts it back), its Reset, its Toggle where it has one, and Reset to defaults | |
+| | Controller | Opens the Controller page (on the Button mapping page): each control's two gamepad inputs (Delete on one puts the control's defaults back), its Toggle where it has one, and Reset to defaults | |
 | | Reset to defaults | an action, on the Keyboard and Controller pages: puts every binding back to its default, after asking first | — |
 | | Camera speed | 50% to 400%, in steps of 25 | 100% |
 | | Disable camera centering | Off, On | Off |
@@ -201,13 +204,14 @@ preset.
 | | Touchpad opens Map and Pause | Off, On | Off |
 | | Hookshot: squeeze to fire | Off, On | Off |
 | | Hookshot: let go to cancel | Off, On | Off |
-| | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
+| | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard), Aim hand (Off, Left, Right; Right: shown with VR Headset on, [Headset](advanced.md#headset)) | |
 | | DualSense: accent each note | Off, On | On |
 | | Lift weak rumble | 0% to 100%, in steps of 5 | 0% |
 | | Xbox direct rumble | Off, On | Off |
 | | Xbox direct: detail on main motor | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 50% |
 | | Xbox direct: hit accents | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 50% |
 | | Xbox direct: trigger rumble | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 20% |
+| | Minimap button | Off, D-pad down. Hold for 0.35 s during gameplay to show or hide the minimap. This takes precedence over D-pad down Toggle. A tap changes boots on release. The profile remembers the choice. Off follows the in-game interface setting. | Off |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR), Touchpad | Home |
 | | Keyboard | Auto (ignores the keyboard while a controller is connected), On, Off (ignores it too, except in the menu with no controller connected); F1 and the enabled Insert shortcut always open the menu. A Steam Deck played in Desktop Mode outside Steam wants Auto: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
 | | Mouse camera | As the stick, Native, Off | Native |
@@ -325,16 +329,30 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   preset does not choose, so one that asks for 100% gives them 92%. A DLAA or native AA already chosen stays at full size
   on the presets other than **Auto (this PC)**, which picks the Upscaler itself.
   Changing most other rows yourself sets it to Custom.
-- **Simulated turf** defaults to the **Game's** renderer, which uses the original turf shaders and buffers.
-  Select **Longshot** to show the **Turf preset**, **Density**, **Reach**, and **Fade start** controls. Both renderers can
-  be selected during play. The first switch may pause briefly as the turf shaders are prepared.
-  **Density** sets how many blades a full-size patch can hold. Low uses Density 30, Reach 20, and Fade start 0%.
-  Default uses 55, 41, and 0%. High uses 150, 50, and 20%. Max uses 150, 100, and 43%. Off sets Density to 0 and keeps
-  Reach and Fade start. Selecting Game's keeps your Longshot settings for later.
-  **Reach** sets how far from your character the turf extends. **Fade start** sets where turf begins to thin, from 0% to 43% of Reach.
-  The taper reaches zero at Reach.
-  The fade can steepen by itself where the GPU would otherwise run out of room. **Grass distance** controls the short
-  decorative blades separately.
+- **View Distance & Vegetation** opens the distance controls. Auto follows the graphics quality tier. Minimum uses
+  Performance, Low and Balanced use Original, High uses High and Ultra uses Ultra. Extreme is manual only.
+  Choosing a distance preset clears individual distance overrides. Changing overall quality keeps them.
+  **Object detail distance** controls model detail, including terrain; trees keep the game's own.
+  **Tree and bush distance** affects trees and undergrowth. **Ground detail distance** extends pebbles and small flowers. **Sun shadow distance** changes coverage
+  independently of resolution. Farther shadows can look softer.
+  The table shows the distances each preset applies to rows that still follow Auto.
+
+  | Preset | Object detail | Trees and bushes | Ground detail | Decorative grass | Sun shadows |
+  |---|---:|---:|---:|---:|---:|
+  | Performance | 75% | 75% | 100% | 1× | 75% |
+  | Original | 100% | 100% | 100% | 1× | 100% |
+  | High | 125% | 125% | 200% | 2× | 100% |
+  | Very High | 150% | 150% | 300% | 2× | 125% |
+  | Ultra | 200% | 150% | 400% | 3× | 150% |
+  | Extreme | 200% | 150% | 400% | 4× | 150% |
+
+- **Grass renderer** controls the simulated grass around your character. Auto currently uses Original. Off hides
+  simulated grass and remembers the Longshot settings. Switching to Longshot may pause briefly to prepare shaders.
+  **Grass quality** sets density, distance and fade start together. Density limits blades per full patch. Distance
+  sets the radius around your character. Fade start sets where grass begins thinning as a percentage of that radius.
+  The fade can steepen automatically to stay within GPU capacity.
+- **Reset to recommended** restores Auto on this page. **Restore original game settings** restores the game's
+  distances and grass renderer. Reset to recommended follows the quality tier. Restore original also resets the hidden Longshot sliders to Balanced.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
   where the build has them. Each tier carries its own **Render resolution** with it, on the game's own upscaler: Minimum
@@ -431,6 +449,12 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   On Windows, if the game stays SDR, the HDR row's help says why ([HDR stays SDR](common-issues.md#windows-hdr-is-on-but-the-game-stays-sdr)).
 - **CRT filter** adds scanlines and a phosphor mask to the finished SDR picture, HUD included; **CRT lines** is its
   virtual line count. Native HDR leaves it out.
+- If the renderer cannot provide simulated grass pools or push descriptors, the Grass renderer row is locked.
+  The game displays Original grass and keeps your saved choice, including Off, for the next supported run.
+- **Bloom resolution** scales the image used for glow around bright lights. At 50% or 75% the glow stays on.
+  **Fog resolution limit** on the Volumetric Fog page caps each dimension of the fog volume at 50% or 75%.
+  Areas already below the limit keep their own resolution. Both settings start at Original and stay independent
+  of distance presets and fog density profiles.
 - **Anisotropic filtering** keeps the ground sharp at a slant; 16x costs little on most cards, and Game's is the
   console's own. **Shadow resolution** sets the sun's shadow maps: Auto picks by the card's memory (the game's 1600 up
   to 6 GB, High at 8 GB, Highest from 12 GB). Highest is 3072 pixels a side at 16:9, the game's own
@@ -438,12 +462,12 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   5120 at 32:9) to keep the shadows as sharp as at 16:9. On Highest the nearest shadows shimmer less while the camera turns or
   you walk: the shadow map near your character stays put in the world instead of following the view. The steady fit is
   a little coarser than the game's own fit standing still, so below Highest the game's fit is kept.
-- **Grass distance** sets how far the short grass blades reach: the starting forest's tufts and the moss on its stones. The game
+- **Decorative grass distance** sets how far the short grass blades reach: the starting forest's tufts and the moss on its stones. The game
   picks patches within 22 m of your character (30 m in the water region) and thins blades by distance from the camera, from 12 m to about
-  20 m. 2x, 3x and 4x extend their radius and fades by that factor. Game's, the default, keeps the console's reach. The
+  20 m. 2x, 3x and 4x extend their radius and fades by that factor. Game's keeps the console's reach. Auto follows the view distance preset. The
   change applies at once.
-  This row does not change the large-scale turf controlled by **Simulated turf**.
-- **Volumetric Fog**, under **Graphics → Detail** below **Simulated turf**, controls the two environment-palette volumetric layers. **Game's** changes nothing. **Less close Fog** sets
+  This row does not change the large-scale turf controlled by **Grass renderer**.
+- **Volumetric Fog**, under **Graphics → Detail** below **View Distance & Vegetation**, controls the two environment-palette volumetric layers. **Game's** changes nothing. **Less close Fog** sets
   Ground scattering to 300% of each area's original value. **Clear Ground** and **Clear Sky** disable one complete layer, while
   **Fully clear** disables both. These named presets apply globally. **Custom** reveals the manual Ground and Sky
   sections and a **Use global settings** switch. With it on, one Custom profile applies everywhere; with it off, each
@@ -572,7 +596,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   (and Edge) and the Steam Deck's own controls (Windows, Linux and SteamOS), whose motion Longshot reads beside Steam:
   Steam keeps your layout for the buttons and sticks, and Longshot turns the controller's gyro on even when that layout
   doesn't use it. With several of them on, the one whose buttons or sticks you used last aims. Set the pad down for a
-  second if the aim creeps.
+  second if the aim creeps. With the VR Headset on, **Aim hand** makes a VR controller aim the same way (Right by
+  default; [Headset](advanced.md#headset)).
 - **Walk mode** and **Walk speed:** while the Walk key is held (<kbd>Caps Lock</kbd> unless you change it), the movement
   keys tilt the stick only Walk speed of the way. With Toggle, one press walks and the next runs.
 - **Sprint** (Controls tab, off by default): your character runs the game's own run, the one after a roll, without the
@@ -615,16 +640,16 @@ Use a controller, or the keyboard and mouse. On the keyboard, <kbd>W</kbd> <kbd>
 (hold <kbd>Caps Lock</kbd> to walk), the arrow keys (or <kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd>) turn the
 camera, and <kbd>E</kbd> is A (it selects **New Game** on the title screen).
 
-The menu's **Controls** tab is in three sections. **General** applies to every way of playing: the **Controls**
-page of bindings, Camera speed, camera centering and Sprint. **Controller** changes a controller only, such as its sticks,
+The menu's **Controls** tab is in three sections. **General** applies to every way of playing: the **Button
+mapping** page, Camera speed, camera centering and Sprint. **Controller** changes a controller only, such as its sticks,
 vibration and Motion. **Keyboard + Mouse** changes those alone, such as Mouse camera and Walk speed, which is how far
 the movement keys tilt the stick while you walk.
 
 **Plus (the game's pause) is <kbd>Tab</kbd>**, and the pad's Start is Plus.
 
-**Toggle HUD** starts unbound. Assign a key or controller input on the **Controls** page to hide or show the gameplay HUD
-during the current session. The dungeon's small-key count follows the minimap's placement and visibility. The full map
-stays available with its own small-key count and the Boss Key icon when owned. While assigned, the shortcut takes priority
+**Toggle HUD** starts unbound. Assign a key or controller input in **Button mapping**, on its **Keyboard** or **Controller**
+page, to hide or show the gameplay HUD during the current session. The dungeon's small-key count follows the minimap's
+placement and visibility. The full map stays available with its own small-key count and the Boss Key icon when owned. While assigned, the shortcut takes priority
 over any gameplay action on the same key or button.
 
 **Save, restart or quit** from the power button at the banner's right end, beside the version: click it, or press
@@ -635,13 +660,18 @@ over any gameplay action on the same key or button.
 
 If saving is delayed, the game may still save once Link reaches a safe position. For example, if he's climbing, try getting off the ladder or vine. A delayed save won't restart or quit the game. Wait for the game to finish saving, then choose **Save and Restart** or **Save and Quit** again.
 
-**Change a binding** on the Controls tab's **Controls** page, then **Keyboard** or **Controller**: each control is a
-row, its name, then its two keys (or its two gamepad inputs), then **Reset**. On the Keyboard page choose a key's box,
-press <kbd>Enter</kbd> (or the bottom face button), then the new key; <kbd>Esc</kbd> cancels, and <kbd>Delete</kbd> on
-a box puts that control's defaults back. On the Controller page each input is a list of the gamepad's inputs. **Reset**
-restores that control's default gamepad and keyboard bindings and its Toggle's default (on for Sprint, off for the
-buttons); it is disabled when the row already matches its defaults. **Reset to defaults** at the bottom of either page
-restores all controls together. Both resets ask for confirmation. If a new binding is already in use, the menu names
+**Change a binding** on the Controls tab's **Button mapping** page, then **Keyboard** or **Controller**: each control is a
+row, its name, then its two keys (or its two gamepad inputs). On the Keyboard page choose a key's box,
+press <kbd>Enter</kbd> (or the bottom face button), then the new key; <kbd>Esc</kbd> cancels. On the Controller page
+each input is a list of the gamepad's inputs: with the keys or a controller, press Confirm on a control, choose one of
+its two inputs with the arrows or the D-pad, press Confirm again to open its list, and Back to leave the control.
+
+**Reset one control** with <kbd>Delete</kbd> on one of its keys or inputs, on either page, or with the **Reset** button
+at the end of its row on the Keyboard page (disabled when the control already matches its defaults). It restores that
+control's default gamepad and keyboard bindings and its Toggle's default (on for Sprint, off for the buttons).
+**Reset to defaults** at the bottom of either page restores all controls together. Both resets ask for confirmation.
+
+If a new binding is already in use, the menu names
 the input and the affected control, and asks: Rebind removes the old assignment and applies the new one. A control's
 **Toggle** checkbox, under its row, makes a Switch button stay held from one press to the next (off by default), and
 Sprint run from a press until you stop or the next press instead of while held (on by default), when the Controls
@@ -674,7 +704,8 @@ With **DualSense game-aware triggers** (also on) R2 follows the item on ZR.
 
 **The supported console's Pro Controller over USB or Bluetooth (Windows):** the game reads it itself, with its motion
 sensor and rumble. Choose its own Layout preset for its buttons and icons; its Home button opens this menu (**Controller
-menu button**). Close Steam and any bridge program first: only one program can have the controller. Over Bluetooth
+menu button**). On the **Controller** page, choose **GL** or **GR** for a control with a gamepad input slot.
+Close Steam and any bridge program first: only one program can have the controller. Over Bluetooth
 (a PC with Bluetooth LE), hold its **SYNC** button, the small one beside the USB port, with the game running until its
 lights move: the game pairs it with this PC, and from then on any button wakes it. Don't pair it in Windows' Bluetooth
 settings, which can't use it. A controller paired with a console stays the console's until you hold SYNC.
@@ -683,9 +714,9 @@ settings, which can't use it. A controller paired with a console stays the conso
 Windows uses the WinUSB driver for it, the same one Dolphin asks for: in [Zadig](https://zadig.akeo.ie/), choose
 **Options → List All Devices**, pick **WUP-028**, choose **WinUSB** and press **Replace Driver**. Each controller in its
 four ports is a pad of its own; A, B, X and Y are the game's A, B, X and Y, Start is Plus, Z is R, and the L and R
-triggers are ZL and ZR. The controller has no L or Minus button: bind those to another input on the Controls page. A
-wired controller rumbles when the adapter's second (grey) plug is in too. Close Dolphin or any program that reads the
-adapter first: only one program can have it.
+triggers are ZL and ZR. The controller has no L or Minus button: bind those to another input in
+**Button mapping → Controller**. A wired controller rumbles when the adapter's second (grey) plug is in too. Close
+Dolphin or any program that reads the adapter first: only one program can have it.
 
 **NFC tags:** where the game asks for a figure's tag, the menu's **NFC** tab gives it one. The tags are dumps of tags you
 own (`.bin`, or a Flipper Zero's `.nfc`) in `%LOCALAPPDATA%\Longshot\nfc` on Windows or `~/.local/share/longshot/nfc` on

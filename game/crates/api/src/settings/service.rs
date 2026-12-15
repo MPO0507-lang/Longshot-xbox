@@ -1023,11 +1023,14 @@ impl Settings {
             } else {
                 setting::json_of(s, &v) != before
             };
+            // Reselecting the same distance preset can clear other mods' overrides.
+            let distances = || super::view_distance::ROWS.map(|(k, _)| self.options.line(k));
+            let prior = (!changed && s.id == super::view_distance::PRESET).then(distances);
             for (key, text) in lines {
                 self.options.owned_by(&key, id);
                 self.options.set_line(&key, &text);
             }
-            return Ok(changed);
+            return Ok(changed || prior.is_some_and(|old| old != distances()));
         }
         if kept == Kept::Run {
             let v = v.or_else(|| self.options.pack()?.preset(id, s)).unwrap_or_else(|| s.default.clone());
@@ -2184,6 +2187,42 @@ mod tests {
                 native: crate::settings::NativeUse::default(),
             },
         ]
+    }
+
+    #[test]
+    fn reselecting_a_preset_republishes_dependent_menu_rows() {
+        use crate::settings::view_distance::PRESET;
+        struct Options(MemOptions);
+        impl OptionsFile for Options {
+            fn line(&self, key: &str) -> Option<String> {
+                self.0.line(key)
+            }
+            fn set_line(&self, key: &str, value: &str) {
+                self.0.set_line(key, value);
+                if key == PRESET {
+                    self.0.set_line("grass_distance", "4");
+                }
+            }
+        }
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Options(MemOptions::with(&[(PRESET, "0"), ("grass_distance", "1")]));
+        let mut s = Settings::new(Arc::new(opts), Box::new(|_, _| None));
+        for (id, key) in [("system/detail", PRESET), ("system/grass", "grass_distance")] {
+            let mut row = decls().remove(1);
+            row.key = key.into();
+            row.shown_if = None;
+            row.default = SettingValue::Int(0);
+            row.kind = SettingKind::Slider { lo: 0, hi: 6, step: 1 };
+            s.declare_native(id, Version::new(1, 0, 0), &[row]);
+        }
+        s.fire(&main, &mut st, &[]);
+        let grass = || s.menu().rows().iter().find(|r| r.key == "grass_distance").unwrap().value.clone();
+        assert_eq!(grass(), SettingValue::Int(1));
+        s.menu().set("system/detail", PRESET, SettingValue::Int(0));
+        s.fire(&main, &mut st, &[]);
+        assert_eq!(s.menu().rows().iter().find(|r| r.key == "grass_distance").unwrap().value, SettingValue::Int(4));
     }
 
     #[test]

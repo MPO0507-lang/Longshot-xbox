@@ -44,6 +44,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("drift_correction", "&opts.input_replay_sync"),
     ("descriptor_reuse", "&opts.descriptor_reuse"),
     ("keyboard", "&opts.keyboard"), // (issue #1563: the Controls Keyboard row, Auto/On/Off)
+    ("disable_low_health_warning", "game:HEART_ALERT"),
     ("disable_camera_centering", "&opts.disable_camera_centering"),
     ("discord_status", "&opts.discord"),
     ("dispatches_line", "&opts.fps_dev_show[3]"),
@@ -97,6 +98,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("fps_counter_position", "&opts.fps_corner"),
     ("fps_counter_size", "&opts.fps_size"),
     ("fps_graph_slowmo", "game:FPS_COUNTER"), // (new: the graph's hidden slow motion, a developer's check)
+    ("fluid_simulation_off", "game:FLUID_EFFECTS"),
     ("fog_ground_absorption", "&profiles[ground][absorption]"),
     ("fog_ground_emission", "&profiles[ground][emission]"),
     ("fog_ground_emission_percent", "&profiles[ground][emission]"),
@@ -136,7 +138,15 @@ const FROZEN: &[(&str, &str)] = &[
     ("game_language", "&opts.game_lang"),
     ("game_queue_priority", "&opts.game_queue_priority"),
     ("game_speed", "&opts.realtime"),
+    ("view_distance_preset", "game:DETAIL"),
+    ("bloom_resolution", "game:DETAIL"),
+    ("fog_resolution_limit", "game:DETAIL"),
+    ("lod_distance", "game:DETAIL"),
+    ("foliage_distance", "game:DETAIL"),
+    ("ground_detail_distance", "game:DETAIL"),
+    ("shadow_distance", "game:SHADOWS"),
     ("grass_distance", "&opts.grass_distance"),
+    ("ground_mist_off", "game:FLUID_EFFECTS"),
     ("save_autosaves", "game:SAVE_SLOTS"), // (new with the save slots system mod, 2026-11-29)
     ("sim_turf_actor_blades", "&turf_density"),
     ("sim_turf_actor_fade_start", "&turf_fade_start"),
@@ -152,6 +162,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("hdr_peak_brightness", "&opts.hdr_peak"),
     ("hdr_tone_mapper", "&opts.hdr_tonemap"),
     ("headset", "&opts.headset"),
+    ("headset_aim_hand", "&opts.headset_aim_hand"), // (new with the VR controllers' Aim hand, 2026-12-14)
     ("hud_buttons_scale", "&opts.hud_buttons_scale"),
     ("hud_buttons_x", "&opts.hud_buttons_x"),
     ("hud_buttons_y", "&opts.hud_buttons_y"),
@@ -204,6 +215,8 @@ const FROZEN: &[(&str, &str)] = &[
     ("mouse_item_choice", "&opts.mouse_item_choice"), // (new with the mouse's turns of the item carousel, 2026-12-07)
     ("mouse_aim_sensitivity", "&opts.mouse_aim_sensitivity"), // (new with the native mouse's aims, 2026-12-04)
     ("mouse_camera", "&opts.mouse_native"),
+    ("minimap", "&opts.minimap"),
+    ("minimap_button", "&opts.minimap_button"),
     ("mouse_sensitivity", "&opts.mouse_sens"),
     ("mute_in_background", "&opts.mute_background"),
     ("nfc_tag", "&nfc_choice"),

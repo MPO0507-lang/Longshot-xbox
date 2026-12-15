@@ -564,6 +564,13 @@ pub fn carried_release(pack: &[u8]) -> Option<(String, String)> {
     }
 }
 
+/// The release this program carries (`v4.1.0`, `nightly-70-...`): none for a developer's build, which carries no
+/// sources.
+#[must_use]
+pub fn carried_version() -> Option<String> {
+    carried_release(embedded()).map(|(release, _)| release)
+}
+
 /// `pack` unpacked into the cache: its tree into `<cache>/sources/<hash>/` with each tool at `tools/<name>/` in it,
 /// hard-linked from `<cache>/tools/<name>-<hash>/`, each folder unpacked only when it is not there already. Two
 /// builders at once each unpack into a folder of their own and the first rename wins; a stopped one leaves a folder
@@ -874,6 +881,11 @@ pub fn tree_entries(
     tree_entries_leaving(root, tracked, version, "release", objects, add, &LEFT_OUT)
 }
 
+/// The Rust crates' licence notices, which a release makes in its tree before it packs it (`scripts/longshot_builder.py
+/// game-rust` runs `scripts/rust_notices.py`): untracked, in the pack when the tree has the file (a release's always;
+/// a developer's builder, none), and the game folder gets them as `data/licenses/rust-crates.txt`.
+pub const RUST_NOTICES: &str = "assets/licenses/rust-crates.txt";
+
 /// The compiled shaders' folder (the `gen-shaders` crate's): its `STAMP` and the built-in mods' effects.
 pub const GEN_SHADERS: &str = "gen/shaders";
 
@@ -933,6 +945,10 @@ pub fn tree_entries_leaving(
     }
     for (rel, full) in generated_shaders(root, tracked)? {
         put(rel, 0, Body::File(full));
+    }
+    let notices = root.join(RUST_NOTICES);
+    if notices.is_file() {
+        put(RUST_NOTICES.into(), 0, Body::File(notices));
     }
     put("VERSION".into(), 0, Body::Bytes(format!("{version}\n").into_bytes()));
     put("BUILD_ORIGIN".into(), 0, Body::Bytes(format!("{origin}\n").into_bytes()));
@@ -1586,6 +1602,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The tree packed into members as `write` groups them, and the pack unpacked: its folder.
+    fn packed_and_unpacked(d: &Path, tracked: &[String], cache: &Path) -> PathBuf {
+        let mut members: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+        for e in tree_entries(d, tracked, "v", None, &[]).unwrap() {
+            members.entry(group(&e.path)).or_default().push(e);
+        }
+        let members: Vec<(String, Vec<u8>)> =
+            members.into_iter().map(|(n, es)| (n, fast_zstd("", &member_bytes(&es).unwrap()).unwrap())).collect();
+        unpack(&pack_bytes(&members), cache).unwrap().dir
+    }
+
+    #[test]
+    fn a_release_tree_carries_its_rust_notices_and_one_without_them_still_packs() {
+        let _one = serial();
+        let d = scratch("rust-notices");
+        let tracked = checkout(&d, true);
+        let cache = scratch("rust-notices-cache");
+        // (a developer's tree: none, and its pack still unpacks)
+        assert!(!packed_and_unpacked(&d, &tracked, &cache).join(RUST_NOTICES).exists());
+        // (a release's: made in the tree before it is packed, untracked, its bytes unpacked as they were)
+        let notices = b"Rust crates in Longshot\n\nserde 1.0.0\n  licence: MIT\n".to_vec();
+        std::fs::create_dir_all(d.join("assets/licenses")).unwrap();
+        std::fs::write(d.join(RUST_NOTICES), &notices).unwrap();
+        assert!(!tracked.iter().any(|t| t == RUST_NOTICES));
+        assert_eq!(std::fs::read(packed_and_unpacked(&d, &tracked, &cache).join(RUST_NOTICES)).unwrap(), notices);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
     #[test]
     fn the_tree_carries_the_pipeline_state_lists_and_its_version() {
         let d = scratch("tree-entries");
@@ -1809,10 +1854,10 @@ mod tests {
         }
         let _one = serial();
         let d = scratch("rsyncable");
-        // (several times zstd's least block: words of a small alphabet in a pseudo-random order, so it compresses and
-        // its content cuts it)
+        // (several times zstd's least block (eight of RSYNCABLE_ZSTD's 256 KB blocks; each MB is some 0.2 s of zstd -19 a
+        // pack): words of a small alphabet in a pseudo-random order, so it compresses and its content cuts it)
         let mut x = 0x2545_F491u32;
-        let library: Vec<u8> = (0..6 << 20)
+        let library: Vec<u8> = (0..2 << 20)
             .map(|_| {
                 x ^= x << 13;
                 x ^= x >> 17;

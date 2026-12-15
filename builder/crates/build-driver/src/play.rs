@@ -101,10 +101,45 @@ pub const BENCHMARK_VAR: &str = "LONGSHOT_BENCHMARK";
 pub const BENCHMARK_PASSES_VAR: &str = "LONGSHOT_BENCHMARK_PASSES";
 /// The benchmark's preset: `720p`, `1080p`, `1440p`, `4k`, or empty for the player's own settings.
 pub const BENCHMARK_PRESET_VAR: &str = "LONGSHOT_BENCHMARK_PRESET";
-/// The switches of a play's first start alone ([`Host::start`]'s `again`): `--safe-start`, `--set` and the benchmark's
-/// (a restart never runs the benchmark again).
+/// The switches of a play's first start alone ([`Host::start`]'s `again`): `--safe-start`, `--set` (but its Headset
+/// entry: [`set_kept_on_restart`]) and the benchmark's (a restart never runs the benchmark again).
 pub const ONE_OFF_VARS: [&str; 5] =
     [SAFE_START_VAR, SET_VAR, BENCHMARK_VAR, BENCHMARK_PASSES_VAR, BENCHMARK_PRESET_VAR];
+
+/// What a restart the game asked for keeps of the run's `--set` (`text`, [`SET_VAR`]'s value): the VR Headset row's
+/// entry alone, so a play started in the headset (`--set system/graphics:headset=1`) comes back in it, as the headset is
+/// chosen once at the start; the rest were the first start's. The entry is kept only when the game takes it as a
+/// toggle ([`run_toggle`]), and written as `0` or `1`: an entry the first start's game refused is not passed on, nor
+/// can a value's escaped comma become an entry of its own. The kept entry holds over the settings file, as the first
+/// start's did: a row the run sets is locked in the menu for the run (api `settings::options::SET_BY_RUN`), so the
+/// player cannot have changed it in between. `None`: nothing kept.
+#[must_use]
+pub fn set_kept_on_restart(text: &str) -> Option<String> {
+    let (entries, _) = api::settings::run_entries::parse(text);
+    let on = run_toggle(entries.get(&("system/graphics".to_owned(), "headset".to_owned()))?)?;
+    Some(format!("system/graphics:headset={}", u8::from(on)))
+}
+
+/// A toggle's value in a run's `--set` as the game reads it (longshot-game settings_file `one_value`, then `decode`):
+/// trimmed, a whole number is on when not 0; bare `true` or `false`, in lowercase, is itself; anything else, its
+/// surrounding quotes taken off, is on for `on`, `yes` or `1` and off for `off`, `no` or `0`, in any case. Any other
+/// is no toggle (`None`): the game refuses it.
+fn run_toggle(value: &str) -> Option<bool> {
+    let value = value.trim();
+    if let Ok(n) = value.parse::<i64>() {
+        return Some(n != 0);
+    }
+    match value {
+        "true" => return Some(true),
+        "false" => return Some(false),
+        _ => {}
+    }
+    match value.trim_matches('"').to_ascii_lowercase().as_str() {
+        "on" | "yes" | "1" => Some(true),
+        "off" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
 /// How many times in a row the game is built and started again after it asked for a build over its channel
 /// (`restart` with `build`, [`crate::channel`]) and exited normally. A restart without a build is not counted, and
 /// starts the count again.
@@ -964,6 +999,11 @@ pub trait Host {
     /// Said to the player: the game asked for a build more than [`MAX_RESTARTS`] times in a row, and is not started
     /// again.
     fn too_many_restarts(&mut self);
+    /// How long a start waits for the profile's saves (the launcher's save lock) before [`Played::SavesBusy`]:
+    /// [`build_core::lock::SAVE_WAIT`] (a test's host waits less).
+    fn save_wait(&self) -> std::time::Duration {
+        build_core::lock::SAVE_WAIT
+    }
 }
 
 /// The profile's folders the game writes in, made when missing and tried for writing: the profile itself (its
@@ -1033,7 +1073,7 @@ fn saves_busy(profile: &Path) -> String {
 /// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings/settings.toml`; the player's earlier saves
 /// copied in first, [`carry_saves`]);
 /// each game's run with the profile's saves held ([`SaveLock`], the launcher's save lock, waited for at most
-/// [`build_core::lock::SAVE_WAIT`]: [`Played::SavesBusy`] when it stays held);
+/// [`Host::save_wait`], [`build_core::lock::SAVE_WAIT`]: [`Played::SavesBusy`] when it stays held);
 /// after the game asked to be started again (`restart`) and exited normally (0), the game again with the same
 /// arguments, through the fast check as any start, and built first when it asked for a build (at most
 /// [`MAX_RESTARTS`] builds in a row). `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
@@ -1097,7 +1137,7 @@ pub fn play(
         // (the saves held while the game runs, the launcher's save lock: no save transfer of the launcher replaces a
         // save under it, even a game started without the launcher. Taken after the update, not across it, so a build
         // keeps no edit out; waited for, as the launcher lets its own go once this builder runs)
-        let held = match SaveLock::take_within(&profile, build_core::lock::SAVE_WAIT) {
+        let held = match SaveLock::take_within(&profile, host.save_wait()) {
             Ok(Some(held)) => held,
             Ok(None) => return Played::SavesBusy(saves_busy(&profile)),
             Err(e) => return Played::ProfileUnusable(e.to_string()),
@@ -1131,6 +1171,34 @@ mod tests {
     use super::*;
     use crate::channel::Restart;
     use crate::scratch;
+
+    #[test]
+    fn a_restart_keeps_the_runs_headset_toggle_alone_as_the_game_reads_it() {
+        let kept = |text: &str| set_kept_on_restart(text);
+        assert_eq!(kept("system/graphics:headset=1,system/vr:vr_3d=1").as_deref(), Some("system/graphics:headset=1"));
+        assert_eq!(kept(" system/graphics : headset = 0 ").as_deref(), Some("system/graphics:headset=0"));
+        // (each spelling the game takes for a toggle, written as 0 or 1)
+        for (on, text) in [
+            (true, "2"),
+            (false, "-0"),
+            (true, "true"),
+            (false, "false"),
+            (true, "\"ON\""),
+            (true, "Yes"),
+            (false, "\"off\""),
+            (false, "NO"),
+        ] {
+            let want = format!("system/graphics:headset={}", u8::from(on));
+            assert_eq!(kept(&format!("system/graphics:headset={text}")), Some(want), "{text}");
+        }
+        // (no toggle for the game: nothing kept. True in capitals, quoted true and a word are no toggle's text; an
+        // escaped comma is the value's, so it is never an entry of its own on the restart)
+        for text in ["TRUE", "\"true\"", "maybe", "", "1\\,system/cheats:debug_tools=1"] {
+            assert_eq!(kept(&format!("system/graphics:headset={text}")), None, "{text}");
+        }
+        assert_eq!(kept("system/cheats:debug_tools=1"), None);
+        assert_eq!(kept(""), None);
+    }
 
     #[test]
     fn windows_launcher_uses_startup_then_current_then_default_and_standalone_stays_local() {
@@ -2015,6 +2083,8 @@ mod tests {
         saves_held: Vec<bool>,
         fail_update: bool,
         too_many: bool,
+        /// How long a start waits for the saves: the product's ([`build_core::lock::SAVE_WAIT`]) when None.
+        save_wait: Option<std::time::Duration>,
     }
 
     impl Host for Fake {
@@ -2043,6 +2113,9 @@ mod tests {
         }
         fn too_many_restarts(&mut self) {
             self.too_many = true;
+        }
+        fn save_wait(&self) -> std::time::Duration {
+            self.save_wait.unwrap_or(build_core::lock::SAVE_WAIT)
         }
     }
 
@@ -2075,9 +2148,10 @@ mod tests {
         let r = play(&d, &prof, &p, "b1", &[], &no_prepare, &mut h, &mut |_, _| {});
         let_go.join().unwrap();
         assert_eq!((r, h.saves_held.as_slice()), (Played::Exited(0), &[true][..]));
-        // (an edit that never lets go: the game is not started, and the player is told why)
+        // (an edit that never lets go: the game is not started, and the player is told why. Waited out in less than
+        // the product's wait)
         let edit = SaveLock::take(&prof).unwrap().expect("free");
-        let mut h = fake(&[]);
+        let mut h = Fake { save_wait: Some(std::time::Duration::from_millis(500)), ..fake(&[]) };
         let r = play(&d, &prof, &p, "b1", &[], &no_prepare, &mut h, &mut |_, _| {});
         assert_eq!((r, h.starts.len()), (Played::SavesBusy(saves_busy(&prof)), 0));
         drop(edit);

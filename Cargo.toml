@@ -18,6 +18,7 @@ members = [
     "builder/crates/cfg",
     "builder/crates/image",
     "builder/crates/sites",
+    "builder/crates/re-index",
     "builder/crates/edits",
     "builder/crates/mir",
     "builder/crates/sem",
@@ -69,10 +70,14 @@ members = [
     # beside them are no crates)
     "game/mods/cheats",
     "game/mods/hdr",
+    "game/mods/detail",
+    "game/mods/heart-alert",
     "game/mods/grass",
+    "game/mods/fluid-effects",
     "game/mods/scene",
     "game/mods/shadows",
     "game/mods/prompts",
+    "game/mods/controls",
     "game/mods/sprint-walk",
     "game/mods/camera-centering",
     "game/mods/save-slots",
@@ -108,6 +113,7 @@ cfg = { path = "builder/crates/cfg" }
 image = { path = "builder/crates/image" }
 site-table = { path = "game/crates/site-table" }
 sites = { path = "builder/crates/sites" }
+re-index = { path = "builder/crates/re-index" }
 edits = { path = "builder/crates/edits" }
 mir = { path = "builder/crates/mir" }
 sem = { path = "builder/crates/sem" }
@@ -155,10 +161,14 @@ game-ui = { path = "game/crates/ui" }
 sysmod-camera-centering = { path = "game/mods/camera-centering" }
 sysmod-cheats = { path = "game/mods/cheats" }
 sysmod-hdr = { path = "game/mods/hdr" }
+sysmod-detail = { path = "game/mods/detail" }
+sysmod-heart-alert = { path = "game/mods/heart-alert" }
 sysmod-grass = { path = "game/mods/grass" }
+sysmod-fluid-effects = { path = "game/mods/fluid-effects" }
 sysmod-scene = { path = "game/mods/scene" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-prompts = { path = "game/mods/prompts" }
+sysmod-controls = { path = "game/mods/controls" }
 sysmod-sprint-walk = { path = "game/mods/sprint-walk" }
 sysmod-save-slots = { path = "game/mods/save-slots" }
 sysmod-voice-language = { path = "game/mods/voice-language" }
@@ -207,6 +217,10 @@ crc32fast = "=1.5.5"
 flate2 = "=1.1.11"
 # (modtool: a git release fetched as its host's .tar.gz of the commit, so installing it needs no git; no xattrs)
 tar = { version = "=0.4.46", default-features = false }
+# (modtool: a mod downloaded as a RAR or a 7z (GameBanana's files), and `mod add`/`mod import` of one, unpacked by
+# the builder, pure Rust; 7z's AES and the writer left out)
+rar-reader = "=0.1.0"
+sevenz-rust2 = { version = "=0.27.0", default-features = false }
 lzma-rs = "=0.3.0"
 png = "=0.18.1"
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "glyph-names"] }
@@ -316,6 +330,11 @@ opt-level = 3
 
 [profile.dev.package.ruzstd]
 opt-level = 3
+
+# (the repository's checks, tests/repo: they read and scan every source file of the tree, some of them once for each
+# planted case, through loops of their own (game_boundary's strip, the walks); a small crate, quick to build so)
+[profile.dev.package.repo-checks]
+opt-level = 2
 
 # (the mod tool's tests again: the TOML, font, text-shaping and layout crates its fake game reads mods and lays out
 # their UI with, the zip and CRC code a package is checked with, and the fake host. Optimised: modtool's tests 77 s ->

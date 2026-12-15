@@ -27,6 +27,8 @@ pub mod nav {
     pub const RESET: u32 = 256;
     /// Right Shift, the pad's Y: the hosted settings page's compact toggled (the Insert menu's: [`Output::compacts`]).
     pub const COMPACT: u32 = 512;
+    /// Internal pause navigation after resolving the game's bindings and footer shortcuts.
+    pub const REORDER: u32 = 1024;
 }
 
 /// `MKW_UI_IN_*`: the input's own switches.
@@ -50,6 +52,9 @@ pub mod flag {
     pub const POPOUTS: u32 = 256;
     /// (version 16) [`super::InputC::wheel_at`] is where the wheel turned (else at the pointer).
     pub const WHEEL_AT: u32 = 512;
+    /// The mouse did not move (over the window or not, [`POINTER_IN`]): a new [`super::Input::pointer`] is the window's
+    /// doing (moved, resized, made fullscreen).
+    pub const POINTER_STILL: u32 = 1024;
 }
 
 /// A window the host shows popped out, in a window of the system's own, this present.
@@ -61,6 +66,13 @@ pub struct Popout {
     pub scale: f32,
     /// The player closed the system window: the window goes back in the game's picture.
     pub close: bool,
+    /// The system window's size as the player last resized it (the desktop's edges, Alt+drag), virtual px; none while
+    /// the player has not. The UI lays the window out at it and asks it back ([`PopoutAsk::size`]), so the host keeps
+    /// it; the host says it again every present.
+    pub size: Option<[f32; 2]>,
+    /// That size's number: one more for every size the player gives the system window (the same size again too), 0
+    /// none yet. A new one is the player's new size; the ask says the one it answers ([`PopoutAsk::size_gen`]).
+    pub size_gen: u32,
 }
 
 /// A window the player popped out, as the UI wants it shown (every present while it is, in its own pixels' terms).
@@ -78,6 +90,9 @@ pub struct PopoutAsk {
     /// Its mod's `popOutOnTop`: the system window asked to stay above ordinary windows ([`popout::ON_TOP`]; with
     /// a full-screen game the system decides); a change applies to the one open.
     pub on_top: bool,
+    /// The player's resize its size answers (the newest [`Popout::size_gen`] the UI had): the host never sizes the
+    /// system window to an ask answering an older one, which lags the player's drag.
+    pub size_gen: u32,
 }
 
 /// `MKW_UI_POPOUT_*`: a popped-out window's flags ([`PopoutAskC::flags`]).
@@ -243,6 +258,10 @@ pub struct PopoutC {
     pub scale: f32,
     /// 1: the player closed the system window.
     pub close: u32,
+    /// (version 18) The system window's size as the player last resized it, virtual px; 0, 0 none.
+    pub size: [f32; 2],
+    /// (version 18) That size's number ([`Popout::size_gen`]).
+    pub size_gen: u32,
 }
 
 /// `MkwUiPopoutAsk`: a window the UI wants popped out ([`PopoutAsk`]); its title lives until the next present.
@@ -261,6 +280,8 @@ pub struct PopoutAskC {
     pub ntitle: u32,
     /// (version 15) [`popout`]: how the host shows it.
     pub flags: u32,
+    /// (version 18) The player's resize its size answers ([`PopoutAsk::size_gen`]).
+    pub size_gen: u32,
 }
 
 impl PopoutAsk {
@@ -274,6 +295,7 @@ impl PopoutAsk {
             title: self.title.as_ptr(),
             ntitle: u32::try_from(self.title.len()).unwrap_or(0),
             flags: if self.on_top { popout::ON_TOP } else { 0 },
+            size_gen: self.size_gen,
         }
     }
 }
@@ -342,9 +364,40 @@ impl Default for OutputC {
     }
 }
 
+/// A navigation command the pause page leaves for the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseNavigation {
+    /// A physical or recorded Back the body didn't consume.
+    ControllerBack,
+    /// The game's Back command from a right click or a hosted Back prompt.
+    Back,
+    /// A wheel notch to the next tab when true, the previous tab otherwise.
+    Turn(bool),
+}
+
+/// The pause body and footer occupy the tail of the hit list, after independent windows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PauseHits {
+    pub(crate) display: u64,
+    pub(crate) visit: Option<u64>,
+    pub(crate) first: usize,
+}
+
 /// What the UI asks of the renderer, as of the last tick done (its C view is [`OutputC`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Output {
+    /// Footer presses addressed by page visit and action input key.
+    pub pause_actions: Vec<(u64, u64)>,
+    /// Currently displayed footer actions fully covered by floating windows, by visit and input key.
+    pub pause_covered_actions: Vec<(u64, u64)>,
+    /// Display identity and the native footer window's growth in prompt gaps and extra rows.
+    pub pause_footer_extent: Option<(u64, [f32; 2])>,
+    /// The visit that received input and the navigation it requested.
+    pub pause_navigation: Option<(u64, PauseNavigation)>,
+    /// Live editor cancellation consumed outside the game's controller word, by visit.
+    pub pause_cancelled: Option<u64>,
+    /// Visit whose shared footer currently owns Confirm.
+    pub pause_footer_focus: Option<u64>,
     /// [`out`].
     pub flags: u32,
     /// The caret's box while typing, pixels: left, top, right, bottom.
@@ -379,11 +432,35 @@ pub struct Output {
     /// click never goes to the game as well (not the hosted page, whose host has the mouse while it shows; not a window
     /// popped out, which takes the clicks of its own system window).
     pub hits: Vec<[f32; 4]>,
+    /// Which displayed page owns the pause rectangles in this worker output.
+    pub pause_hits: Option<PauseHits>,
+    /// Visit owning keyboard or text capture. An independent window has no pause visit.
+    pub pause_capture: Option<u64>,
     /// The serial of the newest input ticked ([`Input::serial`]): a press given before it is answered here.
     pub seen: u64,
+    /// What the pointer did over the pause map that no mod's control took ([`crate::map::CursorFeed`]), for its host
+    /// to feed the built-in map cursor (`game_core::map::cursor_input`): given to one present only (two ticks before it
+    /// add up), as `copy` is. Not in the C view: the game side's own.
+    pub map_cursor: Option<crate::map::CursorFeed>,
 }
 
 impl Output {
+    /// Apply the present's display and input ownership even when the worker is behind.
+    pub fn retain_pause_hits(&mut self, display: u64, visit: Option<u64>) {
+        // A stalled page can temporarily have no picture but keep its current edit.
+        if self.pause_capture.is_some() && self.pause_capture != visit {
+            self.flags &= !(out::FOCUS | out::TEXT | out::LISTENS);
+            self.ime_rect = [0.0; 4];
+            self.pause_capture = None;
+        }
+        if let Some(page) = self.pause_hits
+            && (display == 0 || page.display != display || page.visit != visit)
+        {
+            self.hits.truncate(page.first);
+            self.pause_hits = None;
+        }
+    }
+
     /// Its C view, pointing into it (valid while it lives unchanged).
     #[must_use]
     pub fn c(&self) -> OutputC {
@@ -451,6 +528,8 @@ pub struct Input {
     pub compose_caret: Option<usize>,
     /// The page the renderer hosts this present.
     pub host: Option<crate::core::Host>,
+    /// Passive pause artwork, separate from the page's input.
+    pub pause_overlay: crate::pause_tab_preview::Overlay,
     /// The serial of the last frame whose texture changes the renderer took (`None`: none yet), for
     /// [`crate::thread::UiThread::present`].
     pub taken: Option<u64>,
@@ -504,6 +583,59 @@ impl Typed {
 }
 
 impl Input {
+    pub(crate) fn pause_playback(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.pause_playback)
+    }
+
+    pub(crate) fn pause_stalled(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.pause_stalled)
+    }
+
+    /// A live pointer still belongs to independent windows while page input is suspended or recorded.
+    pub(crate) fn pause_pointer_isolated(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.pause_playback || h.pause_stalled)
+    }
+
+    pub(crate) fn pause_visit(&self) -> Option<u64> {
+        self.host.as_ref().and_then(|host| host.pause_input_page)
+    }
+
+    fn same_pause_input(&self, earlier: &Self) -> bool {
+        self.pause_visit() == earlier.pause_visit() && self.pause_playback() == earlier.pause_playback()
+    }
+
+    fn has_pause_navigation(&self) -> bool {
+        self.host.as_ref().is_some_and(|host| {
+            host.pause_cancel || host.pause_nav.unwrap_or(0) != 0 || !host.pause_shortcuts.is_empty()
+        })
+    }
+
+    fn has_keys(&self) -> bool {
+        self.nav != 0
+            || !self.keys.is_empty()
+            || !self.repeat_keys.is_empty()
+            || !self.text.is_empty()
+            || !self.early.is_empty()
+    }
+
+    pub(crate) fn can_absorb(&self, earlier: &Self) -> bool {
+        if self.wheels_apart(earlier) || self.pause_stalled() != earlier.pause_stalled() {
+            return false;
+        }
+        // Only the worker knows whether a key in the game window belongs to a floating
+        // window or the page. Keep it on its own tick, just like pending pointer edges.
+        if !self.same_pause_input(earlier) {
+            return earlier.pressed == 0
+                && earlier.released == 0
+                && !(earlier.focus_in == 0 && earlier.has_keys())
+                && !(earlier.pause_playback() && earlier.has_pause_navigation());
+        }
+        // Keep the original pointer, action keys and layout for every pending edge.
+        // Even an idle move could otherwise retarget a press or a release.
+        self.pause_visit().is_none()
+            || (earlier.pressed == 0 && earlier.released == 0 && !earlier.has_pause_navigation())
+    }
+
     /// Add the effective Confirm, Back and Compact face-button positions for PlayStation prompts.
     /// Positions are south, east, west and north in order. An out-of-range value uses the prompt's default.
     pub fn set_playstation_action_buttons(&mut self, confirm: i32, back: i32, compact: i32) {
@@ -515,25 +647,47 @@ impl Input {
 
     /// This present's input over `earlier`, a present the UI did not take yet: what happened in that one (its presses,
     /// its moves, its keys and text, its wheel, its time) is kept in this one, never lost because the UI's thread was
-    /// behind; the state (the pointer, the buttons held, the flags, the host) is this one's. What went to another place
-    /// than this one's does not reach this one's: keys, text and navigation typed while another system window had the
-    /// focus (`focus_in`: a popped-out window's, or the game's) are parked by that focus (given back when a later merged
-    /// present has it again: the focus away and back while the UI was behind loses nothing), and presses and the wheel
-    /// over another pointer target (`pointer_in`) are left out (its releases are kept, so a press held ends). So an Esc
-    /// pressed in a popped-out window as its mod brings it back is never a Back in the game's picture.
+    /// behind; the state (the pointer, the buttons held, the flags, the host) is this one's, the mouse still
+    /// ([`flag::POINTER_STILL`]) only when it was in both. What went to another place than this one's does not reach this
+    /// one's: keys, text and navigation typed while another system window had the focus (`focus_in`: a popped-out window's,
+    /// or the game's) are parked by that focus (given back when a later merged present has it again: the focus away and
+    /// back while the UI was behind loses nothing), and presses and the wheel over another pointer target (`pointer_in`)
+    /// are left out. A release across pause visits ends its capture in a separate tick. An Esc pressed in a popped-out
+    /// window as its mod brings it back is never a Back in the game's picture.
     pub fn absorb(&mut self, earlier: Input) {
+        if !earlier.has(flag::POINTER_STILL) {
+            self.flags &= !flag::POINTER_STILL;
+        }
+        // A tab can be replaced while the UI thread is behind, even with the same mod and page id.
+        let same_page = self.same_pause_input(&earlier);
+        if same_page
+            && self.pause_visit().is_some()
+            && self.focus_in == earlier.focus_in
+            && !self.has_pause_navigation()
+            && let (Some(host), Some(old)) = (&mut self.host, &earlier.host)
+            && old.pause_nav.is_some()
+        {
+            host.pause_nav = old.pause_nav;
+            host.pause_cancel = old.pause_cancel;
+            host.pause_confirm = old.pause_confirm;
+            host.pause_shortcuts.clone_from(&old.pause_shortcuts);
+        }
+        // A popped-out window owns its pointer independently of the game's pause selection.
+        let same_pointer = earlier.pointer_in == self.pointer_in && (self.pointer_in != 0 || same_page);
         // (this present's own press: typing before it is taken before it, `early`; and the earlier present's own press,
         //  carried into this one: its own typing came after it and stays after it)
         let pressed_here = self.pressed;
-        let pressed_earlier = earlier.pointer_in == self.pointer_in && earlier.pressed != 0;
+        let pressed_earlier = same_pointer && earlier.pressed != 0;
         // (the wheel's point: the earlier one's when only it turned the wheel, over the same pointer target;
         //  wheels at two points are never taken as one: [`Self::wheels_apart`])
-        if self.wheel == [0.0, 0.0] && earlier.wheel != [0.0, 0.0] && earlier.pointer_in == self.pointer_in {
+        if self.wheel == [0.0, 0.0] && earlier.wheel != [0.0, 0.0] && same_pointer {
             self.wheel_at = Some(earlier.wheel_point());
         }
-        // (a release is kept wherever it was: a press held must still end)
-        self.released |= earlier.released;
-        if earlier.pointer_in == self.pointer_in {
+        // Across visits the handoff ticks the previous pointer edges separately.
+        if same_page || (same_pointer && self.pointer_in != 0) {
+            self.released |= earlier.released;
+        }
+        if same_pointer {
             self.pressed |= earlier.pressed;
             self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
         }
@@ -554,7 +708,9 @@ impl Input {
         let mut mine = Typed::default(); // (before the earlier present's own press, or all of it when it had none)
         let mut after = Typed::default(); // (the earlier present's own typing after its own press)
         for (g, is_own) in earlier.parked.into_iter().map(|g| (g, false)).chain([(before, false), (own, true)]) {
-            if g.is_empty() {
+            // Typed input can run before the new page's first click, bypassing pause_nav.
+            // Independent OS windows keep their queued events across a page turn.
+            if g.is_empty() || (!same_page && g.focus_in == 0) {
                 continue;
             }
             if g.focus_in == self.focus_in {
@@ -611,17 +767,15 @@ impl Input {
     pub fn is_idle(&self, last: &Input) -> bool {
         self.pressed == 0
             && self.released == 0
-            && self.nav == 0
+            && !self.has_keys()
+            && !self.has_pause_navigation()
             && self.wheel == [0.0, 0.0]
-            && self.keys.is_empty()
-            && self.repeat_keys.is_empty()
-            && self.text.is_empty()
-            && self.early.is_empty()
             && self.compose == last.compose
             && self.pointer == last.pointer
             && self.buttons == last.buttons
             && self.flags == last.flags
             && self.host == last.host
+            && self.pause_overlay == last.pause_overlay
             && self.popouts == last.popouts
             && self.pointer_in == last.pointer_in
             && self.focus_in == last.focus_in

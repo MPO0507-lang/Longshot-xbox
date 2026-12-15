@@ -194,6 +194,13 @@ struct Code {
     // control section +0x5b. Set only in programs that write no depth (+0x58, +0x59 and +0x5f are set in those that do)
     bool early_fragment_tests = false;
     uint8_t sph[sizeof(Shader::ProgramHeader)]{};
+    // (longshot) a mesh stage: the VTG header whose output map lists its per-primitive outputs (the console's driver binds it
+    // as the pass-through geometry program's), in the stage's own area where its control section points: +0x64 its offset,
+    // +0x68 its size (0x80; both 0 in a mesh stage with none). The game binds no header-only stage for it: read only from
+    // one, the translation had no per-primitive outputs and a fragment stage reading one got (0, 0, 0, 1): the Phantom
+    // Ganon paintings' strokes and blots, coloured per primitive, were drawn black
+    bool has_primitive_header = false;
+    uint8_t primitive_header[sizeof(Shader::ProgramHeader)]{};
     std::array<uint8_t, kControlSize> control{};   // (longshot) the control section lower_stage lowered it from (kept_control)
     bool ok = false;
     std::string why;   // (longshot) not ok: why, for the log ("1 failed" alone said nothing of which program, or why)
@@ -290,6 +297,14 @@ Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t k
         c.mesh_threads = w58 & 0xFFFF, c.payload_bytes = w58 >> 16;
         c.max_primitives = w60 & 0xFFFF, c.max_vertices = w60 >> 16;
         c.topology = ctl[0x5f];
+        uint32_t prim_at, prim_size, prim_word;
+        std::memcpy(&prim_at, ctl + 0x64, 4), std::memcpy(&prim_size, ctl + 0x68, 4);
+        // (and only a VTG header of a geometry program, sph type 1 and shader type 4, as the game's four are: other bytes
+        // read as one could name outputs past the generics, which fail the program's translation)
+        if (st == 7 && prim_size >= sizeof c.primitive_header && prim_at <= area.size() &&
+            area.size() - prim_at >= prim_size &&
+            (std::memcpy(&prim_word, area.data() + prim_at, 4), (prim_word & 0x1f) == 1 && ((prim_word >> 10) & 0xf) == 4))
+            std::memcpy(c.primitive_header, area.data() + prim_at, sizeof c.primitive_header), c.has_primitive_header = true;
     }
     const bool graphics = st != 5;
     const uint32_t hdr = graphics ? kAmpereHeader : 0;
@@ -640,9 +655,9 @@ public:
         }
     }
     void Dump(u64, u64) override {}
-    /// A task or mesh program's SET_MESH_SHADER_A / B and SET_MESH_INIT_SHADER, and (mesh) the header-only stage whose
-    /// output map lists its per-primitive outputs (Eden's GraphicsEnvironment reads the pass-through geometry
-    /// program's header for that)
+    /// A task or mesh program's SET_MESH_SHADER_A / B and SET_MESH_INIT_SHADER, and (mesh) the header whose output map
+    /// lists its per-primitive outputs: a header-only stage's, or the one in the mesh stage's own area (Code's
+    /// primitive_header; Eden's GraphicsEnvironment reads the pass-through geometry program's header for that)
     void set_mesh(const std::array<u32, 3>& registers, const uint8_t* primitive_sph) {
         mesh_registers = registers;
         if (primitive_sph) std::memcpy(&mesh_primitive_header, primitive_sph, sizeof mesh_primitive_header);
@@ -2055,7 +2070,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             p.stages.push_back(std::move(st));
         }
         Env menv{s, mesh, Shader::Stage::Mesh};
-        menv.set_mesh(mesh_regs, prim ? prim->sph : nullptr);
+        menv.set_mesh(mesh_regs, prim ? prim->sph : mesh.has_primitive_header ? mesh.primitive_header : nullptr);
         auto mesh_t = translate(menv, true, true);
         sim_turf_pools(mesh_t->program, mesh.key, actor_turf);
         dump_ir(p, "mesh", mesh_t->program, mesh.key);
@@ -2759,10 +2774,22 @@ std::unique_ptr<Program> seed_translate(const SeedStage* const by_stage[8], cons
     return p;
 }
 
-bool seed_is_compute(size_t i) {
+static const SeedStage* seed_compute_stage(size_t i) {
+    const SeedStage* cs = nullptr;
     for (const uint32_t k : seed.programs[i])
-        if ((seed.stages[k].stage & 7) == 5) return true;
-    return false;
+        if ((seed.stages[k].stage & 7) == 5) cs = &seed.stages[k];
+    return cs;
+}
+
+bool seed_is_compute(size_t i) {
+    return seed_compute_stage(i) != nullptr;
+}
+
+size_t seed_compute_warm_count(size_t i, bool (*stock)(uint64_t), bool (*selected)(uint64_t)) {
+    const SeedStage* cs = seed_compute_stage(i);
+    if (!cs || !cs->end) return 0;
+    const bool alternate = Shader::Optimization::IsSimTurfPoolProducer(cs->key) && selected(turf_program_key(cs->key, true));
+    return size_t(stock(cs->key)) + size_t(alternate);
 }
 
 // (longshot) The seed's compute programs, each with its texture variants. A program's texture questions are answered in play by the
@@ -2770,19 +2797,23 @@ bool seed_is_compute(size_t i) {
 // answer it can get, and an answer that changes the SPIR-V makes a variant. Variants of two answers and more are taken fewest first, up
 // to cap: one of them is the variant play makes, which still_valid then finds kept. All go to longshot_programs.bin, as play keeps them,
 // and each new one is given to made (its modules live until it returns)
-SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program&)>& made) {
+SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program&)>& made,
+                          const std::function<bool(uint64_t)>& want_actor,
+                          const std::function<bool(Program&)>& before_save) {
     static const uint8_t no_types[8]{};
     SeedVariants r;
-    const SeedStage* cs = nullptr;
-    for (const uint32_t k : seed.programs[i])
-        if ((seed.stages[k].stage & 7) == 5) cs = &seed.stages[k];
+    const SeedStage* cs = seed_compute_stage(i);
     if (!cs || !cs->end) return r;
+    const bool actor_turf = bool(want_actor);
+    if (actor_turf && !Shader::Optimization::IsSimTurfPoolProducer(cs->key)) return r;
+    const uint64_t key = turf_program_key(cs->key, actor_turf);
+    if (actor_turf && !want_actor(key)) return r;
     // (the variants kept already, by play or an earlier prepare: the others are
     // still asked for, as a kept base says nothing of them)
     std::unordered_set<uint64_t> variants;
     {
         std::lock_guard lk(disk_mu);
-        if (auto it = disk_records.find(cs->key); it != disk_records.end())
+        if (auto it = disk_records.find(key); it != disk_records.end())
             for (const DiskRecord& d : it->second) {
                 std::vector<uint8_t> data(d.size), plain;
                 if (_fseeki64(disk_in, d.at, SEEK_SET) || fread(data.data(), 1, d.size, disk_in) != d.size) continue;
@@ -2796,10 +2827,10 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
                 if (!rd.bad) variants.insert(answers_hash(q));
             }
     }
-    loaded_variants(cs->key, &variants);
+    loaded_variants(key, &variants);
     const size_t had = variants.size();
     const Code code = stage_of_seed(*cs);
-    if (!code.ok) return seed_stage_failed(code, cs->key), st_failed++, r.failed = true, r;
+    if (!code.ok) return seed_stage_failed(code, key), st_failed++, r.failed = true, r;
     auto blank = std::make_unique<NvnState>();
     blank->nvattr = 16;
     seed_cs_control = seed.blob.data() + cs->control;
@@ -2818,10 +2849,10 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
         f.asked.clear();
         f.want = std::move(want);
         t.p = std::make_unique<Program>();
-        t.p->key = cs->key;
+        t.p->key = key;
         t.p->compute = true;
         forced = &f, seed_capture = &t.spirv;
-        translate_into(*t.p, *blank, nullptr, nullptr, &code, no_types);
+        translate_into(*t.p, *blank, nullptr, nullptr, &code, no_types, actor_turf);
         forced = nullptr, seed_capture = nullptr;
         t.asked = f.asked;
         return t;
@@ -2882,12 +2913,15 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
     r.capped = kept.size() >= cap;
     for (Try& t : kept) {
         if (variants.insert(t.p->variant).second) {
-            program_cache_save(*t.p, t.spirv), r.variants++;
-            if (made) made(*t.p);
+            if (before_save && !before_save(*t.p)) r.failed = true;
+            else {
+                program_cache_save(*t.p, t.spirv), r.variants++;
+                if (made) made(*t.p);
+            }
         }
         drop(t);
     }
-    r.kept = had && !r.variants;
+    r.kept = had && !r.variants && !r.failed;
     return r;
 }
 

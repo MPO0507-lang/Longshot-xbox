@@ -11,10 +11,13 @@ import { lang } from "longshot/i18n";
 import { mount } from "longshot/ui";
 import type { Mounted, UiElement } from "longshot/ui";
 import { after, now } from "longshot/time";
-import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
+import { catalogue as progressCatalogue, changed, details, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
-import { PlacementReads, STORY, Texts, areaOf, catalogueOf, nearestArea } from "./view";
-import type { Catalogue, State } from "./view";
+import { registry } from "longshot/mods";
+import { save } from "longshot/storage";
+import { PlacementReads, STORY, Texts, areaMaps, areaOf, catalogueOf, mapAreaOf, markLabel, nearestArea, placeId }
+  from "./view.ts";
+import type { Catalogue, State } from "./view.ts";
 
 let catalogue: Catalogue | null = null;
 let broken = "";
@@ -31,10 +34,15 @@ export function load(): Promise<Catalogue | null> {
     } catch (e) {
       asked = Promise.reject(e);
     }
-    loading = asked.then((lines) => catalogueOf(lines, lists())).catch((e: unknown) => {
-      broken = (e as Error)?.message ?? String(e);
-      return null;
-    });
+    // (the lines' tests tell which bean each line waits on; without them, every line shows)
+    const tests = Promise.resolve().then(() => details()).then((ds) => ds.map((d) => d.test), () => [] as string[]);
+    // (a Heart Container is the heart line with a reward of its own: a Piece of Heart's name says what it gives)
+    loading = Promise.all([asked, tests])
+      .then(([lines, ts]) => catalogueOf(lines, lists(), (l) => !!text(`${l.id}.reward`, { language: "en" }), ts))
+      .catch((e: unknown) => {
+        broken = (e as Error)?.message ?? String(e);
+        return null;
+      });
   }
   const language = lang();
   return loading.then((c) => c && readNames(c, language).then(() => (catalogue = c)));
@@ -192,6 +200,175 @@ function readName(key: string, language: string): Promise<string | null> {
   const label = (): Promise<string | null> => safely(() => read.text("LocationMsg/Location.msbt", key, { language }));
   return safely(() => read.mapName(key, { language })).then((n) => n ?? label(), () => label());
 }
+
+// ---- the map tab: an area's map and its lines' places; the marks set on the spot ----
+
+/** An area's map on the map screen: the map's name and its frame (content.read.mapFrame) */
+export interface AreaMap {
+  map: string;
+  frame: NonNullable<Awaited<ReturnType<typeof read.mapFrame>>>;
+}
+
+/** Each area's maps by Link's age, read once a run (when a read failed, asked again at the next ask) */
+const maps = new Map<string, Promise<AreaMap[]>>();
+
+/** The map screen's maps of an area (a catalogue's area key), each the game has: Link's age's (`<area>_Child`,
+ *  `<area>_Adult`), the area's own name's (a dungeon's), the other age's; for the lake and the ranch, whose places are
+ *  in Hyrule Field's maps (mapAreaOf), their own pictures first (the game's map screen has them, framed in the field's
+ *  coordinates), then the field's. The map tab shows the one that draws most of its points (bestMap) */
+export function areaMapChoices(area: string): Promise<AreaMap[]> {
+  const adult = state().age === "adult", of = mapAreaOf(area), key = `${area}/${adult}`;
+  let got = maps.get(key);
+  if (!got) {
+    const own = (a: string): string[] => (adult ? [`${a}_Adult`, a, `${a}_Child`] : [`${a}_Child`, a, `${a}_Adult`]);
+    const names = of === area ? own(area) : [...own(area), ...own(of)];
+    // (one read failed, refused at once or later, keeps the others: the area's own map stays when a fallback's fails;
+    //  with none left, the first failure. Any failed: the next ask reads them all again)
+    let failed: unknown = null;
+    got = (async (): Promise<AreaMap[]> => {
+      const out: AreaMap[] = [];
+      for (const map of names) {
+        let frame: AreaMap["frame"] | null = null;
+        try {
+          frame = await read.mapFrame(map);
+        } catch (e) {
+          failed ??= e;
+        }
+        if (frame)
+          out.push({ map, frame });
+      }
+      if (!out.length && failed)
+        throw failed;
+      return out;
+    })();
+    // (a read with a failure is not kept, in either cache: the map tab, reopened, asks again and reads all again)
+    got.then((m) => {
+      if (failed)
+        maps.delete(key);
+      else
+        mapsRead.set(key, m);
+    }, () => maps.delete(key));
+    maps.set(key, got);
+  }
+  return got;
+}
+
+/** The maps read so far, by the same key: what the map tab shows at once, with no frame of "…" */
+const mapsRead = new Map<string, AreaMap[]>();
+
+/** An area's maps if they were read already (undefined: not yet) */
+export function areaMapChoicesNow(area: string): AreaMap[] | undefined {
+  return mapsRead.get(`${area}/${state().age === "adult"}`);
+}
+
+/** Where a placement lies, the map it is in, and its room in a dungeon (its DefaultDungeonRoomIndex) */
+export interface Place {
+  at: [number, number, number];
+  map: string;
+  room?: number;
+}
+
+/** Each area's places of the catalogue's lines, by placement id, each map's, read once a run */
+const places = new Map<string, Promise<ReadonlyMap<string, readonly Place[]>>>();
+
+/** The places read so far, by area */
+const placesRead = new Map<string, ReadonlyMap<string, readonly Place[]>>();
+
+/** An area's places if they were read already (undefined: not yet) */
+export function areaPlacesNow(area: string): ReadonlyMap<string, readonly Place[]> | undefined {
+  return placesRead.get(mapAreaOf(area));
+}
+
+/** The catalogue's placements in an area's maps (view.ts's areaMaps: both ages', their `_Alternative`s and its own
+ *  name's: a line placed in any shows), and its facilities' doors, by doorKey (view.ts's DOORS): by id, each map's
+ *  place of it (placeIn takes the one of the map Link is in, else of his age's); a read refused (the content queue
+ *  full) rejects, and is asked again at the next ask */
+export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<string, readonly Place[]>> {
+  const of = mapAreaOf(area);
+  let got = places.get(of);
+  if (!got) {
+    const wanted = new Set(c.lines.flatMap((l) => l.placements));
+    // (one map after the other, each list let go once sifted: a field's are long; a name the game has no map of reads
+    //  null, a read refused at once rejects as one refused later)
+    got = (async () => {
+      const found = new Map<string, Place[]>();
+      for (const map of areaMaps(of, false))
+        for (const p of (await read.placements(map)) ?? []) {
+          const id = placeId(p, wanted);
+          if (!id)
+            continue;
+          const room = (p.params as { DefaultDungeonRoomIndex?: unknown } | null | undefined)?.DefaultDungeonRoomIndex;
+          const place: Place = typeof room === "number" ? { at: p.position, map, room } : { at: p.position, map };
+          found.set(id, [...(found.get(id) ?? []), place]);
+        }
+      return found;
+    })();
+    got.then((m) => placesRead.set(of, m), () => places.delete(of));
+    places.set(of, got);
+  }
+  return got;
+}
+
+/** The lines marked on the spot (in Longshot's registry `markers`, which the game draws in the world), by id: each
+ *  until it is done or a save is loaded. While one is, Progress follows the lines' states (a read a second), so a mark
+ *  goes once done */
+const marked = new Map<string, { remove(): void }>();
+
+export const isMarked = (id: string): boolean => marked.has(id);
+export const markCount = (): number => marked.size;
+
+/** Who shows the marks (the window's header): told once a mark is set or taken away */
+const markWatchers = new Set<() => void>();
+export function onMarks(fn: () => void): () => void {
+  markWatchers.add(fn);
+  return () => {
+    markWatchers.delete(fn);
+  };
+}
+
+function marksChanged(): void {
+  follow("markers", marked.size > 0);
+  for (const w of markWatchers)
+    w();
+}
+
+/** Every mark on the spot taken away */
+export function clearMarks(): void {
+  for (const m of marked.values())
+    m.remove();
+  marked.clear();
+  marksChanged();
+}
+
+/** A line marked on the spot at `p`, labelled `label` (cut to what the marker layer takes: markLabel), or its mark
+ *  taken away when it has one */
+export function toggleMark(id: string, p: Place | null, label: string): void {
+  const had = marked.get(id);
+  if (had) {
+    had.remove();
+    marked.delete(id);
+  } else if (p)
+    marked.set(id, registry("markers").add({ x: p.at[0], y: p.at[1], z: p.at[2], map: p.map, label: markLabel(label),
+      color: MARK_COLOR }));
+  marksChanged();
+}
+
+/** A mark's colour: the window's accent */
+const MARK_COLOR = "#e9b949";
+
+// (a save loaded, or the title screen: the marks were the last save's, its lines' states not this one's)
+save.loaded.on(clearMarks);
+
+// (a line marked and since done: its mark goes, at the read that tells it)
+onChange(() => {
+  const c = catalogue, now = statesNow();
+  if (!c || !now || !marked.size)
+    return;
+  c.lines.forEach((l, i) => {
+    if (now[i] === "done" && marked.has(l.id))
+      toggleMark(l.id, null, "");
+  });
+});
 
 /** An area's name: the game's own, else the catalogue's (the story's, always) */
 export const placeName = (key: string): string => (key === STORY ? undefined : names.get(key)) ?? textsNow().place(key);

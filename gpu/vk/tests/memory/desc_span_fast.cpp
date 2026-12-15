@@ -43,6 +43,7 @@ static std::unordered_map<uint64_t, uint64_t> direct_bytes_by_pool;
 static uint64_t g_pool_of_calls = 0;
 static uint64_t g_note_in_place = 0;
 static void texture_gpu_wrote(uint64_t, uint64_t) {}
+static struct { bool index_uint8 = true; } dev;
 static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
@@ -624,7 +625,8 @@ TEST_CASE("wiring: the switch; bind_memo before the span cache; pending heat flu
     src_in_order(bind, {"bind_memo_hit(", "span_memo_hit("});
     src_in_order(bind, {"std::lock_guard lk(pools_mu);", "span_memo_store(p, gpu_bind_stamp(), true)"});   // (no re-lock)
     const std::string begin = src_block(mem, "void memory_begin_submission(");
-    src_in_order(begin, {"span_memo_flush(true);", "mirror_epoch++;"});
+    src_in_order(begin, {"span_memo_flush(true);", "mirror_epoch_advance();"});
+    CHECK(src_has(src_block(mem, "void mirror_epoch_advance() {"), "mirror_epoch++;"));
     src_in_order(begin, {"span_memo_flush(true);", "mirrors_by_heat();"});
     CHECK(src_has(src_block(mem, "void memory_end_submission("), "span_memo_flush(true);"));
 }

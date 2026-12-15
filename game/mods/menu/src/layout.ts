@@ -76,9 +76,9 @@ export const TABS: readonly Panel[] = [
     { link: "ray_tracing_settings", opens: "ray_tracing_settings", label: "Ray tracing settings", after: "ray_tracing_preset",
       shownWith: "ray_tracing_preset", whateverValue: true,
       help: "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own." },
-    { link: "sim_turf_settings", opens: "sim_turf_settings", label: "Simulated turf", after: "grass_distance",
-      value: "sim_turf_actor_preset",
-      help: "Opens the Simulated turf page: the grass drawn around Link, its renderer, preset, density, reach and where it fades." },
+    { link: "sim_turf_settings", opens: "sim_turf_settings", label: "View Distance & Vegetation", after: "sun_shadow_bias",
+      value: "view_distance_preset",
+      help: "Adjust scenery, vegetation, grass and sun shadow distances." },
     { link: "fog_settings", opens: "fog_settings", label: "Volumetric Fog", after: "sim_turf_settings",
       help: "Opens the Volumetric Fog settings." },
     // (the graphics card and the headset)
@@ -109,7 +109,7 @@ export const TABS: readonly Panel[] = [
   //  every binding; the keyboard's and the mouse's rows are one section, the menu's keys with them)
   { key: "controls", label: "Controls", entries: [
     { heading: "general", label: "General" },
-    { link: "controls_page", opens: "controls_page", label: "Controls", value: "layout_preset",
+    { link: "controls_page", opens: "controls_page", label: "Button mapping", value: "layout_preset",
       help: "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's buttons." },
     { heading: "controller", label: "Controller" },
     { link: "motion", opens: "motion", label: "Motion", order: 100, value: "motion_controls",
@@ -138,7 +138,12 @@ export const PAGES: readonly Panel[] = [
   { key: "recordings", label: "Play recording", entries: [
     { own: "no_recordings", after: "last_recording" },
   ] },
-  { key: "sim_turf_settings", label: "Simulated turf", entries: [] },
+  { key: "sim_turf_settings", label: "View Distance & Vegetation", entries: [
+    { heading: "world", label: "World" },
+    { heading: "vegetation", label: "Vegetation" },
+    { heading: "simulated", label: "Simulated grass" },
+    { heading: "sun", label: "Shadows" },
+  ] },
   { key: "hdr_custom", label: "Customize HDR", entries: [] },
   { key: "hud_custom", label: "Customize HUD Placement", entries: [] },
   { key: "developer", label: "Developer", from: { tab: "debug", section: "developer" }, entries: [] },
@@ -149,8 +154,8 @@ export const PAGES: readonly Panel[] = [
   { key: "ray_tracing_settings", label: "Ray tracing settings", entries: [] },
   { key: "discord_settings", label: "Discord status", entries: [] },
   // (the bindings on two pages of their own, the keyboard's and the controller's (the grid of every input on one line
-  //  did not fit); the Controls page keeps the general rows, and Reset to defaults and the toggles at its end)
-  { key: "controls_page", label: "Controls", entries: [
+  //  did not fit); the Button mapping page keeps the general rows, and Reset to defaults and the toggles at its end)
+  { key: "controls_page", label: "Button mapping", entries: [
     { link: "controls_keys", opens: "controls_keys", label: "Keyboard", after: "button_prompts",
       help: "Which two keys press each of the Switch's buttons, and each control's Toggle." },
     { link: "controls_pad", opens: "controls_pad", label: "Controller", after: "controls_keys",

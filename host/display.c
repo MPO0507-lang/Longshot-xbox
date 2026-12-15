@@ -220,6 +220,10 @@ static void pointer_publish_to(HWND w, POINT at, uint32_t pressed, uint32_t rele
     const int over = valid && WindowFromPoint(screen) == w;
     MkwVkPointer sample = {0};
     sample.x = at.x, sample.y = at.y, sample.width = rc.right, sample.height = rc.bottom;
+    static POINT last_screen;
+    static uint32_t moves;
+    if (valid && (!moves || screen.x != last_screen.x || screen.y != last_screen.y)) last_screen = screen, moves++;
+    sample.moves = moves;
     sample.held = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? HOS_MOUSE_LEFT : 0) |
                   ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? HOS_MOUSE_RIGHT : 0) |
                   ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? HOS_MOUSE_MIDDLE : 0) |
@@ -1345,7 +1349,8 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         if (p->made && !p->wanted) p->made = 0, sync = 1;   /* (no longer asked: closed by the window's thread) */
         if (!p->made || !p->w || (uint32_t)n >= max) continue;
         MkwVkPopout *g = &got[n++];
-        memset(g, 0, sizeof *g);
+        memset(g, 0, sizeof *g);   /* (size 0, 0: the player cannot resize these, frameless WS_POPUP windows whose
+                                       WM_NCHITTEST says only HTCAPTION or HTCLIENT and whose size is the picture's) */
         g->key = p->key, g->scale = pop_scale(p->w), g->close = (uint32_t)p->close;
         /* (a button pressed or let go in it since the last report was over it, whatever came after: a quick click's
            WM_MOUSELEAVE, posted as its capture ended, would otherwise lose the click) */
