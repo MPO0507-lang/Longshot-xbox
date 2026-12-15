@@ -749,8 +749,10 @@ of the game's, spread over them. A map without foliage has nothing to go by, and
 
 A file of the game's with your plants in it is served whole: two mods with plants of one kind in one map, the one lower in the list
 wins. A file of the game's that Longshot would not write back byte for byte, your plants apart, is left as it is and the
-plants refused (the error says it cannot be read). In a map of yours, plants have `age: "none"`. **Preview**: files made by these rules by hand have been seen in the game; made by `plants`, a game run has yet to
-confirm it.
+plants refused (the error says it cannot be read). In a map of yours, plants have `age: "none"`. **Preview**: a game run has drawn turf made by `plants` in a map of the game's and in a map of the mod's; the other kinds
+(moss, stone, undergrowth) have not been seen. A map's name in another case is the same map: its plants are one file.
+A declaration has at most 4,096 points and 256 KB as JSON. A map of yours that has plants makes its own foliage scene: a
+`FoliageScene` in its `params` is refused.
 
 ## Typed patches
 

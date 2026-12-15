@@ -155,7 +155,9 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
     let mut groups: Vec<(Site, &str, Vec<&Decl>)> = Vec::new();
     for e in c.decls.iter().filter(|e| e.kind == Kind::Plants) {
         let (s, kind) = (site(c, e), str_field(&e.json, "kind").unwrap_or_default());
-        match groups.iter_mut().find(|(x, k, _)| x.map == s.map && *k == kind) {
+        // (a map's name in another case is the same map: the game's files are found whatever the case, and their
+        //  outputs are one file there)
+        match groups.iter_mut().find(|(x, k, _)| x.map.eq_ignore_ascii_case(&s.map) && *k == kind) {
             Some((_, _, list)) => list.push(e),
             None => groups.push((s, kind, vec![e])),
         }
@@ -184,10 +186,13 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
             ))
         })?;
         let mut made = if s.own { Foliage { ranges: source.ranges, ..Foliage::default() } } else { source.clone() };
+        // (the game's records of each plant, found once for the batches of one plant)
+        let mut templates: std::collections::BTreeMap<u8, Vec<crate::foliage::Record>> =
+            std::collections::BTreeMap::new();
         for e in list {
             let fail = |why: String| OutputError::Plants { plants: e.name.clone(), why };
             let plant = e.json.get("plant").and_then(Json::as_f64).unwrap_or(0.0) as u8;
-            let likes = source.records_of(plant);
+            let likes = templates.entry(plant).or_insert_with(|| source.records_of(plant));
             if likes.is_empty() {
                 let mut has: Vec<u8> = source.cells.values().flatten().map(|r| r[5]).collect();
                 has.sort_unstable();
@@ -290,7 +295,8 @@ mod tests {
             Err(String::new())
         }
         fn file(&self, path: &str) -> Option<Vec<u8>> {
-            self.0.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+            // (the game's files are found whatever the case of a name)
+            self.0.iter().find(|(p, _)| p.eq_ignore_ascii_case(path)).map(|(_, b)| b.clone())
         }
         fn schedule_of(&self, actor: &str) -> Result<super::super::GameSchedule, String> {
             Ok(super::super::GameSchedule::named(actor))
@@ -392,6 +398,78 @@ mod tests {
         assert_eq!(without.write(), turf().write());
         // (the same at every start)
         assert_eq!(made(&c, &f).unwrap(), out);
+    }
+
+    /// A map's name in two cases is one map: its plants are one file, not two that the game's layers fold into one.
+    #[test]
+    fn a_maps_name_in_two_cases_is_one_file() {
+        let f = game(turf().write());
+        let mut c = Content::new("a/b", "");
+        let def = |id: &str, map: &str, x: u32| {
+            format!(
+                r#"{{"id": "{id}", "map": "{map}", "age": "child", "kind": "turf", "plant": 0, "points": [[{x}, 53, 1]]}}"#
+            )
+        };
+        c.declare("plants", def("A", "Village", 1).as_bytes()).unwrap();
+        c.declare("plants", def("B", "village", 2).as_bytes()).unwrap();
+        let out = made(&c, &f).unwrap();
+        assert_eq!(out.len(), 1, "one file for both spellings");
+        let back = Foliage::read(&bytes(&out, &format!("romfs/{TURF}"))).unwrap();
+        assert_eq!(back.records_of(0).len(), 3 + 2, "the plants of both declarations");
+    }
+
+    /// A planting split in batches of one plant is read back from the game's file once for each plant: the same result.
+    #[test]
+    fn batches_of_one_plant_give_what_one_batch_does() {
+        let f = game(turf().write());
+        let pts =
+            |a: u32, b: u32| format!("[{}]", (a..b).map(|n| format!("[{n}, 53, 1]")).collect::<Vec<_>>().join(", "));
+        let mut one = Content::new("a/b", "");
+        lawn(&mut one, "A", 0, &pts(0, 6));
+        let mut two = Content::new("a/b", "");
+        lawn(&mut two, "A", 0, &pts(0, 3));
+        lawn(&mut two, "B", 0, &pts(3, 6));
+        let (a, b) = (made(&one, &f).unwrap(), made(&two, &f).unwrap());
+        let (a, b) = (
+            Foliage::read(&bytes(&a, &format!("romfs/{TURF}"))).unwrap(),
+            Foliage::read(&bytes(&b, &format!("romfs/{TURF}"))).unwrap(),
+        );
+        assert_eq!(a.records_of(0).len(), b.records_of(0).len());
+    }
+
+    /// A map of the mod's takes the scene made for its plants: a `FoliageScene` of its params would leave them unused.
+    #[test]
+    fn a_map_with_plants_refuses_a_foliage_scene_of_its_own() {
+        let f = game(turf().write());
+        let mut c = Content::new("a/b", "");
+        let glade = c
+            .declare(
+                "map",
+                br#"{"id": "Glade", "like": "Village_Child", "params": {"FoliageScene": "Work/Foliage/ResFoliageScene/Other.game__foliage__ResFoliageScene.gyml"}}"#,
+            )
+            .unwrap();
+        let def = format!(
+            r#"{{"id": "G", "map": "{glade}", "age": "none", "kind": "turf", "plant": 2, "points": [[0, 3, 0]]}}"#
+        );
+        c.declare("plants", def.as_bytes()).unwrap();
+        let e = c.outputs(&Game { files: Some(&f), ..Game::default() }).unwrap_err().to_string();
+        assert!(e.contains("FoliageScene"), "{e}");
+    }
+
+    /// 4,096 points of ordinary coordinates are one declaration, and its plan reads back.
+    #[test]
+    fn a_declaration_of_4096_points_is_declared_and_read_back_from_its_plan() {
+        let points: Vec<String> =
+            (0..4096).map(|n| format!("[{}.{:03},150.123,-123.456]", 100 + n % 20, n % 1000)).collect();
+        let def = format!(
+            r#"{{"id": "Big", "map": "Village", "age": "child", "kind": "turf", "plant": 0, "points": [{}]}}"#,
+            points.join(",")
+        );
+        assert!(def.len() > super::super::DEF_MAX, "{} bytes: more than another kind's declaration", def.len());
+        let mut c = Content::new("a/b", "");
+        c.declare("plants", def.as_bytes()).unwrap();
+        let again = Content::from_plan("a/b", "", c.plan().as_bytes()).unwrap();
+        assert_eq!(again.plan(), c.plan());
     }
 
     #[test]

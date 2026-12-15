@@ -56,9 +56,15 @@ impl Foliage {
             return None;
         }
         let mut cells: BTreeMap<[u8; 4], Vec<Record>> = BTreeMap::new();
+        let mut at = 0;
         for i in 0..n {
             let k = b.get(keys + 4 * i..keys + 4 * i + 4)?;
             let (from, to) = (u32_at(b, firsts + 4 * i)?, u32_at(b, firsts + 4 * i + 4)?);
+            // (each entry's records follow the last's: none is copied twice, none out of the file)
+            if from < at || to < from || to > total {
+                return None;
+            }
+            at = to;
             let list = cells.entry([k[2], k[1], k[0], k[3]]).or_default();
             for j in from..to {
                 list.push(b.get(base + 12 * j..base + 12 * j + 12)?.try_into().ok()?);
@@ -188,6 +194,16 @@ mod tests {
         swapped[0x20..0x28].copy_from_slice(&[11, 20, 30, 0, 10, 20, 30, 0]);
         assert!(Foliage::read(&swapped).is_some());
         assert_eq!(Foliage::read_exact(&swapped), None);
+        // (offsets that go back: an entry's records would be copied again, or none read: refused, though the total fits)
+        let mut back = b.clone();
+        let at = 0x20 + 4 * 2;
+        back[at..at + 4].copy_from_slice(&3u32.to_le_bytes());
+        back[at + 4..at + 8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(Foliage::read(&back), None);
+        // (an offset past the total)
+        let mut past = b.clone();
+        past[at + 4..at + 8].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(Foliage::read(&past), None);
         // (an entry of no records)
         let mut empty = b.clone();
         empty[0x2c..0x30].copy_from_slice(&5u32.to_le_bytes());

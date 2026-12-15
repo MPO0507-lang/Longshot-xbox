@@ -778,7 +778,7 @@ permission = "content.add"
 contexts = ["content"]
 doc = """The game's own grass, moss, stones and undergrowth, placed by the mod, in a map of the game's (added to its own) or \
 of the mod's: its foliage, which sways in the wind and parts for Link (docs/modding/content.md#plants). **Preview**: files \
-made by these rules by hand have been seen in the game; made by this call, a game run has yet to confirm it."""
+made by these rules by hand have been seen in the game; made by this call, a game run has drawn turf in a map of the game's and in one of the mod's (other kinds have not been seen)."""
 params = [{ name = "def", type = "value", doc = "The plants: `{ id, map, age, kind, plant, points }`" }]
 ts = "plants(def: ContentPlants): string"
 returns = { type = "string", doc = "Their name." }

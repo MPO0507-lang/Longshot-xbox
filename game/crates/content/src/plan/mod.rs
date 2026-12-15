@@ -70,6 +70,9 @@ pub const NAME: usize = 64;
 pub const DECLS: usize = 1024;
 /// Bytes of one declaration's JSON, at most.
 pub const DEF_MAX: usize = 65536;
+/// Bytes of a `plants` declaration's JSON, at most: its 4,096 points of ordinary three-decimal coordinates are some
+/// 150 KB.
+pub const PLANTS_DEF_MAX: usize = 256 << 10;
 /// Files a plan keeps as read by its module's sync reads, at most.
 pub const READS: usize = 8192;
 /// Points of one path, at most.
@@ -243,7 +246,7 @@ pub enum DeclareError {
     #[error("a mod declares at most {DECLS} things")]
     TooMany,
     /// The declaration's JSON is longer than [`DEF_MAX`].
-    #[error("a declaration is at most {DEF_MAX} bytes as JSON")]
+    #[error("a declaration is at most {DEF_MAX} bytes as JSON ({PLANTS_DEF_MAX} for plants)")]
     TooLarge,
     /// The declaration is not JSON.
     #[error("not JSON: {0}")]
@@ -428,7 +431,7 @@ impl Content {
         if self.decls.len() >= DECLS {
             return Err(DeclareError::TooMany);
         }
-        if def.len() > DEF_MAX {
+        if def.len() > if k == Kind::Plants { PLANTS_DEF_MAX } else { DEF_MAX } {
             return Err(DeclareError::TooLarge);
         }
         let d = json::parse(def).map_err(DeclareError::NotJson)?;
@@ -488,7 +491,7 @@ impl Content {
 
     /// A plan's declarations read back for the mod `mod_id`, each declared again.
     pub fn from_plan(mod_id: &str, default_language: &str, text: &[u8]) -> Result<Content, PlanError> {
-        let root = json::parse_with_members(text, DECLS.max(READS) + 8).map_err(PlanError::NotJson)?;
+        let root = json::parse_plan(text, DECLS.max(READS) + 8).map_err(PlanError::NotJson)?;
         let ok = root.get("content").and_then(Json::as_f64) == Some(1.0)
             && root.get("mod").and_then(Json::as_str) == Some(mod_id);
         let Some(decls) = root.get("decls").and_then(Json::as_array).filter(|_| ok) else {

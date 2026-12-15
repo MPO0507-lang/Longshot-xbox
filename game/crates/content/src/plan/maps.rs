@@ -437,6 +437,14 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
         if let Some(set) = e.json.get("params").and_then(Json::as_object) {
             change(&mut doc, e, set).map_err(fail)?;
         }
+        // (plants in the map are in the scene made for them: a `FoliageScene` of its params would leave them unused)
+        if let Some(scene) = super::plants::scene_param(c, name)
+            && doc.root.as_ref().and_then(|r| r.get("FoliageScene")).and_then(Node::text) != Some(scene.as_str())
+        {
+            return Err(fail(
+                "its params set FoliageScene, which the plants placed in it make their own: leave it out".to_owned(),
+            ));
+        }
         let bytes = doc.write().map_err(|_| fail("its parameters are too large".to_owned()))?;
         out.push((
             format!("romfs/Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml"),
