@@ -233,7 +233,7 @@ pub const REWARDS: &[(&str, &str)] = &[
 pub const NEEDS_WORDS: &[&str] = &["adult_only", "child_only", "adult_has", "adult", "child", "or"];
 
 /// The game's areas in the order the story reaches them (the game's own area keys; names: the strings `place.<key>`;
-/// an area not listed comes after them).
+/// an area not listed comes after them), then the Boss Rush, which replays the bosses and is left for last.
 pub const AREA_ORDER: &[&str] = &[
     "KokiriForest",
     "InsideTheDekuTree",
@@ -256,7 +256,6 @@ pub const AREA_ORDER: &[&str] = &[
     "LakeHylia",
     "TimeTemple",
     "ForestTemple",
-    "BossRush",
     "FireTemple",
     "IceCavern",
     "WaterTemple",
@@ -270,6 +269,7 @@ pub const AREA_ORDER: &[&str] = &[
     "SpiritTemple",
     "GanonCastle",
     "InsideGanonCastle",
+    "BossRush",
 ];
 
 impl Catalogue {

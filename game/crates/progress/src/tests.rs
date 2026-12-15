@@ -138,9 +138,9 @@ fn the_kinds_rewards_and_areas_keep_their_order_and_names() {
         AREA_ORDER.join(" "),
         "KokiriForest InsideTheDekuTree LostWood SacredForestMeadow HyruleField LonLonRanch Market HyruleCastle \
          KakarikoVillage Graveyard DeathMountainTrail GoronCity DodongoCavern DeathMountainCrater ZoraRiver ZoraDomain \
-         ZoraFountain InsideJabuJabuBelly LakeHylia TimeTemple ForestTemple BossRush FireTemple IceCavern WaterTemple \
+         ZoraFountain InsideJabuJabuBelly LakeHylia TimeTemple ForestTemple FireTemple IceCavern WaterTemple \
          BottomOfTheWell ShadowTemple GerudoValley GerudoFortress GerudoTrainingGround HountedWasteland DesertColossus \
-         SpiritTemple GanonCastle InsideGanonCastle"
+         SpiritTemple GanonCastle InsideGanonCastle BossRush"
     );
     let names = |prefix: &str, keys: &[&str], language: &str| -> Vec<&'static str> {
         keys.iter().map(|k| text(language, &format!("{prefix}.{k}")).unwrap_or("")).collect()
