@@ -147,10 +147,6 @@ static void SetThreadDescription(HANDLE h, const wchar_t* name) {
     }
     require(h == &game_token, "wrong game thread");
 }
-#if defined(__APPLE__)
-static int env_loads;   // (Darwin's main chooses the Vulkan driver after it: hos_darwin_vulkan_choose_driver below)
-[[maybe_unused]] static void load_longshot_env() { ++env_loads; }
-#endif
 // (headless_renderer_start's: the start's own thread waited for until it ends; hos_display_wait_windowless's: the game's
 // thread waited for, 50 ms at a time; it has ended here)
 static unsigned WaitForSingleObject(HANDLE h, unsigned timeout) {
@@ -169,32 +165,25 @@ static void hos_restart_ask() {}
 static void rx_close_asked() {}
 static void hos_window_closed_exit() {}
 static int game_module_first(int, char**) { return 1; }   // (host/hos_main.c: the game module's table, loaded)
-static int started_by_builder() { return 1; }   // (host/hos_main.c: the builder's channel, here as though it started the game)
+static int builder_started, profiling_env_set, options_chosen;   // (main's environment handoff, in its order)
+static int started_by_builder() { return ++builder_started; }   // (host/hos_main.c: the builder's channel, here as though it started the game)
 static void wait_for_debugger() {}   // (host/hos_main.c: LONGSHOT_WAIT_FOR_DEBUGGER, not set here)
 static void hos_start_mark(const char*) {}   // (host/start_timeline.h: the start's marks, none kept here)
 static void hos_game_layout() {}   // (longshot-game's layout.rs: the game folder's cache/ and logs/)
-static void hos_options_choose() {}   // (host/options_path.c: the settings file, the profile's)
+static void hos_options_choose() { ++options_chosen; }   // (host/options_path.c: the settings file, the profile's)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)
 static void driver_cache_folder() {}   // (host/hos_main.c: the folder __GL_SHADER_DISK_CACHE_PATH names, made)
 static void driver_env_choose() {}   // (host/hos_main.c: RADV_FORCE_VRS_CONFIG_FILE dropped)
-static void hos_profiling_env() {}   // (host/profiling.c: HOS_PROFILE=1's switches)
+static void hos_profiling_env() { ++profiling_env_set; }   // (host/profiling.c: HOS_PROFILE=1's switches)
 #if defined(__APPLE__)
-// Darwin's main keeps its startup command and environment before anything else (host/hos_relaunch.c).
-extern "C" char** environ;
-static int kept_startup, kept_argc;
-static char* const* kept_argv;
-static char* const* kept_envp;
-static int hos_relaunch_keep_startup(int argc, char* const argv[], char* const envp[]) {
-    require(!loads && !threads && !windows && !offscreen, "startup command kept after display or game work began");
-    ++kept_startup, kept_argc = argc, kept_argv = argv, kept_envp = envp;
-    return 0;
-}
-// Darwin's main points VK_DRIVER_FILES at the packaged Vulkan driver after longshot_env.txt (RX_VK_DRIVER may be set there)
-// and before any thread or display work (host/posix/darwin_vulkan.c: setenv).
+// Darwin's main points VK_DRIVER_FILES at the packaged Vulkan driver (host/posix/darwin_vulkan.c: setenv) once the
+// builder's environment is in place (its channel, HOS_PROFILE's switches, the settings file) and before any display or
+// game thread reads the environment.
 static int chose_driver;
-[[maybe_unused]] static void hos_darwin_vulkan_choose_driver() {   // (unused by a main that never chooses: the require below fails)
-    require(env_loads == 1 && !loads && !threads && !windows && !offscreen,
-            "Vulkan driver chosen before longshot_env.txt or after display or game work began");
+static void hos_darwin_vulkan_choose_driver() {
+    require(builder_started == 1 && profiling_env_set == 1 && options_chosen == 1,
+            "Vulkan driver chosen before the builder's environment was in place");
+    require(!loads && !inits && !threads && !windows && !offscreen, "Vulkan driver chosen after display or game work began");
     ++chose_driver;
 }
 #endif
@@ -253,8 +242,6 @@ int fixture_main(int argc, char** argv) {
         catch (const ProcessExit& exit) { status = exit.code; }
         require(game_argc == app_argc && game_argv == app_argv, "changed argument handoff");
 #if defined(__APPLE__)
-        require(kept_startup == 1 && kept_argc == app_argc && kept_argv == app_argv && kept_envp == environ,
-                "startup command and environment not kept once, before startup");
         require(chose_driver == 1, "packaged Vulkan driver not chosen once at startup");
 #endif
         if (mode == "load_failure" || mode == "init_failure" || mode == "window_failure") {
